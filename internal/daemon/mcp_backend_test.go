@@ -721,11 +721,7 @@ func TestMCPJobRepoPaths(t *testing.T) {
 			}
 			if transport == "http" {
 				for _, tool := range []string{"roborev_list_jobs", "roborev_list_branches"} {
-					paths := []string{".", "sub"}
-					if tool == "roborev_list_jobs" {
-						paths = append(paths, "   ")
-					}
-					for _, path := range paths {
+					for _, path := range []string{".", "sub"} {
 						failure := list(tool, path)
 						if !assert.True(t, failure.IsError, "%s %q", tool, path) {
 							continue

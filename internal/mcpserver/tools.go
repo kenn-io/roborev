@@ -69,13 +69,13 @@ type listBranchesOutput struct {
 }
 
 type listJobsInput struct {
-	RepoPath *string `json:"repo_path,omitempty" jsonschema:"registered repository root or an absolute path inside its checkout or linked worktree"`
-	Branch   string  `json:"branch,omitempty" jsonschema:"branch name at enqueue time"`
-	Status   string  `json:"status,omitempty" jsonschema:"queued, running, done, failed, canceled, applied, rebased, or skipped"`
-	JobType  string  `json:"job_type,omitempty" jsonschema:"review, range, dirty, task, compact, or fix"`
-	Closed   *bool   `json:"closed,omitempty" jsonschema:"true for addressed reviews, false for open reviews"`
-	Limit    int     `json:"limit,omitempty" jsonschema:"maximum rows to return; default 50, max 500"`
-	Cursor   string  `json:"cursor,omitempty" jsonschema:"next_cursor from a previous page"`
+	RepoPath string `json:"repo_path,omitempty" jsonschema:"registered repository root or an absolute path inside its checkout or linked worktree"`
+	Branch   string `json:"branch,omitempty" jsonschema:"branch name at enqueue time"`
+	Status   string `json:"status,omitempty" jsonschema:"queued, running, done, failed, canceled, applied, rebased, or skipped"`
+	JobType  string `json:"job_type,omitempty" jsonschema:"review, range, dirty, task, compact, or fix"`
+	Closed   *bool  `json:"closed,omitempty" jsonschema:"true for addressed reviews, false for open reviews"`
+	Limit    int    `json:"limit,omitempty" jsonschema:"maximum rows to return; default 50, max 500"`
+	Cursor   string `json:"cursor,omitempty" jsonschema:"next_cursor from a previous page"`
 }
 
 type jobRow struct {
@@ -423,10 +423,12 @@ func (s *Server) listJobs(ctx context.Context, in listJobsInput) (listJobsOutput
 	case limit > maxJobLimit:
 		limit = maxJobLimit
 	}
-	var path string
-	if in.RepoPath != nil {
-		if path = strings.TrimSpace(*in.RepoPath); path == "" {
-			return listJobsOutput{}, NewError(ErrorCodeInvalidArgument, "repo_path must not be empty; omit it to list every repository")
+	path := strings.TrimSpace(in.RepoPath)
+	if path != "" {
+		var err error
+		path, err = s.resolveRepoPath(ctx, path)
+		if err != nil {
+			return listJobsOutput{}, err
 		}
 	}
 	query := JobsQuery{
@@ -441,19 +443,6 @@ func (s *Server) listJobs(ctx context.Context, in listJobsInput) (listJobsOutput
 	page, err := s.backend.ListJobs(ctx, query)
 	if err != nil {
 		return listJobsOutput{}, err
-	}
-	if path != "" && len(page.Jobs) == 0 {
-		root, err := s.resolveRepoPath(ctx, path)
-		if err != nil {
-			return listJobsOutput{}, err
-		}
-		if root != path {
-			query.RepoPath = root
-			page, err = s.backend.ListJobs(ctx, query)
-			if err != nil {
-				return listJobsOutput{}, err
-			}
-		}
 	}
 	out := listJobsOutput{
 		Jobs:       make([]jobRow, 0, len(page.Jobs)),

@@ -48,9 +48,6 @@ Examples:
   roborev summary --json              # Structured output for scripting
   roborev summary --findings          # Finding outcomes by severity`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if cmd.Flags().Changed("repo") && repoPath == "" {
-				return validationErr(cmd, fmt.Errorf("--repo cannot be empty"))
-			}
 			if !findings && (cmd.Flags().Changed("by") || cmd.Flags().Changed("min-samples")) {
 				return fmt.Errorf("--by and --min-samples require --findings")
 			}

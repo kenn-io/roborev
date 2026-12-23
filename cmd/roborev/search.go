@@ -148,8 +148,13 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 	if err != nil {
 		return fmt.Errorf("create search client: %w", err)
 	}
-	if !filepath.IsAbs(opts.repo) {
-		opts.repo = resolveRepoPath(cmd.Context(), opts.repo, gitrepo.MainRoot, true)
+	if !filepath.IsAbs(opts.repo) && isExplicitRepoPath(opts.repo) {
+		if abs, err := filepath.Abs(opts.repo); err == nil {
+			opts.repo = abs
+			if root, err := gitrepo.MainRoot(cmd.Context(), abs); err == nil {
+				opts.repo = root
+			}
+		}
 	}
 	params := searchRequestQuery(query, opts)
 	response, err := api.SearchReviewsWithResponse(cmd.Context(), &generated.SearchReviewsRequestOptions{

@@ -53,9 +53,6 @@ Examples:
   roborev list --limit 5              # Show at most 5 jobs`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if cmd.Flags().Changed("repo") && repoPath == "" {
-				return validationErr(cmd, fmt.Errorf("--repo cannot be empty"))
-			}
 			if branch != "" && allBranches {
 				return usageErr(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
 			}
@@ -149,15 +146,14 @@ Examples:
 			params.Limit = new(int64(limit))
 
 			client := ep.APIClient(5 * time.Second)
-			type jobsPage struct {
-				Jobs    []storage.ReviewJob `json:"jobs"`
-				HasMore bool                `json:"has_more"`
-			}
 			resp, err := client.ListJobsRaw(cmd.Context(), &generated.ListJobsRequestOptions{Query: &params})
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")
 			}
-			jobsResp, err := decodeDaemonResponse[jobsPage](resp, "list jobs")
+			jobsResp, err := decodeDaemonResponse[struct {
+				Jobs    []storage.ReviewJob `json:"jobs"`
+				HasMore bool                `json:"has_more"`
+			}](resp, "list jobs")
 			if err != nil {
 				return err
 			}

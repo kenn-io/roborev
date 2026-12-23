@@ -78,6 +78,8 @@ func assertListNotContainsAny(t *testing.T, name, subject string, notWants []str
 }
 
 func TestListCommand(t *testing.T) {
+	otherRepo, err := filepath.Abs("/some/other/repo")
+	require.NoError(t, err)
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	started := now.Add(-10 * time.Second)
 	finished := now.Add(-5 * time.Second)
@@ -267,7 +269,7 @@ func TestListCommand(t *testing.T) {
 			args:    []string{"--repo", "/some/other/repo"},
 			handler: jobsHandler([]storage.ReviewJob{}, false),
 			wantQuery: []string{
-				"repo=%2Fsome%2Fother%2Frepo",
+				"repo=" + url.QueryEscape(otherRepo),
 			},
 			notWantQuery: []string{"branch="},
 		},
@@ -616,7 +618,6 @@ func TestExplicitRepoFilters(t *testing.T) {
 		}{
 			{"missing", filepath.Join(repo.Root, "missing"), 4},
 			{"unknown", unknown.Root, 4},
-			{"empty", "", 4},
 			{"subdirectory", sub, 0},
 			{"linked", wt, 0},
 			{"removed", gone, 0},
@@ -641,10 +642,6 @@ func TestExplicitRepoFilters(t *testing.T) {
 						} `json:"error"`
 					}
 					require.NoError(t, json.Unmarshal(stderr.Bytes(), &failure), stderr.String())
-					if tc.path == "" {
-						assert.NotContains(t, failure.Error.Hint, "repo list")
-						return
-					}
 					assert.Contains(t, failure.Error.Message, tc.path)
 					assert.Contains(t, failure.Error.Hint, "roborev repo list")
 					return

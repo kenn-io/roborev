@@ -18,33 +18,25 @@ func resolveKnownRepo(cmd *cobra.Command, ep daemon.DaemonEndpoint, path string)
 	if err != nil {
 		return "", err
 	}
-	repo, err := client.RegisteredRepo(ctx, abs)
-	if err != nil {
-		return "", err
-	}
-	checkout, rootErr := gitrepo.Root(ctx, abs)
-	if rootErr == nil && (repo == nil || filepath.ToSlash(checkout) == repo.RootPath) {
-		if main, err := gitrepo.MainRoot(ctx, checkout); err == nil && main != abs {
-			registered, err := client.RegisteredRepo(ctx, main)
-			if err != nil {
-				return "", err
-			}
-			if registered != nil {
-				return registered.RootPath, nil
-			}
-		}
-	}
+	main, _ := gitrepo.MainRoot(ctx, abs)
 	// Synced identities can look like relative paths.
-	if repo == nil && abs != path {
-		repo, err = client.RegisteredRepo(ctx, path)
+	paths := []string{abs}
+	if main != "" && main != abs {
+		paths = []string{main, abs}
+	}
+	if path != abs {
+		paths = append(paths, path)
+	}
+	for _, candidate := range paths {
+		repo, err := client.RegisteredRepo(ctx, candidate)
 		if err != nil {
 			return "", err
 		}
+		if repo != nil {
+			return repo.RootPath, nil
+		}
 	}
-	if repo == nil {
-		return "", withHint(invalidValue(fmt.Errorf("repository not found: %s", path)), "run roborev repo list to see registered repositories")
-	}
-	return repo.RootPath, nil
+	return "", withHint(invalidValue(fmt.Errorf("repository not found: %s", path)), "run roborev repo list to see registered repositories")
 }
 
 func absoluteRepoPath(path string) (string, error) {

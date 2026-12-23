@@ -40,9 +40,6 @@ Examples:
   roborev cost --since 30d         # Last 30 days
   roborev cost --json              # Structured output for scripting`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if cmd.Flags().Changed("repo") && repoPath == "" {
-				return validationErr(cmd, fmt.Errorf("--repo cannot be empty"))
-			}
 			ctx := cmd.Context()
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)

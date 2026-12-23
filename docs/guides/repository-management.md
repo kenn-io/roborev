@@ -53,9 +53,9 @@ In these commands, `.` means the current repository's main checkout, even when
 you run them from a linked worktree. Except for the new path in `repo move`, any
 other path inside a checkout means that checkout's root, so a linked worktree's
 path selects the worktree's own entry, if it has one. Worktrees of a bare
-repository have no main checkout, so `.` means the current worktree. For
-`repo show`, a subdirectory shows the main checkout's review history. Pass the
-linked worktree's root to see its own entry.
+repository have no main checkout, so `.` means the current worktree.
+If a linked worktree has no entry, `repo show` displays the main checkout's
+history for both the worktree root and its subdirectories.
 
 Stored absolute paths work even after a checkout has been removed. If a path,
 absolute or relative, is stored as one repository but is now inside another

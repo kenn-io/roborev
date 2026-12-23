@@ -109,24 +109,6 @@ func TestRepoRejectsInvalidMainCheckout(t *testing.T) {
 
 	_, err = resolveMoveTargetPath(t.Context(), worktree)
 	require.ErrorIs(t, err, os.ErrNotExist)
-
-	require.NoError(t, os.Mkdir(main, 0o755))
-	_, err = resolveMoveTargetPath(t.Context(), worktree)
-	require.Error(t, err)
-}
-
-func TestRepoMoveRejectsDirectoryInsideAnotherCheckout(t *testing.T) {
-	repo := newTestGitRepo(t)
-	repo.Run("init", "--separate-git-dir", filepath.Join(t.TempDir(), "metadata"))
-	repo.CommitFile("file.txt", "content", "initial")
-	worktree := filepath.Join(t.TempDir(), "linked")
-	repo.Run("worktree", "add", "--detach", worktree)
-	main := filepath.Join(worktree, "sub")
-	require.NoError(t, os.Mkdir(main, 0o755))
-	repo.Run("config", "core.worktree", main)
-
-	_, err := resolveMoveTargetPath(t.Context(), worktree)
-	require.ErrorContains(t, err, "not a checkout root")
 }
 
 func TestRepoMoveRejectsInvalidDirectory(t *testing.T) {
@@ -145,7 +127,7 @@ func TestRepoMoveRejectsInvalidDirectory(t *testing.T) {
 
 func mustRepoIdentifier(t *testing.T, arg string) string {
 	t.Helper()
-	id, err := resolveRepoIdentifier(t.Context(), arg, false)
+	id, err := resolveRepoIdentifier(t.Context(), arg)
 	require.NoError(t, err)
 	return id.root
 }
@@ -608,7 +590,6 @@ func TestSearchRepoNameMatchesLocalPath(t *testing.T) {
 			}})
 			_, _, err := executeSearchCmd(t, "--repo", name, "issues")
 			require.NoError(t, err)
-			assertPath(t, resolveHistoryRepo(t.Context(), name), filepath.Join(dir, name))
 		})
 	}
 }
@@ -628,7 +609,10 @@ func TestSearchPreservesAbsoluteRepoPath(t *testing.T) {
 }
 
 func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
-	repo, linked := setupWorktree(t)
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "content", "initial")
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", linked)
 	linked, err := filepath.EvalSymlinks(linked)
 	require.NoError(t, err)
 	src := filepath.Join(linked, "src")
@@ -642,7 +626,7 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 				writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
 			},
 			"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("identifier") == src {
+				if path := r.URL.Query().Get("identifier"); path == src || path == linked {
 					w.Header().Set("Content-Type", "application/problem+json")
 					w.WriteHeader(http.StatusNotFound)
 					fmt.Fprint(w, `{"status":404,"detail":"repository not found"}`)
@@ -664,6 +648,12 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 	cmd := repoCmd()
 	cmd.SetArgs([]string{"show", src})
 	require.NoError(t, cmd.Execute())
+	t.Chdir(linked)
+	for _, path := range []string{linked, "../linked", "../linked/src"} {
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"show", path})
+		require.NoError(t, cmd.Execute())
+	}
 }
 
 func TestRepoNestedStoredPathInLinkedWorktree(t *testing.T) {
@@ -676,6 +666,10 @@ func TestRepoNestedStoredPathInLinkedWorktree(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
 		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 			path := r.URL.Query().Get("identifier")
+			if path == linked {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			id := map[string]int{repo.Dir: 1, nested: 2}[path]
 			assert.NotZero(t, id)
 			fmt.Fprintf(w, `{"repo":{"id":%d,"root_path":%q},"review_counts":true}`, id, path)
@@ -800,16 +794,4 @@ func checkRepoDeleteRefused(t *testing.T, arg, nested string) {
 	command := repoCmd()
 	command.SetArgs([]string{"delete", "--cascade", "--yes", arg})
 	require.ErrorContains(t, command.Execute(), "temporarily rename "+nested+" on disk")
-}
-
-func TestRepoDeleteRejectsUnrelatedMainCheckout(t *testing.T) {
-	repo := newTestGitRepo(t)
-	repo.Run("init", "--separate-git-dir", filepath.Join(t.TempDir(), "metadata"))
-	repo.CommitFile("file.txt", "content", "initial")
-	linked := filepath.Join(t.TempDir(), "linked")
-	repo.Run("worktree", "add", "--detach", linked)
-	repo.Run("config", "core.worktree", newTestGitRepo(t).Dir)
-	t.Chdir(linked)
-	_, err := resolveRepoIdentifier(t.Context(), ".", false)
-	require.ErrorContains(t, err, "resolve main checkout")
 }

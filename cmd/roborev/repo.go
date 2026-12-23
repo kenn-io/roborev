@@ -23,7 +23,7 @@ type repoIdentifier struct {
 	arg, root string
 }
 
-func resolveRepoIdentifier(ctx context.Context, arg string, showHistory bool) (repoIdentifier, error) {
+func resolveRepoIdentifier(ctx context.Context, arg string) (repoIdentifier, error) {
 	id := repoIdentifier{arg: arg, root: arg}
 	if !isExplicitRepoPath(arg) {
 		if _, err := os.Stat(arg); err != nil {
@@ -40,13 +40,11 @@ func resolveRepoIdentifier(ctx context.Context, arg string, showHistory bool) (r
 		return id, nil // A stored checkout may no longer exist.
 	}
 	id.root = root
-	// Git returns a physical root even when the caller reached it through a symlink.
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return repoIdentifier{}, err
-	}
-	// Show history from a subdirectory, but honor an explicit checkout root.
-	if arg == "." || (showHistory && resolved != root) {
+	if arg == "." {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return repoIdentifier{}, err
+		}
 		main, err := git.MainCheckoutRoot(ctx, root)
 		if err != nil {
 			return repoIdentifier{}, fmt.Errorf("resolve main checkout: %w", err)
@@ -104,6 +102,12 @@ func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string
 	}
 	enclosing, err := fetchManagedRepo(ctx, api, root)
 	if daemonNotFound(err) {
+		// A stored path can now be inside an unregistered worktree.
+		if main, gitErr := git.MainCheckoutRoot(ctx, root); gitErr == nil && main != root {
+			enclosing, err = fetchManagedRepo(ctx, api, main)
+		}
+	}
+	if daemonNotFound(err) {
 		return exact, nil
 	}
 	if err != nil {
@@ -120,37 +124,10 @@ func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string
 	return exact, nil
 }
 
-// Reviews are stored under the main checkout, except for bare-backed worktrees.
-func resolveHistoryRepo(ctx context.Context, identifier string) string {
-	return resolveRepoPath(ctx, identifier, gitrepo.MainRoot, false)
-}
-
 func isExplicitRepoPath(path string) bool {
 	path = filepath.ToSlash(path)
 	return filepath.IsAbs(path) || path == "." || path == ".." ||
 		strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../")
-}
-
-func resolveRepoPath(ctx context.Context, path string, root func(context.Context, string) (string, error), explicitOnly bool) string {
-	if !isExplicitRepoPath(path) {
-		if explicitOnly {
-			return path
-		}
-		if _, err := os.Stat(path); err != nil {
-			return path
-		}
-	}
-
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return path
-	}
-
-	repoRoot, err := root(ctx, absPath)
-	if err != nil {
-		return absPath
-	}
-	return repoRoot
 }
 
 // resolveRepoFlag resolves a --repo flag value to the main repo root.
@@ -260,7 +237,7 @@ func repoShowCmd() *cobra.Command {
 
 The argument can be either the repository path or its display name.
 "." means the current repository's main checkout, even from a linked worktree.
-A checkout root selects its own entry. A subdirectory shows the main checkout's history.
+If a linked worktree has no entry, its path or a path inside it shows the main checkout's history.
 If a path is stored as one repository but is now inside another tracked one,
 the command stops.
 
@@ -271,7 +248,7 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := resolveRepoIdentifier(cmd.Context(), args[0], true)
+			id, err := resolveRepoIdentifier(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -281,6 +258,11 @@ Examples:
 			}
 
 			stats, err := getManagedRepo(cmd.Context(), api, id)
+			if daemonNotFound(err) && filepath.IsAbs(id.root) {
+				if main, gitErr := git.MainCheckoutRoot(cmd.Context(), id.root); gitErr == nil && main != id.root {
+					stats, err = fetchManagedRepo(cmd.Context(), api, main)
+				}
+			}
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -361,7 +343,7 @@ Examples:
 				return fmt.Errorf("new name cannot be empty")
 			}
 
-			id, err := resolveRepoIdentifier(cmd.Context(), args[0], false)
+			id, err := resolveRepoIdentifier(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -450,7 +432,7 @@ Examples:
 				return err
 			}
 
-			id, err := resolveRepoIdentifier(cmd.Context(), args[0], false)
+			id, err := resolveRepoIdentifier(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -500,28 +482,7 @@ func resolveMoveTargetPath(ctx context.Context, p string) (string, error) {
 	if err := checkMoveDirectory(root); err != nil {
 		return "", err
 	}
-	return filepath.ToSlash(root), checkCheckoutRoot(ctx, root)
-}
-
-// checkCheckoutRoot rejects a directory that Git places inside a checkout
-// rooted elsewhere, since later reviews would use that root instead.
-func checkCheckoutRoot(ctx context.Context, path string) error {
-	root, err := gitrepo.Root(ctx, path)
-	if err != nil {
-		return err
-	}
-	want, err := os.Stat(root)
-	if err != nil {
-		return err
-	}
-	got, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(want, got) {
-		return fmt.Errorf("new repository path %q is not a checkout root", path)
-	}
-	return nil
+	return filepath.ToSlash(root), nil
 }
 
 func checkMoveDirectory(path string) error {
@@ -560,7 +521,7 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := resolveRepoIdentifier(cmd.Context(), args[0], false)
+			id, err := resolveRepoIdentifier(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -660,11 +621,11 @@ Examples:
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := resolveRepoIdentifier(cmd.Context(), args[0], false)
+			id, err := resolveRepoIdentifier(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
-			targetID, err := resolveRepoIdentifier(cmd.Context(), args[1], false)
+			targetID, err := resolveRepoIdentifier(cmd.Context(), args[1])
 			if err != nil {
 				return err
 			}

@@ -1379,35 +1379,7 @@ func MainCheckoutRoot(ctx context.Context, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return verifiedMainRoot(ctx, root)
-}
-
-func verifiedMainRoot(ctx context.Context, root string) (string, error) {
-	main, err := gitrepo.MainRoot(ctx, root)
-	if err != nil || main == root {
-		return main, err
-	}
-	// A shared core.worktree setting can point at an unrelated checkout.
-	from, err := commonDirInfo(root)
-	if err != nil {
-		return "", err
-	}
-	to, err := commonDirInfo(main)
-	if err != nil {
-		return "", err
-	}
-	if !os.SameFile(from, to) {
-		return "", fmt.Errorf("main checkout %q belongs to a different repository", main)
-	}
-	return main, nil
-}
-
-func commonDirInfo(root string) (os.FileInfo, error) {
-	dir, err := ResolveGitCommonDir(root)
-	if err != nil {
-		return nil, err
-	}
-	return os.Stat(dir)
+	return gitrepo.MainRoot(ctx, root)
 }
 
 // GetMainRepoRoot returns the main repository root, resolving through worktrees.
