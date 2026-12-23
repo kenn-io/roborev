@@ -118,8 +118,9 @@ type Server struct {
 	agentActivityGate       chan struct{}
 	agentActivityNow        func() time.Time
 	startTime               time.Time
-	endpointMu              sync.Mutex // protects endpoint (written by Start, read by Stop)
-	mcpEnabled              bool       // [mcp] enabled at construction; /mcp is mounted on the API listener
+	endpointMu              sync.Mutex          // protects endpoint (written by Start, read by Stop)
+	routes                  func() http.Handler // builds the API routes once
+	mcpEnabled              bool                // [mcp] enabled at construction; /mcp is mounted on the API listener
 	endpoint                DaemonEndpoint
 	alternateEndpoint       *DaemonEndpoint
 	socketActivated         bool // true if started via systemd socket activation
@@ -278,23 +279,30 @@ func newServerWithLogs(
 		daemonAgentHookSource{db: db, errorLog: errorLog},
 	)
 
-	mux := http.NewServeMux()
-	s.registerHumaAPI(mux)
-	s.registerAgentHookRoutes(mux)
-	s.registerTelemetryCaptureRoute(mux)
-	if cfg.MCP.Enabled {
-		s.mcpEnabled = true
-		mcpServer := mcpserver.New(s.mcpBackend(), version.Version, func(ctx context.Context) { _, _ = s.recordAgentCall(ctx) })
-		mux.Handle(mcpserver.HTTPPath, mcpServer.HTTPHandler())
-	}
+	s.mcpEnabled = cfg.MCP.Enabled
+	// Building the API schemas costs milliseconds, and many servers in tests never
+	// get a request. Start builds the routes before it accepts connections.
+	s.routes = sync.OnceValue(func() http.Handler {
+		mux := http.NewServeMux()
+		s.registerHumaAPI(mux)
+		s.registerAgentHookRoutes(mux)
+		s.registerTelemetryCaptureRoute(mux)
+		if s.mcpEnabled {
+			mcpServer := mcpserver.New(s.mcpBackend(), version.Version, func(ctx context.Context) { _, _ = s.recordAgentCall(ctx) })
+			mux.Handle(mcpserver.HTTPPath, mcpServer.HTTPHandler())
+		}
+		return mux
+	})
 
 	// Shutdown waits for active connections, so end long-lived requests such
 	// as event streams when it begins. Stop shuts the server down only after
 	// the worker pool has drained.
 	requestContext, cancelRequests := context.WithCancel(context.Background())
 	s.httpServer = &http.Server{
-		Addr:    cfg.ServerAddr,
-		Handler: withAPIAuthentication(mux, s.authKey),
+		Addr: cfg.ServerAddr,
+		Handler: withAPIAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.routes().ServeHTTP(w, r)
+		}), s.authKey),
 		BaseContext: func(net.Listener) context.Context {
 			return requestContext
 		},
@@ -307,6 +315,7 @@ func newServerWithLogs(
 
 // Start begins the server and worker pool
 func (s *Server) Start(ctx context.Context) error {
+	s.routes()
 	cfg := s.configWatcher.Config()
 	prepared := s.preparedStartup
 	if prepared == nil {
