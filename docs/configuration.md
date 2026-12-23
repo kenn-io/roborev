@@ -136,6 +136,8 @@ local+global  exclude_patterns  vendor/,dist/
 default       max_workers       4
 ```
 
+With `--global` or `--local`, every row shows `global` or `local`.
+
 !!! note
 
     Merged `get` and `list` read the checked-out `.roborev.toml` and `REVIEW.md`.
@@ -2607,6 +2609,9 @@ name files that hold secrets. A leading `~/` is your home directory. Each file:
 Daemon shared key files also require owner-only access when owned by root. If
 roborev refuses a file, the error names the setting without the path or the
 secret.
+
+`remote.cert_file` also accepts a leading `~/`, but a certificate is not a
+secret, so these ownership and permission rules do not apply to it.
 
 ### AgentsView
 

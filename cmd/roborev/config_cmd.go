@@ -521,9 +521,9 @@ func configListCmd() *cobra.Command {
 
 			switch scope {
 			case scopeGlobal:
-				return listGlobalConfig()
+				return listGlobalConfig(showOrigin)
 			case scopeLocal:
-				return listLocalConfig(defaultRepoResolver{ctx: cmd.Context()})
+				return listLocalConfig(defaultRepoResolver{ctx: cmd.Context()}, showOrigin)
 			default:
 				return listMergedConfig(cmd.Context(), defaultRepoResolver{ctx: cmd.Context()}, showOrigin)
 			}
@@ -536,7 +536,7 @@ func configListCmd() *cobra.Command {
 	return cmd
 }
 
-func listGlobalConfig() error {
+func listGlobalConfig(showOrigin bool) error {
 	cfg, err := loadClientConfig()
 	if err != nil {
 		return fmt.Errorf("load global config: %w", err)
@@ -545,11 +545,10 @@ func listGlobalConfig() error {
 	if err != nil {
 		return globalConfigLoadError(err)
 	}
-	printKeyValues(config.ListExplicitKeys(cfg, raw))
-	return nil
+	return printScopedConfig(config.ListExplicitKeys(cfg, raw), "global", showOrigin)
 }
 
-func listLocalConfig(resolver RepoResolver) error {
+func listLocalConfig(resolver RepoResolver, showOrigin bool) error {
 	repoPath, err := requireRepoRoot(resolver)
 	if err != nil {
 		return err
@@ -565,8 +564,7 @@ func listLocalConfig(resolver RepoResolver) error {
 	if err != nil {
 		return fmt.Errorf("load repo config: %w", err)
 	}
-	printKeyValues(config.ListExplicitKeys(repoCfg, raw))
-	return nil
+	return printScopedConfig(config.ListExplicitKeys(repoCfg, raw), "local", showOrigin)
 }
 
 func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([]config.KeyValueOrigin, map[string]any, error) {
@@ -626,37 +624,37 @@ func listMergedConfig(ctx context.Context, resolver RepoResolver, showOrigin boo
 		return err
 	}
 
-	if showOrigin {
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		for _, kvo := range kvos {
-			val := kvo.Value
-			if config.IsSensitiveKey(kvo.Key) {
-				val = config.MaskValue(val)
-			}
-			fmt.Fprintf(w, "%s\t%s\t%s\n", kvo.Origin, kvo.Key, val)
-		}
-		return w.Flush()
-	}
-
-	for _, kvo := range kvos {
-		val := kvo.Value
-		if config.IsSensitiveKey(kvo.Key) {
-			val = config.MaskValue(val)
-		}
-		fmt.Printf("%s=%s\n", kvo.Key, val)
-	}
-	return nil
+	return printConfigRows(kvos, showOrigin)
 }
 
-// printKeyValues prints key-value pairs, masking sensitive values
-func printKeyValues(kvs []config.KeyValue) {
-	for _, kv := range kvs {
-		val := kv.Value
-		if config.IsSensitiveKey(kv.Key) {
+func printScopedConfig(kvs []config.KeyValue, origin string, showOrigin bool) error {
+	rows := make([]config.KeyValueOrigin, len(kvs))
+	for i, kv := range kvs {
+		rows[i] = config.KeyValueOrigin{Key: kv.Key, Value: kv.Value, Origin: origin}
+	}
+	return printConfigRows(rows, showOrigin)
+}
+
+func printConfigRows(rows []config.KeyValueOrigin, showOrigin bool) error {
+	var w *tabwriter.Writer
+	if showOrigin {
+		w = tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	}
+	for _, row := range rows {
+		val := row.Value
+		if config.IsSensitiveKey(row.Key) {
 			val = config.MaskValue(val)
 		}
-		fmt.Printf("%s=%s\n", kv.Key, val)
+		if showOrigin {
+			fmt.Fprintf(w, "%s\t%s\t%s\n", row.Origin, row.Key, val)
+		} else {
+			fmt.Printf("%s=%s\n", row.Key, val)
+		}
 	}
+	if w != nil {
+		return w.Flush()
+	}
+	return nil
 }
 
 // setConfigKey sets a key in a TOML config file.
