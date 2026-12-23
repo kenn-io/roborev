@@ -19,6 +19,8 @@ func installDir(t *testing.T) string {
 }
 
 const mockDownload = `
+# Use this shell's Archive module even when CI launched Go from PowerShell 7.
+$env:PSModulePath = Join-Path $PSHOME 'Modules'
 function Invoke-WebRequest {
     param($Uri, $Method, $OutFile, [switch]$UseBasicParsing)
     if ($Method -eq 'Head') {
