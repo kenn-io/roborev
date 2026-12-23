@@ -2376,6 +2376,9 @@ roborev job stream                   # Stream all events (JSONL)
 roborev job stream --repo .          # Filter to current repo
 ```
 
+If the local daemon closes the stream, `roborev job stream` exits with code 1.
+Run it again to resume. Events between connections are lost. Ctrl-C exits cleanly.
+
 See: [PostgreSQL Sync](/docs/advanced/postgres-sync/),
 [Event Streaming](/docs/advanced/streaming/)
 

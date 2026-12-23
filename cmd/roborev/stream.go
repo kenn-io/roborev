@@ -15,6 +15,17 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
+type streamReader struct {
+	io.Reader
+	err error
+}
+
+func (s *streamReader) Read(p []byte) (int, error) {
+	n, err := s.Reader.Read(p)
+	s.err = err
+	return n, err
+}
+
 func streamCmd() *cobra.Command {
 	return streamCmdWithWait(waitForStreamReconnect)
 }
@@ -95,16 +106,24 @@ Examples:
 					return fmt.Errorf("stream failed: %s", body)
 				}
 				// Forward complete NDJSON bytes without a scanner ceiling.
-				n, err := io.Copy(cmd.OutOrStdout(), resp.Body)
+				source := &streamReader{Reader: resp.Body}
+				n, err := io.Copy(cmd.OutOrStdout(), source)
 				_ = resp.Body.Close()
 				if ctx.Err() != nil {
 					return nil
 				}
-				if err != nil {
-					return fmt.Errorf("read stream: %w", err)
+				if err != nil && (source.err == nil || source.err == io.EOF) {
+					return fmt.Errorf("write stream: %w", err)
 				}
 				if !ep.IsRemote() {
-					return nil
+					const message = "the daemon closed the event stream; run 'roborev job stream' again (events in between are missed)"
+					if err != nil {
+						return fmt.Errorf(message+": %w", err)
+					}
+					return fmt.Errorf(message)
+				}
+				if err != nil {
+					return fmt.Errorf("read stream: %w", err)
 				}
 				if n > 0 {
 					delay = pollStartInterval
