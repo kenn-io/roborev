@@ -421,7 +421,7 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 		globalKeySet[key] = true
 		origin, show := determineOrigin(key, value, defaultMap[key], rawGlobal)
 		project := projectValue(global.project, key)
-		visible := show || IsKeyInTOMLFile(rawRepo, key) || (project != "" && !strings.HasPrefix(key, "review_model_"))
+		visible := show || repoValMap[key] != "" || (project != "" && !strings.HasPrefix(key, "review_model_"))
 		local := ""
 		if visible {
 			local = cmp.Or(localWorkflowAgent(repo, key), localWorkflowModel(repo, key))

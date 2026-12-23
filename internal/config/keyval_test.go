@@ -759,6 +759,12 @@ func TestCIConfigSkipDraftsKeys(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestMergedConfigWithOriginEmptyReviewModel(t *testing.T) {
+	repo := &RepoConfig{Model: "local-model"}
+	raw := map[string]any{"model": repo.Model, "review_model": ""}
+	assert.NotContains(t, toOriginMap(MergedConfigWithOrigin(DefaultConfig(), repo, nil, raw)), "review_model")
+}
+
 func TestMergedConfigWithOriginWorkflowFallbacks(t *testing.T) {
 	global := &Config{
 		JobTimeoutMinutes: 12, HookTimeoutSeconds: 8, ReviewAgent: "global", FixAgentHigh: "global",
