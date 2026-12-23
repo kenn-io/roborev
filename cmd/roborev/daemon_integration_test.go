@@ -811,20 +811,18 @@ func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 		runCmd.Stderr = output
 		require.NoError(t, runCmd.Start())
 
-		done := make(chan error, 1)
-		go func() { done <- runCmd.Wait() }()
+		exit := watchDaemonExit(t, runCmd)
 		var info *daemon.RuntimeInfo
 		t.Cleanup(func() {
-			if info != nil {
-				shutdownDaemon(t, info)
-			} else {
-				_ = runCmd.Process.Kill()
+			if info == nil {
+				return // never became ready; watchDaemonExit kills it
 			}
+			shutdownDaemon(t, info)
 			select {
-			case <-done:
+			case <-exit.done:
+				assert.NoError(t, exit.err, "daemon exited with an error. Output:\n%s", output.String())
 			case <-time.After(5 * time.Second):
-				_ = runCmd.Process.Kill()
-				<-done
+				assert.Fail(t, "daemon did not exit after shutdown", "Output:\n%s", output.String())
 			}
 		})
 
