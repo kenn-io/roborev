@@ -1057,18 +1057,16 @@ func analysisGitFiles(ctx context.Context, dir string) ([]string, error) {
 }
 
 // analysisParentFiles lists a folder whose .git file points nowhere through
-// its parent repository. It returns cause for any other failure.
+// its parent repository, or returns nil when there is none. It returns cause
+// for any other failure.
 func analysisParentFiles(ctx context.Context, dir string, cause error) ([]string, error) {
 	parent := filepath.Dir(dir)
 	if parent == dir || !strings.Contains(cause.Error(), "not a git repository: ") {
 		return nil, cause
 	}
 	names, err := analysisGitFiles(ctx, parent)
-	if err != nil {
+	if err != nil || names == nil {
 		return nil, err
-	}
-	if names == nil {
-		return nil, cause
 	}
 	files := []string{}
 	for _, name := range names {

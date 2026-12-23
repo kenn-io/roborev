@@ -167,6 +167,20 @@ func TestExpandAndReadFilesCheckoutInPlainFolder(t *testing.T) {
 	}
 }
 
+func TestExpandAndReadFilesStaleGitFileInPlainFolder(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{
+		"old/.git":       "gitdir: missing\n",
+		"old/app.go":     "app",
+		"old/pkg/lib.go": "lib",
+	})
+
+	for _, pattern := range []string{".", "./...", "old", "old/*"} {
+		files, err := expandAndReadFiles(t.Context(), dir, dir, []string{pattern})
+		require.NoError(t, err, pattern)
+		assert.Equal(t, "app", files[filepath.Join("old", "app.go")], pattern)
+	}
+}
+
 func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.WriteFile(".gitignore", "clone/\n")
