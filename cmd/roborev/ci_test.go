@@ -1588,8 +1588,8 @@ func TestResolveCIAnthropicAPIKey(t *testing.T) {
 		want      string
 	}{
 		{name: "config key wins over env", configKey: "sk-config", envKey: "sk-env", want: "sk-config"},
-		{name: "env used when config empty", configKey: "", envKey: "sk-env", want: "${ANTHROPIC_API_KEY}"},
-		{name: "blank config falls through to env", configKey: "   ", envKey: " sk-env ", want: "${ANTHROPIC_API_KEY}"},
+		{name: "env used when config empty", configKey: "", envKey: "sk-env", want: "sk-env"},
+		{name: "blank config falls through to env", configKey: "   ", envKey: " sk-env ", want: "sk-env"},
 		{name: "empty when neither is set", configKey: "", envKey: "", want: ""},
 	}
 	for _, tt := range tests {

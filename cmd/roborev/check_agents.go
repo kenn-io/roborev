@@ -11,7 +11,6 @@ import (
 	"go.kenn.io/kit/pathenv"
 
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/config"
 )
 
 // smokeSchema is the strict-mode JSON Schema that check-agents sends to agents
@@ -54,6 +53,7 @@ Examples:
 				return fmt.Errorf("load repo config: %w", err)
 			}
 
+			agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 			names := agent.AvailableNamesFromConfig(repoCfg, cfg)
 
 			timeout := time.Duration(timeoutSecs) * time.Second
@@ -82,7 +82,7 @@ Examples:
 					continue
 				}
 
-				a = configureCheckAgent(a, repoPath, cfg)
+				a = applyCodexReviewSettings(a, repoPath, cfg)
 
 				cmdName := ""
 				if ca, ok := a.(agent.CommandAgent); ok {
@@ -137,14 +137,4 @@ Examples:
 		"use a 33KB+ prompt to test Windows command-line limits")
 
 	return cmd
-}
-
-func configureCheckAgent(a agent.Agent, repoPath string, cfg *config.Config) agent.Agent {
-	codex, ok := applyCodexReviewSettings(a, repoPath, cfg).(*agent.CodexAgent)
-	if !ok {
-		return a
-	}
-	codex.ProbeUnsafeFlag = cfg.AllowUnsafeAgents != nil && *cfg.AllowUnsafeAgents
-	agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox && !codex.ProbeUnsafeFlag)
-	return codex
 }

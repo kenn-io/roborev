@@ -197,33 +197,3 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"No finding
 	require.NoError(t, err)
 	assert.Contains(t, strings.Fields(string(args)), "--dangerously-bypass-approvals-and-sandbox")
 }
-
-func TestCheckAgentsCodexUnsafeSupport(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture is a POSIX shell script")
-	}
-	setupConfigEnv(t, "allow_unsafe_agents = true\n", "")
-	unsafe, disabled := agent.AllowUnsafeAgents(), agent.CodexSandboxDisabled()
-	t.Cleanup(func() {
-		agent.SetAllowUnsafeAgents(unsafe)
-		agent.SetCodexSandboxDisabled(disabled)
-	})
-	agent.SetAllowUnsafeAgents(false)
-	for _, flag := range []string{"", "--dangerously-bypass-approvals-and-sandbox"} {
-		t.Cleanup(testutil.MockBinaryInPath(t, "codex", `#!/bin/sh
-case "$*" in
-  *--help*) echo "usage --sandbox --ignore-user-config `+flag+`"; exit 0;;
-  *--dangerously*|*workspace-write*) exit 1;;
-esac
-echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"ok\":true}"}}'
-`))
-		cmd := checkAgentsCmd()
-		cmd.SetArgs([]string{"--agent", "codex"})
-		output := captureOutput(t, cmd.Execute)
-		if flag == "" {
-			assert.Contains(t, output, "codex does not support --dangerously-bypass-approvals-and-sandbox; upgrade codex or disable allow_unsafe_agents")
-		} else {
-			assert.Contains(t, output, "1 passed")
-		}
-	}
-}
