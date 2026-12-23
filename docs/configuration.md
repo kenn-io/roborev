@@ -2003,9 +2003,13 @@ clients refuse this newer schema.
 - Closing a cached legacy review after a peer converts it keeps the converted
     content and syncs the closure. The closing machine receives the conversion
     on its next pull.
-- Reviews sync with their producing attempt. A failed or canceled rerun has no
-    current review, and an older attempt that finishes later cannot replace a
-    newer attempt's output. Reruns also update the agent and start time on other
+- Reviews sync with their producing attempt. A failed, canceled, or skipped
+    rerun on another machine leaves the completed review in the shared database
+    if that machine runs a version with this protection. That machine shows its
+    own failed attempt until a newer attempt replaces it. A failed rerun on the
+    machine that produced the review still clears it. An older attempt that
+    finishes later cannot replace a newer attempt's output. A rerun that
+    replaces the shared attempt also updates the agent and start time on other
     machines. A rerun sorts after its predecessor even when this machine's clock
     is behind. If two machines rerun the same job with identical enqueue times,
     the producing machine ID breaks the tie so both machines keep the same
