@@ -1154,10 +1154,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 
 	// Get timeout from config (per-repo or global, default 30 minutes), then
 	// overlay any frozen panel-member timeout captured at enqueue time.
-	configRoot := job.RepoPath
-	if job.IsGoalReviewJob() {
-		configRoot = GoalReviewConfigRepoPath(job)
-	}
+	configRoot := GoalReviewConfigRepoPath(job)
 	var timeoutMinutes int
 	if hasSuppliedReviewSettings(job) {
 		timeoutMinutes = config.ResolveJobTimeoutFromConfig(nil, cfg)
@@ -2320,7 +2317,7 @@ func (wp *WorkerPool) autoClosePassingReview(
 	cfg := wp.cfgGetter.Config()
 	autoClose := cfg.AutoClosePassingReviews
 	if !hasSuppliedReviewSettings(job) {
-		autoClose = config.ResolveAutoClosePassingReviews(job.RepoPath, cfg)
+		autoClose = config.ResolveAutoClosePassingReviews(GoalReviewConfigRepoPath(job), cfg)
 	}
 	if !autoClose {
 		return false
@@ -2688,10 +2685,7 @@ func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
 		return ""
 	}
 	cfg := wp.cfgGetter.Config()
-	configRoot := job.RepoPath
-	if job.IsGoalReviewJob() {
-		configRoot = GoalReviewConfigRepoPath(job)
-	}
+	configRoot := GoalReviewConfigRepoPath(job)
 	resolution, err := agent.ResolveWorkflowConfig(
 		"", configRoot, cfg, failoverWorkflow(job), "",
 	)
@@ -2734,10 +2728,7 @@ func (wp *WorkerPool) resolveBackupModel(job *storage.ReviewJob) string {
 		return ""
 	}
 	cfg := wp.cfgGetter.Config()
-	configRoot := job.RepoPath
-	if job.IsGoalReviewJob() {
-		configRoot = GoalReviewConfigRepoPath(job)
-	}
+	configRoot := GoalReviewConfigRepoPath(job)
 	resolution, err := agent.ResolveWorkflowConfig(
 		"", configRoot, cfg, failoverWorkflow(job), "",
 	)

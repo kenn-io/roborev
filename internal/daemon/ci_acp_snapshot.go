@@ -76,7 +76,7 @@ func resolveConfiguredJobAgent(
 		)
 	}
 	return agent.GetPreferredOrBackupWithConfig(
-		job.RepoPath, job.Agent, cfg, backups...,
+		GoalReviewConfigRepoPath(job), job.Agent, cfg, backups...,
 	)
 }
 
