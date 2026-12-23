@@ -175,6 +175,9 @@ func readRunPrompt(args []string) (string, error) {
 	task := strings.Join(args, " ")
 	stat, err := os.Stdin.Stat()
 	if err != nil {
+		if len(args) > 0 {
+			return task, nil
+		}
 		return "", fmt.Errorf("unable to read stdin: %w", err)
 	}
 	if (stat.Mode() & os.ModeCharDevice) != 0 {
