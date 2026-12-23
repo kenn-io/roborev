@@ -437,7 +437,7 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 			return reviewOutput{ReviewState: "not_queued", Note: "No review job matches this exact reference. If it's an abbreviated commit ID, try again with the full SHA. A job may not have been queued yet; try again later, though it may never be queued."}, nil
 		case job != nil && (job.IsReadableReview() || job.AnalysisType != "") && job.Status != storage.JobStatusDone:
 			return unavailableReview(job), nil
-		case job != nil && job.IsReadableReview() && job.Status == storage.JobStatusDone:
+		case job != nil && (job.IsReadableReview() || job.AnalysisType != "") && job.Status == storage.JobStatusDone:
 			review, err = s.backend.GetReview(ctx, ref)
 		}
 	}

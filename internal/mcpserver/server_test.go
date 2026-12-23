@@ -569,26 +569,33 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 }
 
 func TestGetReviewFinishesDuringLookup(t *testing.T) {
-	calls := 0
-	backend := &fakeBackend{
-		getReviewFn: func(context.Context, ReviewRef) (*storage.Review, error) {
-			calls++
-			if calls == 1 {
-				return nil, NewError(ErrorCodeNotFound, "review not found")
+	for _, job := range []storage.ReviewJob{
+		{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusDone},
+		{ID: 9, JobType: storage.JobTypeTask, AnalysisType: "refactor", Status: storage.JobStatusDone},
+	} {
+		t.Run(string(job.JobType), func(t *testing.T) {
+			calls := 0
+			backend := &fakeBackend{
+				getReviewFn: func(context.Context, ReviewRef) (*storage.Review, error) {
+					calls++
+					if calls == 1 {
+						return nil, NewError(ErrorCodeNotFound, "review not found")
+					}
+					return &storage.Review{ID: 3, JobID: 9, Output: "done"}, nil
+				},
+				listJobsFn: func(context.Context, JobsQuery) (JobsPage, error) {
+					return JobsPage{Jobs: []storage.ReviewJob{job}}, nil
+				},
 			}
-			return &storage.Review{ID: 3, JobID: 9, Output: "done"}, nil
-		},
-		listJobsFn: func(context.Context, JobsQuery) (JobsPage, error) {
-			return JobsPage{Jobs: []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusDone}}}, nil
-		},
+			result := callTool(t, connectSession(t, backend), "roborev_get_review", map[string]any{"job_id": 9})
+			require.False(t, result.IsError)
+			var out map[string]any
+			decodeText(t, result, &out)
+			assert.Equal(t, 2, calls)
+			assert.Equal(t, "done", out["output"])
+			assert.NotContains(t, out, "review_state")
+		})
 	}
-	result := callTool(t, connectSession(t, backend), "roborev_get_review", map[string]any{"job_id": 9})
-	require.False(t, result.IsError)
-	var out map[string]any
-	decodeText(t, result, &out)
-	assert.Equal(t, 2, calls)
-	assert.Equal(t, "done", out["output"])
-	assert.NotContains(t, out, "review_state")
 }
 
 func TestGetReviewDerivesVerdictAndRequiresRef(t *testing.T) {
