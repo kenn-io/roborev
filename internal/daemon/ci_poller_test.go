@@ -5013,6 +5013,8 @@ func TestCIPollerReloadEnabled(t *testing.T) {
 		server := newServerWithLogs(h.DB, h.Cfg, path, newTestErrorLog(), newTestActivityLog())
 		t.Cleanup(func() { require.NoError(t, server.Close()) })
 		p := h.Poller
+		p.broadcaster = server.Broadcaster()
+		comments := h.CaptureComments()
 		p.cfgGetter = server.ConfigWatcher()
 		p.repoResolver.canonicalRepoFn = nil
 		var polls int
@@ -5041,11 +5043,13 @@ poll_interval = "30s"
 			assert.NotEqual(t, "ci", component.Name)
 		}
 		h.completeSynthesisWithReview(t, synth.ID, "## Combined\nVerified finding R.")
-		h.postCompletedSynthesis(t, synth.ID)
+		server.Broadcaster().Broadcast(ciEvent(synth.ID, "review.completed"))
+		synctest.Wait()
+		assert.Len(t, *comments, 1)
+		assert.True(t, h.panelPostedAt(t, panel.ID))
 		time.Sleep(65 * time.Second)
 		synctest.Wait()
 		assert.Equal(t, 1, polls)
-		assert.True(t, h.panelPostedAt(t, panel.ID))
 		reload(true)
 		time.Sleep(30 * time.Second)
 		synctest.Wait()
