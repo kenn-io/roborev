@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -557,6 +558,15 @@ func checkRequestURL(rawURL string) error {
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return fmt.Errorf("must be an http or https URL with a host, got %q", rawURL)
+	}
+	return checkRequestPort(u.Port())
+}
+
+func checkRequestPort(port string) error {
+	if port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return fmt.Errorf("invalid port %q: %w", port, err)
+		}
 	}
 	return nil
 }

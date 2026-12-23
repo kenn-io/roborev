@@ -14,24 +14,8 @@ func CheckGlobalSettings(cfg *Config) error {
 	if cfg.JobTimeoutMinutes < 0 {
 		return fmt.Errorf("job_timeout_minutes must be non-negative, got %d", cfg.JobTimeoutMinutes)
 	}
-	for _, setting := range []struct {
-		key, value string
-		minimum    time.Duration
-	}{
-		{"ci.poll_interval", cfg.CI.PollInterval, 30 * time.Second},
-		{"ci.repo_refresh_interval", cfg.CI.RepoRefreshInterval, minRepoRefreshInterval},
-		{"ci.throttle_interval", cfg.CI.ThrottleInterval, 0},
-		{"ci.batch_timeout", cfg.CI.BatchTimeout, 0},
-		{"sync.interval", cfg.Sync.Interval, time.Nanosecond},
-		{"sync.connect_timeout", cfg.Sync.ConnectTimeout, time.Nanosecond},
-		{"cost.timeout", cfg.Cost.Timeout, time.Nanosecond},
-	} {
-		if setting.value == "" {
-			continue
-		}
-		if d, err := time.ParseDuration(setting.value); err != nil || d < setting.minimum {
-			return fmt.Errorf("%s must be a duration of at least %s, got %q", setting.key, setting.minimum, setting.value)
-		}
+	if err := checkTimingSettings(cfg); err != nil {
+		return err
 	}
 	if cfg.MaxWorkers < 1 {
 		return fmt.Errorf("max_workers must be at least 1, got %d", cfg.MaxWorkers)
@@ -53,6 +37,46 @@ func CheckGlobalSettings(cfg *Config) error {
 	}
 	_, err := ResolveFixCommitMetadataFrom(nil, cfg, nil, nil)
 	return err
+}
+
+func checkTimingSettings(cfg *Config) error {
+	q := cfg.CI.QuietHours
+	for _, setting := range []struct {
+		key, value string
+		minimum    time.Duration
+	}{
+		{"ci.poll_interval", cfg.CI.PollInterval, 30 * time.Second},
+		{"ci.repo_refresh_interval", cfg.CI.RepoRefreshInterval, minRepoRefreshInterval},
+		{"ci.throttle_interval", cfg.CI.ThrottleInterval, 0},
+		{"ci.quiet_hours.throttle_interval", q.ThrottleInterval, 0},
+		{"ci.batch_timeout", cfg.CI.BatchTimeout, 0},
+		{"sync.interval", cfg.Sync.Interval, time.Nanosecond},
+		{"sync.connect_timeout", cfg.Sync.ConnectTimeout, time.Nanosecond},
+		{"cost.timeout", cfg.Cost.Timeout, time.Nanosecond},
+	} {
+		if setting.value == "" {
+			continue
+		}
+		if d, err := time.ParseDuration(setting.value); err != nil || d < setting.minimum {
+			return fmt.Errorf("%s must be a duration of at least %s, got %q", setting.key, setting.minimum, setting.value)
+		}
+	}
+	if q.Start != "" {
+		if _, err := parseClockMinutes(q.Start); err != nil {
+			return fmt.Errorf("ci.quiet_hours.start: %w", err)
+		}
+	}
+	if q.End != "" {
+		if _, err := parseClockMinutes(q.End); err != nil {
+			return fmt.Errorf("ci.quiet_hours.end: %w", err)
+		}
+	}
+	if q.Timezone != "" {
+		if _, err := time.LoadLocation(q.Timezone); err != nil {
+			return fmt.Errorf("ci.quiet_hours.timezone: %w", err)
+		}
+	}
+	return nil
 }
 
 func checkThresholds(section string, h AgentHookConfig) error {

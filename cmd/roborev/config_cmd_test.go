@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	_ "time/tzdata"
 
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
@@ -685,6 +686,27 @@ func TestSetConfigKeyRejectsInvalidNamedACPWithoutChangingFile(t *testing.T) {
 			after, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, before, after)
+		})
+	}
+}
+
+func TestSetConfigKeyQuietHoursAndEndpoint(t *testing.T) {
+	for _, tc := range []struct{ key, good, bad string }{
+		{"ci.quiet_hours.start", "22:00", "25:00"},
+		{"ci.quiet_hours.end", "06:00", "06:60"},
+		{"ci.quiet_hours.timezone", "UTC", "Moon/Base"},
+		{"ci.quiet_hours.throttle_interval", "0", "-1m"},
+		{"cost.endpoint", "http://example.com:65535/{session_id}", "http://example.com:65536/{session_id}"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, setConfigKey(path, tc.key, tc.good, true))
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.ErrorContains(t, setConfigKey(path, tc.key, tc.bad, true), tc.key)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
 		})
 	}
 }
