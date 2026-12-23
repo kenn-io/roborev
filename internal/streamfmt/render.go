@@ -4,7 +4,6 @@ import (
 	"regexp"
 	"strings"
 
-	"charm.land/glamour/v2"
 	gansi "charm.land/glamour/v2/ansi"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
@@ -252,20 +251,13 @@ func RenderMarkdownLines(
 	colorProfile termenv.Profile,
 ) []string {
 	text = TruncateLongLines(text, maxWidth, tabWidth)
-	r, err := glamour.NewTermRenderer(
-		glamour.WithStyles(glamourStyle),
-		glamour.WithWordWrap(wrapWidth),
-		glamour.WithPreservedNewLines(),
-	)
-	if err != nil {
-		return SanitizeLines(WrapText(text, wrapWidth))
-	}
-	out, err := r.Render(text)
-	if err != nil {
+	md := NewMarkdownRenderer(glamourStyle, wrapWidth)
+	var out strings.Builder
+	if err := md.Convert([]byte(text), &out); err != nil {
 		return SanitizeLines(WrapText(text, wrapWidth))
 	}
 	noColor := colorProfile == termenv.Ascii
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
 	for i, line := range lines {
 		line = StripTrailingPadding(line, noColor)
 		line = SanitizeEscapes(line)

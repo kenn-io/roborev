@@ -734,3 +734,9 @@ func TestLooksLikeJSON(t *testing.T) {
 		assert.Equal(t, tt.want, LooksLikeJSON(tt.input), "LooksLikeJSON(%q)", tt.input)
 	}
 }
+
+func TestRenderMarkdownLinesTags(t *testing.T) {
+	const input = "Expected Array<User> here; remove the <div> wrapper."
+	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
+	assert.Contains(t, strings.Join(lines, "\n"), input)
+}
