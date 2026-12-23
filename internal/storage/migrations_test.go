@@ -20,7 +20,6 @@ import (
 
 func openUnmigratedDB(t *testing.T) *DB {
 	t.Helper()
-	require.NoError(t, registerContentFunctions())
 	raw, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "reviews.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = raw.Close() })
@@ -34,9 +33,6 @@ var migratedDBs sync.Map // schema version -> func() ([]byte, error)
 func openDBAtVersion(t *testing.T, version int) *DB {
 	t.Helper()
 	build, _ := migratedDBs.LoadOrStore(version, sync.OnceValues(func() ([]byte, error) {
-		if err := registerContentFunctions(); err != nil {
-			return nil, err
-		}
 		dir, err := os.MkdirTemp("", "roborev-migrated-*")
 		if err != nil {
 			return nil, err
@@ -223,9 +219,6 @@ func TestCIPanelRetireReasonMigration(t *testing.T) {
 
 func TestIndexMigrations(t *testing.T) {
 	t.Parallel()
-	// One database climbs through the versions, so each migration runs on the
-	// schema that the ones before it left.
-	db := openUnmigratedDB(t)
 	type indexCase struct {
 		name     string
 		version  int
@@ -251,26 +244,37 @@ func TestIndexMigrations(t *testing.T) {
 		{"dropped attempt cost", 30, "idx_review_jobs_cost", "attempt_dropped = 1"},
 	}
 	slices.SortStableFunc(cases, func(a, b indexCase) int { return a.version - b.version })
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			migrations := schemaMigrations[:tc.version]
-			require.NoError(t, db.runSchemaMigrations(t.Context(), migrations[:len(migrations)-1]))
-			var versions []int
-			for _, migration := range migrations {
-				versions = append(versions, migration.version)
-			}
-			for range 2 {
-				require.NoError(t, db.runSchemaMigrations(t.Context(), migrations))
-				var indexSQL string
-				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sql FROM sqlite_master
-					WHERE type = 'index' AND name = ?`, tc.index).Scan(&indexSQL))
-				assert.Contains(t, indexSQL, tc.fragment)
-				assert.Equal(t, versions, appliedVersions(t, db))
-				// Retry after creating the index but before recording the migration.
-				_, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version = ?`, tc.version)
+	db := openUnmigratedDB(t)
+	for len(cases) > 0 {
+		version := cases[0].version
+		end := 1
+		for end < len(cases) && cases[end].version == version {
+			end++
+		}
+		group := cases[:end]
+		cases = cases[end:]
+		migrations := schemaMigrations[:version]
+		var versions []int
+		for _, migration := range migrations {
+			versions = append(versions, migration.version)
+		}
+		for attempt := range 2 {
+			if attempt == 1 {
+				// Retry after creating the indexes but before recording the migration.
+				_, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version = ?`, version)
 				require.NoError(t, err)
 			}
-		})
+			require.NoError(t, db.runSchemaMigrations(t.Context(), migrations))
+			assert.Equal(t, versions, appliedVersions(t, db))
+			for _, tc := range group {
+				t.Run(tc.name, func(t *testing.T) {
+					var indexSQL string
+					require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sql FROM sqlite_master
+						WHERE type = 'index' AND name = ?`, tc.index).Scan(&indexSQL))
+					assert.Contains(t, indexSQL, tc.fragment)
+				})
+			}
+		}
 	}
 }
 
@@ -295,7 +299,6 @@ func TestQueueListPositionMigrationBackfill(t *testing.T) {
 func TestSyncPendingMigrationBackfill(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	require.NoError(t, registerContentFunctions())
 	db := openUnmigratedDB(t)
 	migrationIndex := slices.IndexFunc(schemaMigrations, func(m schemaMigration) bool { return m.version == 14 })
 	require.NotEqual(t, -1, migrationIndex)
@@ -339,7 +342,6 @@ func TestPanelEnqueueRequestMigrationPreservesQueuedReviews(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openDBAtVersion(t, 16)
-	require.NoError(t, registerContentFunctions())
 	repo, existing := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/panel-upgrade", 1)
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
 
@@ -369,7 +371,6 @@ func TestPanelEnqueueRequestMigrationPreservesQueuedReviews(t *testing.T) {
 func TestRubricDigestMigration25(t *testing.T) {
 	t.Parallel()
 	db := openDBAtVersion(t, 24)
-	require.NoError(t, registerContentFunctions())
 	exists, err := hasColumn(t.Context(), db, "review_jobs", "rubric_sha256")
 	require.NoError(t, err)
 	assert.False(t, exists)
@@ -385,7 +386,6 @@ func TestRubricDigestMigration25(t *testing.T) {
 func TestKataPublicationMigration27(t *testing.T) {
 	t.Parallel()
 	db := openDBAtVersion(t, 26)
-	require.NoError(t, registerContentFunctions())
 	for _, col := range []string{"kata_policy", "kata_issue_uid"} {
 		exists, err := hasColumn(t.Context(), db, "reviews", col)
 		require.NoError(t, err)
@@ -435,7 +435,6 @@ func TestOpenPreservesUnknownSyncedJobOrigin(t *testing.T) {
 func TestUnknownSyncedOriginMigrationFromVersion20(t *testing.T) {
 	t.Parallel()
 	db := openDBAtVersion(t, 20)
-	require.NoError(t, registerContentFunctions())
 	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/origins", 3)
 	machine, err := db.GetMachineID()
 	require.NoError(t, err)
@@ -457,7 +456,6 @@ func TestUnknownSyncedOriginMigrationFromVersion20(t *testing.T) {
 
 func TestRepoIdentitySourceMigration(t *testing.T) {
 	t.Parallel()
-	require.NoError(t, registerContentFunctions())
 	path := filepath.Join(t.TempDir(), "reviews.db")
 	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
@@ -497,7 +495,6 @@ func TestRepoIdentitySourceMigration(t *testing.T) {
 func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 	t.Parallel()
 	db := openDBAtVersion(t, 23)
-	require.NoError(t, registerContentFunctions())
 	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/lookup-upgrade", 2)
 	now := time.Now().UTC()
 	for i, job := range jobs {
@@ -521,7 +518,6 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 
 func TestJobSortKeysMigrationBackfillAndRetry(t *testing.T) {
 	t.Parallel()
-	require.NoError(t, registerContentFunctions())
 	for _, interrupted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("interrupted=%t", interrupted), func(t *testing.T) {
 			db := openDBAtVersion(t, 25)
