@@ -25,6 +25,7 @@ import (
 func TestCIPanelCommentPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                 string
+		unread                                               bool
 		upsert, existing, prose, fallback, defaults, partial bool
 		foldedThreshold, foldedVerdict                       string
 		patchStatus                                          int
@@ -38,6 +39,7 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 		{name: "folded without threshold", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
 		{name: "folded only", foldedThreshold: "low", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
 		{name: "folded at threshold", foldedThreshold: "medium", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
+		{name: "folded with unread changes", unread: true, foldedThreshold: "medium", foldedVerdict: "No findings match the comment filters.", outcome: "review_posted", state: "failure", posts: 1},
 		{name: "upsert deleted", upsert: true, existing: true, patchStatus: 404, outcome: "review_suppressed", state: "success", patches: 1},
 		{name: "upsert forbidden", upsert: true, existing: true, patchStatus: 403, outcome: "abandoned", state: "error", patches: 1},
 		{name: "upsert refused", upsert: true, existing: true, patchStatus: 422, outcome: "abandoned", state: "error", patches: 1},
@@ -86,6 +88,12 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 					}
 				case http.MethodPost:
 					posts++
+					if tc.unread {
+						var body struct{ Body string }
+						assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+						assert.Contains(t, body.Body, "**Not fully reviewed:**")
+						assert.Contains(t, body.Body, "**Verdict:** "+tc.foldedVerdict)
+					}
 					w.WriteHeader(http.StatusCreated)
 					_, _ = fmt.Fprint(w, `{"id":43}`)
 				default:
@@ -96,6 +104,9 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 			h.Poller.githubAPIURL = api.URL
 			h.Poller.postPRCommentFn = nil
 			specs := []jobSpec{{Agent: "test", Status: "done", Output: "### Low\nMinor concern."}}
+			if tc.unread {
+				specs = append(specs, jobSpec{Agent: "test", Status: "failed", Error: reviewpkg.TooLargeErrorPrefix + "diff too large"})
+			}
 			if tc.partial {
 				specs = append(specs, jobSpec{Agent: "test", Status: "failed", Error: "reviewer failed"})
 			}

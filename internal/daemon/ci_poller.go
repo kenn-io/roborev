@@ -3106,14 +3106,14 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	commentConfig.FullReviewReference = fmt.Sprintf("roborev show --job %d", synth.ID)
 	prepared := preparePanelReviewComment(commentConfig, rev)
 	unread := reviewpkg.UnreadNotice(results)
-	silent := !whenClean && unread.Warning == "" && prepared.IsClean()
-	if silent {
+	hideFolded := !whenClean && prepared.IsClean()
+	if hideFolded {
 		prepared = prepared.WithoutFoldedFindings()
 	}
 	body := formatPreparedPanelPRCommentWithHead(
 		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(context.Background(), row.GithubRepo), row.HeadSHA, unread,
 	)
-	return panelCommentPublication{body: body, silent: silent}, nil
+	return panelCommentPublication{body: body, silent: hideFolded && unread.Warning == ""}, nil
 }
 
 // handlePanelPostError abandons permanent failures and releases the claim for
