@@ -304,9 +304,9 @@ A value the daemon rejects, such as an unknown reasoning level, leaves the file
 unchanged and shows the daemon's message.
 
 To save, open the page directly on the daemon's own computer, without
-`web.auth_token` or a proxy. Token and proxy sessions are always read-only, even
-on that computer, because agent settings can grant tools to the agents that run
-reviews.
+`web.auth_token` or a proxy. `web.auth_token` and proxy sessions are always
+read-only, even on that computer, because agent settings can grant tools to the
+agents that run reviews.
 
 ### Repositories
 
