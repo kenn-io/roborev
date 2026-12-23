@@ -960,13 +960,14 @@ func globMatchAllowed(ctx context.Context, path string, depth int, cache map[str
 		if names != nil {
 			children = make(map[string]bool)
 			for _, name := range names {
-				child, _, _ := strings.Cut(name, "/")
-				children[child] = true
+				child, _, nested := strings.Cut(name, "/")
+				children[child] = children[child] || !nested
 			}
 		}
 		cache[parent] = children
 	}
-	return children == nil || children[info.Name()], nil
+	exact, listed := children[info.Name()]
+	return children == nil || listed && (exact || info.IsDir()), nil
 }
 
 // escapeGlob makes filepath.Glob treat every character of path literally.

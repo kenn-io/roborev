@@ -192,6 +192,19 @@ func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
 	assert.Len(t, files, 2)
 }
 
+func TestExpandAndReadFilesGlobSkipsIgnoredFileReplacingFolder(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("data.json/app.go", "app", "add app")
+	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "data.json")))
+	repo.WriteFile(".gitignore", "data.json\n")
+	repo.WriteFile("data.json", "private")
+	repo.WriteFile("public.json", "public")
+
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"*.json"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"public.json": "public"}, files)
+}
+
 func TestExpandAndReadFilesFolderBecameFile(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("old/app.go", "app", "add app")
