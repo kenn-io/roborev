@@ -63,7 +63,7 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 			delete(added, key)
 			continue
 		}
-		encoded, err := tomlv2.Marshal(map[string]any{key: value})
+		encoded, err := encodeInlineSetting(value)
 		if err != nil {
 			return err
 		}
@@ -72,7 +72,7 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 		start += bytes.IndexByte(original[start:end], '=') + 1
 		body.Write(original[last:start])
 		body.WriteString(" ")
-		body.Write(settingsValue(&parser, expr.Value(), bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])))
+		body.Write(settingsValue(&parser, expr.Value(), encoded))
 		last = end
 		delete(added, key)
 	}
@@ -204,10 +204,9 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 		if err != nil {
 			return nil, nil, err
 		}
-		replacement := bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])
 		v := expr.Value()
 		start, end := int(v.Raw.Offset), int(expr.Raw.Offset+expr.Raw.Length)
-		data = slices.Concat(data[:start], replacement, data[end:])
+		data = slices.Concat(data[:start], encoded, data[end:])
 		break
 	}
 	if err := p.Error(); err != nil {
@@ -256,14 +255,13 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 				data = slices.Concat(data[:start], data[end:])
 				break
 			}
-			encoded, err := tomlv2.Marshal(map[string]any{"value": value})
+			encoded, err := encodeInlineSetting(value)
 			if err != nil {
 				return nil, nil, err
 			}
 			v := expr.Value()
 			start, end := int(v.Raw.Offset), int(expr.Raw.Offset+expr.Raw.Length)
-			replacement := bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])
-			data = slices.Concat(data[:start], replacement, data[end:])
+			data = slices.Concat(data[:start], encoded, data[end:])
 			break
 		}
 		if err := parser.Error(); err != nil {
@@ -388,7 +386,11 @@ func headerEnd(data []byte) int {
 func encodeInlineSetting(value any) ([]byte, error) {
 	var buf bytes.Buffer
 	err := tomlv2.NewEncoder(&buf).SetTablesInline(true).Encode(map[string]any{"value": value})
-	return buf.Bytes(), err
+	if err != nil {
+		return nil, err
+	}
+	_, literal, _ := bytes.Cut(buf.Bytes(), []byte("="))
+	return bytes.TrimSpace(literal), nil
 }
 
 func editField[T any](data []byte, key string, value any) ([]byte, error) {
@@ -437,7 +439,7 @@ func editField[T any](data []byte, key string, value any) ([]byte, error) {
 	if value == nil {
 		return data, nil
 	}
-	encoded = append([]byte(tomlOverrideKeySegment(leaf)), encoded[len("value"):]...)
+	encoded = slices.Concat([]byte(tomlOverrideKeySegment(leaf)+" = "), encoded, []byte("\n"))
 	if depth < len(parts)-1 {
 		for i := depth; i < len(parts)-1; i++ {
 			parts[i] = tomlOverrideKeySegment(parts[i])
@@ -524,8 +526,7 @@ func (m *fieldMatch) replace(parser *unstable.Parser, expr *unstable.Node, name 
 	for start < end && (data[start] == ' ' || data[start] == '\t') {
 		start++
 	}
-	replacement := bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])
-	m.edited = slices.Concat(data[:start], settingsValue(parser, expr.Value(), replacement), data[end:])
+	m.edited = slices.Concat(data[:start], settingsValue(parser, expr.Value(), encoded), data[end:])
 	return nil
 }
 

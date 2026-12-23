@@ -749,8 +749,7 @@ func formatValue(v reflect.Value) string {
 			if err != nil {
 				return ""
 			}
-			_, value, _ := strings.Cut(string(encoded), "=")
-			return strings.TrimSpace(value)
+			return string(encoded)
 		}
 		return fmt.Sprintf("%v", v.Interface())
 	case reflect.Map:
