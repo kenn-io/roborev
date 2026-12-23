@@ -164,7 +164,7 @@ func initCmd() *cobra.Command {
 					}
 				}
 			} else {
-				fmt.Println("Ready! Every commit will now be automatically reviewed.")
+				fmt.Println("Ready! Automatic commit reviews are enabled.")
 			}
 			fmt.Println()
 			fmt.Println("Commands:")
