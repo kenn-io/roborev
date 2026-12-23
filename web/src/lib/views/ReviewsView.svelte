@@ -72,8 +72,9 @@
       void focusHighlightedRow();
   });
 
-  // Keys that move through or act on the queue. They do nothing inside an open
-  // filter dropdown, so a key pressed there leaves focus and jobs alone.
+  // Keys that move through or act on the queue. While a filter or repository
+  // dropdown is open they work only on a queue row: a click in the menu can
+  // leave focus anywhere else.
   const queueKeys = [
     "j",
     "k",
@@ -84,6 +85,7 @@
     "x",
     "r",
   ];
+  const openMenu = ".kit-filter-dropdown__panel, .repo-picker .dropdown";
 
   // The job `x` and `r` act on: the open review, else the highlighted row.
   function actionTarget() {
@@ -118,9 +120,8 @@
 
     if (
       queueKeys.includes(e.key) &&
-      e.target.closest(
-        ".kit-filter-dropdown:has(.kit-filter-dropdown__panel), .repo-picker:has(.dropdown)",
-      )
+      !e.target.matches(".job-row") &&
+      document.querySelector(openMenu)
     )
       return;
 

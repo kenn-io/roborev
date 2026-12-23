@@ -1201,7 +1201,7 @@ describe("App", () => {
     ["status", "Filter reviews by status", ".kit-filter-dropdown__panel"],
     ["repository", "Filter by repository", ".repo-picker .dropdown"],
   ])(
-    "ignores queue keys in the open %s filter dropdown",
+    "ignores queue keys while the %s filter dropdown is open",
     async (_name, title, panel) => {
       const running = { ...job, status: "running" };
       const { actions, row } = await showQueue([
@@ -1217,21 +1217,30 @@ describe("App", () => {
       const option = document.querySelector<HTMLElement>(`${panel} button`)!;
       option.focus();
 
-      for (const key of ["j", "k", "x"]) {
-        const event = new KeyboardEvent("keydown", {
-          key,
-          bubbles: true,
-          cancelable: true,
-        });
-        option.dispatchEvent(event);
-        await tick();
-        expect(event.defaultPrevented, key).toBe(false);
-        expect(option, key).toHaveFocus();
-        expect(row(18), key).toHaveClass("highlighted");
+      async function expectIgnored(target: HTMLElement): Promise<void> {
+        for (const key of ["j", "k", "x"]) {
+          const event = new KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+          });
+          target.dispatchEvent(event);
+          await tick();
+          expect(event.defaultPrevented, key).toBe(false);
+          expect(target, key).toHaveFocus();
+          expect(row(18), key).toHaveClass("highlighted");
+        }
       }
 
+      await expectIgnored(option);
+      trigger.focus();
+      await expectIgnored(trigger);
+      // A click on a heading or blank space in the menu leaves focus on the page.
+      trigger.blur();
+      await expectIgnored(document.body);
+
       // Tabbing onto a row leaves the dropdown open, and the keys work there.
-      // Nothing was sent from inside the dropdown.
+      // Nothing was sent before that.
       row(18).focus();
       expect(document.querySelector(panel)).not.toBeNull();
       await press("j");
