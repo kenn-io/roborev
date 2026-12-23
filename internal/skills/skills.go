@@ -59,6 +59,7 @@ type embeddedSkill struct {
 	Description string
 	Content     []byte
 	OpenAIYAML  []byte
+	variants    [][]byte
 }
 
 var supportedAgents = []agentSpec{
@@ -502,13 +503,82 @@ func installAgent(spec agentSpec, mcp *bool, opts ...Option) (InstallResult, err
 	return result, err
 }
 
+// skillsForDir uses one rendering when agents with different instructions
+// share a directory. Keep their stock versions recognizable during upgrades.
+func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
+	skills, err := embeddedSkillsForAgent(spec)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return skills, nil
+	}
+	variants := make(map[string][][]byte)
+	different := false
+	add := func(set []embeddedSkill) {
+		for _, skill := range set {
+			texts := variants[skill.DirName]
+			if len(texts) > 0 && !bytes.Equal(texts[0], skill.Content) {
+				different = true
+			}
+			variants[skill.DirName] = append(texts, skill.Content)
+		}
+	}
+	add(skills)
+	withPolicy := spec.agent == AgentCodex
+	for _, other := range supportedAgents {
+		if other.agent == spec.agent {
+			continue
+		}
+		home, err := homeDirForAgent(other)
+		if err != nil {
+			continue
+		}
+		path, err := agentSkillsDir(home, other)
+		if err != nil {
+			continue
+		}
+		peer, err := os.Stat(path)
+		if err != nil || !os.SameFile(info, peer) || !Detected(other.agent) {
+			continue
+		}
+		set, err := embeddedSkillsForAgent(other)
+		if err != nil {
+			return nil, err
+		}
+		add(set)
+		withPolicy = withPolicy || other.agent == AgentCodex
+	}
+	if !different {
+		return skills, nil
+	}
+
+	codex, _ := lookupAgent(AgentCodex)
+	shared, err := embeddedSkillsForAgent(codex)
+	if err != nil {
+		return nil, err
+	}
+	for i := range shared {
+		skill := &shared[i]
+		skill.Content = sharedSkill(skill.DirName, skill.Content)
+		if !withPolicy {
+			skill.OpenAIYAML = nil
+		}
+		for _, text := range variants[skill.DirName] {
+			skill.variants = append(skill.variants, text, renderMCPSkill(text))
+		}
+	}
+	return shared, nil
+}
+
 func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) (InstallResult, error) {
 	result := InstallResult{Agent: spec.agent, ConfigDir: skillsDir}
 	if err := os.MkdirAll(skillsDir, 0o755); err != nil {
 		return result, fmt.Errorf("create skills dir: %w", err)
 	}
 
-	skills, err := embeddedSkillsForAgent(spec)
+	skills, err := skillsForDir(spec, skillsDir)
 	if err != nil {
 		return result, err
 	}
@@ -579,7 +649,8 @@ func customized(skillDir string, skill embeddedSkill) bool {
 		}
 		return !slices.ContainsFunc(want, func(w []byte) bool { return bytes.Equal(got, w) })
 	}
-	return differs(filepath.Join(skillDir, "SKILL.md"), skill.Content, renderMCPSkill(skill.Content)) ||
+	known := append(skill.variants, skill.Content, renderMCPSkill(skill.Content))
+	return differs(filepath.Join(skillDir, "SKILL.md"), known...) ||
 		skill.OpenAIYAML != nil && differs(filepath.Join(skillDir, "agents", "openai.yaml"), skill.OpenAIYAML)
 }
 
@@ -691,12 +762,12 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 	}
 	status.Available = true
 
-	embedded, err := embeddedSkillsForAgent(spec)
+	skillsDir := filepath.Join(configDir, "skills")
+	embedded, err := skillsForDir(spec, skillsDir)
 	if err != nil {
+		status.Err = err
 		return status
 	}
-
-	skillsDir := filepath.Join(configDir, "skills")
 	status.MCP = installedMCPMode(skillsDir)
 	for _, skill := range embedded {
 		installedPath := skillInstallPath(skillsDir, skill.DirName)

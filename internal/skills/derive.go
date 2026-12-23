@@ -99,6 +99,20 @@ func lookupDerivationSpec(agent Agent) (agentDerivationSpec, bool) {
 	return agentDerivationSpec{}, false
 }
 
+func sharedSkill(name string, content []byte) []byte {
+	claude, _ := lookupDerivationSpec(AgentClaude)
+	spec := agentDerivationSpec{
+		disableModelInvocation: claude.disableModelInvocation,
+		sandboxEscalation:      "the agent's supported sandbox escalation mechanism",
+		extraReplacements: []stringReplacement{
+			{Old: "AGENTS.md", New: "AGENTS.md or CLAUDE.md"},
+			{Old: "invokes /" + name, New: "invokes /" + name + " or $" + name},
+		},
+	}
+	rendered := applySkillDerivation(spec, name, content)
+	return []byte(strings.Replace(string(rendered), "\n---\n", "\n---\n\nRead /roborev- as your agent's skill prefix ($roborev- in Codex, /skill:roborev- in Pi and omp). If your shell tool has a time limit, run --wait commands in the background.\n", 1))
+}
+
 func applySkillDerivation(spec agentDerivationSpec, skillName string, content []byte) []byte {
 	rendered := string(content)
 	if spec.disableModelInvocation != nil && spec.disableModelInvocation(skillName) {
@@ -108,12 +122,14 @@ func applySkillDerivation(spec agentDerivationSpec, skillName string, content []
 			"invokes /"+skillName+"\ndisable-model-invocation: true\n---",
 		)
 	}
-	rendered = strings.ReplaceAll(
-		rendered,
-		", plugin\n`$roborev:"+skillName+"`, or structured Codex skill selection",
-		", or structured\n"+spec.selectionLabel+" skill selection",
-	)
-	rendered = strings.ReplaceAll(rendered, "$roborev", "/roborev")
+	if spec.selectionLabel != "" {
+		rendered = strings.ReplaceAll(
+			rendered,
+			", plugin\n`$roborev:"+skillName+"`, or structured Codex skill selection",
+			", or structured\n"+spec.selectionLabel+" skill selection",
+		)
+	}
+	rendered = strings.ReplaceAll(rendered, "$roborev-", "/roborev-")
 	for _, r := range spec.extraReplacements {
 		rendered = strings.ReplaceAll(rendered, r.Old, r.New)
 	}

@@ -232,6 +232,55 @@ func TestInstallClaudeSkipsWhenDirMissing(t *testing.T) {
 	assert.Empty(t, claudeResult.Installed, "expected no installed skills")
 }
 
+func TestSharedSkillsDirectory(t *testing.T) {
+	for _, mcp := range []bool{false, true} {
+		for _, upgrade := range []bool{false, true} {
+			t.Run(fmt.Sprintf("mcp=%t/upgrade=%t", mcp, upgrade), func(t *testing.T) {
+				home := setupTestEnv(t)
+				dir := filepath.Join(home, ".claude", "skills")
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				if upgrade {
+					_, err := Install(&mcp)
+					require.NoError(t, err)
+				}
+				codex := filepath.Join(home, ".codex")
+				require.NoError(t, os.MkdirAll(codex, 0o755))
+				if err := os.Symlink(dir, filepath.Join(codex, "skills")); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+				results, err := Install(&mcp)
+				require.NoError(t, err)
+				for _, agent := range []Agent{AgentClaude, AgentCodex} {
+					result := findResultByAgent(t, results, agent)
+					assert.Empty(t, result.Kept)
+					status, ok := StatusForAgentMode(agent, &mcp)
+					require.True(t, ok)
+					require.NotEmpty(t, status.Skills)
+					for name, state := range status.Skills {
+						assert.Equal(t, SkillCurrent, state, name)
+					}
+				}
+				path := skillInstallPath(dir, "roborev-fix")
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Contains(t, string(data), "/roborev-fix or $roborev-fix")
+				assert.Contains(t, string(data), "$roborev:roborev-fix")
+				assert.NotContains(t, string(data), "disable-model-invocation:")
+				assert.FileExists(t, filepath.Join(dir, "roborev-fix", "agents", "openai.yaml"))
+				require.NoError(t, os.WriteFile(path, []byte("edited"), 0o644))
+				results, err = Install(&mcp)
+				require.NoError(t, err)
+				for _, agent := range []Agent{AgentClaude, AgentCodex} {
+					assert.Contains(t, findResultByAgent(t, results, agent).Kept, "roborev-fix")
+				}
+				data, err = os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, "edited", string(data))
+			})
+		}
+	}
+}
+
 func TestInstallWhenDirExists(t *testing.T) {
 	for _, tc := range agentCases {
 		t.Run(tc.displayName, func(t *testing.T) {
@@ -1431,6 +1480,29 @@ func TestStatusForAgentMode(t *testing.T) {
 	require.True(t, found)
 	assert.Contains(t, status.Skills, "roborev-review")
 	assert.Equal(t, SkillOutdated, status.Skills["roborev-review"])
+}
+
+func TestSharedPiAndOmpKeepSkillPrefix(t *testing.T) {
+	home := setupTestEnv(t)
+	for _, key := range []string{"PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"} {
+		t.Setenv(key, "")
+	}
+	pi, _ := lookupAgent(AgentPi)
+	omp, _ := lookupAgent(AgentOmp)
+	dir, err := agentSkillsDir(home, pi)
+	require.NoError(t, err)
+	peer, err := agentSkillsDir(home, omp)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Dir(peer), 0o755))
+	if err := os.Symlink(dir, peer); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	want, err := embeddedSkillsForAgent(pi)
+	require.NoError(t, err)
+	got, err := skillsForDir(omp, peer)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 func TestOmpSkillsUseSkillPrefixedInvocations(t *testing.T) {
