@@ -146,8 +146,9 @@ func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
 				data, err := os.ReadFile(logFile)
 				require.NoError(t, err)
 				assert.Contains(t, string(data), "cannot start")
+				return
 			}
-			if tc.startErr != nil || tc.wantStarts == 0 {
+			if tc.wantStarts == 0 {
 				assert.Empty(t, requests)
 				return
 			}

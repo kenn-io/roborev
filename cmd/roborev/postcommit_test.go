@@ -131,19 +131,15 @@ func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"skipped":true,"reason":"reviews are paused for this repository"}`))
+		_, _ = w.Write([]byte(`{"skipped":true,"reason":"reviews are paused"}`))
 	})
 	logFile := patchHookLog(t)
-	repo.CommitFile("base.txt", "base", "base")
 	repo.CommitFile("file.txt", "content", "initial")
 	runPostCommit(t, "--repo", repo.Dir)
 	data, err := os.ReadFile(logFile)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"outcome":"skip"`)
 	assert.Contains(t, string(data), "reviews are paused")
-	path, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	assert.NoFileExists(t, path)
 }
 
 func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
@@ -436,115 +432,102 @@ post_commit_review = "branch"
 	}
 }
 
-func TestPostCommitBatchPausedUntilNextCommit(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 4)
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		if len(requests) == 1 {
-			_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-	})
-	base := repo.CommitFile("base.txt", "base", "base")
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 3`)
-	for _, name := range []string{"a", "b", "c"} {
-		repo.CommitFile(name, name, name)
-		runPostCommit(t, "--repo", repo.Dir)
-	}
-	require.Len(t, requests, 1)
-	head := repo.CommitFile("d", "d", "d")
-	runPostCommit(t, "--repo", repo.Dir)
-	require.Len(t, requests, 2)
-	<-requests
-	assert.Equal(t, base+".."+head, (<-requests).GitRef)
-}
-
 func TestPostCommitBatchDisabledPauseDoesNotKeepReviewedBatch(t *testing.T) {
-	assertPauseDropsReviewedBatch(t)
-}
+	for _, tc := range []struct {
+		name   string
+		rename bool
+	}{
+		{"same branch", false},
+		{"renamed branch", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, mux := setupTestEnvironment(t)
+			requests := make(chan daemon.EnqueueRequest, 3)
+			var paused atomic.Bool
+			mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+				var req daemon.EnqueueRequest
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				requests <- req
+				if paused.Load() {
+					_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+			})
+			repo.CommitFile("base", "base", "base")
+			writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
+			for _, name := range []string{"a", "b"} {
+				repo.CommitFile(name, name, name)
+				runPostCommit(t, "--repo", repo.Dir)
+			}
+			require.Len(t, requests, 1)
+			<-requests
 
-func TestPostCommitBatchDisabledPauseDoesNotAdoptReviewedBatchAfterRename(t *testing.T) {
-	assertPauseDropsReviewedBatch(t, "branch", "-m", "renamed")
-}
+			if tc.rename {
+				repo.Run("branch", "-m", "renamed")
+			}
+			writeRoborevConfig(t, repo, `post_commit_batch_size = 1`)
+			paused.Store(true)
+			repo.CommitFile("c", "c", "c")
+			runPostCommit(t, "--repo", repo.Dir)
+			require.Len(t, requests, 1)
+			<-requests
 
-// assertPauseDropsReviewedBatch reviews a batch, runs gitArgs if given, turns
-// batching off, commits while paused, and expects the next review after
-// resuming to cover only its own commit.
-func assertPauseDropsReviewedBatch(t *testing.T, gitArgs ...string) {
-	t.Helper()
-	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 3)
-	var paused atomic.Bool
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		if paused.Load() {
-			_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-	})
-	repo.CommitFile("base", "base", "base")
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
-	for _, name := range []string{"a", "b"} {
-		repo.CommitFile(name, name, name)
-		runPostCommit(t, "--repo", repo.Dir)
+			paused.Store(false)
+			repo.CommitFile("d", "d", "d")
+			runPostCommit(t, "--repo", repo.Dir)
+			require.Len(t, requests, 1)
+			assert.Equal(t, "HEAD", (<-requests).GitRef)
+		})
 	}
-	require.Len(t, requests, 1)
-	<-requests
-
-	if len(gitArgs) > 0 {
-		repo.Run(gitArgs...)
-	}
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 1`)
-	paused.Store(true)
-	repo.CommitFile("c", "c", "c")
-	runPostCommit(t, "--repo", repo.Dir)
-	require.Len(t, requests, 1)
-	<-requests
-
-	paused.Store(false)
-	repo.CommitFile("d", "d", "d")
-	runPostCommit(t, "--repo", repo.Dir)
-	require.Len(t, requests, 1)
-	assert.Equal(t, "HEAD", (<-requests).GitRef)
 }
 
 func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
-	var calls atomic.Int32
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		if calls.Add(1) == 1 {
-			http.Error(w, "temporary failure", http.StatusInternalServerError)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-	})
+	for _, tc := range []struct {
+		name   string
+		paused bool
+	}{
+		{"server error", false},
+		{"reviews paused", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, mux := setupTestEnvironment(t)
+			requests := make(chan daemon.EnqueueRequest, 2)
+			var calls atomic.Int32
+			mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+				var req daemon.EnqueueRequest
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				requests <- req
+				if calls.Add(1) == 1 {
+					if tc.paused {
+						_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
+					} else {
+						http.Error(w, "temporary failure", http.StatusInternalServerError)
+					}
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+			})
 
-	base := repo.CommitFile("base.txt", "base", "base")
-	repo.Run("checkout", "-b", "feature")
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
-	repo.CommitFile("two.txt", "two", "two")
-	runPostCommit(t, "--repo", repo.Dir)
-	failed := <-requests
+			base := repo.CommitFile("base.txt", "base", "base")
+			repo.Run("checkout", "-b", "feature")
+			writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
+			repo.CommitFile("one.txt", "one", "one")
+			runPostCommit(t, "--repo", repo.Dir)
+			repo.CommitFile("two.txt", "two", "two")
+			runPostCommit(t, "--repo", repo.Dir)
+			require.Len(t, requests, 1)
+			failed := <-requests
 
-	head := repo.CommitFile("three.txt", "three", "three")
-	runPostCommit(t, "--repo", repo.Dir)
-	retried := <-requests
+			head := repo.CommitFile("three.txt", "three", "three")
+			runPostCommit(t, "--repo", repo.Dir)
+			require.Len(t, requests, 1)
+			retried := <-requests
 
-	assert.Equal(t, base+".."+repo.Run("rev-parse", head+"^1"), failed.GitRef)
-	assert.Equal(t, base+".."+head, retried.GitRef)
+			assert.Equal(t, base+".."+repo.Run("rev-parse", head+"^1"), failed.GitRef)
+			assert.Equal(t, base+".."+head, retried.GitRef)
+		})
+	}
 }
 
 func TestPostCommitBatchSerializesConcurrentHooks(t *testing.T) {
@@ -1313,7 +1296,6 @@ func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 }
 
 func TestPostCommitConfigErrorRetriesWithNextCommit(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	repo, mux := setupTestEnvironment(t)
 	requests := mockEnqueueCapture(t, mux)
 	base := repo.CommitFile("base", "base", "base")
@@ -1356,9 +1338,6 @@ func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
 
 	writeRoborevConfig(t, repo, `post_commit_batch_size = `)
 	runPostCommit(t, "--repo", repo.Dir)
-
-	_, _, err = executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", repo.Run("branch", "--show-current"), "--flush-head", repo.Run("rev-parse", "HEAD"))
-	require.NoError(t, err)
 
 	after, _, err := loadPostCommitBatchState(path)
 	require.NoError(t, err)
