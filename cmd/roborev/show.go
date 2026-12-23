@@ -309,7 +309,9 @@ Examples:
 			skipped := false
 			if resp.StatusCode == http.StatusNotFound {
 				if jobIDForPromptFallback < 0 {
-					job, err = findJobForCommitMatching(ctx, query.Get("repo"), query.Get("sha"), isCommitReviewLookupJob)
+					if query.Has("repo") {
+						job, err = findJobForCommitMatching(ctx, query.Get("repo"), query.Get("sha"), isCommitReviewLookupJob)
+					}
 				} else if job == nil {
 					job, err = newDaemonReviewAPI(addr, client).getJob(ctx, jobIDForPromptFallback)
 				}

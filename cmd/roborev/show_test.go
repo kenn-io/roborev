@@ -998,23 +998,6 @@ func TestShowNumericRefMissingJob(t *testing.T) {
 	assert.Contains(t, stderr.String(), "; trying job 42\n")
 }
 
-func TestShowQueuedCommitOutsideRepo(t *testing.T) {
-	chdir(t, t.TempDir())
-	sha := strings.Repeat("a", 40)
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/jobs" {
-			assert.Equal(t, sha, r.URL.Query().Get("git_ref"))
-			assert.False(t, r.URL.Query().Has("repo"))
-			writeJobs(w, []storage.ReviewJob{{ID: 2, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued}})
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	cmd := showCmd()
-	cmd.SetArgs([]string{sha})
-	require.ErrorContains(t, cmd.Execute(), "job 2 has no review yet: it is queued")
-}
-
 func TestShowNumericRefFallbackJSONStderr(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")

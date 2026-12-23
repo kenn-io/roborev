@@ -158,9 +158,9 @@ any other reason, `job show` exits 1 with an error that gives the job's state,
 unless `--prompt` finds a stored prompt to print. A queued or running job's hint
 points to `roborev job wait --job <id>`. A canceled job says so, and a failed
 job includes its failure reason. For a commit or no argument (HEAD), `job show`
-reports the state of the commit's newest review job. `no review found` means the
-commit has no review job. A job ID the daemon does not know reports
-`job <id> not found`.
+reports the state of the commit's newest review job. Inside a repository,
+`no review found` means the commit has no review job. A job ID the daemon does
+not know reports `job <id> not found`.
 
 Errors go to stderr and include an actionable recovery hint. Commands supporting
 `--json` emit a JSON error envelope with `error.code`, `error.message`,

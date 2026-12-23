@@ -162,31 +162,28 @@ func findJobForCommit(ctx context.Context, repoPath, sha string) (*storage.Revie
 	return findJobForCommitMatching(ctx, repoPath, sha, reviewsCommit)
 }
 
-func commitRepoFilter(repoPath string) []string {
-	if repoPath == "" {
-		return nil
-	}
-	if resolved, err := pathresolve.EvalSymlinks(repoPath); err == nil {
-		repoPath = resolved
-	}
-	if abs, err := filepath.Abs(repoPath); err == nil {
-		repoPath = abs
-	}
-	return []string{repoPath}
-}
-
-// findJobForCommitMatching searches all repositories when repoPath is empty.
+// findJobForCommitMatching finds the newest job for the given commit SHA in
+// the specified repo that satisfies match.
 func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
 	ep := getDaemonEndpoint()
 	addr := ep.BaseURL()
 	client := ep.HTTPClient(5 * time.Second)
 
-	repos := commitRepoFilter(repoPath)
+	// Normalize repo path to handle symlinks/relative paths consistently
+	normalizedRepo := repoPath
+	if resolved, err := pathresolve.EvalSymlinks(repoPath); err == nil {
+		normalizedRepo = resolved
+	}
+	if abs, err := filepath.Abs(normalizedRepo); err == nil {
+		normalizedRepo = abs
+	}
+
+	// Query by git_ref and repo to avoid matching jobs from different repos.
 	// Fetch every match: newer fix and task jobs can share the ref.
 	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
 		OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
 		GitRef:        &sha,
-		Repo:          repos,
+		Repo:          []string{normalizedRepo},
 		SharedHistory: new(true),
 		Limit:         new(int64(0)),
 	}})
@@ -204,11 +201,11 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 		}
 	}
 
-	if len(repos) == 0 {
-		return nil, nil
-	}
-
-	// Retry without the repo filter to compare normalized paths locally.
+	// Fallback: if repo filter yielded no results, try git_ref only
+	// This handles cases where daemon stores paths differently
+	// Fetch jobs and filter client-side to avoid cross-repo mismatch
+	// Use high limit since we're filtering client-side; in practice same SHA
+	// across many repos is rare
 	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
@@ -232,7 +229,7 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 		if resolved, err := pathresolve.EvalSymlinks(jobRepo); err == nil {
 			jobRepo = resolved
 		}
-		if jobRepo == repos[0] {
+		if jobRepo == normalizedRepo {
 			return job, nil
 		}
 	}
