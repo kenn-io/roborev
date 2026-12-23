@@ -27,6 +27,48 @@ type analysisScheduler struct {
 	server                *Server
 	lastRun               map[int64]time.Time
 	testHookBeforeEnqueue func()
+	// openCommit replaces openGitCommit in tests about scheduling, not Git.
+	openCommit func(ctx context.Context, root string) (scheduledCommit, error)
+}
+
+// scheduledCommit is the commit whose files the scheduler considers.
+type scheduledCommit interface {
+	SHA() string
+	List(ctx context.Context) ([]git.TreeBlob, error)
+	Check(ctx context.Context, oids []string, limit int) (missing, large map[string]bool, err error)
+	Binary(ctx context.Context, paths []string) (map[string]bool, error)
+	Contents(ctx context.Context) (blobContents, error)
+}
+
+type blobContents interface {
+	Read(oid string) ([]byte, error)
+	Close() error
+}
+
+// gitCommit reads a commit from a repository with Git.
+type gitCommit struct{ root, sha string }
+
+func openGitCommit(ctx context.Context, root string) (scheduledCommit, error) {
+	sha, err := git.ResolveCommitCtx(ctx, root, "HEAD")
+	return gitCommit{root, sha}, err
+}
+
+func (c gitCommit) SHA() string { return c.sha }
+
+func (c gitCommit) List(ctx context.Context) ([]git.TreeBlob, error) {
+	return git.ListRefFiles(ctx, c.root, c.sha)
+}
+
+func (c gitCommit) Check(ctx context.Context, oids []string, limit int) (missing, large map[string]bool, err error) {
+	return git.CheckBlobs(ctx, c.root, oids, limit)
+}
+
+func (c gitCommit) Binary(ctx context.Context, paths []string) (map[string]bool, error) {
+	return git.BinaryAttributes(ctx, c.root, c.sha, paths)
+}
+
+func (c gitCommit) Contents(ctx context.Context) (blobContents, error) {
+	return git.NewBlobReader(ctx, c.root)
 }
 
 func (s *Server) startAnalysisScheduler(ctx context.Context) {
@@ -238,11 +280,16 @@ type analysisCandidate struct {
 
 // scheduleRepo returns watched jobs and failed enqueues. A nil result means the pass failed before enqueueing.
 func (w *analysisScheduler) scheduleRepo(ctx context.Context, repo storage.Repo, repoCfg *config.RepoConfig, global *config.Config, schedule config.Schedule, only, pendingRetry map[string][]string, blocked map[string]map[string]bool) ([]storage.AnalysisScheduleEntry, error) {
-	head, err := git.ResolveCommitCtx(ctx, repo.RootPath, "HEAD")
+	open := w.openCommit
+	if open == nil {
+		open = openGitCommit
+	}
+	commit, err := open(ctx, repo.RootPath)
 	if err != nil {
 		return nil, fmt.Errorf("scheduled repository unavailable: %w", err)
 	}
-	tree, err := git.ListRefFiles(ctx, repo.RootPath, head)
+	head := commit.SHA()
+	tree, err := commit.List(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("scheduled repository unavailable: %w", err)
 	}
@@ -316,15 +363,15 @@ func (w *analysisScheduler) scheduleRepo(ctx context.Context, repo storage.Repo,
 	for _, candidate := range ordered {
 		oids, names = append(oids, candidate.oid), append(names, candidate.path)
 	}
-	missing, large, err := git.CheckBlobs(ctx, repo.RootPath, oids, config.ResolveMaxPromptSize(repo.RootPath, global)+1)
+	missing, large, err := commit.Check(ctx, oids, config.ResolveMaxPromptSize(repo.RootPath, global)+1)
 	if err != nil {
 		return nil, err
 	}
-	binary, err := git.BinaryAttributes(ctx, repo.RootPath, head, names)
+	binary, err := commit.Binary(ctx, names)
 	if err != nil {
 		return nil, err
 	}
-	reader, err := git.NewBlobReader(ctx, repo.RootPath)
+	reader, err := commit.Contents(ctx)
 	if err != nil {
 		return nil, err
 	}
