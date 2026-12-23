@@ -2,11 +2,17 @@ name: CI
 
 on:
   workflow_call:
+    outputs:
+      jobs:
+        description: Result and outputs of every job, for the CI gate.
+        value: ${{ toJSON(jobs) }}
   workflow_dispatch:
   push:
     branches: [main]
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  # Each main push gets its own group. A push only tests the paths it changed, so
+  # a newer push cannot stand in for a cancelled run, and some jobs skip the queue.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.head_ref || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -15,7 +21,16 @@ env:
   GOPROXY: https://proxy.golang.org|direct
   # Module-relative source paths keep build cache entries independent of the checkout path.
   GOFLAGS: -trimpath
+  # -race also turns on checkptr, which made SQLite tests several times slower
+  # because modernc.org/sqlite is C translated to Go. Race detection stays on for
+  # every package, and checkptr stays on outside modernc.org.
+  RACE_FLAGS: -race -gcflags=modernc.org/...=-d=checkptr=0
 
+# Pull requests run test-fast, lint, and the API checks, and add another suite only
+# when they change files it covers, such as Windows code. The merge queue adds the
+# jobs that catch PRs that pass alone but break together. Main runs everything, so
+# race, platform, and real daemon failures can first show up there.
+# When adding or removing a job, update the expected jobs in ci-pr.yml's gate.
 jobs:
   go-changes:
     runs-on: namespace-profile-linux-1cpu
@@ -28,7 +43,11 @@ jobs:
       lint: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.lint == 'true' }}
       web: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.web == 'true' }}
       release-commands: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.release-commands == 'true' }}
-      image: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.image == 'true' }}
+      image: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs[github.event_name == 'pull_request' && 'image-build' || 'image'] == 'true' }}
+      full: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && steps.filter.outputs.go == 'true') }}
+      platforms: ${{ github.event_name == 'workflow_dispatch' || (steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.platforms == 'true')) }}
+      integration: ${{ steps.filter.outputs.integration == 'true' }}
+      postgres: ${{ github.event_name == 'workflow_dispatch' || (steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.postgres == 'true')) }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -52,8 +71,24 @@ jobs:
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
               - 'docs/screenshots/prepare-demo-db.sh'
+              - 'scripts/ci-test-fast.sh'
               - '.custom-gcl.yml'
               - '.golangci.yml'
+            platforms:
+              - '**/*_{windows,darwin,nonlinux,other}.go'
+              - '**/*_{windows,darwin}_*.go'
+              - 'internal/procutil/loginpath_unix*.go'
+            # Files with the integration build tag. internal/storage uses the
+            # postgres tag for files with the same naming.
+            integration:
+              - 'cmd/**/*integration*.go'
+              - 'internal/{agent,daemon,git,goalreview,sandbox,testutil}/*integration*.go'
+              - 'cmd/roborev/list_test.go'
+              - 'internal/agent/{kilo,opencode}_test.go'
+              - 'internal/daemon/worker_snapshot_test.go'
+            postgres:
+              - 'internal/storage/**'
+              - 'internal/daemon/*{sync,postgres}*.go'
             lint:
               - '*.go'
               - '**/*.go'
@@ -92,6 +127,10 @@ jobs:
               - '.github/workflows/release-commands.yml'
               - '.github/workflows/ci.yml'
               - '.github/workflows/actions.lock'
+            image-build:
+              - '.dockerignore'
+              - 'docker-bake.hcl'
+              - 'docker/release/**'
             image:
               - '.dockerignore'
               - 'docker-bake.hcl'
@@ -107,13 +146,13 @@ jobs:
 
   release-commands:
     needs: go-changes
-    if: needs.go-changes.outputs.release-commands == 'true'
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.release-commands == 'true'
     uses: ./.github/workflows/release-commands.yml
 
   api:
     needs: go-changes
     if: needs.go-changes.outputs.changed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
@@ -144,7 +183,7 @@ jobs:
   api-breaking:
     needs: go-changes
     if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.go-changes.outputs.changed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
@@ -163,7 +202,7 @@ jobs:
   web:
     needs: go-changes
     if: needs.go-changes.outputs.web == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 31
     steps:
       - uses: actions/checkout@v7.0.1
@@ -237,8 +276,8 @@ jobs:
   # ghcr.io/kenn-io/roborev, then run the native image. Publishes nothing.
   release-image:
     needs: go-changes
-    if: github.event_name == 'workflow_dispatch' || needs.go-changes.outputs.image == 'true'
-    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || (github.event_name != 'merge_group' && needs.go-changes.outputs.image == 'true')
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       VERSION: v0.0.0-snapshot
@@ -331,49 +370,64 @@ jobs:
           rr repo list | grep -F fixture
           docker exec "$container" test -s /data/reviews.db
 
+  # Runs on main too, only to save the small cache that pull requests restore.
+  test-fast:
+    needs: go-changes
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.changed == 'true'
+    name: test (fast)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          group: fast-Linux
+
+      # prepare-demo-db.sh tests run the uv pinned in mise.lock.
+      - uses: jdx/mise-action@v5.2.5
+
+      - name: Test
+        env:
+          TEST_TAGS: ${{ needs.go-changes.outputs.integration == 'true' && 'integration' || '' }}
+        run: ./scripts/ci-test-fast.sh gotestsum
+
+      - name: Upload test JSON
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fast-test-json
+          path: gotestsum/*.json
+          if-no-files-found: ignore
+
+      - name: Save Go caches
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/go-cache-save
+
   test:
     needs: go-changes
-    if: github.event_name == 'workflow_dispatch' || needs.go-changes.outputs.changed == 'true'
+    if: needs.go-changes.outputs.full == 'true'
     name: test (${{ matrix.shard || matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            runner: ubuntu-latest
-          - os: macos-latest
-            runner: macos-latest
-          - os: windows-latest
-            runner: windows-2025
-            shard: windows-remaining
-          - os: windows-latest
-            runner: windows-2025
-            shard: windows-daemon-a-f
-            package: ./internal/daemon
-            pattern: &daemon-a-f '^(Test([A-F]|[^A-Z]|$)|Example|Fuzz)'
-          - os: windows-latest
-            runner: windows-2025
-            shard: windows-daemon-g-m-t-z
-            package: ./internal/daemon
-            pattern: &daemon-g-m-t-z '^Test[G-MT-Z]'
-          - os: windows-latest
-            runner: windows-2025
-            shard: windows-daemon-n-s
-            package: ./internal/daemon
-            pattern: &daemon-n-s '^Test[N-S]'
-          - os: windows-latest
-            runner: windows-2025
-            shard: windows-cli-other
-            package: ./cmd/roborev
-            skip: &cli-refine '^TestRefine'
-          - os: windows-latest
-            runner: windows-2025
-            shard: windows-cli-refine
-            package: ./cmd/roborev
-            pattern: *cli-refine
+            runner: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+            shard: ubuntu-latest
+            # Only test-platforms sets these, but both jobs share the steps below.
+            package: ''
+            pattern: ''
+            skip: ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@v7.0.1
 
       - name: Configure Windows Go paths
@@ -416,7 +470,7 @@ jobs:
             --jsonfile "gotestsum/$SUITE.json" \
             --rerun-fails=2 --rerun-fails-report "gotestsum/$SUITE-reruns.txt" \
             --packages "$packages" \
-            -- -timeout 15m -race -shuffle=on -tags integration
+            -- -timeout 15m $RACE_FLAGS -shuffle=on -tags integration
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
         if: matrix.os == 'ubuntu-latest'
@@ -431,7 +485,7 @@ jobs:
           go tool gotestsum --format pkgname-and-test-fails --format-icons text \
             --jsonfile gotestsum/kata-connection.json \
             --packages "./internal/kata" \
-            -- -timeout 15m -race -count=1 -tags kata -run '^Test(API|CLI)ClientE2E$'
+            -- -timeout 15m $RACE_FLAGS -count=1 -tags kata -run '^Test(API|CLI)ClientE2E$'
           for test in TestAPIClientE2E TestCLIClientE2E; do
             jq -ser --arg test "$test" '
               [ .[] | select(.Package == "go.kenn.io/roborev/internal/kata" and .Test == $test) | .Action ] |
@@ -533,9 +587,51 @@ jobs:
         if: ${{ !cancelled() && (runner.os != 'Windows' || matrix.shard == 'windows-remaining') }}
         uses: $/.github/actions/go-cache-save
 
+  test-platforms:
+    needs: go-changes
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.platforms == 'true'
+    name: test (${{ matrix.shard || matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            runner: macos-latest
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-remaining
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-daemon-a-f
+            package: ./internal/daemon
+            pattern: &daemon-a-f '^(Test([A-F]|[^A-Z]|$)|Example|Fuzz)'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-daemon-g-m-t-z
+            package: ./internal/daemon
+            pattern: &daemon-g-m-t-z '^Test[G-MT-Z]'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-daemon-n-s
+            package: ./internal/daemon
+            pattern: &daemon-n-s '^Test[N-S]'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-cli-other
+            package: ./cmd/roborev
+            skip: &cli-refine '^TestRefine'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-cli-refine
+            package: ./cmd/roborev
+            pattern: *cli-refine
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps: *test-steps
+
   daemon-race:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.full == 'true'
     name: daemon race (${{ matrix.shard.name }})
     strategy:
       fail-fast: false
@@ -547,7 +643,7 @@ jobs:
             pattern: *daemon-g-m-t-z
           - name: n-s
             pattern: *daemon-n-s
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
@@ -570,7 +666,7 @@ jobs:
             --jsonfile "gotestsum/$SUITE.json" \
             --rerun-fails=2 --rerun-fails-report "gotestsum/$SUITE-reruns.txt" \
             --packages "./internal/daemon" \
-            -- -timeout 10m -race -shuffle=on -tags integration \
+            -- -timeout 10m $RACE_FLAGS -shuffle=on -tags integration \
             -run '${{ matrix.shard.pattern }}'
 
       - name: Upload test JSON
@@ -590,10 +686,12 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  # Also runs in the merge queue: it is the only queue job that runs every
+  # internal/daemon test, which the Linux test job leaves to daemon-race.
   coverage:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
-    runs-on: ubuntu-latest
+    if: needs.go-changes.outputs.full == 'true'
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
@@ -647,8 +745,8 @@ jobs:
 
   integration:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
-    runs-on: ubuntu-latest
+    if: needs.go-changes.outputs.postgres == 'true'
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@v7.0.1
@@ -722,7 +820,7 @@ jobs:
   lint:
     needs: go-changes
     if: needs.go-changes.outputs.lint == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7.0.1
