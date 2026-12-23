@@ -352,7 +352,8 @@ Examples:
 				}
 
 				if diffContent == "" && !prompt.HasDependencyMetadataFiles(dirtyFiles) {
-					included, err := git.GetDirtyFilesChanged(root, git.ReviewPathspecArgs(excludes...)...)
+					pathspec := append(git.ReviewPathspecArgs(excludes...), git.ExcludeLocalKataPathspec)
+					included, err := git.GetDirtyFilesChanged(root, pathspec...)
 					if err != nil {
 						return fmt.Errorf("list uncommitted files left after exclusions: %w", err)
 					}

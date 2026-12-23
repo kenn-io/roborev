@@ -1066,3 +1066,10 @@ func TestReviewDirtyExcludedFiles(t *testing.T) {
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
 	require.ErrorContains(t, err, "the only changed file is excluded from review by exclude_patterns")
 }
+
+func TestReviewDirtyExcludedLocalKataFile(t *testing.T) {
+	repo, _ := setupTestEnvironment(t)
+	repo.WriteFile("nested/.kata.local.toml", "[project]\n")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.ErrorContains(t, err, "the only changed file is excluded")
+}

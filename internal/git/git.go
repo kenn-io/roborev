@@ -1734,6 +1734,9 @@ func GetRangeDiffCtx(
 	return string(out), nil
 }
 
+// ExcludeLocalKataPathspec omits local kata overrides from untracked files.
+const ExcludeLocalKataPathspec = ":(exclude,glob)**/.kata.local.toml"
+
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
 // untracked working-tree changes before review diff exclusions are applied.
 func GetDirtyFilesChanged(repoPath string, pathspec ...string) ([]string, error) {
@@ -1937,7 +1940,7 @@ func GetDirtyDiff(
 	// reviews. A tracked .kata.local.toml is deliberately not excluded
 	// anywhere (it steers kata binding resolution, so committing or
 	// modifying it must stay visible to review).
-	lsArgs = append(lsArgs, ":(exclude,glob)**/.kata.local.toml")
+	lsArgs = append(lsArgs, ExcludeLocalKataPathspec)
 	lsArgs = append(lsArgs, extra...)
 	cmd := newGitCmd(lsArgs...)
 	cmd.Dir = repoPath
