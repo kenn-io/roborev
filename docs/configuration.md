@@ -2517,11 +2517,12 @@ With managed mode enabled:
 
 - CLI commands never launch a detached daemon that inherits the caller's
     environment.
-- `roborev daemon status` reports whether the daemon is running without starting it.
-- When no daemon is running, commands that need it start `daemon_service_unit` through
-    `launchctl kickstart` or `systemctl --user start`, wait up to 10 seconds for
-    a live runtime record, and fail with a service-start hint if it is still
-    unavailable.
+- `roborev daemon status` reports whether the daemon is running without starting
+    it.
+- When no daemon is running, commands that need it start `daemon_service_unit`
+    through `launchctl kickstart` or `systemctl --user start`, wait up to 10
+    seconds for a live runtime record, and fail with a service-start hint if it
+    is still unavailable.
 - Git post-commit hooks check once without starting the service or waiting, so
     commits go through unqueued while the service is down.
 - `roborev update` behaves as if `--no-restart` were given so the service

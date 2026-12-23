@@ -100,8 +100,8 @@ func TestRemoteCLIStreamReconnectsWithFreshSignature(t *testing.T) {
 		retry.SilenceUsage = true
 		retry.SetErr(&bytes.Buffer{})
 		err := retry.Execute()
-		assert.ErrorContains(t, err, "HTTP 401")
-		assert.ErrorContains(t, err, "[remote_client]")
+		require.ErrorContains(t, err, "HTTP 401")
+		require.ErrorContains(t, err, "[remote_client]")
 	})
 	mu.Lock()
 	defer mu.Unlock()
