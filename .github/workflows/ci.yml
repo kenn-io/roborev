@@ -74,6 +74,8 @@ jobs:
               - 'scripts/ci-test-fast.sh'
               - '.custom-gcl.yml'
               - '.golangci.yml'
+              # It pins fastgcl, which builds the linter.
+              - 'Makefile'
             platforms:
               - '**/*_{windows,darwin,nonlinux,other}.go'
               - '**/*_{windows,darwin}_*.go'
