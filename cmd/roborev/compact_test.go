@@ -448,7 +448,7 @@ func TestCompactWaitTimeout(t *testing.T) {
 		pollStartInterval = 5 * time.Second
 		defer func() { pollStartInterval = old }()
 		err := waitForConsolidation(t.Context(), &cobra.Command{}, 42, compactOptions{timeout: 2 * time.Second})
-		require.ErrorContains(t, err, "still running")
+		require.ErrorContains(t, err, "the job is still running")
 		assert.ErrorContains(t, err, "roborev job wait --job 42")
 	})
 }
