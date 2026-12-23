@@ -131,9 +131,7 @@ func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
 	if opts.AsOf.IsZero() {
 		opts.AsOf = time.Now()
 	}
-	if opts.RepoPath != "" {
-		opts.RepoPath = normalizeStoredRepoPath(opts.RepoPath)
-	}
+	opts.RepoPath = normalizeReportRepoPath(opts.RepoPath)
 
 	// This storage API has no caller context yet.
 	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})

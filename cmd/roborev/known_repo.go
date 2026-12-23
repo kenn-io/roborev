@@ -2,11 +2,11 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -43,5 +43,5 @@ func absoluteRepoPath(path string) (string, error) {
 	if storage.IsWindowsAbsPath(path) {
 		return path, nil
 	}
-	return filepath.Abs(path)
+	return pathresolve.EvalSymlinksAllowMissing(path)
 }

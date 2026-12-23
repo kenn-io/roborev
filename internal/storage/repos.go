@@ -38,6 +38,13 @@ func normalizeStoredRepoPath(rootPath string) string {
 	return rootPath
 }
 
+func normalizeReportRepoPath(path string) string {
+	if filepath.IsAbs(path) {
+		return normalizeRepoPathBestEffort(path)
+	}
+	return normalizeStoredRepoPath(path)
+}
+
 func normalizeRepoPathBestEffort(rootPath string) string {
 	normalized, err := normalizeRepoPath(rootPath)
 	if err == nil {

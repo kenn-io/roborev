@@ -931,3 +931,20 @@ func TestSyncedRepoSummary(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, stats.Total.Findings)
 }
+
+func TestReportAbsoluteRepoPath(t *testing.T) {
+	root := t.TempDir()
+	if IsWindowsAbsPath(root) {
+		t.Skip("drive paths preserve their stored spelling")
+	}
+	db := openTestDB(t)
+	repo := createRepo(t, db, root)
+	findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "bug", Fix: "repair"}})
+	opts := SummaryOptions{RepoPath: repo.RootPath + "/."}
+	summary, err := db.GetSummary(opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Overview.Total)
+	stats, err := db.GetFindingStats(t.Context(), opts, "severity")
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.Total.Findings)
+}

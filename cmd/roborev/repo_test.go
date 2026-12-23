@@ -837,3 +837,27 @@ func checkRepoDeleteRefused(t *testing.T, arg, nested string) {
 	command.SetArgs([]string{"delete", "--cascade", "--yes", arg})
 	require.ErrorContains(t, command.Execute(), "temporarily rename "+nested+" on disk")
 }
+
+func TestMoveOutsideMainCheckout(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.Run("init", "--separate-git-dir", filepath.Join(t.TempDir(), "metadata"))
+	repo.CommitFile("file.txt", "content", "initial")
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", linked)
+	repo.Run("config", "core.worktree", t.TempDir())
+	_, err := resolveMoveTargetPath(t.Context(), linked)
+	require.Error(t, err)
+}
+
+func TestAbsoluteRepoPathMissingBelowLink(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Chdir(t.TempDir())
+	link := "alias"
+	if err := os.Symlink(root, link); err != nil {
+		t.Skip(err)
+	}
+	got, err := absoluteRepoPath(filepath.Join(link, "missing"))
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(root, "missing"), got)
+}
