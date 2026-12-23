@@ -2,8 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -168,7 +171,7 @@ func (cw *ConfigWatcher) ReloadCounter() uint64 {
 }
 
 func (cw *ConfigWatcher) watchTarget() string {
-	target, err := filepath.EvalSymlinks(cw.configPath)
+	target, err := resolveTarget(cw.configPath)
 	if err != nil || filepath.Dir(target) == filepath.Dir(cw.configPath) {
 		return target
 	}
@@ -176,6 +179,26 @@ func (cw *ConfigWatcher) watchTarget() string {
 		log.Printf("Failed to watch config target directory: %v", err)
 	}
 	return target
+}
+
+// resolveTarget is filepath.EvalSymlinks, except that a link to a file that
+// doesn't exist yet resolves to where that file will appear.
+func resolveTarget(path string) (string, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return target, err
+	}
+	dest, linkErr := os.Readlink(path)
+	if linkErr != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(dest) {
+		dest = filepath.Join(filepath.Dir(path), dest)
+	}
+	if next, nextErr := resolveTarget(dest); nextErr == nil {
+		return next, nil
+	}
+	return dest, nil
 }
 
 func (cw *ConfigWatcher) watchLoop(ctx context.Context, target string) {

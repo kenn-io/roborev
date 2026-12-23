@@ -358,8 +358,20 @@ func TestConfigWatcher_ReloadCounter(t *testing.T) {
 
 func TestConfigWatcher_ReloadsSymlinkTarget(t *testing.T) {
 	t.Parallel()
+	for _, state := range []string{"existing", "missing"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			testReloadSymlinkTarget(t, state == "existing")
+		})
+	}
+}
+
+func testReloadSymlinkTarget(t *testing.T, existing bool) {
+	t.Helper()
 	target := filepath.Join(t.TempDir(), "shared.toml")
-	writeTestFile(t, target, `default_agent = "test"`)
+	if existing {
+		writeTestFile(t, target, `default_agent = "test"`)
+	}
 	path := filepath.Join(t.TempDir(), "config.toml")
 	if err := os.Symlink(target, path); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
