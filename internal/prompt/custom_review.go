@@ -80,6 +80,18 @@ type customReviewTemplateData struct {
 	Includes   map[string]string
 }
 
+// CheckCustomReviewTypes renders each effective template with its includes.
+func CheckCustomReviewTypes(repoPath string, repoCfg *config.RepoConfig, globalCfg *config.Config) error {
+	b := NewBuilderWithConfig(nil, globalCfg).ForRepo(repoPath, 0)
+	for _, name := range config.CustomReviewTypeNamesFromConfig(repoCfg, globalCfg) {
+		resolved, _ := config.ResolveCustomReviewTypeFromConfig(name, repoCfg, globalCfg)
+		if _, _, _, err := b.renderCustomReview(repoCfg, resolved, nil, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *Builder) resolveSystemPromptWithRubric(
 	agentName, reviewType, promptType string, result *BuildResult,
 ) (string, bool, []byte, error) {
@@ -98,10 +110,21 @@ func (b *Builder) resolveSystemPromptWithRubric(
 			"custom review type %q is not configured", reviewType,
 		)
 	}
+	return b.renderCustomReview(repoCfg, resolved, result, false)
+}
+
+func (b *Builder) renderCustomReview(repoCfg *config.RepoConfig, resolved config.ResolvedReviewType, result *BuildResult, validating bool) (string, bool, []byte, error) {
+	reviewType := resolved.Name
 	archiveAllowed := config.ResolveKataRubricsMode(repoCfg, b.globalCfg) == config.KataModeCurrent
+	skipped := false
 	read := func(filePath string) (string, error) {
 		trimmedPath := strings.TrimSpace(filePath)
 		repoRelative := !isHomeRelativePath(trimmedPath) && !filepath.IsAbs(trimmedPath)
+		// Global types can refer to files provided by individual repositories.
+		if validating && !resolved.RepoDefined && repoRelative && b.resolvedConfigRepoPath() == "" {
+			skipped = true
+			return "", nil
+		}
 		checkContainment := archiveAllowed && (resolved.RepoDefined || repoRelative)
 		data, inside, readErr := b.readCustomReviewFile(trimmedPath, checkContainment)
 		if checkContainment && !inside {
@@ -134,28 +157,41 @@ func (b *Builder) resolveSystemPromptWithRubric(
 		includes[name] = contents
 	}
 
+	rendered, err := renderReviewTemplate(reviewType, templateText, includes, !skipped)
+	if err != nil {
+		return "", true, nil, err
+	}
+	if result != nil {
+		result.RubricArchiveEnabled = archiveAllowed
+	}
+	trimmed := strings.TrimSpace(rendered)
+	return trimmed + structuredReviewOutputInstruction, true, []byte(trimmed + "\n"), nil
+}
+
+// renderReviewTemplate parses the template and, if execute is set, renders it.
+// Validation can't execute one whose files are out of scope.
+func renderReviewTemplate(reviewType, text string, includes map[string]string, execute bool) (string, error) {
 	tmpl, err := template.New(reviewType).
 		Option("missingkey=error").
-		Parse(templateText)
+		Parse(text)
 	if err != nil {
-		return "", true, nil, fmt.Errorf(
+		return "", fmt.Errorf(
 			"review type %q parse template: %w", reviewType, err,
 		)
+	}
+	if !execute {
+		return "", nil
 	}
 	var rendered bytes.Buffer
 	if err := tmpl.Execute(&rendered, customReviewTemplateData{
 		ReviewType: reviewType,
 		Includes:   includes,
 	}); err != nil {
-		return "", true, nil, fmt.Errorf(
+		return "", fmt.Errorf(
 			"review type %q render template: %w", reviewType, err,
 		)
 	}
-	if result != nil {
-		result.RubricArchiveEnabled = archiveAllowed
-	}
-	trimmed := strings.TrimSpace(rendered.String())
-	return trimmed + structuredReviewOutputInstruction, true, []byte(trimmed + "\n"), nil
+	return rendered.String(), nil
 }
 
 func (b *Builder) resolveRepoConfig() (*config.RepoConfig, error) {

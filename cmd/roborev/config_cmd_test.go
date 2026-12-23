@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -177,7 +178,7 @@ workflows = ["review"]
 review_min_severity = "urgent"
 `, "")
 
-	err := validateConfigForScope(env.Resolver, scopeMerged)
+	err := validateConfigForScope(env.Resolver, scopeMerged, io.Discard)
 
 	require.Error(t, err)
 	require.ErrorContains(t, err, "invalid-severity-v1")
@@ -198,7 +199,7 @@ reuse_review_session = true
 enabled = false
 `)
 
-	err := validateConfigForScope(env.Resolver, scopeMerged)
+	err := validateConfigForScope(env.Resolver, scopeMerged, io.Discard)
 
 	require.NoError(t, err)
 }
@@ -211,6 +212,24 @@ func TestValidateConfigForScopeRejectsInvalidBaseSettings(t *testing.T) {
 		scope      configScope
 		want       string
 	}{
+		{name: "workers", globalTOML: `max_workers = 0`, scope: scopeGlobal, want: "max_workers"},
+		{name: "cooldown", globalTOML: `agent_quota_cooldown = "5 minutes"`, scope: scopeGlobal, want: "agent_quota_cooldown"},
+		{name: "turns", globalTOML: `[agent_hook]
+turn_threshold = -1`, scope: scopeGlobal, want: "agent_hook.turn_threshold"},
+		{name: "commits", globalTOML: `[droid_hook]
+commit_threshold = -1`, scope: scopeGlobal, want: "droid_hook.commit_threshold"},
+		{name: "cost", globalTOML: `[cost]
+endpoint = "https://example.com/"`, scope: scopeGlobal, want: "cost.endpoint"},
+		{name: "author", globalTOML: `fix_commit_author = "Bare Name"`, scope: scopeGlobal, want: "fix_commit_author"},
+		{name: "co-author", localTOML: `fix_commit_co_authored_by = ["Bare Name"]`, scope: scopeLocal, want: "fix_commit_co_authored_by"},
+		{name: "post commit", localTOML: `post_commit_review = "brnach"`, scope: scopeLocal, want: "post_commit_review"},
+		{name: "kata", localTOML: `[kata_context]
+mode = "bogus"`, scope: scopeLocal, want: "kata_context.mode"},
+		{name: "pattern", localTOML: `[auto_design_review]
+trigger_message_patterns = ["("]`, scope: scopeLocal, want: "trigger_message_patterns"},
+		{name: "hook", localTOML: `[[hooks]]
+type = "webhok"
+command = "echo ok"`, scope: scopeLocal, want: "hooks[0].type"},
 		{
 			name:       "global reasoning",
 			globalTOML: `review_reasoning = "urgent"`,
@@ -265,7 +284,7 @@ default_panel = "missing"
 		t.Run(tt.name, func(t *testing.T) {
 			env := setupConfigEnv(t, tt.globalTOML, tt.localTOML)
 
-			err := validateConfigForScope(env.Resolver, tt.scope)
+			err := validateConfigForScope(env.Resolver, tt.scope, io.Discard)
 
 			require.Error(t, err)
 			require.ErrorContains(t, err, tt.want)
@@ -285,9 +304,23 @@ members = ["critic"]
 default_panel = "shared"
 `)
 
-	err := validateConfigForScope(env.Resolver, scopeMerged)
+	err := validateConfigForScope(env.Resolver, scopeMerged, io.Discard)
 
 	require.NoError(t, err)
+}
+
+// setPathWithGit limits PATH to bin, plus a git wrapper written there, so only
+// the agents a test installs are found.
+func setPathWithGit(t *testing.T, bin string) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	require.NoError(t, err)
+	name, script := "git", "#!/bin/sh\nexec '"+git+"' \"$@\"\n"
+	if runtime.GOOS == "windows" {
+		name, script = "git.cmd", "@\""+git+"\" %*\r\n"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755))
+	t.Setenv("PATH", bin)
 }
 
 func TestValidateConfigForScopeRejectsCustomTypeOnAgentWithoutSchemaOutput(t *testing.T) {
@@ -438,10 +471,11 @@ members = ["ux"]
 				}
 				require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 			}
-			t.Setenv("PATH", bin)
+			setPathWithGit(t, bin)
 			env := setupConfigEnv(t, tt.global, "")
+			require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, "ux.md"), []byte("Review UX"), 0o600))
 
-			err := validateConfigForScope(env.Resolver, scopeMerged)
+			err := validateConfigForScope(env.Resolver, scopeMerged, io.Discard)
 
 			if tt.wantErr == "" {
 				require.NoError(t, err)
@@ -452,16 +486,129 @@ members = ["ux"]
 	}
 }
 
+func TestValidateConfigForScopeSnapshot(t *testing.T) {
+	for _, tt := range []struct {
+		name, local, want string
+		scope             configScope
+		setup             func(*testing.T, string)
+	}{
+		{name: "outside repo", local: `snapshot_dir = "../outside"`, scope: scopeLocal, want: "snapshot_dir"},
+		{
+			name: "symlink", local: `snapshot_dir = "snapshots"`, scope: scopeLocal, want: "symlinks or junctions",
+			setup: func(t *testing.T, repo string) {
+				if err := os.Symlink(t.TempDir(), filepath.Join(repo, "snapshots")); err != nil {
+					t.Skipf("cannot create symlink: %v", err)
+				}
+			},
+		},
+		{
+			name: "regular file", local: `snapshot_dir = "snapshots"`, scope: scopeLocal, want: "not a directory",
+			setup: func(t *testing.T, repo string) {
+				require.NoError(t, os.WriteFile(filepath.Join(repo, "snapshots"), nil, 0o600))
+			},
+		},
+		{
+			name: "tracked without repo config", scope: scopeMerged, want: "tracked files",
+			setup: func(t *testing.T, repo string) {
+				dir := filepath.Join(repo, config.DefaultSnapshotDir)
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.md"), []byte("notes"), 0o600))
+				out, err := exec.CommandContext(t.Context(), "git", "-C", repo, "add", "-f", config.DefaultSnapshotDir).CombinedOutput()
+				require.NoError(t, err, string(out))
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := setupConfigEnv(t, "", tt.local)
+			if tt.setup != nil {
+				tt.setup(t, env.RepoDir)
+			}
+			require.ErrorContains(t, validateConfigForScope(env.Resolver, tt.scope, io.Discard), tt.want)
+		})
+	}
+}
+
+func TestValidateConfigForScopeTemplates(t *testing.T) {
+	t.Run("global indexed repo include", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "ux.md")
+		require.NoError(t, os.WriteFile(path, []byte("{{index .Includes.notes 0}}"), 0o600))
+		env := setupConfigEnv(t, `[review.types.ux]
+	template = `+strconv.Quote(path)+`
+includes = { notes = "notes.md" }`, "")
+		require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, "notes.md"), []byte("notes"), 0o600))
+		require.NoError(t, validateConfigForScope(env.Resolver, scopeMerged, io.Discard))
+
+		cmd := configValidateCmd()
+		cmd.SetArgs([]string{"--global"})
+		require.NoError(t, cmd.Execute())
+	})
+
+	const review = `[review.types.ux]
+template = "ux.md"
+includes = { notes = "notes.md" }
+`
+	for _, tt := range []struct {
+		name, global, local, template, want string
+		scope                               configScope
+	}{
+		{name: "missing template", local: `[review.types.ux]
+template = "missing.md"`, scope: scopeLocal, want: "missing.md"},
+		{name: "local include", local: review, template: "{{.Includes.notes}}"},
+		{name: "bad syntax", local: review, template: "{{", want: "parse template"},
+		{name: "render error", local: review, template: "{{.Includes.typo}}", want: "render template"},
+		{name: "missing global template", global: review, want: "ux.md"},
+		{name: "missing global include", global: review, template: "{{.Includes.notes}}", want: "notes.md"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := setupConfigEnv(t, tt.global, tt.local)
+			if tt.global != "" {
+				require.NoError(t, validateConfigForScope(env.Resolver, scopeGlobal, io.Discard))
+			}
+			if tt.template != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, "ux.md"), []byte(tt.template), 0o600))
+			}
+			if tt.local != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, "notes.md"), []byte("notes"), 0o600))
+			}
+			err := validateConfigForScope(env.Resolver, tt.scope, io.Discard)
+			if tt.want != "" {
+				require.ErrorContains(t, err, tt.want)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestValidateConfigForScopeMergedSchedule(t *testing.T) {
+	t.Run("missing interval", func(t *testing.T) {
+		env := setupConfigEnv(t, "", `[schedule]
+enabled = true`)
+		require.ErrorContains(t, validateConfigForScope(env.Resolver, scopeMerged, io.Discard), "schedule.interval")
+	})
+
+	env := setupConfigEnv(t, `[schedule]
+interval = "1h"
+types = ["refactor"]`, `[schedule]
+enabled = true
+[kata_context]
+mode = "Current"
+[[hooks]]
+type = "command"
+command = "echo ok"`)
+	require.NoError(t, validateConfigForScope(env.Resolver, scopeMerged, io.Discard))
+	require.NoError(t, validateConfigForScope(env.Resolver, scopeLocal, io.Discard))
+}
+
 func TestConfigValidateCommand(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	setupConfigEnv(t, `excluded_branch = "main"`, "")
 	cmd := configValidateCmd()
-	var output strings.Builder
+	var output, warnings strings.Builder
 	cmd.SetOut(&output)
+	cmd.SetErr(&warnings)
 	cmd.SetArgs([]string{"--global"})
-
-	err := cmd.Execute()
-
-	require.NoError(t, err)
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "Warning: 1 unknown key in "+config.GlobalConfigPath()+" is ignored: excluded_branch\n", warnings.String())
 	assert.Equal(t, "configuration is valid\n", output.String())
 }
 
@@ -1211,6 +1358,46 @@ func TestGetBudgetPriceRequiresConfiguredEntry(t *testing.T) {
 			require.ErrorContains(t, err, `key "`+key+`" is not set in global config`)
 		}
 	}
+}
+
+func TestConfigBadGlobalConfigHint(t *testing.T) {
+	env := setupConfigEnv(t, "[broken", "")
+	t.Chdir(env.RepoDir)
+	for _, args := range [][]string{
+		{"list"},
+		{"get", "default_agent"},
+		{"validate"},
+		{"validate", "--global"},
+		{"set", "--global", "default_agent", "codex"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cmd := configCmd()
+			cmd.SetArgs(args)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			var exit *exitError
+			require.ErrorAs(t, cmd.Execute(), &exit)
+			assert.Equal(t, "fix "+config.GlobalConfigPath()+" and try again", exit.hint)
+		})
+	}
+}
+
+func TestClientBadGlobalConfigHint(t *testing.T) {
+	setupConfigEnv(t, "[broken", "")
+	_, err := loadClientConfig()
+	var exit *exitError
+	require.ErrorAs(t, err, &exit)
+	assert.Equal(t, "fix "+config.GlobalConfigPath()+" and try again", exit.hint)
+}
+
+func TestDaemonRunBadGlobalConfigHint(t *testing.T) {
+	path := setupConfigFile(t)
+	require.NoError(t, os.WriteFile(path, []byte("[broken"), 0o600))
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{"--config", path})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	var exit *exitError
+	require.ErrorAs(t, cmd.Execute(), &exit)
+	assert.Equal(t, "fix "+path+" and try again", exit.hint)
 }
 
 func TestConfigGetWithInvalidDaemonConfig(t *testing.T) {
