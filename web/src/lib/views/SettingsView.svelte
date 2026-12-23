@@ -582,7 +582,7 @@
         <Notice
           variant="inline"
           live={false}
-          message="Settings can only be changed from this computer."
+          message="Settings can be changed only on the daemon's computer, without a web token or proxy."
         />
       {/if}
       {#if draft !== null && id === "agents"}

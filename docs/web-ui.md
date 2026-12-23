@@ -302,9 +302,10 @@ instructions are also added unless it sets `review_guidelines_supersede_global`.
 A value the daemon rejects, such as an unknown reasoning level, leaves the file
 unchanged and shows the daemon's message.
 
-Only a session on the daemon's own computer can save. Token and proxy sessions
-from another machine see the page read-only, because agent settings can grant
-tools to the agents that run reviews.
+To save, open the page directly on the daemon's own computer, without
+`web.auth_token` or a proxy. Token and proxy sessions are always read-only, even
+on that computer, because agent settings can grant tools to the agents that run
+reviews.
 
 ### Repositories
 
@@ -342,7 +343,8 @@ The window can't add a checkout whose Git hooks folder is outside its `.git`
 folder, such as one set by a hook manager or shared by several checkouts, or one
 with a `post-commit`, `post-rewrite`, or `pre-push` hook that isn't a shell
 script. Run `roborev init` in those checkouts instead. As with the other
-settings, only a session on the daemon's own computer can make these changes.
+settings, these changes need a direct session on the daemon's own computer.
+`web.auth_token` and proxy sessions are always read-only, even there.
 
 ## Private Network Access
 
