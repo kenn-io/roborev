@@ -230,7 +230,7 @@ func TestWaitSelectedServerOutage(t *testing.T) {
 }
 
 func TestWaitPausedQueue(t *testing.T) {
-	for _, mode := range []string{"review", "compact", "analysis", "unpaused"} {
+	for _, mode := range []string{"review", "compact", "analysis", "unpaused", "slow status"} {
 		t.Run(mode, func(t *testing.T) {
 			var checks atomic.Int32
 			setupFastPolling(t)
@@ -248,6 +248,10 @@ func TestWaitPausedQueue(t *testing.T) {
 					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
 				case "/api/status":
 					checks.Add(1)
+					if mode == "slow status" {
+						<-r.Context().Done()
+						return
+					}
 					writeJSON(w, storage.DaemonStatus{QueuePaused: mode != "unpaused"})
 				case "/api/review":
 					writeJSON(w, storage.Review{JobID: 7, Agent: "test", Output: "No issues found."})
@@ -258,6 +262,11 @@ func TestWaitPausedQueue(t *testing.T) {
 			patchServerAddr(t, server.URL)
 			ep := mustParseEndpoint(t, server.URL)
 			switch mode {
+			case "slow status":
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				_, err := waitForJobCompletion(ctx, server.URL, 7, out)
+				require.NoError(t, err)
 			case "compact":
 				_, err := waitForJobCompletion(t.Context(), server.URL, 7, out)
 				require.NoError(t, err)
@@ -267,7 +276,7 @@ func TestWaitPausedQueue(t *testing.T) {
 				require.NoError(t, waitForJob(cmd, ep, 7, false, false))
 			}
 			assert.Equal(t, int32(1), checks.Load())
-			if mode != "unpaused" {
+			if mode != "unpaused" && mode != "slow status" {
 				assert.Equal(t, 1, strings.Count(out.String(), "daemon resume"))
 				assert.Contains(t, out.String(), "roborev --server '"+ep.ConfigAddr()+"'")
 			}
