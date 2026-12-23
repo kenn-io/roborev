@@ -1400,6 +1400,7 @@ func findCompatibleReusableSession(
 		return "", "", nil
 	}
 	wantedSessionCLI := sessionCLIForAgent(resolvedAgent)
+	_, isCodex := resolvedAgent.(*agent.CodexAgent)
 	machineID, err := db.GetMachineID()
 	if err != nil || machineID == uuid.Nil() {
 		return "", "", nil
@@ -1414,7 +1415,7 @@ func findCompatibleReusableSession(
 		Source:                opts.Source,
 		Agent:                 opts.Agent,
 		Model:                 opts.Model,
-		AllowObservedModel:    wantedSessionCLI == "codex" && opts.Model == "" && opts.RequestedModel == "",
+		AllowObservedModel:    isCodex && opts.Model == "" && opts.RequestedModel == "",
 		Provider:              provider,
 		Reasoning:             opts.Reasoning,
 		ReviewType:            opts.ReviewType,
