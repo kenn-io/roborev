@@ -119,7 +119,7 @@ func renderJobLog(ctx context.Context, jobID int64, out io.Writer, isTTY bool, a
 		defer raw.Body.Close()
 		switch raw.StatusCode {
 		case http.StatusOK:
-			return fmt.Errorf("no metadata for job %d; use --raw to read its log", jobID)
+			return fmt.Errorf("job %d is not in the database; use --raw to read its log", jobID)
 		case http.StatusNotFound:
 			return missingJobLog(jobID)
 		default:

@@ -25,7 +25,7 @@ func (n *queuePauseNotice) check(ctx context.Context, ep daemon.DaemonEndpoint, 
 	// Full daemon status is more expensive than polling one job.
 	n.nextCheck = time.Now().Add(5 * time.Second)
 	if status, err := fetchDaemonStatus(ctx, ep); err == nil && status.QueuePaused {
-		fmt.Fprintf(output, "\nThe queue is paused. Run '%s daemon resume' to start it.\n", followupCommand(ep))
+		fmt.Fprintf(output, "\nThe queue is paused. To resume it, run: %s daemon resume\n", followupCommand(ep))
 		n.reported = true
 	}
 }
