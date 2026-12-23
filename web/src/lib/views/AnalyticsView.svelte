@@ -123,10 +123,10 @@
     ),
   );
   const agentOptions = $derived(
-    selectOptions("All agents", snapshot?.options.agents ?? []),
+    selectOptions("All agents", snapshot?.options.agents ?? [], filters.agent),
   );
   const modelOptions = $derived(
-    selectOptions("All models", snapshot?.options.models ?? []),
+    selectOptions("All models", snapshot?.options.models ?? [], filters.model),
   );
 
   const activeSplit = $derived<AnalyticsSplit>(
@@ -247,10 +247,13 @@
   function selectOptions(
     allLabel: string,
     values: string[],
+    selected: string,
   ): SelectDropdownOption[] {
+    const options = values.filter(Boolean);
+    if (selected && !options.includes(selected)) options.push(selected);
     return [
       { value: "", label: allLabel },
-      ...values.filter(Boolean).map((value) => ({ value, label: value })),
+      ...options.map((value) => ({ value, label: value })),
     ];
   }
 
