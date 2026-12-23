@@ -307,6 +307,21 @@ func TestCLIExperimentReportErrors(t *testing.T) {
 	}
 }
 
+func TestCLIRefusedServerKey(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	testenv.SetDataDir(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	root := newRootCmd()
+	var stderr strings.Builder
+	root.SetErr(&stderr)
+	require.Equal(t, 1, executeCLI(root, []string{"job", "list", "--server", server.URL}))
+	assert.NotContains(t, stderr.String(), "check the --server address")
+	assert.Contains(t, stderr.String(), "auth_key")
+}
+
 func TestCLIDaemonRecoveryHints(t *testing.T) {
 	isolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)

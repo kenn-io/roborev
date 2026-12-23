@@ -79,6 +79,11 @@ func validateExperimentAssignment(
 	return nil
 }
 
+// ExperimentDefinitionConflict reports a change to an experiment already in use.
+func ExperimentDefinitionConflict(id string) error {
+	return fmt.Errorf("experiment definition conflict for %q: its settings changed after it was first used; restore them or use a new experiment ID", id)
+}
+
 func insertExperimentAssignmentTx(
 	ctx context.Context,
 	exec experimentStore,
@@ -119,7 +124,7 @@ func insertExperimentAssignmentTx(
 		return fmt.Errorf("read experiment definition: %w", err)
 	}
 	if storedHash != assignment.DefinitionHash {
-		return fmt.Errorf("experiment definition conflict for %q: its settings changed after it was first used; restore them or use a new experiment ID", assignment.ExperimentID)
+		return ExperimentDefinitionConflict(assignment.ExperimentID)
 	}
 
 	var existingID, existingArm, existingSubject, existingConfig, existingConfigJSON string

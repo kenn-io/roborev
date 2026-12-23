@@ -93,7 +93,7 @@ var (
 )
 
 // ErrDaemonNotRunning indicates no responsive daemon runtime was found.
-var ErrDaemonNotRunning = fmt.Errorf("daemon not running (no responsive daemon found)")
+var ErrDaemonNotRunning = errors.New("no responsive daemon found")
 
 type detachedDaemonOptions struct {
 	Executable      string
@@ -391,6 +391,8 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 		hint := "start the local daemon with 'roborev daemon start', or run 'roborev doctor' to diagnose setup"
 		if errors.Is(err, daemon.ErrClientConfig) {
 			hint = clientConfigHint()
+		} else if errors.Is(err, daemon.ErrDaemonAccessDenied) {
+			hint = ""
 		} else if serverAddr != "" {
 			hint = "check the --server address and that daemon's availability, or omit --server to use the local daemon"
 		}

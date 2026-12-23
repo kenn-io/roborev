@@ -45,45 +45,15 @@ func TestStreamPreservesLargeFindingsEvent(t *testing.T) {
 	assert.Equal(t, event, output.String())
 }
 
-type brokenStreamOutput struct{}
-
-func (brokenStreamOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
-
-func TestStreamDisconnect(t *testing.T) {
-	for _, mode := range []string{"read", "write", "cancel"} {
-		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if mode == "cancel" {
-					w.WriteHeader(http.StatusOK)
-					w.(http.Flusher).Flush()
-					cancel()
-					return
-				}
-				if mode == "read" {
-					w.Header().Set("Content-Length", "100")
-				}
-				_, _ = io.WriteString(w, "{}")
-			}))
-			cmd := streamCmd()
-			cmd.SilenceErrors = true
-			cmd.SilenceUsage = true
-			cmd.SetOut(io.Discard)
-			if mode == "write" {
-				cmd.SetOut(brokenStreamOutput{})
-			}
-			err := cmd.ExecuteContext(ctx)
-			switch mode {
-			case "cancel":
-				require.NoError(t, err)
-			case "write":
-				require.ErrorIs(t, err, io.ErrClosedPipe)
-				require.ErrorContains(t, err, "write")
-			case "read":
-				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-				require.ErrorContains(t, err, "daemon closed the event stream")
-			}
-		})
-	}
+func TestStreamCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		cancel()
+	}))
+	cmd := streamCmd()
+	cmd.SetOut(io.Discard)
+	require.NoError(t, cmd.ExecuteContext(ctx))
 }

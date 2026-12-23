@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,17 +14,6 @@ import (
 
 	"go.kenn.io/roborev/pkg/client/generated"
 )
-
-type streamReader struct {
-	io.Reader
-	err error
-}
-
-func (s *streamReader) Read(p []byte) (int, error) {
-	n, err := s.Reader.Read(p)
-	s.err = err
-	return n, err
-}
 
 func streamCmd() *cobra.Command {
 	return streamCmdWithWait(waitForStreamReconnect)
@@ -51,7 +39,7 @@ func streamCmdWithWait(wait func(context.Context, time.Duration) error) *cobra.C
 		Long: `Stream review events from the daemon in real-time.
 
 Events are printed as JSONL (one JSON object per line).
-If the local daemon stops or restarts, the command exits with code 1.
+If the local event stream ends, the command exits with code 1.
 
 Examples:
   roborev stream              # Stream all events
@@ -108,24 +96,16 @@ Examples:
 					return fmt.Errorf("stream failed: %s", body)
 				}
 				// Forward complete NDJSON bytes without a scanner ceiling.
-				source := &streamReader{Reader: resp.Body}
-				n, err := io.Copy(cmd.OutOrStdout(), source)
+				n, err := io.Copy(cmd.OutOrStdout(), resp.Body)
 				_ = resp.Body.Close()
 				if ctx.Err() != nil {
 					return nil
 				}
-				if err != nil && (source.err == nil || errors.Is(source.err, io.EOF)) {
-					return fmt.Errorf("write stream: %w", err)
-				}
-				if !ep.IsRemote() {
-					const retry = "run 'roborev job stream' again (you will miss events sent before it reconnects)"
-					if err != nil {
-						return fmt.Errorf("the daemon closed the event stream: %w; "+retry, err)
-					}
-					return fmt.Errorf("the daemon closed the event stream; " + retry)
-				}
 				if err != nil {
 					return fmt.Errorf("read stream: %w", err)
+				}
+				if !ep.IsRemote() {
+					return fmt.Errorf("the daemon closed the event stream; run 'roborev job stream' again (you will miss events sent before it reconnects)")
 				}
 				if n > 0 {
 					delay = pollStartInterval

@@ -2376,7 +2376,7 @@ roborev job stream                   # Stream all events (JSONL)
 roborev job stream --repo .          # Filter to current repo
 ```
 
-If the local daemon stops or restarts, `roborev job stream` prints an error and
+If the local event stream ends, `roborev job stream` prints an error and
 exits with code 1. Run it again to keep streaming. You will miss any events sent
 before it reconnects. Ctrl-C exits with code 0.
 
