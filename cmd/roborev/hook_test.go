@@ -603,7 +603,7 @@ func TestInitWithAgentKeepsExistingRepoConfig(t *testing.T) {
 	repo := initNoDaemonSetup(t)
 	setupMockServer(t, okHandler)
 	path := filepath.Join(repo.Root, ".roborev.toml")
-	const original = "review_agent = 'codex'\n"
+	const original = "agent = 'opencode'\nreview_agent = 'codex'\n"
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 
 	output := captureStdout(t, func() {
@@ -616,18 +616,6 @@ func TestInitWithAgentKeepsExistingRepoConfig(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, original, string(data))
-}
-
-func TestInitWithMatchingRepoAgent(t *testing.T) {
-	repo := initNoDaemonSetup(t)
-	setupMockServer(t, okHandler)
-	path := filepath.Join(repo.Root, ".roborev.toml")
-	require.NoError(t, os.WriteFile(path, []byte("agent = 'opencode'\n"), 0o600))
-	output := captureStdout(t, func() {
-		require.NoError(t, runInit("--no-daemon", "--agent", "opencode"))
-	})
-	assert.NotContains(t, output, "To set this repo's default agent")
-	assert.NotContains(t, output, "--agent didn't change it")
 }
 
 func TestInitNoDaemonWithAgentCreatesCommentedRepoConfig(t *testing.T) {
