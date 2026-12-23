@@ -64,7 +64,6 @@ running jobs go back to the queue without using a retry and start over after
 the restart; rebuttals resume their agent session.`, example: `  roborev daemon restart
   roborev daemon restart --running=interrupt`},
 	"daemon status": {long: `Inspect the local daemon, its queue, browser UI and Agent Hook reminders.
-It never starts, restarts, or upgrades the daemon.
 Use --json for the status record, or doctor to diagnose setup and agents.`, example: `  roborev daemon status
   roborev daemon status --json`},
 	"daemon run": {example: `  roborev daemon run`},
@@ -160,8 +159,7 @@ repository settings override global settings. --show-origin identifies
 the file supplying each value.`, example: `  roborev config list --show-origin`},
 	"config validate": {long: `Check configuration keys, values and experiments without modifying them.
 The default combines repository and global settings; --local and --global
-limit validation to one scope. The default also asks a running local daemon
-whether an enabled experiment changed after it was first used.`, example: `  roborev config validate
+limit validation to one scope.`, example: `  roborev config validate
   roborev config validate --global`},
 	"legacy-reviews": {long: `Recover historical Markdown reviews into canonical JSON documents. First
 try deterministic conversion; export unresolved records for manual or agent

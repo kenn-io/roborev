@@ -39,7 +39,6 @@ func streamCmdWithWait(wait func(context.Context, time.Duration) error) *cobra.C
 		Long: `Stream review events from the daemon in real-time.
 
 Events are printed as JSONL (one JSON object per line).
-If the local event stream ends, the command exits with code 1.
 
 Examples:
   roborev stream              # Stream all events
