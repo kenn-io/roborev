@@ -44,6 +44,9 @@ type repoFilterItem struct {
 	name      string   // Display name. Empty string means "All repos"
 	rootPaths []string // Repo paths that share this display name. Empty for "All repos"
 	count     int
+	// Reviews shown when selecting the row also covers shared history, which
+	// other rows count too. Zero otherwise.
+	historyCount int
 }
 
 // branchFilterItem represents a branch in the filter modal
@@ -56,12 +59,22 @@ type branchFilterItem struct {
 type treeFilterNode struct {
 	name          string             // Display name
 	rootPaths     []string           // Repo paths (for API calls)
+	checkoutPaths []string           // Set when 'b' scopes this row's branches to the checkout
 	count         int                // Total job count
+	historyCount  int                // Replaces count on the row when nonzero; see repoFilterItem
 	expanded      bool               // Whether children are visible
 	userCollapsed bool               // User explicitly collapsed during search
 	children      []branchFilterItem // Branch children (lazy-loaded)
 	loading       bool               // True while branch fetch is in-flight
 	fetchFailed   bool               // True after a search-triggered fetch failed
+}
+
+// branchScope returns the repo paths a branch of this row is listed and filtered by.
+func (n treeFilterNode) branchScope() []string {
+	if n.checkoutPaths != nil {
+		return n.checkoutPaths
+	}
+	return n.rootPaths
 }
 
 // flatFilterEntry represents a single row in the flattened tree filter view
@@ -399,7 +412,8 @@ type releaseNotesErrMsg struct{ err error }
 
 type reposMsg struct {
 	repos          []repoFilterItem
-	branchFiltered bool // true if fetched with a branch constraint
+	checkout       *repoFilterItem // Unregistered checkout, excluded from repoNames and the All total
+	branchFiltered bool            // true if fetched with a branch constraint
 }
 
 // repoNamesMsg delivers the display-name-to-root-paths mapping from

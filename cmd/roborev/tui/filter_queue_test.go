@@ -458,3 +458,29 @@ func TestTUIBKeyNoOpOutsideQueue(t *testing.T) {
 	assert.False(t, m2.filterBranchMode)
 	assert.Nil(t, cmd)
 }
+
+func TestTUIBKeyPreservesSelectedRepoGroup(t *testing.T) {
+	t.Parallel()
+	paths := []string{"/workspace/service", "/other/service"}
+	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.ElementsMatch(t, paths, r.URL.Query()["repo"])
+		_, _ = w.Write([]byte(`{"branches":[{"name":"main","count":2}]}`))
+	})
+	m.cwdRepoRoot = paths[0]
+	m.branchBackfillDone = true
+	m.currentView = viewFilter
+	repos := reposMsg{repos: []repoFilterItem{{name: "service", rootPaths: paths, count: 2}}}
+	m, _ = updateModel(t, m, repos)
+	m, _ = pressSpecial(m, tea.KeyDown)
+	m, _ = pressSpecial(m, tea.KeyEnter)
+	require.ElementsMatch(t, paths, m.activeRepoFilter)
+
+	m, _ = pressKey(m, 'b')
+	m, expand := updateModel(t, m, repos)
+	require.NotNil(t, expand)
+	m, _ = updateModel(t, m, expand())
+	m, _ = pressSpecial(m, tea.KeyEnter)
+	assert.Equal(t, "main", m.activeBranchFilter)
+	assert.ElementsMatch(t, paths, m.activeRepoFilter)
+}

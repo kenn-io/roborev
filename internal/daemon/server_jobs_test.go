@@ -172,6 +172,27 @@ func TestHandleListJobsMultiRepoFilter(t *testing.T) {
 	})
 }
 
+// Reviews synced before cloning are stored under the remote URL, which the
+// repo picker sends back as a ?repo= path.
+func TestHandleListJobsSyncedURLRepoFilter(t *testing.T) {
+	assert := assert.New(t)
+	server, db, tmpDir := newTestServer(t)
+
+	local, _ := seedRepoWithJobs(t, db, filepath.Join(tmpDir, "clone"), 2, "clone")
+	const remote = "https://example.com/team/widgets.git"
+	id, err := db.GetOrCreateRepoByIdentity(remote, "remote")
+	require.NoError(t, err)
+	synced, err := db.GetRepoByID(id)
+	require.NoError(t, err)
+	require.Equal(t, remote, synced.RootPath)
+	testutil.CreateCompletedReview(t, db, id, "dirty", "test", "synced")
+
+	query := "repo=" + url.QueryEscape(remote)
+	assert.Len(fetchJobs(t, server, query).Jobs, 1)
+	query += "&repo=" + url.QueryEscape(local.RootPath)
+	assert.Len(fetchJobs(t, server, query).Jobs, 3)
+}
+
 func TestListJobsPagination(t *testing.T) {
 	server, db, _ := newTestServer(t)
 

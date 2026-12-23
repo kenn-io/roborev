@@ -5,10 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	neturl "net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -267,11 +270,65 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 		assert.Equal(t, len(want), cost.cost.JobsTotal)
 	}
 	check(m, shared.ID)
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = 'synced' WHERE id = ?", shared.ID)
+	require.NoError(t, err)
+	clone := testutil.CreateCompletedReview(t, db, exact.ID, sha, "test", "other clone")
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = 'synced' WHERE id = ?", clone.ID)
+	require.NoError(t, err)
+	unrelated, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/aaa.git", "remote")
+	require.NoError(t, err)
+	onMain := testutil.CreateCompletedReview(t, db, unrelated.ID, sha, "test", "unrelated")
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = 'main' WHERE id = ?", onMain.ID)
+	require.NoError(t, err)
+	sameName, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/else/widgets.git", "remote")
+	require.NoError(t, err)
+	namesake := testutil.CreateCompletedReview(t, db, sameName.ID, sha, "test", "same name")
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = 'synced' WHERE id = ?", namesake.ID)
+	require.NoError(t, err)
+	conflict, err := db.GetOrCreateRepo(t.TempDir(), origin, "explicit")
+	require.NoError(t, err)
+	testutil.CreateCompletedReview(t, db, conflict.ID, sha, "test", "explicit identity")
+	picker := m
+	picker.currentView = viewFilter
+	picker, _ = updateModel(t, picker, picker.fetchRepos()())
+	for _, paths := range picker.repoNames {
+		assert.NotContains(t, paths, fresh.Root)
+	}
+	picker, _ = pressSpecial(picker, tea.KeyEnter)
+	check(picker, shared.ID, clone.ID)
+
+	picker = m
+	picker.activeRepoFilter = nil
+	picker.branchBackfillDone = true
+	picker, fetch := pressKey(picker, 'b')
+	picker, expand := updateModel(t, picker, fetch())
+	picker, _ = updateModel(t, picker, expand())
+	picker, _ = pressSpecial(picker, tea.KeyEnter)
+	assert.Equal(t, "synced", picker.activeBranchFilter)
+	check(picker, shared.ID, clone.ID)
+
+	picker = m
+	picker.currentView, picker.filterBranchMode = viewFilter, true
+	picker.activeBranchFilter = "main"
+	picker, load := updateModel(t, picker, picker.fetchRepos()())
+	picker, _ = updateModel(t, picker, load())
+	picker, _ = pressSpecial(picker, tea.KeyEnter)
+	assert.Equal(t, "synced", picker.activeBranchFilter)
+	check(picker, shared.ID, clone.ID)
 	local, err := db.GetOrCreateRepo(fresh.Root, origin, "remote")
 	require.NoError(t, err)
 	dirty := testutil.CreateCompletedReview(t, db, local.ID, "dirty", "test", "this checkout")
 	m, _ = updateModel(t, m, m.fetchRepos()())
-	check(m, shared.ID, dirty.ID)
+	check(m, shared.ID, clone.ID, dirty.ID)
+
+	// A checkout on its own row counts what selecting that row shows.
+	require.NoError(t, os.WriteFile(filepath.Join(fresh.Root, ".roborev.toml"), []byte(`display_name = "mine"`), 0o600))
+	m.currentView = viewFilter
+	m, _ = updateModel(t, m, m.fetchRepos()())
+	assert.Contains(t, m.renderFilterView(), "mine (3)")
+	assert.Contains(t, m.renderFilterView(), "All (7)")
+	m, _ = pressSpecial(m, tea.KeyEnter)
+	check(m, shared.ID, clone.ID, dirty.ID)
 
 	next := fresh.CommitFile("next.txt", "text", "next")
 	all := m
@@ -284,4 +341,37 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 			require.NoError(t, msg.err, "filter %v, ref %s", view.activeRepoFilter, ref)
 		}
 	}
+}
+
+// A branch-filtered repo list omits a clone with no reviews on that branch.
+// The picker must not take another repository for it.
+func TestRepoPickerCloneWithoutBranchReviews(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	db := testutil.OpenTestDB(t)
+	clone := testutil.NewGitRepo(t)
+	const origin = "git@example.com:team/widgets.git"
+	clone.AddRemote("origin", origin)
+	sha := clone.CommitFile("file.txt", "text", "commit")
+	review := func(path, identity, source, branch string) {
+		t.Helper()
+		repo, err := db.GetOrCreateRepo(path, identity, source)
+		require.NoError(t, err)
+		job := testutil.CreateCompletedReview(t, db, repo.ID, sha, "test", "review")
+		_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = ? WHERE id = ?", branch, job.ID)
+		require.NoError(t, err)
+	}
+	review(clone.Root, origin, "remote", "other")
+	unrelated := t.TempDir()
+	review(unrelated, origin, "explicit", "main")
+	server := daemon.NewServer(db, &config.Config{}, "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	srv := httptest.NewServer(server.Handler())
+	t.Cleanup(srv.Close)
+
+	m := newModel(testEndpointFromURL(srv.URL), withExternalIODisabled(), withAutoFilterRepo(clone.Root))
+	m.currentView, m.activeBranchFilter = viewFilter, "main"
+	m, _ = updateModel(t, m, m.fetchRepos()())
+	m, _ = pressSpecial(m, tea.KeyEnter)
+
+	assert.NotContains(t, m.activeRepoFilter, filepath.ToSlash(unrelated))
 }
