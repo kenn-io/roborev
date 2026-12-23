@@ -113,6 +113,36 @@ func TestGenerateHooks(t *testing.T) {
 	}
 }
 
+func TestPostCommitSkipsRebase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	for _, state := range []string{"normal", "rebase-merge", "rebase-apply"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			repo := testutil.NewTestRepo(t)
+			fake := filepath.Join(repo.Root, "roborev")
+			require.NoError(t, os.WriteFile(fake, []byte("#!/bin/sh\necho \"$1\"\n"), 0o755))
+			want := "post-commit\n"
+			if state != "normal" {
+				require.NoError(t, os.Mkdir(filepath.Join(repo.Root, ".git", state), 0o755))
+				want = ""
+			}
+			run := func(script string) string {
+				t.Helper()
+				cmd := exec.CommandContext(t.Context(), "sh", "-ec", script)
+				cmd.Dir = repo.Root
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s", out)
+				return string(out)
+			}
+			assert.Equal(t, want+"appended\n", run(GeneratePostCommitWithBinary(fake)+"echo appended\n"))
+			embedded := embedSnippet("#!/bin/sh\necho existing\n", generateEmbeddableWithBinary(hookPostCommit, fake))
+			assert.Equal(t, want+"existing\n", run(embedded))
+		})
+	}
+}
+
 func TestEmbeddablePrePushReplaysStdinToExistingHook(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
@@ -397,6 +427,7 @@ func TestGenerateEmbeddableHooks(t *testing.T) {
 			assert.Contains(t, content, "return 0", "embeddable should use return, not exit")
 			assert.NotContains(t, content, "exit 0", "embeddable must not use exit 0")
 			assert.Contains(t, content, tc.marker, "embeddable should contain version marker")
+			content = strings.TrimSuffix(content, roborevHookEndMarker+"\n")
 			lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
 			assert.Equal(t, tc.funcName, strings.TrimSpace(lines[len(lines)-1]), "embeddable should end with function call")
 		})
