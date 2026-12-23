@@ -21,7 +21,6 @@ import (
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
-	"github.com/charmbracelet/colorprofile"
 	"github.com/muesli/termenv"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/tui/helplayout"
@@ -1459,7 +1458,7 @@ type Config struct {
 
 func programOptions() []tea.ProgramOption {
 	if strings.EqualFold(os.Getenv("ROBOREV_COLOR_MODE"), "none") {
-		return []tea.ProgramOption{tea.WithColorProfile(colorprofile.ASCII)}
+		return []tea.ProgramOption{tea.WithEnvironment(append(os.Environ(), "NO_COLOR=1"))}
 	}
 	return nil
 }

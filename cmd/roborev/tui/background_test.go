@@ -159,20 +159,29 @@ func TestBackgroundColorInput(t *testing.T) { //nolint:paralleltest // t.Setenv 
 func TestProgramColorModeNone(t *testing.T) { //nolint:paralleltest // t.Setenv
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("ROBOREV_COLOR_MODE", "none")
-	m := newModel(testEndpoint, withExternalIODisabled())
-	var profile colorprofile.Profile
-	opts := []tea.ProgramOption{
-		tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutSignalHandler(),
-		tea.WithColorProfile(colorprofile.TrueColor),
-		tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-			if colors, ok := msg.(tea.ColorProfileMsg); ok {
-				profile = colors.Profile
-				return tea.Quit()
+	t.Setenv("TTY_FORCE", "1")
+	t.Setenv("COLORTERM", "truecolor")
+	for term, want := range map[string]colorprofile.Profile{
+		"xterm-256color": colorprofile.ASCII,
+		"dumb":           colorprofile.NoTTY,
+	} {
+		t.Run(term, func(t *testing.T) {
+			t.Setenv("TERM", term)
+			m := newModel(testEndpoint, withExternalIODisabled())
+			var profile colorprofile.Profile
+			opts := []tea.ProgramOption{
+				tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutSignalHandler(),
+				tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+					if colors, ok := msg.(tea.ColorProfileMsg); ok {
+						profile = colors.Profile
+						return tea.Quit()
+					}
+					return nil
+				}),
 			}
-			return nil
-		}),
+			_, err := tea.NewProgram(m, append(opts, programOptions()...)...).Run()
+			require.NoError(t, err)
+			assert.Equal(t, want, profile)
+		})
 	}
-	_, err := tea.NewProgram(m, append(opts, programOptions()...)...).Run()
-	require.NoError(t, err)
-	assert.Equal(t, colorprofile.ASCII, profile)
 }
