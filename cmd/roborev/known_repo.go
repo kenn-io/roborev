@@ -14,38 +14,42 @@ import (
 func resolveKnownRepo(cmd *cobra.Command, ep daemon.DaemonEndpoint, path string) (string, error) {
 	ctx := cmd.Context()
 	client := liveDoctorDaemon{ep: ep}
-	repo, err := client.RegisteredRepo(ctx, path)
+	abs, err := absoluteRepoPath(path)
 	if err != nil {
 		return "", err
 	}
-	checkout, rootErr := gitrepo.Root(ctx, path)
-	// Keep exact stored directories unless the directory is itself a checkout.
-	if repo != nil && repo.RootPath == filepath.ToSlash(path) && (rootErr != nil || filepath.ToSlash(checkout) != repo.RootPath) {
-		return repo.RootPath, nil
+	repo, err := client.RegisteredRepo(ctx, abs)
+	if err != nil {
+		return "", err
 	}
-	// Resolve relative paths in the CLI's working directory, not the daemon's.
-	root := checkout
-	if rootErr == nil {
-		root, rootErr = gitrepo.MainRoot(ctx, checkout)
-	}
-	if rootErr != nil {
-		// Registered history remains available after a checkout is removed.
-		root = path
-		if !storage.IsWindowsAbsPath(path) {
-			root, err = filepath.Abs(path)
+	checkout, rootErr := gitrepo.Root(ctx, abs)
+	if rootErr == nil && (repo == nil || filepath.ToSlash(checkout) == repo.RootPath) {
+		if main, err := gitrepo.MainRoot(ctx, checkout); err == nil && main != abs {
+			registered, err := client.RegisteredRepo(ctx, main)
 			if err != nil {
 				return "", err
 			}
+			if registered != nil {
+				return registered.RootPath, nil
+			}
 		}
 	}
-	if root != path {
-		repo, err = client.RegisteredRepo(ctx, root)
-	}
-	if err != nil {
-		return "", err
+	// Synced identities can look like relative paths.
+	if repo == nil && abs != path {
+		repo, err = client.RegisteredRepo(ctx, path)
+		if err != nil {
+			return "", err
+		}
 	}
 	if repo == nil {
 		return "", withHint(invalidValue(fmt.Errorf("repository not found: %s", path)), "run roborev repo list to see registered repositories")
 	}
 	return repo.RootPath, nil
+}
+
+func absoluteRepoPath(path string) (string, error) {
+	if storage.IsWindowsAbsPath(path) {
+		return path, nil
+	}
+	return filepath.Abs(path)
 }

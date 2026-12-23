@@ -671,3 +671,26 @@ func TestExplicitRepoFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkedOnlyRepoFilters(t *testing.T) {
+	db := testutil.OpenTestDB(t)
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	daemonFromHandler(t, server.Handler())
+	_, linked := setupWorktree(t)
+	linked, err := filepath.EvalSymlinks(linked)
+	require.NoError(t, err)
+	_, err = db.GetOrCreateRepo(linked)
+	require.NoError(t, err)
+	t.Chdir(linked)
+	for _, cmd := range [][]string{{"report", "cost"}, {"report", "summary"}, {"job", "list"}} {
+		for _, path := range []string{linked, "."} {
+			root := newRootCmd()
+			var stderr bytes.Buffer
+			root.SetErr(&stderr)
+			captureStdout(t, func() {
+				assert.Zero(t, executeCLI(root, append(cmd, "--json", "--repo", path)), stderr.String())
+			})
+		}
+	}
+}

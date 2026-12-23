@@ -47,7 +47,7 @@ func resolveRepoIdentifier(ctx context.Context, arg string, showHistory bool) (r
 	}
 	// Show history from a subdirectory, but honor an explicit checkout root.
 	if arg == "." || (showHistory && resolved != root) {
-		main, err := gitrepo.MainRoot(ctx, root)
+		main, err := git.MainCheckoutRoot(ctx, root)
 		if err != nil {
 			return repoIdentifier{}, fmt.Errorf("resolve main checkout: %w", err)
 		}

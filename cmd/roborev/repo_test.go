@@ -787,3 +787,15 @@ func checkRepoDeleteRefused(t *testing.T, arg, nested string) {
 	command.SetArgs([]string{"delete", "--cascade", "--yes", arg})
 	require.ErrorContains(t, command.Execute(), "temporarily rename "+nested+" on disk")
 }
+
+func TestRepoDeleteRejectsUnrelatedMainCheckout(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.Run("init", "--separate-git-dir", filepath.Join(t.TempDir(), "metadata"))
+	repo.CommitFile("file.txt", "content", "initial")
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", linked)
+	repo.Run("config", "core.worktree", newTestGitRepo(t).Dir)
+	t.Chdir(linked)
+	_, err := resolveRepoIdentifier(t.Context(), ".", false)
+	require.ErrorContains(t, err, "resolve main checkout")
+}
