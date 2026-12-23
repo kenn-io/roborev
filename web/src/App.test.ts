@@ -80,18 +80,22 @@ function applicationResponse(input: RequestInfo | URL): Response {
 
 function renderAuthenticatedApp(
   path: string,
-  respond: (url: URL) => Response | Promise<Response> | undefined,
+  respond: (
+    url: URL,
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => Response | Promise<Response> | undefined,
 ): void {
   history.replaceState(null, "", path);
   vi.stubGlobal(
     "fetch",
-    vi.fn((input: RequestInfo | URL) => {
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(
         input instanceof Request ? input.url : input,
         location.origin,
       );
       return Promise.resolve(
-        respond(url) ??
+        respond(url, input, init) ??
           (url.pathname === "/api/ui/session/bootstrap"
             ? response(200, credentials)
             : applicationResponse(input)),
@@ -1040,43 +1044,40 @@ describe("App", () => {
     jobs: Array<typeof job>,
   ): Promise<{ actions: string[]; row: (id: number) => HTMLElement }> {
     const actions: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(
-          input instanceof Request ? input.url : input,
-          location.origin,
-        );
-        if (url.pathname === "/api/ui/session/bootstrap") {
-          return response(200, credentials);
-        }
-        if (url.pathname === "/api/jobs") {
-          const id = url.searchParams.get("id");
-          return response(200, {
-            jobs: jobs.filter((each) => id === null || each.id === Number(id)),
-            has_more: false,
-            stats: { queued: jobs.length, done: 0, closed: 0, open: 1 },
-          });
-        }
-        if (url.pathname === "/api/ui/review-projection") {
-          return response(200, { responses: [] });
-        }
-        if (
-          url.pathname === "/api/job/cancel" ||
-          url.pathname === "/api/job/rerun"
-        ) {
-          const body = (
-            input instanceof Request
-              ? await input.clone().json()
-              : JSON.parse(String(init?.body))
-          ) as { job_id: number };
-          actions.push(`${url.pathname.split("/").at(-1)} ${body.job_id}`);
-          return response(200, { success: true });
-        }
-        return applicationResponse(input);
-      }),
-    );
-    render(App);
+    renderAuthenticatedApp("/reviews", (url, input, init) => {
+      if (url.pathname === "/api/jobs") {
+        const id = url.searchParams.get("id");
+        return response(200, {
+          jobs: jobs.filter((each) => id === null || each.id === Number(id)),
+          has_more: false,
+          stats: { queued: jobs.length, done: 0, closed: 0, open: 1 },
+        });
+      }
+      if (url.pathname === "/api/ui/review-projection") {
+        return response(200, { responses: [] });
+      }
+      if (
+        url.pathname !== "/api/job/cancel" &&
+        url.pathname !== "/api/job/rerun"
+      )
+        return;
+      const body =
+        input instanceof Request
+          ? input.clone().json()
+          : Promise.resolve(JSON.parse(String(init?.body)));
+      return body.then(
+        ({ job_id, request_id }: { job_id: number; request_id?: string }) => {
+          const action = url.pathname.split("/").at(-1);
+          actions.push(`${action} ${job_id}`);
+          return response(
+            200,
+            action === "rerun"
+              ? { success: true, job_id, request_id }
+              : { success: true },
+          );
+        },
+      );
+    });
     const row = (id: number) =>
       screen.getByRole("button", { name: new RegExp(`^${id} `) });
     await screen.findByRole("button", { name: new RegExp(`^${jobs[0]!.id} `) });
@@ -1138,6 +1139,31 @@ describe("App", () => {
 
     await vi.waitFor(() => expect(actions).toEqual(["cancel 19"]));
   });
+
+  test.each([
+    ["status", "Filter reviews by status", ".kit-filter-dropdown__panel"],
+    ["repository", "Filter by repository", ".repo-picker .dropdown"],
+  ])(
+    "ignores x in the open %s filter dropdown",
+    async (_name, title, panel) => {
+      await showQueue([{ ...job, status: "running" }]);
+      await press("j");
+      const trigger = screen.getByTitle(title);
+      trigger.focus();
+      await fireEvent.click(trigger);
+      const option = document.querySelector<HTMLElement>(`${panel} button`)!;
+
+      for (const target of [trigger, option]) {
+        const x = new KeyboardEvent("keydown", {
+          key: "x",
+          bubbles: true,
+          cancelable: true,
+        });
+        target.dispatchEvent(x);
+        expect(x.defaultPrevented).toBe(false);
+      }
+    },
+  );
 
   test("cancels the open review rather than the highlighted row", async () => {
     const { actions, row } = await showQueue(queue);

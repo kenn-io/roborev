@@ -62,7 +62,14 @@
   }
 
   // The job `x` and `r` act on: the open review, else the highlighted row.
+  // None while a filter dropdown is open, so a key pressed there changes no job.
   function actionTarget() {
+    if (
+      document.querySelector(
+        ".kit-filter-dropdown__panel, .repo-picker .dropdown",
+      )
+    )
+      return undefined;
     const jobsStore = stores.roborevJobs;
     const id =
       jobsStore?.getSelectedJobId() ?? jobsStore?.getHighlightedJobId();

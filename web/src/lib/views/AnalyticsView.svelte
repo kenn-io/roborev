@@ -253,10 +253,7 @@
     const options = values
       .filter(Boolean)
       .map((value) => ({ value, label: value }));
-    return [
-      { value: "", label: allLabel },
-      ...(selected ? withCurrent(options, selected) : options),
-    ];
+    return withCurrent([{ value: "", label: allLabel }, ...options], selected);
   }
 
   function splitValueLabel(value: string): string {
