@@ -1012,6 +1012,9 @@ review_type = "security"
 allow_failure = true
 timeout = "3m"
 
+[review.panels.quick]
+members = ["bug"]
+
 [review.panels.branch_final]
 members = ["bug", "security"]
 synthesis_agent = "codex"
