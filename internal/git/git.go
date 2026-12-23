@@ -2846,10 +2846,14 @@ func IsUnsupportedCommitTrailerError(stderr string) bool {
 		strings.Contains(lower, "trailer")
 }
 
-// IsWorkingTreeClean returns false if status fails or reports changes.
+// IsWorkingTreeClean returns true if the working tree has no uncommitted or untracked changes
 func IsWorkingTreeClean(repoPath string) bool {
-	output, err := newGitCmd("-C", repoPath, "status", "--porcelain").Output()
-	return err == nil && len(strings.TrimSpace(string(output))) == 0
+	cmd := newGitCmd("-C", repoPath, "status", "--porcelain")
+	output, err := cmd.Output()
+	if err != nil {
+		return false // Assume dirty if we can't check
+	}
+	return len(strings.TrimSpace(string(output))) == 0
 }
 
 // CheckoutBranch switches to the given branch in the repository.
