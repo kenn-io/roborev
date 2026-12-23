@@ -11,7 +11,6 @@ import (
 	"go.kenn.io/kit/pathenv"
 
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/config"
 )
 
 // smokeSchema is the strict-mode JSON Schema that check-agents sends to agents
@@ -85,8 +84,7 @@ Examples:
 					continue
 				}
 
-				a = agent.WithCodexSkillsDisabled(a, config.ResolveDisableCodexReviewSkills(repoPath, cfg))
-				a = agent.WithCodexUserConfigIgnored(a, config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg))
+				a = applyCodexReviewSettings(a, repoPath, cfg)
 
 				cmdName := ""
 				if ca, ok := a.(agent.CommandAgent); ok {

@@ -138,11 +138,9 @@ func TestCheckAgentsCodexReviewSettings(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			setupConfigEnv(t, tt.config, "")
-			dir := t.TempDir()
-			log := filepath.Join(dir, "args")
+			log := filepath.Join(t.TempDir(), "args")
 			t.Setenv("CODEX_ARGS_FILE", log)
-			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte(`#!/bin/sh
+			t.Cleanup(testutil.MockBinaryInPath(t, "codex", `#!/bin/sh
 case "$*" in
   *--help*) echo "usage --sandbox --ignore-user-config"; exit 0;;
 esac
@@ -151,7 +149,7 @@ case "$*" in
   *--ignore-user-config*) echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"ok\":true}"}}';;
   *) exit 1;;
 esac
-`), 0o755))
+`))
 			cmd := checkAgentsCmd()
 			cmd.SetArgs([]string{"--agent", "codex"})
 			err := cmd.Execute()

@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -342,4 +344,16 @@ func TestLocalReviewClaudeUsesConfiguredAPIKey(t *testing.T) {
 	key, err := os.ReadFile(keyFile)
 	require.NoError(t, err)
 	assert.Equal(t, "configured-test-key", string(key))
+}
+
+func TestLocalReviewDroidPrintsOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture is a POSIX shell script")
+	}
+	t.Cleanup(testutil.MockBinaryInPath(t, "droid", `#!/bin/sh
+echo '{"schema_version":4,"summary":"Droid answer","verdict":"pass","findings":[]}'
+`))
+	h := newReviewHarness(t)
+	require.NoError(t, h.run(runOpts{Agent: "droid"}))
+	assert.Equal(t, 1, strings.Count(h.Out.String(), "Droid answer"), h.Out.String())
 }

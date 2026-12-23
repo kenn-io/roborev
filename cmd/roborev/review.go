@@ -510,6 +510,11 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 	return start + separator + end, nil
 }
 
+func applyCodexReviewSettings(a agent.Agent, repoPath string, cfg *config.Config) agent.Agent {
+	a = agent.WithCodexSkillsDisabled(a, config.ResolveDisableCodexReviewSkills(repoPath, cfg))
+	return agent.WithCodexUserConfigIgnored(a, config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg))
+}
+
 // runLocalReview runs a review directly without the daemon
 func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
 	ctx := cmd.Context()
@@ -582,14 +587,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		model, repoPath, cfg, workflow, reasoning,
 	)
-	a = agent.WithCodexSkillsDisabled(
-		a,
-		config.ResolveDisableCodexReviewSkills(repoPath, cfg),
-	)
-	a = agent.WithCodexUserConfigIgnored(
-		a,
-		config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg),
-	)
+	a = applyCodexReviewSettings(a, repoPath, cfg)
 
 	// Configure provider for pi agent
 	if provider != "" {
