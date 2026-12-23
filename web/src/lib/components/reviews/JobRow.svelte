@@ -107,6 +107,8 @@
   {onclick}
   {onfocus}
   onkeydown={(e) => {
+    // Keys on the expand arrow are the arrow's own.
+    if (e.target !== e.currentTarget) return;
     if (e.key === "Enter" || e.key === " ") onclick();
   }}
 >

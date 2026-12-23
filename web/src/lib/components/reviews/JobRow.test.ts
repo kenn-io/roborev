@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import JobRow from "./JobRow.svelte";
@@ -204,6 +204,30 @@ describe("JobRow", () => {
   });
 
   describe("panel rows", () => {
+    it.each(["Enter", " "])(
+      "opens the review for %j on the row, not on its expand arrow",
+      async (key) => {
+        const onclick = vi.fn();
+        render(JobRow, {
+          props: {
+            job: makeJob(),
+            selected: false,
+            highlighted: false,
+            onclick,
+            expandable: true,
+            ontoggle: () => {},
+          },
+        });
+        const arrow = screen.getByRole("button", { name: /expand panel/i });
+
+        await fireEvent.keyDown(arrow, { key });
+        expect(onclick).not.toHaveBeenCalled();
+
+        await fireEvent.keyDown(arrow.closest("tr")!, { key });
+        expect(onclick).toHaveBeenCalledOnce();
+      },
+    );
+
     it("renders a chevron, outcome split, and aggregate cost on a panel parent", () => {
       const parent: ReviewJob = {
         ...makeJob(JSON.stringify({ has_cost: true, cost_usd: 0.05 })),
