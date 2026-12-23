@@ -1042,13 +1042,15 @@ describe("App", () => {
 
   async function showQueue(
     jobs: Array<typeof job>,
+    members: Array<typeof job> = [],
   ): Promise<{ actions: string[]; row: (id: number) => HTMLElement }> {
     const actions: string[] = [];
     renderAuthenticatedApp("/reviews", (url, input, init) => {
       if (url.pathname === "/api/jobs") {
         const id = url.searchParams.get("id");
+        const rows = url.searchParams.has("panel_run") ? members : jobs;
         return response(200, {
-          jobs: jobs.filter((each) => id === null || each.id === Number(id)),
+          jobs: rows.filter((each) => id === null || each.id === Number(id)),
           has_more: false,
           stats: { queued: jobs.length, done: 0, closed: 0, open: 1 },
         });
@@ -1171,6 +1173,28 @@ describe("App", () => {
     await expectFirst(20);
     await tick();
     expect(sort).toHaveFocus();
+  });
+
+  test("moves focus to the panel row when Left Arrow removes a focused member", async () => {
+    const run = { panel_run_uuid: "run-1" };
+    const panel = {
+      ...job,
+      ...run,
+      panel_role: "synthesis",
+      panel_summary: { members_total: 1 },
+    };
+    const member = { ...job, ...run, id: 18, panel_role: "member" };
+    const { row } = await showQueue([panel], [member]);
+
+    await press("j");
+    await press("ArrowRight");
+    await screen.findByRole("button", { name: /^18 / });
+    await press("j");
+    expect(row(18)).toHaveFocus();
+    await press("ArrowLeft");
+
+    await vi.waitFor(() => expect(row(17)).toHaveFocus());
+    expect(row(17)).toHaveClass("highlighted");
   });
 
   test.each([

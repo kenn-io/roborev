@@ -61,12 +61,13 @@
     document.querySelector<HTMLElement>(".job-row.highlighted")?.focus();
   }
 
-  // A reload that moves the focused row, as after `r`, drops its focus. Only a
-  // row that already has focus gets it back, so reloads never take focus. This
+  // A reload that moves the focused row, as after `r`, drops its focus, and so
+  // does collapsing the panel around a focused member. Focus follows the
+  // highlight only from a row that already has it, so neither takes focus. This
   // watches the rows because the daemon's event can reload them after the rerun
   // call returns.
   $effect.pre(() => {
-    stores.roborevJobs?.getJobs();
+    stores.roborevJobs?.getVisibleJobs();
     if (document.activeElement?.matches(".job-row.highlighted"))
       void focusHighlightedRow();
   });
