@@ -475,6 +475,22 @@ func TestRunAgentHookEncodesKitStopResponse(t *testing.T) {
 	assert.Contains(t, output["reason"], "roborev-fix skill is missing")
 }
 
+// usePiAgentDir selects dir through PI_CODING_AGENT_DIR, which counts for an
+// agent only when its executable is on PATH.
+func usePiAgentDir(executable string) func(*testing.T, string) {
+	return func(t *testing.T, dir string) {
+		t.Helper()
+		t.Setenv("PI_CODING_AGENT_DIR", dir)
+		stubBin := t.TempDir()
+		stubName := executable
+		if runtime.GOOS == "windows" {
+			stubName += ".bat"
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(stubBin, stubName), []byte("exit 0\n"), 0o755))
+		t.Setenv("PATH", stubBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+}
+
 func TestRunAgentHookReportsFixSkillStateInTriggeredReminder(t *testing.T) {
 	agents := []struct {
 		hookAgent  kitagenthook.Agent
@@ -491,18 +507,12 @@ func TestRunAgentHookReportsFixSkillStateInTriggeredReminder(t *testing.T) {
 		{
 			hookAgent: kitagenthook.AgentOmp, skillAgent: skills.AgentOmp,
 			reminder: "Invoke /skill:roborev-fix for review jobs 17 and 23.",
-			useHome: func(t *testing.T, dir string) {
-				t.Setenv("PI_CODING_AGENT_DIR", dir)
-				// A directory set only by PI_CODING_AGENT_DIR is detected only
-				// with omp on PATH.
-				stubBin := t.TempDir()
-				stubName := "omp"
-				if runtime.GOOS == "windows" {
-					stubName += ".bat"
-				}
-				require.NoError(t, os.WriteFile(filepath.Join(stubBin, stubName), []byte("exit 0\n"), 0o755))
-				t.Setenv("PATH", stubBin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			},
+			useHome:  usePiAgentDir("omp"),
+		},
+		{
+			hookAgent: kitagenthook.AgentPi, skillAgent: skills.AgentPi,
+			reminder: "Invoke /skill:roborev-fix for review jobs 17 and 23.",
+			useHome:  usePiAgentDir("pi"),
 		},
 	}
 	states := []struct {

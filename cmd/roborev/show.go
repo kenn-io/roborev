@@ -144,7 +144,8 @@ Job IDs are displayed in review notifications and the TUI.
 
 In a git repo, the argument is first tried as a git ref. A positive numeric
 argument is tried as a job ID if the ref cannot be resolved or has no review.
-When the ref has no review, a note on stderr reports the retry.
+When the ref has no review, a note on stderr reports the retry. With --json, a
+failed command leaves out the note so stderr holds only the JSON error.
 Use --job to force job ID.
 
 Examples:
@@ -281,7 +282,9 @@ Examples:
 				resp.Body.Close()
 				// Say which lookup missed, so a reader of the job review (or of
 				// the job error below) knows the commit was tried first.
-				fmt.Fprintf(cmd.ErrOrStderr(), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
+				// Under --json the note is held back, so a failure leaves the
+				// JSON error alone on stderr.
+				fmt.Fprintf(cliWarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
 				query.Del("sha")
 				query.Del("repo")
 				query.Set("job_id", numericRefArg)

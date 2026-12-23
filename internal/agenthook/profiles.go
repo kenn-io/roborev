@@ -27,6 +27,7 @@ var profileExecutables = map[kitagenthook.Agent][]string{
 	kitagenthook.AgentGemini:  {"gemini"},
 	kitagenthook.AgentHermes:  {"hermes"},
 	kitagenthook.AgentOmp:     {"omp"},
+	kitagenthook.AgentPi:      {"pi"},
 	kitagenthook.AgentQwen:    {"qwen"},
 	AgentGrok:                 {"grok"},
 	AgentZcode:                {"zcode"},
@@ -111,6 +112,11 @@ func LocalProfileDisplayName(agent kitagenthook.Agent) (string, bool) {
 }
 
 func profileInstalled(agent kitagenthook.Agent) bool {
+	// Inside an omp profile session, Pi's directory variable names an omp
+	// directory even when pi is on PATH.
+	if !skills.Detected(skills.Agent(agent)) {
+		return false
+	}
 	for _, executable := range profileExecutables[agent] {
 		if agent == kitagenthook.AgentCursor && executable == "agent" {
 			if reviewagent.IsAvailable("cursor") {
@@ -121,9 +127,6 @@ func profileInstalled(agent kitagenthook.Agent) bool {
 		if _, err := pathenv.LookPath(executable); err == nil {
 			return true
 		}
-	}
-	if !skills.Detected(skills.Agent(agent)) {
-		return false
 	}
 	path := ""
 	var err error

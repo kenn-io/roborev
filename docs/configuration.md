@@ -408,9 +408,11 @@ agents addressing findings. Fix and refine planning also receive it with
 `--plan` or `--plan-only`. It appears at the end of triggered reminders for
 every Agent Hook profile. Missing or empty guidance preserves the existing
 automatic behavior. With guidance configured, direct `roborev fix` runs record
-whether changes were applied and preserve the agent's final explanation before
-closing each review. Batch runs record a neutral batch outcome, while the agent
-report gives every job ID a fixed or skipped disposition.
+whether changes were applied and preserve the agent's final explanation. Batch
+runs that make changes record a neutral batch outcome, while the agent report
+gives every job ID a fixed or skipped disposition. Runs that change nothing
+record "No changes applied" and the agent's report with or without guidance. See
+[Fixing Reviews](/docs/commands/#fixing-reviews) for when a review stays open.
 
 This key is not accepted in `.roborev.toml` and has no CLI or environment
 override. Agent Hook's `--config` option still controls profile thresholds and
@@ -1153,6 +1155,13 @@ roborev can use a configured backup agent. This is useful when your primary
 agent has usage caps. For example, Codex plans often hit rate limits during
 heavy review sessions, so falling back to Claude Code keeps reviews flowing.
 
+If the primary agent fails while planning or making changes, `fix` and `refine`
+retry the step with the backup and use it for the rest of the run. With `fix`,
+the backup continues from any edits the primary left in your checkout. `refine`
+retries implementation in a clean worktree and repairs failed hooks in your
+checkout. `fix --resume-session` and `fix --goal` don't switch agents mid-run.
+After a switch, `--model` doesn't apply to the backup.
+
 An explicit Codex permission refusal uses the backup immediately, without
 retrying the denied request.
 
@@ -1322,8 +1331,11 @@ exclude_patterns = ["*.min.js", "dist/"]
 ```
 
 Patterns can be filenames, directory names (with trailing `/`), or glob patterns
-(including `**`). Both global and repo-level patterns are merged. User patterns
-are appended to the built-in exclusion list.
+(including `**`). A pattern with a trailing `/` that matches a parent folder,
+such as `vendor/` or `v*/`, also excludes git submodules inside it. To exclude
+only the submodule, use its exact path from the repo root, such as
+`vendor/dep/`; `dep/` or `vendor/d*/` won't match it. Both global and repo-level
+patterns are merged. User patterns are appended to the built-in exclusion list.
 
 A commit or range review whose changed files are all excluded is skipped with a
 "nothing to review" reason, without a verdict, because no reviewer saw any code.
@@ -1735,6 +1747,11 @@ Changing `max_workers` resizes the worker pool without a restart. Lowering it
 never cancels a running job: each busy worker above the new limit finishes its
 job, then stops. If the daemon was started with `--workers`, that flag keeps the
 pool size fixed and the daemon logs that it ignored the new file value.
+
+Changing `[ci] enabled` starts or stops GitHub polling without a restart. After
+you turn it off, the daemon starts no more polls, and a review already running
+still posts when it finishes. Retries, cleanup of closed PRs, and the CI time
+limit (`batch_timeout`) wait until CI is on again.
 
 ### Browser Application
 
@@ -2250,6 +2267,11 @@ retrying.
     when registering repos. Otherwise, `roborev init` auto-starts a background
     daemon that the service must stop before it can start.
 
+Before you run a snippet below that writes a service file, check that
+`command -v roborev` prints an absolute path, one that starts with `/`. Spaces
+in the path are fine, but special characters such as `&`, `<`, `%`, `"`, `'`,
+and `\` can break the service file.
+
 **macOS (launchd):**
 
 ```bash
@@ -2257,7 +2279,7 @@ retrying.
 ROBOREV_BIN="$(command -v roborev)"
 BREW_PREFIX="$(brew --prefix 2>/dev/null || echo /usr/local)"
 
-mkdir -p ~/Library/Logs/roborev
+mkdir -p ~/Library/Logs/roborev ~/Library/LaunchAgents
 cat > ~/Library/LaunchAgents/com.roborev.daemon.plist << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2418,7 +2440,7 @@ Description=roborev daemon
 After=network.target
 
 [Service]
-ExecStart=${ROBOREV_BIN} daemon run
+ExecStart="${ROBOREV_BIN}" daemon run
 Restart=on-failure
 
 [Install]
@@ -2996,6 +3018,11 @@ event = "review.*"
 branches = ["main", "release/*"]
 type = "kata"    # Built-in: creates Kata issues for failures/findings
 ```
+
+The Beads and Kata hooks open an issue when a review fails to run or reports
+findings. When a panel of several reviewers runs, they open at most one issue,
+for the combined result, instead of one per reviewer. When you review a range of
+commits, the Beads issue title names the last commit in the range.
 
 ### Hook Options
 

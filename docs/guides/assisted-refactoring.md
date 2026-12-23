@@ -131,18 +131,20 @@ roborev fix --batch 42 43 44       # Batch specific jobs into one prompt
 roborev fix --min-severity medium  # Skip low-severity findings
 ```
 
-The agent reads the review findings, applies changes, commits, and closes the
-review. This is a one-shot fix. For an iterative loop with re-review, see
+The agent reads the review findings, applies changes, commits them, and closes
+the review, unless a review of the fix commit can't be queued. This is a
+one-shot fix. For an iterative loop with re-review, see
 [`roborev refine`](/docs/guides/auto-fixing/).
 
 To require the fix agent to verify suggestions rather than apply them blindly,
 set global [`fix_guidelines`](/docs/configuration/#fix-guidelines). The policy
 reaches direct fixes, batch fixes, fix commit retries, and `refine`, including
-refine planning. It does not change the separate `analyze --fix` workflow. When
-the fix agent intentionally leaves a finding unchanged, the job records the
-no-change outcome and the agent's explanation before it closes. A policy-aware
-batch records a neutral batch outcome and preserves the agent's fixed or skipped
-disposition for every job ID.
+refine planning. It does not change the separate `analyze --fix` workflow. If
+`roborev fix` changes nothing because the agent declined the findings, the
+review stays open with the agent's explanation. If you agree, close it with
+`roborev job close <job_id>`. A policy-aware batch that makes changes records a
+neutral batch outcome and preserves the agent's fixed or skipped disposition for
+every job ID.
 
 Use `--batch` to concatenate multiple reviews into a single prompt so the agent
 sees all findings at once. This is faster and gives the agent more context to
@@ -205,7 +207,10 @@ Or batch them into a single agent prompt for faster, more coordinated fixes:
 roborev fix --batch 42 43 44
 ```
 
-When complete, the agent commits its changes and the jobs are closed.
+If the agent makes any changes, roborev closes every job in the batch, including
+jobs whose findings it skipped, unless a review of the fix commit can't be
+queued. If it changes nothing, they all stay open, unless the agent reports that
+every finding is below the minimum severity.
 
 ### Batch Analyze, Then Fix
 
@@ -358,6 +363,7 @@ max_prompt_size = 204800
 | `--reasoning <level>` | Legacy or exact reasoning level; see [Reasoning Levels](/docs/configuration/#reasoning-levels) |
 | `--quiet` | Suppress agent output |
 | `--open` | Fix all open reviews on the current branch (default when no job IDs given) |
+| `--goal` | Run implementation in Codex Goal mode until Codex completes the goal (requires Codex CLI with App Server Goal support; incompatible with `--list` and `--plan-only`) |
 | `--batch` | Concatenate multiple reviews into a single agent prompt instead of fixing one at a time |
 | `--batch-size <n>` | Pack up to N reviews into each agent invocation, bounded by `max_prompt_size`. Multiple invocations are issued when more than N reviews are open. Mutually exclusive with `--batch` and `--list`. |
 | `--resume` | Reuse the agent's session ID across calls within a single fix run so chained fixes build on prior context |

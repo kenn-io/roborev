@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-19
+last_edited: 2026-12-21
 title: Command Cheat Sheet
 description: Quick reference for all roborev commands and flags
 ---
@@ -102,10 +102,9 @@ roborev job comment --job 42 "Fixed and verified the findings"
 roborev job close 42
 ```
 
-`fix` runs a foreground agent that can edit and commit code and closes completed
-jobs automatically. Re-review the resulting commit for fresh verification.
-`fix --list` previews work, and `refine` automates repeated review and fix
-cycles.
+`fix` runs a foreground agent that can edit and commit code and requests a
+review of the fix commit. `fix --list` previews work, and `refine` automates
+repeated review and fix cycles.
 
 ### IDs, repositories and servers
 
@@ -180,6 +179,8 @@ output.
 | Variable | Purpose |
 | --- | --- |
 | `ROBOREV_DATA_DIR` | Local config, runtime, database and logs; default `~/.roborev`. |
+| `ROBOREV_AUTH_KEY` | Shared daemon auth key when neither `auth_key` nor `auth_key_file` is set in global config; see [Daemon authentication](/docs/configuration/#daemon-authentication). |
+| `ROBOREV_AUTH_KEY_FILE` | Path to an owner-only file containing the daemon auth key; cannot be set alongside `ROBOREV_AUTH_KEY`. |
 | `ROBOREV_COLOR_MODE` | Color theme: `auto`, `dark`, `light`, or `none`. |
 | `NO_COLOR` | Disable color output. |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry. |
@@ -192,6 +193,13 @@ the [README](https://github.com/kenn-io/roborev#environment-variables) lists
 specialized hook and sync overrides.
 
 ## Essentials
+
+If the repository already has a `post-commit` hook, `roborev init` adds its
+review command only when the hook is a shell script. Make a hook in another
+language, such as Python or Node, run `roborev post-commit` itself. On macOS and
+Linux, Git skips a hook that isn't executable, so run `chmod +rx` on it. Run
+`roborev doctor` to check whether Git can run the hook and whether it calls
+roborev.
 
 ```bash
 roborev init --agent codex    # Initialize repo + daemon + hook
@@ -403,8 +411,8 @@ current branch by default. Use `--all-branches` to omit the branch filter.
 `--all-branches` and `--branch` cannot be combined.
 
 `--status` takes one of `queued`, `running`, `done`, `failed`, `canceled`,
-`applied`, `rebased` or `skipped`. An unknown status exits with code `4`. A
-repeated `--status` or a positional argument exits with code `2`. Run one
+`applied`, `rebased` or `skipped`. An unknown or empty status exits with code
+`4`. A repeated `--status` or a positional argument exits with code `2`. Run one
 command per status to check several states.
 
 Jobs created by `roborev analyze` record the analysis type and the files that
@@ -427,8 +435,9 @@ the daemon has an active browser listener. See
 
 A local Git ref takes precedence when it has a review. If a positive numeric
 argument resolves to a ref with no review, `show` retries it as a job ID and
-prints a note on stderr that names the commit and the job. Use `--job` to skip
-the ref lookup.
+prints a note on stderr that names the commit and the job. With `--json`, a
+failed command leaves out the note so stderr holds only the JSON error. Use
+`--job` to skip the ref lookup.
 
 When the argument is a numeric job ID, `--prompt` can display the stored prompt
 while the job is queued or running; review output does not exist until the job
@@ -631,6 +640,7 @@ Each entry in `check.findings` has these members:
 | `outcome` | string | `kept` when the finding stayed in the review. `dropped` when the checker refuted it and roborev removed it from `findings`. On a compact review, `dropped` covers fixed, false-positive and duplicate findings |
 | `finding` | object | The finding as the checker received it, in the same form as a member of `findings` |
 | `verdicts` | array | Every verdict the checker returned for this finding. Each has `keep` (boolean), `evidence` (the command it ran and its output, or what refutes the finding), and `reason` (one sentence). A member the checker left blank is omitted. A compact review has one verdict per finding, whose `evidence` holds one `file:start-end: quote` line per accepted reference, or `duplicate of Fn` |
+| `labels` | array | Only on kept findings that [CI labeling](/docs/integrations/github/#labeling-checked-findings) classified. Every label returned for this finding, each with `label` (`real`, `nit`, `unlikely`, or `wrong`) and `reason` |
 
 With the CI checker, a finding drops only when exactly one verdict has `keep`
 set to `false` and both `evidence` and `reason` set. Every other finding is
@@ -723,9 +733,11 @@ empty export.
     `database_id`, or its review was rerun or removed. Discard it and backfill
     with `--since`. A `database_id` change between pages of one export also
     exits `3`.
-- **Exit code `1`:** the cursor is malformed or its version is unsupported. A
-    cursor rejected on a later page was created by this export, so it also exits
-    `1`; retry the original command.
+- **Exit code `1`:** the cursor is empty, malformed, or its version is
+    unsupported. Passing an explicit empty `--cursor` (such as from an empty
+    checkpoint file) fails instead of exporting the full history; omit
+    `--cursor` until a checkpoint exists. A cursor rejected on a later page was
+    created by this export, so it also exits `1`; retry the original command.
 
 Cursor resume is not an overlap scan. A review that completes later with
 `completed_at` earlier than an already consumed cursor position will not be
@@ -752,9 +764,11 @@ With [PostgreSQL sync](/docs/advanced/postgres-sync/), a change pulled from
 another machine keeps the `updated_at` that machine recorded. Overlap the bound
 by more than your sync delay so those changes are not missed.
 
-After upgrading, run one full export without `--updated-since` to correct
-`source_machine_id` on reviews exported by older releases. Reviews already
-stamped with the local machine remain indistinguishable from local reviews.
+After upgrading, run one full export without `--cursor` or `--updated-since` to
+correct reviews exported by older releases: `source_machine_id` on any review,
+and `commit_sha`, which was `null` on panel reviews of a single commit. Reviews
+already stamped with the local machine remain indistinguishable from local
+reviews.
 
 !!! warning "Review content may be sensitive"
 
@@ -1012,6 +1026,26 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 
 ## Fixing Reviews
 
+`roborev fix` queues a review of the fix commit if it doesn't already have one.
+If your hook batches commits, waits for a quiet period, or reviews whole
+branches, the fix commit gets its own review in addition to the hook's review.
+
+`roborev fix` closes a review after the agent makes changes for it. If the agent
+changes nothing, the review stays open with a comment containing the agent's
+report, unless the agent reports that every finding is below the minimum
+severity. A commit, a change to a tracked file (even one with uncommitted
+edits), or adding or removing an untracked file that Git doesn't ignore counts
+as a change. Edits to existing untracked files count, too.
+
+With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
+the agent changes anything, roborev closes every review in that batch, including
+ones whose findings the agent skipped.
+
+If `fix` can't queue a review of the fix commit, it leaves the original reviews
+open and comments on each with the commit ID. If the fix commit is excluded from
+reviews, or reviews are paused for the repository, no review is queued and the
+original reviews still close.
+
 ```bash
 roborev fix                        # Fix all open reviews on this branch
 roborev fix 123                    # Fix a specific review by job ID
@@ -1045,7 +1079,7 @@ roborev fix --min-severity medium  # Skip low-severity findings
 | `--batch-size <n>` | Pack up to N reviews into each agent invocation, bounded by `max_prompt_size`. Multiple invocations are issued when more than N reviews are open. Mutually exclusive with `--batch` and `--list`. |
 | `--resume` | Reuse the agent's session ID across calls within a single fix run so chained fixes build on prior context |
 | `--resume-session <id>` | Start fixing in an existing agent session and reuse it across calls |
-| `--list` | List open reviews with details (job ID, ref, branch, agent, verdict) without running any fixes |
+| `--list` | List open reviews with details (job ID, ref or analysis type and files, branch, agent, verdict) without running any fixes |
 | `--newest-first` | Process jobs newest first instead of oldest first |
 | `--min-severity <level>` | Only fix findings at or above this severity (`low`/`medium`/`high`/`critical`) |
 
@@ -1251,7 +1285,8 @@ roborev report summary --findings --by member
 
 The summary includes:
 
-- **Overview**: Job counts by status (done, failed, canceled, queued, running)
+- **Overview**: Job counts by status (done, failed, canceled, skipped, queued,
+    running)
 - **Verdicts**: Pass/fail counts, pass rate, and resolution rate for addressed
     failures
 - **Agent breakdown**: Per-agent job counts, pass rate, and median review
@@ -1747,8 +1782,8 @@ roborev ci review --comment                  # Post results as PR/MR comment
 | `--gl-repo <group/project>` | GitLab project path, subgroups allowed (default: `CI_MERGE_REQUEST_PROJECT_PATH`, then `CI_PROJECT_PATH`); mutually exclusive with `--gh-repo` |
 | `--gl-host <url>` | GitLab server URL or hostname; selects GitLab (default: `CI_SERVER_URL`, then `GITLAB_HOST`/`GL_HOST`); hardcode it in the job script when `GITLAB_TOKEN` is protected; mutually exclusive with `--gh-repo` |
 | `--pr <number>` | PR number / GitLab MR IID (default: `GITHUB_EVENT_PATH` or `CI_MERGE_REQUEST_IID`) |
-| `--agent <names>` | Agents to use (comma-separated, default: auto-detect) |
-| `--review-types <types>` | Review types to run (comma-separated: `security`, `design`, `lookahead`, `test-value`, `exhaustive`, `default`) |
+| `--agent <names>` | Agents to use (comma-separated, default: `[ci]` config, then auto-detect) |
+| `--review-types <types>` | Review types to run (comma-separated: `security`, `design`, `lookahead`, `test-value`, `exhaustive`, `default`; default: `[ci]` config, then `security`) |
 | `--reasoning <level>` | Legacy (`fast`/`standard`/`thorough`/`maximum`) or exact (`low`/`medium`/`high`/`xhigh`/`max`) reasoning |
 | `--min-severity <level>` | Lowest severity that fails the combined review (`low`/`medium`/`high`/`critical`); lower findings are still reported |
 | `--upsert-comments` | Update the previous roborev comment instead of adding one (overrides `[ci] upsert_comments`) |
@@ -1760,6 +1795,16 @@ where you want review results as part of the build, not as a background service.
 Refs such as `HEAD~3..HEAD` resolve to commit SHAs before the agents start.
 Prompts, finding location checks, synthesis, and the final comment use those
 same commits even if a branch moves during the review.
+
+Without flags, `ci review` runs the agents and review types from the `[ci]`
+config, including a `[ci.reviews]` table. With only `--agent`, each agent runs
+the types the config gives it. An agent with no types in the table, whether
+unlisted or set to `[]`, runs every type in the table; to skip an agent, leave
+it out of `--agent`. With `--review-types`, every agent runs the types you name.
+The agents come from `--agent`, or else from `[ci] agents` or auto-detection,
+not from the table. If the config lists no reviews, as with an empty
+`[ci.reviews]` table in the repo, `ci review` skips the review and exits `0`
+unless you pass `--review-types`.
 
 With `--comment`, roborev calls the forge only when at least one completed agent
 produced substantive review output. Empty responses and roborev's empty-output
@@ -1845,6 +1890,9 @@ roborev analyze refactor --branch=feature-xyz      # Analyze a specific branch
 roborev analyze security ./...                     # Security-focused analysis
 roborev analyze --list                             # List analysis types
 ```
+
+With `--fix`, the analysis job closes when roborev detects changes and stays
+open otherwise.
 
 | Flag | Description |
 |------|-------------|
@@ -2070,7 +2118,7 @@ roborev agent setup --mcp               # Also register MCP
 roborev agent setup --check             # Check readiness
 roborev agent setup --print             # Print Claude and Codex MCP commands
 roborev agent hook install              # Install profiles for detected agents
-roborev agent hook install --agent all  # Install all eleven integrations
+roborev agent hook install --agent all  # Install all twelve integrations
 roborev agent hook install --agent hermes --config ~/.hermes/config.yaml
 roborev agent hook install --binary ~/.local/bin/roborev
 roborev agent hook check --agent codex  # Inspect hook registration and trust
@@ -2115,7 +2163,7 @@ modified new hook.
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, `zcode`, or `all` for install, check, or uninstall |
+| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `pi`, `qwen`, `grok`, `zcode`, or `all` for install, check, or uninstall |
 | `--dry-run` | Report whether each target needs changes without writing (`install` and `uninstall`) |
 | `--config <path>` | Override the native config path for one explicit profile |
 | `--replace` | Take over foreign roborev hooks only, for one explicit Kit profile (not Grok or ZCode) |
@@ -2234,10 +2282,14 @@ check does not exercise the plain prompt path that fix and refine use.
 ## Agent Skills
 
 ```bash
-roborev agent skills install           # Install skills for agents
-roborev agent skills update            # Update installed skills
+roborev agent skills install            # Install skills for agents
+roborev agent skills install --replace  # Replace skills that differ from this release
+roborev agent skills update             # Update installed skills
+roborev agent skills update --replace   # Replace skills that differ from this release
 ```
 
+Installed skills that differ from this release are kept by default; the command
+lists the kept skills and exits with an error until you rerun with `--replace`.
 Bundled skills pass the hidden `--from-skill` flag on the roborev commands they
 run. Eligible calls count as agent activity instead of app opens.
 
@@ -2340,8 +2392,9 @@ The updater coordinates daemon replacement with the review queue:
     reviews are running. A busy result exits nonzero.
 - Without `--running`, interactive updates prompt when reviews are active.
     `--yes` defaults to `wait`.
-- `--no-restart` skips daemon preparation, restart, hook repair, and skill
-    updates.
+- `--no-restart` skips daemon preparation, restart, and Git hook repair.
+    Installed bundled skills are still updated (keeping skills that differ from
+    this release).
 
 On macOS, `update` restarts an owned daemon through its LaunchAgent; on Linux,
 through its systemd user service. When `daemon_managed = true` (or

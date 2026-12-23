@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json/v2"
@@ -112,7 +113,8 @@ func (db *DB) exportRegularCICosts(opts ExportCICostOptions, cursor *ciCostCurso
 		SELECT j.id, j.finished_at, j.uuid, j.agent, j.model, j.provider,
 		       CASE WHEN j.panel_role = '` + PanelRoleSynthesis + `'
 		            THEN '` + PanelRoleSynthesis + `' ELSE '` + PanelRoleMember + `' END,
-		       j.status, j.token_usage, j.resume_source_job_uuid
+		       j.status, j.token_usage, j.resume_source_job_uuid,
+		       NULLIF(j.panel_run_uuid, '')
 		FROM review_jobs j
 		WHERE ` + strings.Join(conditions, " AND ") + `
 		ORDER BY ` + finishedExpr + ` ASC, j.id ASC
@@ -175,7 +177,8 @@ func (db *DB) exportLegacyCICosts(opts ExportCICostOptions, cursor *ciCostCursor
 	query := `
 		WITH ` + legacyCICostValidUnitsCTE() + `
 		SELECT j.id, j.finished_at, j.uuid, j.agent, j.model, j.provider,
-		       'review', j.status, j.token_usage, j.resume_source_job_uuid
+		       'review', j.status, j.token_usage, j.resume_source_job_uuid,
+		       NULLIF(j.panel_run_uuid, '')
 		FROM review_jobs j
 		JOIN valid_units v ON v.repo_id = j.repo_id AND v.git_ref = j.git_ref
 		JOIN unit_windows w ON w.repo_id = j.repo_id AND w.git_ref = j.git_ref
@@ -212,10 +215,11 @@ func (db *DB) queryCICostPage(
 	defer rows.Close()
 
 	page := ExportCICostPage{Jobs: []ExportCICostJob{}}
+	var units []experimentUnit
 	var lastID int64
 	var lastFinishedAt string
 	for rows.Next() {
-		id, finishedAt, job, err := scanCICostRow(rows)
+		id, finishedAt, job, unit, err := scanCICostRow(rows)
 		if err != nil {
 			return ExportCICostPage{}, err
 		}
@@ -224,15 +228,25 @@ func (db *DB) queryCICostPage(
 			break
 		}
 		page.Jobs = append(page.Jobs, job)
-		page.Jobs[len(page.Jobs)-1].Experiments, err = db.GetExperimentAssignmentsForJobUUID(job.JobUUID)
-		if err != nil {
-			return ExportCICostPage{}, err
-		}
+		units = append(units, unit)
 		lastID = id
 		lastFinishedAt = finishedAt
 	}
 	if err := rows.Err(); err != nil {
 		return ExportCICostPage{}, err
+	}
+	// Release the page's connection and WAL snapshot before the next query.
+	if err := rows.Close(); err != nil {
+		return ExportCICostPage{}, err
+	}
+
+	// ExportCICosts takes no caller context yet.
+	assignments, err := experimentAssignmentsByUnit(context.Background(), db, units)
+	if err != nil {
+		return ExportCICostPage{}, err
+	}
+	for i, unit := range units {
+		page.Jobs[i].Experiments = assignments[unit]
 	}
 
 	if len(page.Jobs) > 0 {
@@ -248,7 +262,7 @@ func (db *DB) queryCICostPage(
 	return page, nil
 }
 
-func scanCICostRow(rows *sql.Rows) (int64, string, ExportCICostJob, error) {
+func scanCICostRow(rows *sql.Rows) (int64, string, ExportCICostJob, experimentUnit, error) {
 	var (
 		id           int64
 		job          ExportCICostJob
@@ -257,10 +271,11 @@ func scanCICostRow(rows *sql.Rows) (int64, string, ExportCICostJob, error) {
 		provider     sql.NullString
 		tokenUsage   sql.NullString
 		resumeSource sql.Null[uuid.UUID]
+		panelRun     sql.Null[uuid.UUID]
 	)
 	if err := rows.Scan(&id, &finishedAt, &job.JobUUID, &job.Agent, &model,
-		&provider, &job.Role, &job.Status, &tokenUsage, &resumeSource); err != nil {
-		return 0, "", ExportCICostJob{}, fmt.Errorf("scan ci cost row: %w", err)
+		&provider, &job.Role, &job.Status, &tokenUsage, &resumeSource, &panelRun); err != nil {
+		return 0, "", ExportCICostJob{}, experimentUnit{}, fmt.Errorf("scan ci cost row: %w", err)
 	}
 	if finishedAt.Valid {
 		job.FinishedAt = formatExportTime(parseSQLiteTime(finishedAt.String))
@@ -272,11 +287,10 @@ func scanCICostRow(rows *sql.Rows) (int64, string, ExportCICostJob, error) {
 		job.Provider = &provider.String
 	}
 	job.CostUSD = parseExportCost(tokenUsage).USD
-	job.Experiments = []ExperimentAssignment{}
 	if resumeSource.Valid {
 		job.ResumeSourceJobUUID = &resumeSource.V
 	}
-	return id, job.FinishedAt, job, nil
+	return id, job.FinishedAt, job, jobExperimentUnit(job.JobUUID, panelRun), nil
 }
 
 func encodeCICostCursor(

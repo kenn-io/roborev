@@ -82,7 +82,7 @@ roborev review --from-skill --branch --wait --type lookahead --base "$branch" [-
 
 Launch a background task that runs the command. This lets the user continue working while the review runs.
 
-Use the `Task` tool with `run_in_background: true` and `subagent_type: "Bash"`:
+Run the command directly with the `Bash` tool, using `run_in_background: true` and `timeout: 7200000` (two hours, in milliseconds). Do not delegate it to a subagent:
 
 If no base branch is specified, run:
 
@@ -104,7 +104,7 @@ Tell the user that the look-ahead review has been submitted and they can continu
 
 ### 4. Present the results
 
-When the background task completes, read the output.
+When the background task completes, read its output, even if it exited with status 1. A completed review with a Fail verdict also exits 1; present that review and do not submit it again.
 
 If the command output contains an error (e.g., daemon not running, repo not initialized, review errored), report it to the user. Suggest `roborev daemon status` to check the daemon, `roborev init` if the repo is not initialized, or re-running the review.
 

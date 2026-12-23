@@ -887,6 +887,11 @@ panels use their own `synthesis_agent`, `synthesis_model`,
 `synthesis_instructions` fields under `[review.panels.<name>]`. The implicit
 matrix has no synthesis instructions setting; use a named panel for that.
 
+`roborev ci review` tries the global `synthesis_backup_agent` after any
+synthesis failure and posts the raw reviews only if the backup fails too. The
+backup runs with its own default model, not `synthesis_model`. A `kiro` backup
+is ignored because Kiro can't run in `ci review`.
+
 ## Comment display policy
 
 The GitHub daemon poller can cap synthesized comments and stay silent when
@@ -1091,6 +1096,54 @@ finding was kept or dropped, with the checker's evidence and reason. Sync,
 does not. See the [review document format](/docs/commands/#exporting-reviews).
 The job log also records each verdict.
 
+## Labeling checked findings
+
+Reviewers rarely mark their own findings as nits or unlikely. Set
+`[ci] label = true` alongside `check = true` to have a separate Codex run decide
+which checked findings the PR comment folds:
+
+```toml
+[ci]
+check = true
+label = true
+label_model = "gpt-6.1-sol"
+label_reasoning = "high"
+```
+
+Labeling is off by default. A repository can override `label` in its
+`.roborev.toml` on the default branch, but only global config can set the model
+and reasoning. Enabling labeling alone leaves checking disabled.
+
+After checking and before any rewrite, one additional Codex call reads the code
+in a fresh clone of the committed PR head, in the same kind of sandbox as the
+checker. It gives each kept finding a label and a reason:
+
+| Label | Meaning | In the comment |
+|-------|---------|----------------|
+| `real` | Normal use reaches the problem, and it is worth fixing before merging | Main list |
+| `nit` | True, but it can safely wait | Folded as a nit |
+| `unlikely` | True, but normal use does not reach it | Folded as unlikely |
+| `wrong` | The code disproves it, or the PR did not cause it | Folded as unlikely |
+
+The label replaces the reviewers' `nit` and `unlikely` marks. High, Critical,
+and security findings are labeled but never fold, and `comment_show_all = true`
+still shows everything inline. Labels never remove a finding or change the
+verdict.
+
+A finding with no label or more than one keeps the reviewers' marks. If the
+labeling run fails, every finding keeps them and the checked review continues to
+the rewrite or the comment.
+
+The stored `check` record holds each label and reason beside the checker's
+verdicts, and the job log records them too. See the
+[review document format](/docs/commands/#exporting-reviews).
+
+Before enabling labeling, upgrade every roborev installation that reads these
+reviews, such as other machines syncing through PostgreSQL, and any Go module
+that decodes them with `structuredreview.Decode`. Older versions cannot read a
+labeled review. An older installation syncing through PostgreSQL stops receiving
+reviews and comments at the first one until you upgrade it.
+
 ## Rewriting checked findings
 
 Set `[ci] rewrite = true` alongside `check = true` to post checked findings in
@@ -1255,6 +1308,7 @@ set, it takes priority over the matrix fields for that repo.
 | `upsert_comments` | bool | global `upsert_comments` | Override global comment upsert setting for this repo |
 | `include_costs` | bool | global `include_costs` | Include token cost estimates in PR comment footers for this repo |
 | `check` | bool | global `check` | Try synthesized findings before posting and keep those that hold up |
+| `label` | bool | global `label` | Label checked findings to decide which ones fold; requires `check` |
 | `rewrite` | bool | global `rewrite` | Rewrite checked findings in plain words; requires `check` |
 | `review_default_branch` | bool | `true` when on globally | Set `false` to skip default-branch reviews for this repo. It cannot turn them on when the global option is off. |
 
@@ -1290,10 +1344,13 @@ set, it takes priority over the matrix fields for that repo.
 | `synthesis_backup_agent` | string | | Backup agent for implicit matrix synthesis when the primary fails |
 | `synthesis_model` | string | | Model override for implicit matrix synthesis |
 | `check` | bool | `false` | Try synthesized findings before posting |
+| `label` | bool | `false` | Label checked findings to decide which ones fold; requires `check`. See [Labeling checked findings](#labeling-checked-findings). |
 | `rewrite` | bool | `false` | Rewrite checked findings in plain words; requires `check` |
 | `check_log_dir` | string | | Absolute directory for sandboxed Codex session logs. Global only |
 | `check_model` | string | | Model override for the checker. Global only |
 | `check_reasoning` | string | `"standard"` | Reasoning level for the checker. Global only |
+| `label_model` | string | | Model override for the labeling run. Global only |
+| `label_reasoning` | string | `"standard"` | Reasoning level for the labeling run. Global only |
 | `comment_min_confidence` | float | unset | Minimum recorded synthesis confidence in GitHub daemon comments. Finite `0`–`1`. Unset disables filtering. |
 | `comment_max_findings` | int | `0` | Maximum structured findings in synthesized GitHub daemon comments; `0` is unlimited |
 | `comment_show_all` | bool | `false` | Show all findings inline in CI comments |
@@ -1374,8 +1431,8 @@ singular `github_app_installation_id`, make sure it's set. Owner names are
 matched case-insensitively, so `wesm` and `Wesm` are equivalent.
 
 **No log output at all for CI** Check that `[ci] enabled = true` is in
-`~/.roborev/config.toml`. CI config is hot-reloaded; starting or stopping the
-poller may still require normal daemon lifecycle if CI was never running.
+`~/.roborev/config.toml`. The daemon starts or stops polling when this setting
+changes, without a restart. See [Hot-Reload](/docs/configuration/#hot-reload).
 
 **Reviews enqueue but never complete** Check `roborev daemon status` to see if
 jobs are queued/running. The agent may be failing -- check the daemon logs for
@@ -1785,6 +1842,11 @@ min_severity = "medium"
 | `review_types` | array | `["security"]` | Review types to run |
 | `reasoning` | string | `"thorough"` | Reasoning level |
 | `min_severity` | string | `"low"` | Lowest severity that fails the review; lower findings remain in stored reviews but are hidden in PR comments |
+
+Generated workflows pass `--agent`, so only the agents they name run. Each runs
+its types from `[ci.reviews]`, or every type in the table if it has none there.
+See [`roborev ci review`](/docs/commands/#ci-review) for how the flags combine
+with the config.
 
 ### Manual Workflow Setup
 

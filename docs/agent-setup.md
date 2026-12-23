@@ -184,7 +184,7 @@ user whether to install it. Do not install it by default.
 - `roborev agent hook install` adds a hook command to each detected coding
     agent's user-level config (for example, `~/.claude/settings.json` or the
     Codex hooks config). It supports Claude Code, Codex, Copilot CLI, Cursor,
-    Factory Droid, Gemini CLI, Hermes, omp, Qwen, Grok Build, and ZCode.
+    Factory Droid, Gemini CLI, Hermes, omp, Pi, Qwen, Grok Build, and ZCode.
 - The hook runs on shell tool calls and when the agent tries to stop. It counts
     turns, commits, and open failed reviews for the current repository.
 - By default, once four open failed reviews accumulate, the hook injects an
@@ -227,9 +227,9 @@ user whether to install it. Do not install it by default.
     config, not in this repository. It only acts in repositories registered with
     roborev, but it applies to every registered repository and every session of
     each hooked agent.
-- **Removal is manual.** There is no uninstall command. To remove the hook, edit
-    the agent's hook config and delete the installed `roborev agent-hook run`
-    entry. The installer writes this compatible spelling.
+- **Removal is a separate command.** Run
+    `roborev agent hook uninstall --agent <name>`, or `--agent all`. Skills and
+    MCP settings stay.
 - **Coverage is uneven.** Cursor receives the events but cannot display the
     instruction, so the hook has no visible effect there. Claude Desktop and
     other apps without harness hooks are not supported.

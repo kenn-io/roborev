@@ -990,6 +990,29 @@ func TestBuildExcludesGlobalPatterns(t *testing.T) {
 	})
 }
 
+func TestBuildTrailingSlashExcludesOnlyDirectories(t *testing.T) {
+	r := newTestRepo(t)
+	r.fastCommitFile("base.txt", "base", "initial")
+	sha := r.fastCommitFiles(map[string]string{
+		"bin/build":        "BUILD_ENTRYPOINT\n",
+		"build/output.txt": "GENERATED_OUTPUT\n",
+		"src/input.txt":    "SOURCE_INPUT\n",
+	}, "build")
+	excludes := []string{"build/"}
+
+	p, err := NewBuilderWithConfig(nil, &config.Config{ExcludePatterns: excludes}).
+		ForRepo(r.dir, 0).Build(sha, 0, "test", "", "")
+	require.NoError(t, err)
+	assertContains(t, p, "BUILD_ENTRYPOINT", "file named like the directory should be in prompt")
+	assertContains(t, p, "SOURCE_INPUT", "retained file should be in prompt")
+	assertNotContains(t, p, "GENERATED_OUTPUT", "excluded directory should not be in prompt")
+
+	census, err := TakeReviewPathCensus(t.Context(), r.dir, sha, excludes)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"bin/build", "src/input.txt"}, census.Reviewed)
+	assert.Len(t, census.Total, 3)
+}
+
 func TestBuildAddressPromptRendersPreviousAttemptsAndOriginalDiff(t *testing.T) {
 	repoPath, sha := setupExcludePatternRepo(t)
 	b := NewBuilder(nil)

@@ -20,15 +20,16 @@ The integration supports these harnesses:
 - Gemini CLI
 - Hermes Agent
 - omp (oh-my-pi)
+- Pi
 - Qwen Code
 - Grok Build
 - ZCode
 
-Nine of them use profiles from
+Ten of them use profiles from
 [`go.kenn.io/kit/agenthook`](https://pkg.go.dev/go.kenn.io/kit/agenthook); Grok
 Build and ZCode are implemented in roborev. Roborev does not install the other
-kit profiles: Antigravity (`agy`) has no post-tool event, OpenCode and Pi have
-no tool events, and Muse is unvalidated.
+kit profiles: Antigravity (`agy`) has no post-tool event, OpenCode has no tool
+events, and Muse is unvalidated.
 
 Kit owns each harness's native config format, event names, command quoting,
 payload normalization, and response encoding. Roborev owns only installed-agent
@@ -48,7 +49,12 @@ Agent Hook tracks three signals per session:
 - **Commits:** normalized shell `PreToolUse` and `PostToolUse` events. Kit maps
     each harness's native shell tool to the common `Bash` vocabulary. Claude
     also records commit commands through `PostToolUseFailure` when a later
-    command in the same call fails.
+    command in the same call fails. Agent Hook follows literal paths in `cd` and
+    `pushd`, restores the previous directory on `popd`, and applies Git's `-C`
+    options from there. For example, `git status && cd ../topic && git commit`
+    counts the commit in `topic`. If the path depends on a variable, a branch,
+    or a loop, Agent Hook uses the session directory as the starting point for
+    `git -C`.
 - **Failed reviews:** open, non-closed roborev reviews of commits this session
     gained during `git commit`, `git cherry-pick`, or `git revert`, including
     amends and batched reviews whose range contains one of those commits.
@@ -276,10 +282,10 @@ roborev agent hook install
 
 An agent is detected when its executable is on `PATH` or its config directory
 already exists. The executable candidates are `claude`, `codex`, `copilot`,
-`agent` (Cursor), `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, and
+`agent` (Cursor), `droid`, `gemini`, `hermes`, `omp`, `pi`, `qwen`, `grok`, and
 `zcode`.
 
-Select one profile or deliberately install all eleven integrations (the nine kit
+Select one profile or deliberately install all twelve integrations (the ten kit
 profiles plus Grok Build and ZCode):
 
 ```bash
@@ -298,10 +304,19 @@ errors after preserving successful installs. `--dry-run` plans the same changes
 without writing.
 
 For every supported agent, installation also creates or updates that profile's
-bundled roborev skills before activating the hook. Pass `--mcp` to install MCP
-configuration and MCP skill instructions together. The default transport is
-stdio; use `--mcp-transport http --mcp-url <daemon URL>/mcp` for an existing
-daemon endpoint. See [MCP setup](integrations/mcp.md).
+bundled roborev skills before activating the hook. Skills that differ from this
+release are kept, and the output prints the `--replace` command to overwrite
+them. Pass `--mcp` to install MCP configuration and MCP skill instructions
+together. The default transport is stdio; use
+`--mcp-transport http --mcp-url <daemon URL>/mcp` for an existing daemon
+endpoint. See [MCP setup](integrations/mcp.md).
+
+If another tool manages an existing hook carrying roborev's marker, install
+leaves it alone and reports the conflicting manager. Stop managing the hook in
+the other tool, then preview taking it over with
+`roborev agent hook install --agent <profile> --replace --dry-run` (for one
+explicit Kit profile, not Grok or ZCode) and rerun without `--dry-run` using the
+same `--config` and `--command` options.
 
 Factory Droid remains user-scoped. Roborev rejects project `.factory/hooks.json`
 paths because they are executable repository-local configuration.
@@ -445,7 +460,7 @@ roborev agent hook dump --agent hermes
 ```
 
 `dump` accepts exactly the profiles `install` accepts and refuses the rest.
-JSON-backed harnesses produce JSON. Hermes produces YAML. omp produces a
+JSON-backed harnesses produce JSON. Hermes produces YAML. omp and Pi produce a
 JavaScript module. Use `--config` to merge an existing file into the plan.
 Binary-resolution diagnostics stay on stderr so stdout remains safe to pipe into
 declarative configuration tooling.
@@ -533,6 +548,29 @@ configuration use the same directory.
     `<agent dir>` itself to exist. When only `PI_CODING_AGENT_DIR` selects the
     directory, auto-detection ignores it and needs the `omp` executable on
     `PATH`; `--agent omp` still uses that directory.
+
+### Pi
+
+Pi loads the hook as an extension at `<agent dir>/extensions/agenthook.js`,
+where the agent directory is `~/.pi/agent` unless `PI_CODING_AGENT_DIR` selects
+another one. Skills and MCP configuration use the same directory.
+
+- The extension runs only in Pi's interactive terminal UI. Print-mode, JSON and
+    RPC runs never fire it, so reviews that roborev launches with Pi get no
+    reminders.
+- A reminder after a shell command reaches the model as a hidden message before
+    its next turn. A reminder at the end of an answer continues the session, and
+    Escape cancels the hook while it waits for reviews.
+- Continuing the session needs Pi 0.87.0 or later. Older versions drop a
+    reminder that falls due at the end of an answer.
+- If the hook command fails, Pi shows the error and still runs the shell
+    command.
+- Pi starts the hook without a shell, so `--binary` must name an executable on
+    Pi's own `PATH` or an absolute path. `--command` is rejected for Pi.
+- omp also reads `PI_CODING_AGENT_DIR`. When it is set, auto-detection needs the
+    `pi` executable on `PATH` or an installed Pi hook, and ignores Pi when
+    `OMP_PROFILE` or `PI_PROFILE` selects an omp profile; `--agent pi` still
+    uses that directory.
 
 ### Cursor
 

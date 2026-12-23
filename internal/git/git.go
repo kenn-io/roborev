@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -1632,7 +1633,12 @@ func GetRangeDiffCtx(
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
 // untracked working-tree changes before review diff exclusions are applied.
 func GetDirtyFilesChanged(repoPath string) ([]string, error) {
-	cmd := newGitCmd("status", "--porcelain=v1", "-z", "-uall")
+	return GetDirtyFilesChangedCtx(context.Background(), repoPath)
+}
+
+// GetDirtyFilesChangedCtx lists uncommitted paths, including untracked files.
+func GetDirtyFilesChangedCtx(ctx context.Context, repoPath string) ([]string, error) {
+	cmd := newGitCmdContext(ctx, "status", "--porcelain=v1", "-z", "-uall")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1663,6 +1669,101 @@ func GetDirtyFilesChanged(repoPath string) ([]string, error) {
 	}
 	slices.Sort(files)
 	return files, nil
+}
+
+// SnapshotDirtyFiles records uncommitted paths without modifying the index.
+func SnapshotDirtyFiles(ctx context.Context, repoPath string) (map[string]string, error) {
+	root, err := GetRepoRootCtx(ctx, repoPath)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := GetDirtyFilesChangedCtx(ctx, root)
+	if err != nil || len(paths) == 0 {
+		return nil, err
+	}
+	files := make(map[string]string, len(paths))
+	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		disk, err := diskFingerprint(ctx, filepath.Join(root, path))
+		if err != nil {
+			return nil, fmt.Errorf("snapshot %q: %w", path, err)
+		}
+		files[strings.TrimSuffix(path, "/")] = disk
+	}
+	return files, nil
+}
+
+// DirtyFilesUnchanged compares working copies, including paths that became
+// clean when the agent staged content that already matched HEAD.
+func DirtyFilesUnchanged(ctx context.Context, root string, before, after map[string]string) (bool, error) {
+	for path, disk := range after {
+		if before[path] != disk {
+			return false, nil
+		}
+	}
+	for path, old := range before {
+		if _, dirty := after[path]; dirty {
+			continue
+		}
+		disk, err := diskFingerprint(ctx, filepath.Join(root, path))
+		if err != nil {
+			return false, fmt.Errorf("snapshot %q: %w", path, err)
+		}
+		if disk != old {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func diskFingerprint(ctx context.Context, path string) (string, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return "missing", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case info.Mode().IsRegular():
+		mode := info.Mode() & 0o100
+		f, err := os.Open(path)
+		if errors.Is(err, fs.ErrPermission) {
+			return fmt.Sprintf("unreadable:%o", mode), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		hash := sha256.New()
+		if _, err := io.Copy(hash, f); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%o:%x", mode, hash.Sum(nil)), nil
+	case info.Mode()&os.ModeSymlink != 0:
+		target, err := os.Readlink(path)
+		return "link:" + target, err
+	case info.IsDir():
+		if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+			head, err := ResolveSHACtx(ctx, path, "HEAD")
+			if err != nil {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				break
+			}
+			dirty, err := SnapshotDirtyFiles(ctx, path)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s:%q", head, dirty), nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return info.Mode().Type().String(), nil
 }
 
 // EmptyTreeSHA is the SHA of an empty tree in git, used for diffing against
@@ -1837,14 +1938,18 @@ var excludedPathPatterns = []string{
 	":(exclude,glob)**/.cache/**",
 }
 
-// FormatExcludeArgs converts user-provided exclude patterns (filenames
-// or globs) into git pathspec arguments. Plain names without path
-// separators get both **/name (file match) and **/name/** (directory
-// subtree) so they work whether the name is a file or directory.
-// Leading-slash patterns (/vendor) are root-anchored — no **/
-// prefix. Patterns containing "/" are passed through as-is.
-// FormatExcludeArgs converts user-provided exclude patterns into git
-// pathspec arguments suitable for appending after "--".
+// FormatExcludeArgs converts user-provided exclude patterns (filenames,
+// directory names, or globs) into git pathspec arguments suitable for
+// appending after "--". Plain names without path separators get both
+// **/name (file match) and **/name/** (directory subtree) so they work
+// whether the name is a file or directory. A trailing slash means
+// directory only, so it gets the subtree form plus name/, which never
+// matches a file. A pattern matching a parent folder (vendor/, v*/)
+// also excludes submodules inside it. A pattern naming the submodule
+// itself must be its literal path from the repo root (vendor/dep/), not
+// a wildcard or bare folder name. Leading-slash patterns (/vendor) are
+// root-anchored — no **/ prefix. Patterns containing "/" are not
+// prefixed with **/.
 func FormatExcludeArgs(patterns []string) []string {
 	if len(patterns) == 0 {
 		return nil
@@ -1852,10 +1957,8 @@ func FormatExcludeArgs(patterns []string) []string {
 	args := make([]string, 0, len(patterns))
 	for _, raw := range patterns {
 		p := strings.TrimSpace(raw)
+		dirOnly := strings.HasSuffix(p, "/")
 		p = strings.TrimRight(p, "/")
-		if p == "" {
-			continue
-		}
 
 		// Leading slash = root-anchored. Strip the slash for
 		// pathspec but don't add **/ prefix.
@@ -1865,17 +1968,17 @@ func FormatExcludeArgs(patterns []string) []string {
 			continue
 		}
 
-		if rooted || strings.Contains(p, "/") {
-			args = append(args,
-				":(exclude,glob)"+p,
-				":(exclude,glob)"+p+"/**",
-			)
-		} else {
-			args = append(args,
-				":(exclude,glob)**/"+p,
-				":(exclude,glob)**/"+p+"/**",
-			)
+		path := p
+		if !rooted && !strings.Contains(p, "/") {
+			p = "**/" + p
 		}
+		if dirOnly {
+			// A submodule is a single entry, so p/** can't match it.
+			args = append(args, ":(exclude,glob)"+path+"/")
+		} else {
+			args = append(args, ":(exclude,glob)"+p)
+		}
+		args = append(args, ":(exclude,glob)"+p+"/**")
 	}
 	return args
 }
@@ -2203,12 +2306,21 @@ func WorktreePathForBranch(repoPath, branch string) (string, bool, error) {
 	return repoPath, false, nil
 }
 
-// GetHooksPath returns the path to the hooks directory,
-// respecting core.hooksPath. Relative paths are resolved
-// against the main repository root (not the worktree root)
-// so that linked worktrees share the same hooks directory.
-func GetHooksPath(repoPath string) (string, error) {
-	cmd := newGitCmd("rev-parse", "--git-path", "hooks")
+// EffectiveHooksPath returns where Git runs hooks in this checkout,
+// including global and system configuration.
+func EffectiveHooksPath(ctx context.Context, root string) (string, error) {
+	path, err := queryHooksPath(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	return path, nil
+}
+
+func queryHooksPath(ctx context.Context, repoPath string) (string, error) {
+	cmd := newGitCmdContext(ctx, "rev-parse", "--git-path", "hooks")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -2218,8 +2330,18 @@ func GetHooksPath(repoPath string) (string, error) {
 		)
 	}
 
-	hooksPath := normalizeMSYSPath(string(out))
+	return normalizeMSYSPath(string(out)), nil
+}
 
+// GetHooksPath returns the path to the hooks directory,
+// respecting core.hooksPath. Relative paths are resolved
+// against the main repository root (not the worktree root)
+// so that linked worktrees share the same hooks directory.
+func GetHooksPath(repoPath string) (string, error) {
+	hooksPath, err := queryHooksPath(context.Background(), repoPath)
+	if err != nil {
+		return "", err
+	}
 	if !filepath.IsAbs(hooksPath) {
 		// Resolve against the main repo root so linked
 		// worktrees get the same hooks directory.

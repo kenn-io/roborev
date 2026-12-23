@@ -306,7 +306,8 @@ Common fields:
 
 Additional fields:
 
-- `verdict`: Pass/Fail verdict (on `review.completed`)
+- `verdict`: Pass/Fail verdict (on `review.completed`; omitted for task jobs
+    such as `roborev run`)
 - `error`: Error message (on `review.failed`)
 
 ## Filtering with jq

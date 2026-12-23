@@ -88,6 +88,7 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 			jobs[i], jobs[j] = jobs[j], jobs[i]
 		}
 	}
+	failed := make(map[string]bool)
 	planned := 0
 	for _, job := range jobs {
 		target := "HEAD"
@@ -132,7 +133,7 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 		if e != nil {
 			return e
 		}
-		e = planRefineReviewAtTarget(ctx, cmd, repoPath, target, opts, cfg, reasoning, minSev, job, review, comments)
+		e = planRefineReviewAtTarget(ctx, cmd, repoPath, target, opts, cfg, reasoning, minSev, job, review, comments, failed)
 		if e != nil {
 			return e
 		}
@@ -154,6 +155,7 @@ func planRefineReviewAtTarget(
 	job storage.ReviewJob,
 	review *storage.Review,
 	comments []storage.Response,
+	failed map[string]bool,
 ) (err error) {
 	planningRepoPath := repoPath
 	if opts.allBranches {
@@ -198,6 +200,18 @@ func planRefineReviewAtTarget(
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		opts.model, planningRepoPath, cfg, "refine", reasoning,
 	)
+	failover := func() agent.Agent {
+		backup := foregroundBackup(ctx, cmd.ErrOrStderr(), resolution, a.Name())
+		if backup != nil {
+			failed[a.Name()] = true
+		}
+		return backup
+	}
+	if failed[a.Name()] {
+		if backup := failover(); backup != nil {
+			a = backup
+		}
+	}
 	kataDiscussion := fetchKataDiscussionPromptForJob(ctx, getDaemonEndpoint().BaseURL(), &job, review)
 	planningPrompt, err := prompt.NewBuilderWithConfig(nil, cfg).
 		ForRepo(planningRepoPath, 0).
@@ -209,7 +223,7 @@ func planRefineReviewAtTarget(
 	}
 	_, err = planFixAtRevision(
 		ctx, cmd, planningRepoPath, target, a, planningPrompt, "", []int64{job.ID},
-		fixOptions{planOnly: true, quiet: opts.quiet}, cfg,
+		fixOptions{planOnly: true, quiet: opts.quiet}, cfg, failover,
 	)
 	return err
 }

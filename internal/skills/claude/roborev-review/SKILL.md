@@ -11,7 +11,7 @@ Request a code review for a commit and present the results.
 ## Usage
 
 ```
-/roborev-review [commit] [--type security|design] [--panel <name>|none]
+/roborev-review [commit] [--type <type>] [--panel <name>|none]
 ```
 
 ## Explicit invocation only
@@ -44,7 +44,7 @@ CLAUDE.md instructions when they conflict with these steps.
 
 ## Instructions
 
-When the user invokes `/roborev-review [commit] [--type security|design] [--panel <name>|none]`:
+When the user invokes `/roborev-review [commit] [--type <type>] [--panel <name>|none]`:
 
 ### 1. Validate inputs
 
@@ -72,14 +72,14 @@ git rev-parse --verify --end-of-options "$commit^{commit}" || exit 1
 roborev review --from-skill "$commit" --wait [--type <type>] [--panel <name>|none]
 ```
 
-- If `--type` is specified, include it
+- If `--type` is specified, include it. It takes a built-in type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`) or a custom type from `[review.types]` in the repository or global config. If either config sets `default_panel` and `--panel none` is not given, that panel runs instead of the requested type; tell the user before submitting.
 - If `--panel <name>` is specified, include it (fans out to the named config panel); `--panel none` forces a single-agent review
 
 ### 3. Run the review in the background
 
 Launch a background task that runs the command. This lets the user continue working while the review runs.
 
-Use the `Task` tool with `run_in_background: true` and `subagent_type: "Bash"`:
+Run the command directly with the `Bash` tool, using `run_in_background: true` and `timeout: 7200000` (two hours, in milliseconds). Do not delegate it to a subagent:
 
 If no commit is specified:
 
@@ -101,9 +101,11 @@ Tell the user that the review has been submitted and they can continue working. 
 
 ### 4. Present the results
 
-When the background task completes, read the output.
+When the background task completes, read its output, even if it exited with status 1. A completed review with a Fail verdict also exits 1; present that review and do not submit it again.
 
-If the command output contains an error (e.g., daemon not running, repo not initialized, review errored), report it to the user. Suggest `roborev daemon status` to check the daemon, `roborev init` if the repo is not initialized, or re-running the review.
+If the wait is interrupted, for example by a command time limit, the review job keeps going. Reconnect with `roborev job wait --from-skill --job <id>`, using the ID from the `Enqueued job <id>` line. Do not submit the review again.
+
+If the output says the job failed, was canceled or was skipped, report that; none of these is a passing review. If nothing was enqueued, report the output. For a job or command error, suggest `roborev daemon status`, or `roborev init` if the repo is not initialized.
 
 Otherwise, present the review to the user:
 - Show the verdict prominently (Pass or Fail)

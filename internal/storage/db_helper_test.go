@@ -132,6 +132,7 @@ func setJobStatus(t *testing.T, db *DB, jobID int64, status JobStatus) {
 		JobStatusDone:     `UPDATE review_jobs SET status = 'done', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`,
 		JobStatusFailed:   `UPDATE review_jobs SET status = 'failed', started_at = datetime('now'), finished_at = datetime('now'), error = 'test error' WHERE id = ?`,
 		JobStatusCanceled: `UPDATE review_jobs SET status = 'canceled', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`,
+		JobStatusSkipped:  `UPDATE review_jobs SET status = 'skipped', finished_at = datetime('now') WHERE id = ?`,
 	}[status]
 	require.True(t, ok, "Unknown job status: %s", status)
 	res, err := db.ExecContext(t.Context(), query, jobID)

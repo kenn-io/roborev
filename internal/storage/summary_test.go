@@ -38,15 +38,18 @@ func TestGetSummary_OverviewAndVerdicts(t *testing.T) {
 		require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", output))
 	}
 	_ = enqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	skipped := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	setJobStatus(t, db, skipped.ID, JobStatusSkipped)
 
 	s, err := db.GetSummary(SummaryOptions{
 		Since: time.Now().Add(-1 * time.Hour),
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, 4, s.Overview.Total)
+	assert.Equal(t, 5, s.Overview.Total)
 	assert.Equal(t, 3, s.Overview.Done)
 	assert.Equal(t, 1, s.Overview.Queued)
+	assert.Equal(t, 1, s.Overview.Skipped)
 
 	assert.Equal(t, 3, s.Verdicts.Total)
 	assert.Equal(t, 2, s.Verdicts.Passed)

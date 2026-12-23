@@ -101,6 +101,9 @@ type CIConfig struct {
 	CheckLogDir    string `toml:"check_log_dir"`
 	CheckModel     string `toml:"check_model"`
 	CheckReasoning string `toml:"check_reasoning"`
+	Label          bool   `toml:"label"`
+	LabelModel     string `toml:"label_model"`
+	LabelReasoning string `toml:"label_reasoning"`
 	Rewrite        bool   `toml:"rewrite"`
 
 	// Enabled enables the CI poller
@@ -330,7 +333,7 @@ func ResolveCIReviewMatrix(
 			matrix = matrixFromFlatOverrides(repoCfg, globalCfg)
 		}
 	}
-	return canonicalizeMatrix(matrix)
+	return CanonicalizeMatrix(matrix)
 }
 
 // ResolveCIMatrixMemberReasoning returns the reasoning level the CI poller
@@ -365,9 +368,9 @@ func matrixFromFlatOverrides(repoCfg *RepoConfig, globalCfg *Config) []AgentRevi
 	return matrix
 }
 
-// canonicalizeMatrix canonicalizes review types (e.g. "review" -> "default")
+// CanonicalizeMatrix canonicalizes review types (e.g. "review" -> "default")
 // and removes entries that collapse to the same (agent, type) pair.
-func canonicalizeMatrix(matrix []AgentReviewType) []AgentReviewType {
+func CanonicalizeMatrix(matrix []AgentReviewType) []AgentReviewType {
 	seen := make(map[string]bool, len(matrix))
 	canonical := matrix[:0]
 	for _, m := range matrix {
@@ -679,6 +682,7 @@ func (c *CIConfig) ResolvedRepoRefreshInterval() time.Duration {
 // These override the global [ci] settings when reviewing this specific repo.
 type RepoCIConfig struct {
 	Check   *bool `toml:"check" comment:"Check CI findings before posting."`
+	Label   *bool `toml:"label" comment:"Label checked CI findings for folding."`
 	Rewrite *bool `toml:"rewrite" comment:"Rewrite checked CI findings in plain words."`
 
 	// ReviewDefaultBranch can turn off default-branch commit reviews for this repo.
@@ -1009,6 +1013,13 @@ func ResolveCIRewrite(repoCfg *RepoConfig, globalCfg *Config) bool {
 	return resolveCIBool(false, repoCfg, globalCfg,
 		func(c *RepoCIConfig) *bool { return c.Rewrite },
 		func(c *CIConfig) *bool { return &c.Rewrite })
+}
+
+// ResolveCILabel lets the repository override the global label switch.
+func ResolveCILabel(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.Label },
+		func(c *CIConfig) *bool { return &c.Label })
 }
 
 // ResolveCICommentMaxFindings resolves the display cap. A repository zero

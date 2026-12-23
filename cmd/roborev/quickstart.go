@@ -4,8 +4,13 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
+
+	kitagenthook "go.kenn.io/kit/agenthook"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
@@ -107,10 +112,29 @@ func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) q
 		c.Status = statusUnknown
 		return c
 	}
-	if githook.NotInstalled(ctx, repoRoot, "post-commit") {
+	warning := githook.IgnoredHooksWarning(ctx, repoRoot)
+	if !githook.HookActive(ctx, repoRoot, "post-commit") {
 		c.Status = statusMissing
 		c.Details = "commits are not auto-reviewed"
-		c.FixCommand = "roborev install-hook"
+		if githook.NotInstalled(ctx, repoRoot, "post-commit") {
+			c.FixCommand = "roborev install-hook"
+			if githook.NonShellHook(ctx, repoRoot, "post-commit") {
+				c.FixCommand = "make the post-commit hook run 'roborev post-commit'"
+			}
+		} else if runtime.GOOS == "windows" {
+			c.FixCommand = "make the post-commit hook readable"
+		} else if dir, err := gitrepo.HooksPath(ctx, repoRoot); err == nil {
+			command, _ := kitagenthook.BuildCommand("chmod", "+rx", filepath.Join(dir, "post-commit"))
+			c.FixCommand = command.POSIX
+		}
+		if warning != "" {
+			c.Details += "\n" + warning
+		}
+		return c
+	}
+	if warning != "" {
+		c.Status = statusUnknown
+		c.Details = warning
 		return c
 	}
 	c.Status = statusOK
@@ -263,6 +287,7 @@ func agentsWithRequiredQuickstartSkills(statuses []skills.AgentStatus) []string 
 		skills.AgentCodex:  "Codex",
 		skills.AgentDroid:  "Factory Droid",
 		skills.AgentGrok:   "Grok Build",
+		skills.AgentPi:     "Pi",
 		skills.AgentZcode:  "ZCode",
 	}
 	var installedFor []string

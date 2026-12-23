@@ -1058,6 +1058,44 @@ func TestHandleAddCommentBroadcastsEvent(t *testing.T) {
 	})
 }
 
+func TestHandleCloseReview_ReopenDuringAutoClose(t *testing.T) {
+	server, db, dir := newTestServer(t)
+	job := createTestJob(t, db, dir, "abc123", "test")
+	_, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
+	require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
+	_, events := server.broadcaster.Subscribe("")
+	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{JobID: job.ID})
+
+	// Pause completion between the auto-close write and its broadcasts.
+	pool := server.workerPool
+	mu := &pool.attemptTransitionsMu
+	mu.RLock()
+	done := make(chan int, 1)
+	go func() { done <- serve(server, req).Code }()
+	// Wait until the handler queues for the write lock or finishes early.
+	assert.Eventually(t, func() bool {
+		if !mu.TryRLock() {
+			return true
+		}
+		mu.RUnlock()
+		return len(done) != 0
+	}, time.Second, time.Millisecond)
+	pool.broadcastReviewCompletion(job, Event{Type: "review.completed", JobID: job.ID}, true)
+	mu.RUnlock()
+
+	require.Equal(t, http.StatusOK, <-done)
+	for _, want := range []string{"review.completed", "review.closed", "review.reopened"} {
+		select {
+		case event := <-events:
+			require.Equal(t, want, event.Type)
+		case <-time.After(time.Second):
+			t.Fatalf("missing %s", want)
+		}
+	}
+}
+
 func TestHandleCloseReview_BroadcastsEvent(t *testing.T) {
 	reviewJob := func(t *testing.T, db *storage.DB, dir string) *storage.ReviewJob {
 		return createTestJob(t, db, dir, "abc123", "test")

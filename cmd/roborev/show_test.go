@@ -961,6 +961,39 @@ func TestShowNumericRefFallback(t *testing.T) {
 	}
 }
 
+func TestShowNumericRefFallbackJSONStderr(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "content", "initial commit")
+	repo.Run("tag", "42")
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/jobs" {
+			writeJobs(w, nil)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	chdir(t, repo.Dir)
+
+	root := newRootCmd()
+	var stderr bytes.Buffer
+	root.SetErr(&stderr)
+	var code int
+	stdout := captureStdout(t, func() {
+		code = executeCLI(root, []string{"job", "show", "--json", "42"})
+		waitCLIUse()
+	})
+
+	assert.Equal(t, 1, code)
+	assert.Empty(t, stdout)
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(stderr.Bytes(), &envelope), "stderr: %s", stderr.String())
+	assert.Equal(t, "job 42 not found", envelope.Error.Message)
+}
+
 func TestShowFoldedFindings(t *testing.T) {
 	isolateDaemonSelection(t)
 	previousFromSkill := fromSkill

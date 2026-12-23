@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"time"
@@ -187,19 +188,61 @@ func (db *DB) getExperimentAssignmentsContext(ctx context.Context, kind string, 
 	return assignments, rows.Err()
 }
 
-func (db *DB) GetExperimentAssignmentsForJobUUID(jobUUID uuid.UUID) ([]ExperimentAssignment, error) {
-	if jobUUID == uuid.Nil() {
+// experimentUnit identifies one review unit that can hold assignments.
+type experimentUnit struct {
+	kind string
+	uuid string
+}
+
+// jobExperimentUnit returns the unit that carries a job's assignments: the
+// panel run when the job belongs to one, and the job itself otherwise.
+func jobExperimentUnit(jobUUID uuid.UUID, panelRunUUID sql.Null[uuid.UUID]) experimentUnit {
+	if panelRunUUID.Valid && panelRunUUID.V != uuid.Nil() {
+		return experimentUnit{ReviewUnitPanel, panelRunUUID.V.String()}
+	}
+	return experimentUnit{ReviewUnitJob, jobUUID.String()}
+}
+
+// experimentAssignmentsByUnit reads the assignments of many review units in
+// one query, ordered by experiment ID within each unit. Units without an
+// assignment have no entry.
+func experimentAssignmentsByUnit(ctx context.Context, q querier, units []experimentUnit) (map[experimentUnit][]ExperimentAssignment, error) {
+	if len(units) == 0 {
 		return nil, nil
 	}
-	var panelRunUUID sql.Null[uuid.UUID]
-	if err := db.QueryRow(`SELECT NULLIF(panel_run_uuid, '') FROM review_jobs WHERE uuid = ?`,
-		jobUUID).Scan(&panelRunUUID); err != nil {
+	uuids := make([]string, len(units))
+	for i, unit := range units {
+		uuids[i] = unit.uuid
+	}
+	list, err := json.Marshal(uuids)
+	if err != nil {
 		return nil, err
 	}
-	if panelRunUUID.Valid {
-		return db.GetExperimentAssignments(ReviewUnitPanel, panelRunUUID.V)
+	rows, err := q.QueryContext(ctx, `
+		SELECT a.review_unit_kind, a.review_unit_uuid, a.experiment_id, a.arm,
+		       a.subject_hash, d.definition_hash, a.effective_config_hash
+		FROM experiment_assignments a
+		JOIN experiment_definitions d ON d.experiment_id = a.experiment_id
+		WHERE a.review_unit_kind IN ('`+ReviewUnitJob+`', '`+ReviewUnitPanel+`')
+		  AND a.review_unit_uuid IN (SELECT value FROM json_each(?))
+		ORDER BY a.review_unit_kind, a.review_unit_uuid, a.experiment_id`, string(list))
+	if err != nil {
+		return nil, fmt.Errorf("query experiment assignments: %w", err)
 	}
-	return db.GetExperimentAssignments(ReviewUnitJob, jobUUID)
+	defer rows.Close()
+	assignments := make(map[experimentUnit][]ExperimentAssignment)
+	for rows.Next() {
+		var unit experimentUnit
+		var assignment ExperimentAssignment
+		if err := rows.Scan(&unit.kind, &unit.uuid,
+			&assignment.ID, &assignment.Arm, &assignment.SubjectHash,
+			&assignment.DefinitionHash, &assignment.EffectiveConfigHash,
+		); err != nil {
+			return nil, fmt.Errorf("scan experiment assignment: %w", err)
+		}
+		assignments[unit] = append(assignments[unit], assignment)
+	}
+	return assignments, rows.Err()
 }
 
 // GetExperimentAssignmentInputForJobUUID returns the persisted assignment and
@@ -339,13 +382,16 @@ func (db *DB) GetExperimentDefinitionsToSync(machineID uuid.UUID) ([]SyncableExp
 	return definitions, rows.Err()
 }
 
-func (db *DB) GetExperimentAssignmentsToSync(machineID uuid.UUID) ([]SyncableExperimentAssignment, error) {
-	rows, err := db.Query(`
+// GetExperimentAssignmentsToSync returns this machine's oldest unsynced
+// assignments, at most limit of them.
+func (db *DB) GetExperimentAssignmentsToSync(ctx context.Context, machineID uuid.UUID, limit int) ([]SyncableExperimentAssignment, error) {
+	rows, err := db.QueryContext(ctx, `
 		SELECT review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
 		       effective_config_hash, effective_config_json, assigned_at, source_machine_id
 		FROM experiment_assignments
 		WHERE source_machine_id = ? AND synced_at IS NULL
-		ORDER BY assigned_at, review_unit_kind, review_unit_uuid`, machineID)
+		ORDER BY assigned_at, review_unit_kind, review_unit_uuid, experiment_id
+		LIMIT ?`, machineID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -372,13 +418,30 @@ func (db *DB) MarkExperimentDefinitionSynced(id string) error {
 	return err
 }
 
-func (db *DB) MarkExperimentAssignmentSynced(assignment SyncableExperimentAssignment) error {
-	_, err := db.Exec(`
+// MarkExperimentAssignmentsSynced records that PostgreSQL holds assignments and
+// returns how many rows it marked.
+func (db *DB) MarkExperimentAssignmentsSynced(ctx context.Context, assignments []SyncableExperimentAssignment) (int64, error) {
+	if len(assignments) == 0 {
+		return 0, nil
+	}
+	keys := make([][3]any, len(assignments))
+	for i, a := range assignments {
+		keys[i] = [3]any{a.ReviewUnitKind, a.ReviewUnitUUID, a.ExperimentID}
+	}
+	encoded, err := json.Marshal(keys)
+	if err != nil {
+		return 0, err
+	}
+	result, err := db.ExecContext(ctx, `
 		UPDATE experiment_assignments SET synced_at = ?
-		WHERE review_unit_kind = ? AND review_unit_uuid = ? AND experiment_id = ?`,
-		time.Now().UTC().Format(time.RFC3339), assignment.ReviewUnitKind,
-		assignment.ReviewUnitUUID, assignment.ExperimentID)
-	return err
+		WHERE (review_unit_kind, review_unit_uuid, experiment_id) IN (
+			SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]')
+			FROM json_each(?))`,
+		time.Now().UTC().Format(time.RFC3339), string(encoded))
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefinition) error {

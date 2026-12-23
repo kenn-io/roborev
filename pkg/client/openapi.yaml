@@ -4045,6 +4045,9 @@ components:
         running:
           format: int64
           type: integer
+        skipped:
+          format: int64
+          type: integer
         total:
           format: int64
           type: integer
@@ -4055,6 +4058,7 @@ components:
         - done
         - failed
         - canceled
+        - skipped
         - applied
         - rebased
       type: object
@@ -5936,6 +5940,19 @@ components:
         finding:
           $ref: "#/components/schemas/StructuredReviewFinding"
           description: The finding as the checker received it, before any rewrite.
+        labels:
+          description: Independent classifications of a kept finding.
+          items:
+            properties:
+              label:
+                type: string
+              reason:
+                type: string
+            required:
+              - label
+              - reason
+            type: object
+          type: array
         outcome:
           description: kept when the finding stayed in the review, or dropped when the checker refuted it and roborev removed it.
           type: string
