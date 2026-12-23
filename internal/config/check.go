@@ -3,10 +3,36 @@ package config
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // CheckGlobalSettings checks settings that runtime loaders allow to fall back.
 func CheckGlobalSettings(cfg *Config) error {
+	if err := cfg.Schedule.Validate(); err != nil {
+		return err
+	}
+	if cfg.JobTimeoutMinutes < 0 {
+		return fmt.Errorf("job_timeout_minutes must be non-negative, got %d", cfg.JobTimeoutMinutes)
+	}
+	for _, setting := range []struct {
+		key, value string
+		minimum    time.Duration
+	}{
+		{"ci.poll_interval", cfg.CI.PollInterval, 30 * time.Second},
+		{"ci.repo_refresh_interval", cfg.CI.RepoRefreshInterval, minRepoRefreshInterval},
+		{"ci.throttle_interval", cfg.CI.ThrottleInterval, 0},
+		{"ci.batch_timeout", cfg.CI.BatchTimeout, 0},
+		{"sync.interval", cfg.Sync.Interval, time.Nanosecond},
+		{"sync.connect_timeout", cfg.Sync.ConnectTimeout, time.Nanosecond},
+		{"cost.timeout", cfg.Cost.Timeout, time.Nanosecond},
+	} {
+		if setting.value == "" {
+			continue
+		}
+		if d, err := time.ParseDuration(setting.value); err != nil || d < setting.minimum {
+			return fmt.Errorf("%s must be a duration of at least %s, got %q", setting.key, setting.minimum, setting.value)
+		}
+	}
 	if cfg.MaxWorkers < 1 {
 		return fmt.Errorf("max_workers must be at least 1, got %d", cfg.MaxWorkers)
 	}
@@ -43,6 +69,12 @@ func checkThresholds(section string, h AgentHookConfig) error {
 
 // CheckRepoSettings checks repository settings without changing review-time defaults.
 func CheckRepoSettings(cfg *RepoConfig) error {
+	if err := cfg.Schedule.Validate(); err != nil {
+		return err
+	}
+	if cfg.JobTimeoutMinutes < 0 {
+		return fmt.Errorf("job_timeout_minutes must be non-negative, got %d", cfg.JobTimeoutMinutes)
+	}
 	if err := cfg.validateReasoningAndSeverity(); err != nil {
 		return err
 	}

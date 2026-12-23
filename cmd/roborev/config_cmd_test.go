@@ -689,6 +689,38 @@ func TestSetConfigKeyRejectsInvalidNamedACPWithoutChangingFile(t *testing.T) {
 	}
 }
 
+func TestSetConfigKeyRepairAuthKey(t *testing.T) {
+	setupConfigEnv(t, "auth_key = 'bad'\n", "")
+	path := config.GlobalConfigPath()
+	key := strings.Repeat("a", 64)
+	require.NoError(t, setConfigKey(path, "auth_key", key, true))
+	cfg, err := config.LoadGlobalFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, key, cfg.AuthKey)
+}
+
+func TestSetConfigKeyDurationBounds(t *testing.T) {
+	for _, tc := range []struct{ key, bad, good string }{
+		{"ci.poll_interval", "29s", "30s"},
+		{"ci.repo_refresh_interval", "29s", "30s"},
+		{"ci.throttle_interval", "-1s", "0"},
+		{"ci.batch_timeout", "-1s", "0"},
+		{"sync.interval", "0", "1s"},
+		{"sync.connect_timeout", "0", "1s"},
+		{"cost.timeout", "0", "1s"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			for _, value := range []string{"nonsense", tc.bad} {
+				err := setConfigKey(path, tc.key, value, true)
+				assert.Equal(t, 4, commandExitCode(err))
+				require.NoFileExists(t, path)
+			}
+			require.NoError(t, setConfigKey(path, tc.key, tc.good, true))
+		})
+	}
+}
+
 func TestSetConfigKeyValidatesAssignedValue(t *testing.T) {
 	for _, scope := range []struct {
 		fileName string
@@ -702,6 +734,10 @@ func TestSetConfigKeyValidatesAssignedValue(t *testing.T) {
 			const original = "review_reasoning = 'low'\npost_commit_quiet_period = '1m'\n"
 			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 
+			for key, value := range map[string]string{"schedule.max_files": "0", "job_timeout_minutes": "-5"} {
+				err := setConfigKey(path, key, value, scope.global)
+				assert.Equal(t, 4, commandExitCode(err), key)
+			}
 			err := setConfigKey(path, "post_commit_quiet_period", "nonsense", scope.global)
 			require.ErrorContains(t, err, "post_commit_quiet_period")
 			require.ErrorContains(t, err, "non-negative duration")

@@ -693,8 +693,10 @@ func validateConfig(cfg any, acp ACPAgentConfigs) error {
 // Existing review definitions are preserved verbatim by the field editor.
 func validateConfigFields(cfg any, acp ACPAgentConfigs, editing bool) error {
 	if global, ok := cfg.(*Config); ok {
-		if err := ValidateAuthKey(global.AuthKey); err != nil {
-			return err
+		if !editing {
+			if err := ValidateAuthKey(global.AuthKey); err != nil {
+				return err
+			}
 		}
 		if global.AuthKey == "" && global.AuthKeyFile != "" {
 			if err := validateAuthKeyPath(global.AuthKeyFile); err != nil {
