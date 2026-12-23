@@ -247,7 +247,7 @@ disable_mode_negotiation = false   # Skip SetSessionMode RPC
 | `timeout` | int | `600` | Command timeout in seconds |
 | `read_only_mode` | string | `"plan"` | Mode value sent for review (read-only) flows |
 | `auto_approve_mode` | string | `"auto-approve"` | Mode value sent for agentic flows |
-| `mode` | string | | Default agent mode (overrides `read_only_mode` unless explicitly opting in) |
+| `mode` | string | | Mode value sent for review flows, overriding `read_only_mode`. Fixes still use `auto_approve_mode`. Ignored when it equals `auto_approve_mode` |
 | `disable_mode_negotiation` | bool | `false` | Skip ACP `SetSessionMode` RPC while keeping authorization behavior |
 
 The subtable key is the agent name. It must not be empty, contain dots, or
@@ -323,9 +323,10 @@ roborev selects the ACP session mode automatically based on the workflow.
 
 ### Review Flow
 
-Uses `read_only_mode` (default: `"plan"`). The agent can read files but cannot
-write or run commands. This is used during `roborev review` and `roborev run`
-(without `--agentic`).
+Uses `mode` if set, otherwise `read_only_mode` (default: `"plan"`). roborev
+ignores a `mode` equal to `auto_approve_mode`, so reviews stay read-only. The
+agent can read files but cannot write or run commands. This is used during
+`roborev review` and `roborev run` (without `--agentic`).
 
 ### Fix/Refine Flow
 

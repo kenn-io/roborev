@@ -568,7 +568,7 @@ type ACPAgentConfig struct {
 	Args            []string `toml:"args"`              // Additional arguments for the agent
 	ReadOnlyMode    string   `toml:"read_only_mode"`    // Read-only mode. Valid values depend on the underlying agent, e.g. "plan"
 	AutoApproveMode string   `toml:"auto_approve_mode"` // Auto-approve mode. Valid values depend on the underlying agent, e.g. "auto-approve"
-	Mode            string   `toml:"mode"`              // Default agent mode. Use read_only_mode for review flows unless explicitly opting in.
+	Mode            string   `toml:"mode"`              // Review mode. Overrides read_only_mode, does not affect fixes, and is ignored when it equals auto_approve_mode.
 	// DisableModeNegotiation skips ACP SetSessionMode while keeping
 	// authorization behavior based on agentic/read-only mode selection.
 	DisableModeNegotiation bool   `toml:"disable_mode_negotiation"`

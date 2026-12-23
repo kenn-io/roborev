@@ -302,7 +302,7 @@ func TestBuildClaudeEnv(t *testing.T) {
 		{
 			name:          "empty expansion",
 			apiKey:        "${TEST_EMPTY_KEY}",
-			wantErrSubstr: "anthropic_api_key is empty after expansion",
+			wantErrSubstr: "anthropic_api_key names an environment variable that is unset or empty",
 		},
 		{
 			name:         "proxy token opt-in does not leak ANTHROPIC_API_KEY",
