@@ -132,16 +132,9 @@ func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
 				daemonFromHandler(t, mux)
 				return nil
 			}
-			input, err := os.CreateTemp(t.TempDir(), "pairs")
-			require.NoError(t, err)
-			defer input.Close()
-			_, err = input.WriteString(tc.input)
-			require.NoError(t, err)
-			_, err = input.Seek(0, io.SeekStart)
-			require.NoError(t, err)
-			original := os.Stdin
-			os.Stdin = input
-			t.Cleanup(func() { os.Stdin = original })
+			setTestStdin(t, tc.input)
+			logFile := patchHookLog(t)
+			var err error
 			cmd := remapCmd()
 			cmd.SetArgs([]string{"--quiet"})
 			stdout, stderr := captureStdoutStderr(t, func() { err = cmd.Execute() })
@@ -149,6 +142,11 @@ func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
 			assert.Empty(t, stdout)
 			assert.Empty(t, stderr)
 			assert.Equal(t, tc.wantStarts, starts)
+			if tc.startErr != nil {
+				data, err := os.ReadFile(logFile)
+				require.NoError(t, err)
+				assert.Contains(t, string(data), "cannot start")
+			}
 			if tc.startErr != nil || tc.wantStarts == 0 {
 				assert.Empty(t, requests)
 				return

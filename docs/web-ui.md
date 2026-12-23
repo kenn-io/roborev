@@ -324,10 +324,13 @@ again reinstalls missing hooks. If setup fails, fix the reported problem and
 press **Add repository** again.
 
 - **Pause reviews** stops automatic reviews of new commits. By default, commits
-    made during the pause are skipped. If `post_commit_batch_size` or
-    `post_commit_quiet_period` is set, they stay pending with any commits
-    already waiting. Resuming doesn't queue them by itself. After you resume,
-    roborev reviews them together when a later commit fills the batch, when that
+    made during the pause are skipped. The exception is a branch with an earlier
+    commit still pending because its review couldn't be queued: the next commit
+    or push after you resume queues one review of that commit and those made
+    during the pause. If `post_commit_batch_size` or `post_commit_quiet_period`
+    is set, commits made during the pause stay pending with any commits already
+    waiting. Resuming doesn't queue them by itself. After you resume, roborev
+    reviews them together when a later commit fills the batch, when that
     commit's quiet period ends, or when you push with the pre-push hook
     installed. `roborev review` still works during a pause. The switch shows the
     saved choice; it doesn't check that the hooks are installed.

@@ -2,9 +2,7 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"sync"
@@ -87,7 +85,7 @@ func (s *postCommitScheduler) schedule(repository, root, branch, head string, qu
 				return
 			}
 			flushRoot := root
-			if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+			if main, err := gitrepo.MainRoot(ctx, root); err != nil || main != repository {
 				flushRoot = repository
 			}
 			if err := s.flush(ctx, flushRoot, branch, head); err == nil || ctx.Err() != nil {

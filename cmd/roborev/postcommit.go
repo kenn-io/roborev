@@ -163,6 +163,13 @@ func postCommitCmd() *cobra.Command {
 				}
 			}
 			keepPending := func(singleCommit bool) string {
+				if configFailure != "" && flushBranch != "" {
+					stored := planStoredPostCommitBatch(ctx, root, batchSize, flushBranch, flushHead)
+					if stored.Pending > 0 {
+						return "the next commit or push will retry it"
+					}
+					return ""
+				}
 				if batch.Track {
 					if batch.Reason != "" {
 						return ""

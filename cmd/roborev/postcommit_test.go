@@ -1305,6 +1305,10 @@ func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = `)
 	runPostCommit(t, "--repo", repo.Dir)
 
+	_, stderr, err := executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", repo.Run("branch", "--show-current"), "--flush-head", repo.Run("rev-parse", "HEAD"))
+	require.NoError(t, err)
+	assert.Contains(t, stderr, "the next commit or push will retry it")
+
 	after, _, err := loadPostCommitBatchState(path)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)

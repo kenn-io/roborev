@@ -108,6 +108,7 @@ new commits. Called automatically by the post-rewrite hook.`,
 			}
 
 			if err := ensureDaemonForHook(); err != nil {
+				hookLog(repoRoot, "fail", fmt.Sprintf("remap: daemon unavailable: %v", err))
 				if !quiet {
 					fmt.Fprintf(os.Stderr, "remap failed: %v\n", err)
 				}
@@ -121,6 +122,7 @@ new commits. Called automatically by the post-rewrite hook.`,
 				Mappings: mappings,
 			})
 			if err != nil {
+				hookLog(repoRoot, "fail", fmt.Sprintf("remap request failed: %v", err))
 				if !quiet {
 					fmt.Fprintf(os.Stderr, "remap failed: %v\n", err)
 				}

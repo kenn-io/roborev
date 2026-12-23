@@ -4,16 +4,22 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPostCommitSchedulerDebouncesPerBranch(t *testing.T) {
-	checkout, other := t.TempDir(), t.TempDir()
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("file", "base", "base")
+	checkout, other := repo.Root, filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", other)
 	synctest.Test(t, func(t *testing.T) {
 		calls := make(chan string, 10)
 		scheduler := newPostCommitScheduler(func(_ context.Context, root, branch, head string) error {
@@ -21,11 +27,11 @@ func TestPostCommitSchedulerDebouncesPerBranch(t *testing.T) {
 			return nil
 		})
 		defer scheduler.stop()
-		require.NoError(t, scheduler.schedule("repo", checkout, "feature", "first", time.Minute))
+		require.NoError(t, scheduler.schedule(repo.Root, checkout, "feature", "first", time.Minute))
 		synctest.Wait()
 		time.Sleep(40 * time.Second)
-		require.NoError(t, scheduler.schedule("repo", other, "feature", "second", time.Minute))
-		require.NoError(t, scheduler.schedule("repo", checkout, "other", "third", 20*time.Second))
+		require.NoError(t, scheduler.schedule(repo.Root, other, "feature", "second", time.Minute))
+		require.NoError(t, scheduler.schedule(repo.Root, checkout, "other", "third", 20*time.Second))
 		synctest.Wait()
 		time.Sleep(20 * time.Second)
 		synctest.Wait()
@@ -42,7 +48,10 @@ func TestPostCommitSchedulerDebouncesPerBranch(t *testing.T) {
 }
 
 func TestPostCommitSchedulerRemovedWorktree(t *testing.T) {
-	repository, checkout := t.TempDir(), t.TempDir()
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("file", "base", "base")
+	checkout := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "-b", "feature", checkout)
 	synctest.Test(t, func(t *testing.T) {
 		calls := make(chan string, 1)
 		scheduler := newPostCommitScheduler(func(_ context.Context, root, branch, head string) error {
@@ -50,13 +59,14 @@ func TestPostCommitSchedulerRemovedWorktree(t *testing.T) {
 			return nil
 		})
 		defer scheduler.stop()
-		require.NoError(t, scheduler.schedule(repository, checkout, "feature", "tip", time.Minute))
-		require.NoError(t, os.Remove(checkout))
+		require.NoError(t, scheduler.schedule(repo.Root, checkout, "feature", "tip", time.Minute))
+		repo.Run("worktree", "remove", checkout)
+		require.NoError(t, os.Mkdir(checkout, 0o755))
 		synctest.Wait()
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		require.Len(t, calls, 1)
-		assert.Equal(t, repository+":feature:tip", <-calls)
+		assert.Equal(t, repo.Root+":feature:tip", <-calls)
 	})
 }
 
