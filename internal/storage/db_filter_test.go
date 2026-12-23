@@ -462,11 +462,7 @@ func TestListJobsWithSearch(t *testing.T) {
 		t.Helper()
 		jobs, err := db.ListJobs("", "", 50, 0, append(opts, WithSearch(query))...)
 		require.NoError(t, err)
-		got := make([]int64, 0, len(jobs))
-		for _, job := range jobs {
-			got = append(got, job.ID)
-		}
-		return got
+		return jobIDs(jobs)
 	}
 
 	tests := []struct {
