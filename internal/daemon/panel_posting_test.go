@@ -1387,6 +1387,6 @@ func TestUnreadFilesLeaveRoomForFindings(t *testing.T) {
 	} {
 		before, _, found := strings.Cut(body, "Lost edits.")
 		assert.True(t, found, "%s lost the finding", name)
-		assert.True(t, strings.Contains(before, "Not fully reviewed"), name)
+		assert.Contains(t, before, "Not fully reviewed", name)
 	}
 }
