@@ -1320,6 +1320,9 @@ func resolveRerunOpts(
 		provider = strings.TrimSpace(job.Provider)
 		model = strings.TrimSpace(job.Model)
 	}
+	if agent.CanonicalName(job.Agent) == "codex" && rerunAgent == "" {
+		provider = reviewProviderOverride(job)
+	}
 	if agent.CanonicalName(job.Agent) == "codex" && provider != "" && provider != "openai" {
 		if model == "" {
 			return storage.ReenqueueOpts{}, fmt.Errorf("a model is required for Codex provider %q", provider)
@@ -1397,6 +1400,7 @@ func findCompatibleReusableSession(
 		return "", "", nil
 	}
 	wantedSessionCLI := sessionCLIForAgent(resolvedAgent)
+	_, isCodex := resolvedAgent.(*agent.CodexAgent)
 	machineID, err := db.GetMachineID()
 	if err != nil || machineID == uuid.Nil() {
 		return "", "", nil
@@ -1411,6 +1415,7 @@ func findCompatibleReusableSession(
 		Source:                opts.Source,
 		Agent:                 opts.Agent,
 		Model:                 opts.Model,
+		AllowObservedModel:    isCodex && opts.Model == "" && opts.RequestedModel == "",
 		Provider:              provider,
 		Reasoning:             opts.Reasoning,
 		ReviewType:            opts.ReviewType,
@@ -2929,7 +2934,7 @@ func (s *Server) humaRerunJob(
 			}
 			rerunOpts.Provider, rerunOpts.RequestedProvider = provider, &provider
 		} else if agent.CanonicalName(selectedAgent) == agent.CanonicalName(job.Agent) {
-			rerunOpts.Provider = job.Provider
+			rerunOpts.Provider = reviewProviderOverride(job)
 		}
 		if input.Body.Model != nil {
 			model := strings.TrimSpace(*input.Body.Model)

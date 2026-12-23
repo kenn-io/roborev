@@ -193,6 +193,7 @@ type ReusableSessionQuery struct {
 	Source                string
 	Agent                 string
 	Model                 string
+	AllowObservedModel    bool
 	Provider              string
 	Reasoning             string
 	ReviewType            string
@@ -230,7 +231,7 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		  AND j.branch = ?
 		  AND COALESCE(j.source, '') = ?
 		  AND j.agent = ?
-		  AND COALESCE(j.model, '') = ?
+		  AND (COALESCE(j.model, '') = ? OR (? AND j.model_observed = 1 AND COALESCE(j.requested_model, '') = ''))
 		  AND COALESCE(j.provider, '') = ?
 		  AND COALESCE(j.reasoning, '') = ?
 		  AND COALESCE(NULLIF(j.review_type, ''), 'default') = ?
@@ -243,7 +244,7 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		  AND j.session_isolated = 0
 		  AND EXISTS (SELECT 1 FROM reviews rv WHERE rv.job_id = j.id)`
 	args := []any{
-		q.RepoID, q.Branch, q.Source, q.Agent, q.Model, q.Provider,
+		q.RepoID, q.Branch, q.Source, q.Agent, q.Model, q.AllowObservedModel, q.Provider,
 		q.Reasoning, q.ReviewType, q.WorktreePath, q.SourceMachineID,
 	}
 	if q.PanelMemberName == "" {
