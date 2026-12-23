@@ -76,7 +76,7 @@ func TestDetectCwdRepoContextPreservesLinkedWorktree(t *testing.T) {
 	worktree := filepath.Join(t.TempDir(), "status-worktree")
 	repo.Run("worktree", "add", "-b", "feature/status", worktree)
 
-	repoRoot, worktreePath, branch := detectCwdRepoContext(
+	repoRoot, _, worktreePath, branch := detectCwdRepoContext(
 		t.Context(), worktree,
 	)
 	expectedRepoRoot, err := filepath.EvalSymlinks(repo.Path())

@@ -431,18 +431,85 @@ func TestTUIFilterNoCwdNoReorder(t *testing.T) {
 	assert.Equal(t, "repo-c", m2.filterTree[2].name)
 }
 
-func TestTUIAutoRepoFilterKeepsCurrentCheckout(t *testing.T) {
+func TestTUIAutoRepoFilterResolvesCwdRepo(t *testing.T) {
 	t.Parallel()
-	const current = "/workspace/service"
-	for _, paths := range [][]string{{"/other/service"}, {current, "/other/service"}} {
-		m := newModel(localhostEndpoint, withExternalIODisabled(), withAutoFilterRepo(current))
-		m, cmd := updateModel(t, m, repoNamesMsg{names: map[string][]string{"service": paths}})
-		assert.Nil(t, cmd)
-		assert.Equal(t, []string{current}, m.activeRepoFilter)
-		m, cmd = updateModel(t, m, reposMsg{repos: []repoFilterItem{{name: "service", rootPaths: paths}}})
-		assert.Nil(t, cmd)
-		assert.Equal(t, []string{current}, m.activeRepoFilter)
+	// The configured repo root may have moved; the filter resolves it through
+	// the repo's display name, falling back to (and preferring) its remote
+	// identity when one is known.
+	newRoot := "/workspace/cool-rebrand"
+	identity := "https://github.com/test/service.git"
+	tests := []struct {
+		name       string
+		identity   string
+		names      map[string][]string
+		identities map[string][]string
+		want       string
+	}{
+		{
+			name:  "renamed repo display name",
+			names: map[string][]string{"cool-rebrand": {"/workspace/old-service"}},
+			want:  "/workspace/old-service",
+		},
+		{
+			name:       "falls back to identity",
+			identity:   identity,
+			names:      map[string][]string{"old-service": {"/workspace/old-service"}},
+			identities: map[string][]string{identity: {"/workspace/old-service"}},
+			want:       "/workspace/old-service",
+		},
+		{
+			name:       "prefers identity over display name",
+			identity:   identity,
+			names:      map[string][]string{"cool-rebrand": {"/workspace/team-b/cool-rebrand"}},
+			identities: map[string][]string{identity: {"/workspace/team-a/service"}},
+			want:       "/workspace/team-a/service",
+		},
 	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			opts := []option{withExternalIODisabled(), withAutoFilterRepo(newRoot)}
+			if tc.identity != "" {
+				opts = append(opts, withCwdRepoIdentity(tc.identity))
+			}
+			m := newModel(localhostEndpoint, opts...)
+			m.currentView = viewQueue
+			m.loadingJobs = false
+
+			m2, cmd := updateModel(t, m, repoNamesMsg{names: tc.names, identities: tc.identities})
+
+			assert.Equal(t, []string{tc.want}, m2.activeRepoFilter)
+			assert.NotNil(t, cmd)
+		})
+	}
+}
+
+func TestTUIAutoRepoFilterKeepsTrackedCloneWithSharedIdentity(t *testing.T) {
+	t.Parallel()
+	currentRoot := "/workspace/team-a/service"
+	otherRoot := "/workspace/team-b/service"
+	identity := "https://github.com/test/service.git"
+	m := newModel(
+		localhostEndpoint,
+		withExternalIODisabled(),
+		withAutoFilterRepo(currentRoot),
+		withCwdRepoIdentity(identity),
+	)
+	m.currentView = viewQueue
+	m.loadingJobs = false
+
+	m2, cmd := updateModel(t, m, repoNamesMsg{
+		names: map[string][]string{
+			"service": {currentRoot, otherRoot},
+		},
+		identities: map[string][]string{
+			identity: {currentRoot, otherRoot},
+		},
+	})
+
+	assert.Equal(t, []string{currentRoot}, m2.activeRepoFilter)
+	assert.Nil(t, cmd)
+	assert.False(t, m2.loadingJobs)
 }
 
 func TestTUIBKeyNoOpOutsideQueue(t *testing.T) {

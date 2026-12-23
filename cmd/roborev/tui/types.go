@@ -399,6 +399,7 @@ type releaseNotesErrMsg struct{ err error }
 
 type reposMsg struct {
 	repos          []repoFilterItem
+	identities     map[string][]string
 	branchFiltered bool // true if fetched with a branch constraint
 }
 
@@ -406,7 +407,8 @@ type reposMsg struct {
 // /api/repos, used by the control socket to resolve display names in
 // set-filter commands. Fetched once at init.
 type repoNamesMsg struct {
-	names map[string][]string // display name → root paths
+	names      map[string][]string // display name → root paths
+	identities map[string][]string // repo identity → root paths
 }
 type branchesMsg struct {
 	backfillCount int // Number of branches successfully backfilled to the database
@@ -558,6 +560,7 @@ type options struct {
 	autoFilterRepo    bool            // tests: simulate [tui] filter_repo config
 	autoFilterBranch  bool            // tests: simulate [tui] filter_branch config
 	cwdRepoRoot       string          // tests: simulate detected repo root
+	cwdRepoIdentity   string          // tests: simulate detected repo identity
 	cwdWorktreePath   string          // tests: simulate detected worktree path
 	cwdBranch         string          // tests: simulate detected branch
 }

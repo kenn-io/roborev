@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -77,9 +76,6 @@ type branchListResult struct {
 
 func (m model) loadJobsPage(params neturl.Values) (*jobsPageResult, error) {
 	apiParams := daemonclient.ListJobsRequestOptions{Query: listJobsQuery(params)}
-	if m.sharedCheckout(apiParams.Query.Repo) {
-		apiParams.Query.SharedHistory = new(true)
-	}
 	resp, err := m.api.ListJobsWithResponse(m.apiContext(), &apiParams)
 	if err != nil && resp == nil {
 		return nil, err
@@ -312,9 +308,6 @@ func (m model) fetchCost() tea.Cmd {
 	var query daemonclient.GetCostQuery
 	if len(m.activeRepoFilter) > 0 {
 		query.Repo = append([]string(nil), m.activeRepoFilter...)
-		if m.sharedCheckout(query.Repo) {
-			query.SharedHistory = new(true)
-		}
 	}
 	if m.activeBranchFilter == branchNone {
 		be := daemonclient.True
@@ -502,14 +495,18 @@ func (m model) fetchRepoNames() tea.Cmd {
 		}
 
 		names := make(map[string][]string)
+		identities := make(map[string][]string)
 		for _, r := range result.Repos {
 			displayName := config.GetDisplayName(r.RootPath, m.globalCfg)
 			if displayName == "" {
 				displayName = r.Name
 			}
 			names[displayName] = append(names[displayName], r.RootPath)
+			if r.Identity != "" {
+				identities[r.Identity] = append(identities[r.Identity], r.RootPath)
+			}
 		}
-		return repoNamesMsg{names: names}
+		return repoNamesMsg{names: names, identities: identities}
 	}
 }
 
@@ -522,12 +519,17 @@ func (m model) fetchRepos() tea.Cmd {
 			return errMsg(fmt.Errorf("fetch repos: %w", err))
 		}
 
+		// Aggregate repos by display name
 		displayNameMap := make(map[string]*repoFilterItem)
+		identities := make(map[string][]string)
 		var displayNameOrder []string // Preserve order for stable display
 		for _, r := range reposResult.Repos {
 			displayName := config.GetDisplayName(r.RootPath, m.globalCfg)
 			if displayName == "" {
 				displayName = r.Name
+			}
+			if r.Identity != "" {
+				identities[r.Identity] = append(identities[r.Identity], r.RootPath)
 			}
 			if item, ok := displayNameMap[displayName]; ok {
 				item.rootPaths = append(item.rootPaths, r.RootPath)
@@ -545,7 +547,7 @@ func (m model) fetchRepos() tea.Cmd {
 		for i, name := range displayNameOrder {
 			repos[i] = *displayNameMap[name]
 		}
-		return reposMsg{repos: repos, branchFiltered: filtered}
+		return reposMsg{repos: repos, identities: identities, branchFiltered: filtered}
 	}
 }
 
@@ -1384,17 +1386,10 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 			}
 		}
 
-		// A review synced before this clone existed records a path that is
-		// not here, but the checkout has its commits.
-		repoPath := job.RepoPath
-		if _, err := os.Stat(repoPath); errors.Is(err, fs.ErrNotExist) {
-			repoPath = m.cwdRepoRoot
-		}
-
 		// Check if this is a range (contains "..")
 		if strings.Contains(job.GitRef, "..") {
 			// Fetch all commits in range
-			commits, err := git.GetRangeCommits(repoPath, job.GitRef)
+			commits, err := git.GetRangeCommits(job.RepoPath, job.GitRef)
 			if err != nil {
 				return commitMsgMsg{jobID: jobID, err: err}
 			}
@@ -1410,7 +1405,7 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 			fmt.Fprintf(&content, "Commits in %s (%d commits):\n\n", job.GitRef, len(commits))
 
 			for i, sha := range commits {
-				info, err := git.GetCommitInfo(repoPath, sha)
+				info, err := git.GetCommitInfo(job.RepoPath, sha)
 				if err != nil {
 					fmt.Fprintf(&content, "%d. %s: (error: %v)\n\n", i+1, gitrepo.ShortSHA(sha), err)
 					continue
@@ -1433,7 +1428,7 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 		}
 
 		// Single commit
-		info, err := git.GetCommitInfo(repoPath, job.GitRef)
+		info, err := git.GetCommitInfo(job.RepoPath, job.GitRef)
 		if err != nil {
 			return commitMsgMsg{jobID: jobID, err: err}
 		}

@@ -12,10 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -187,101 +184,5 @@ func TestCheckForUpdateOnlyForSelfUpdatingBuilds(t *testing.T) {
 	for _, distribution := range []string{"", "kenn"} {
 		version.Distribution = distribution
 		assert.NotNil(t, model{}.checkForUpdate(), "distribution %q", distribution)
-	}
-}
-
-func TestFetchJobsSharedCheckout(t *testing.T) {
-	t.Parallel()
-	var queries []neturl.Values
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		queries = append(queries, r.URL.Query())
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/api/cost" {
-			json.NewEncoder(w).Encode(storage.CostAggregate{JobsTotal: 1})
-			return
-		}
-		json.NewEncoder(w).Encode(jobsPageResult{Jobs: []storage.ReviewJob{{ID: 1, RepoPath: "/synced/app", Status: storage.JobStatusDone}}})
-	})
-	m.cwdRepoRoot = "/checkout/app"
-	m.activeRepoFilter = []string{m.cwdRepoRoot}
-	m.autoRepoFilter = true
-	page, ok := fetchJobsMessage(t, m).(jobsMsg)
-	require.True(t, ok)
-	require.Len(t, page.jobs, 1)
-	assert.True(t, m.isJobVisible(page.jobs[0]))
-	m.jobs = page.jobs
-	m.fetchMoreJobs()()
-	m.fetchCost()()
-	require.Len(t, queries, 3)
-	for _, q := range queries {
-		assert.Equal(t, m.cwdRepoRoot, q.Get("repo"))
-		assert.Equal(t, "true", q.Get("shared_history"))
-	}
-
-	m.autoRepoFilter = false
-	assert.True(t, m.isJobVisible(page.jobs[0]))
-	fetchJobsMessage(t, m)
-	assert.Equal(t, "true", queries[3].Get("shared_history"))
-
-	m.lockedRepoFilter = true
-	assert.False(t, m.isJobVisible(page.jobs[0]))
-	fetchJobsMessage(t, m)
-	assert.NotContains(t, queries[4], "shared_history")
-}
-
-func TestFetchJobsFreshCheckout(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	db := testutil.OpenTestDB(t)
-	fresh := testutil.NewGitRepo(t)
-	const origin = "git@example.com:team/widgets.git"
-	fresh.AddRemote("origin", origin)
-	sha := fresh.CommitFile("shared.txt", "text", "shared")
-	other, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/widgets.git", "remote")
-	require.NoError(t, err)
-	shared := testutil.CreateCompletedReview(t, db, other.ID, sha, "test", "shared")
-	exact, err := db.GetOrCreateRepo(t.TempDir(), origin, "remote")
-	require.NoError(t, err)
-	testutil.CreateCompletedReview(t, db, exact.ID, "dirty", "test", "other checkout")
-	server := daemon.NewServer(db, &config.Config{}, "")
-	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	srv := httptest.NewServer(server.Handler())
-	t.Cleanup(srv.Close)
-	m := newModel(testEndpointFromURL(srv.URL), withExternalIODisabled(), withAutoFilterRepo(fresh.Root))
-	m, _ = updateModel(t, m, m.fetchRepoNames()())
-	check := func(m model, want ...int64) {
-		t.Helper()
-		_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked = 1")
-		require.NoError(t, err)
-		msg := fetchJobsMessage(t, m)
-		page, ok := msg.(jobsMsg)
-		require.True(t, ok, "%v", msg)
-		var ids []int64
-		for _, job := range page.jobs {
-			if m.isJobVisible(job) {
-				ids = append(ids, job.ID)
-			}
-		}
-		assert.ElementsMatch(t, want, ids)
-		cost := m.fetchCost()().(costMsg)
-		require.NotNil(t, cost.cost)
-		assert.Equal(t, len(want), cost.cost.JobsTotal)
-	}
-	check(m, shared.ID)
-	local, err := db.GetOrCreateRepo(fresh.Root, origin, "remote")
-	require.NoError(t, err)
-	dirty := testutil.CreateCompletedReview(t, db, local.ID, "dirty", "test", "this checkout")
-	m, _ = updateModel(t, m, m.fetchRepos()())
-	check(m, shared.ID, dirty.ID)
-
-	next := fresh.CommitFile("next.txt", "text", "next")
-	all := m
-	all.activeRepoFilter = nil
-	for _, view := range []model{m, all} {
-		for _, ref := range []string{sha, sha + ".." + next} {
-			synced := *shared
-			synced.GitRef, synced.RepoPath = ref, "https://example.com/team/widgets.git"
-			msg := view.fetchCommitMsg(&synced)().(commitMsgMsg)
-			require.NoError(t, msg.err, "filter %v, ref %s", view.activeRepoFilter, ref)
-		}
 	}
 }
