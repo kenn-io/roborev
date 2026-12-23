@@ -24,6 +24,7 @@ func initCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "init",
+		Args:  cobra.NoArgs,
 		Short: "Initialize roborev in current repository",
 		Long: `Initialize roborev with a single command:
   - Creates ~/.roborev/ global config directory
@@ -73,6 +74,10 @@ func initCmd() *cobra.Command {
 						return fmt.Errorf("create repo config: %w", err)
 					}
 					fmt.Printf("  Created %s\n", repoConfigPath)
+				} else if err == nil {
+					fmt.Println("  .roborev.toml already exists, so --agent didn't change it")
+					fmt.Printf("  To set this repo's default agent, set agent = '%s' in .roborev.toml, above any [section]\n", agent)
+					fmt.Println("  Workflow settings in .roborev.toml, like review_agent, override that default")
 				}
 			}
 

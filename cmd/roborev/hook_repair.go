@@ -28,6 +28,7 @@ func installHookRepairCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "repair",
+		Args:  cobra.NoArgs,
 		Short: "Repair existing roborev-managed git hooks",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !opts.registered {

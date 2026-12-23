@@ -17,6 +17,7 @@ func installHookCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "install-hook",
+		Args:  cobra.NoArgs,
 		Short: "Install post-commit hook in current repository",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -65,6 +66,7 @@ func installHookCmd() *cobra.Command {
 func uninstallHookCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "uninstall-hook",
+		Args:  cobra.NoArgs,
 		Short: "Remove roborev hooks from current repository",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
