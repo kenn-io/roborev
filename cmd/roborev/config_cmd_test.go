@@ -1725,6 +1725,37 @@ func TestSetConfigKeyRepairSeverityAndMemory(t *testing.T) {
 	require.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), "agent_memory_max_mb", "-2", true), "agent_memory_max_mb")
 }
 
+func TestSetConfigKeyRepairSeverityWithExperiment(t *testing.T) {
+	const local = `
+fix_min_severity = "urgent"
+review_min_severity = "urgent"
+
+[experiments.session-v1]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+
+[experiments.session-v1.config]
+reuse_review_session = true
+`
+	for _, order := range [][2]string{
+		{"fix_min_severity", "review_min_severity"},
+		{"review_min_severity", "fix_min_severity"},
+	} {
+		t.Run(order[0]+" first", func(t *testing.T) {
+			env := setupConfigEnv(t, "", local)
+			path := config.RepoConfigPath(env.RepoDir)
+			for _, key := range order {
+				require.NoError(t, setConfigKey(path, key, "low", false))
+			}
+			cfg, err := config.LoadRepoConfig(env.RepoDir)
+			require.NoError(t, err)
+			assert.Equal(t, "low", cfg.FixMinSeverity)
+			assert.Equal(t, "low", cfg.ReviewMinSeverity)
+		})
+	}
+}
+
 func TestSetConfigKeyRepairReasoning(t *testing.T) {
 	env := setupConfigEnv(t, "", "review_reasoning = 'urgent'\n")
 	path := config.RepoConfigPath(env.RepoDir)

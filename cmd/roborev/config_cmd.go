@@ -756,6 +756,10 @@ func reviewProblems(global *config.Config, repo *config.RepoConfig, raw map[stri
 func checkReviewAssignment(global *config.Config, repo *config.RepoConfig, raw map[string]any, key, value string, before []string) error {
 	var err error
 	switch key {
+	case "fix_min_severity", "refine_min_severity", "review_min_severity", "ci.min_severity":
+		// validateKeyForScope already checked this independent threshold.
+		// Repairing it can expose another error in an experiment's inherited settings.
+		return nil
 	case "ci.review_types":
 		types := global.CI.ReviewTypes
 		if repo != nil {
