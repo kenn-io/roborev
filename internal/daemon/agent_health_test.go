@@ -1015,8 +1015,7 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 	signedOutRepo.CommitFile(".roborev.toml", `agent = "test"`, "use test")
 	missingRepo := testutil.NewGitRepo(t)
 	missingRepo.CommitFile(".roborev.toml", `agent = "codex"`, "use codex")
-	require.NoError(t, os.WriteFile(filepath.Join(missingRepo.Path(), ".git", "hooks", "post-commit"),
-		[]byte("#!/bin/sh\n# roborev\n"), 0o755))
+	missingRepo.WriteHook("#!/bin/sh\nroborev post-commit\n")
 	unhookedRepo := testutil.NewGitRepo(t)
 	unhookedRepo.CommitFile(".roborev.toml", `agent = "codex"`, "use codex")
 	agent.MarkSignInNeeded("test", "")

@@ -2410,6 +2410,7 @@ func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	})
 
 	tc := newWorkerTestContext(t, 1)
+	_, eventCh := tc.Broadcaster.Subscribe("")
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
 		RepoID: tc.Repo.ID, GitRef: "run:free-form", Agent: agentName,
 		Prompt: "Do the task", JobType: storage.JobTypeTask,
@@ -2424,6 +2425,14 @@ func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	reviewRow, err := tc.DB.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "Task completed successfully.", reviewRow.Output)
+
+	_, ok := waitForEvent(t, eventCh, time.Second)
+	require.True(t, ok, "expected review.started event")
+	completed, ok := waitForEvent(t, eventCh, time.Second)
+	require.True(t, ok)
+	require.Equal(t, "review.completed", completed.Type)
+	assert.Empty(t, completed.Verdict)
+	assert.Equal(t, reviewRow.Output, completed.Findings)
 
 	var verdict sql.NullInt64
 	require.NoError(t, tc.DB.QueryRowContext(t.Context(),
@@ -3769,6 +3778,43 @@ func TestFailOrRetryInner_RetryExhaustedPassesBackupModel(t *testing.T) {
 	assert.Equal(t, "backup-model", updated.Model, "model=%q, want backup-model", updated.Model)
 }
 
+func assertCompletionEvents(t *testing.T, events <-chan Event, jobID int64, prefix string, closed bool) {
+	t.Helper()
+	var got []string
+	for len(events) > 0 {
+		event := <-events
+		if event.Type == prefix+".completed" || event.Type == prefix+".closed" {
+			assert.Equal(t, jobID, event.JobID)
+			assert.False(t, event.SuppressHooks)
+			got = append(got, event.Type)
+		}
+	}
+	want := []string{prefix + ".completed"}
+	if closed {
+		want = append(want, prefix+".closed")
+	}
+	assert.Equal(t, want, got)
+}
+
+func TestAutoClosePreservesReviewContext(t *testing.T) {
+	t.Parallel()
+	tc := newWorkerTestContext(t, 1)
+	job := &storage.ReviewJob{ID: 1, Agent: "requested"}
+	event := eventForJob("review.completed", job, job.ID)
+	event.Agent = "fallback"
+	event.WorktreePath = t.TempDir()
+	_, events := tc.Broadcaster.Subscribe("")
+
+	tc.Pool.broadcastReviewCompletion(job, event, true)
+
+	require.Len(t, events, 2)
+	completed, closed := <-events, <-events
+	require.Equal(t, "review.completed", completed.Type)
+	require.Equal(t, "review.closed", closed.Type)
+	assert.Equal(t, completed.Agent, closed.Agent)
+	assert.Equal(t, completed.WorktreePath, closed.WorktreePath)
+}
+
 func TestAutoClosePassingReviews(t *testing.T) {
 	t.Parallel()
 	const passAgentName = "auto-close-pass-agent"
@@ -3801,7 +3847,9 @@ func TestAutoClosePassingReviews(t *testing.T) {
 			sha := testutil.GetHeadSHA(t, tc.TmpDir)
 			job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, passAgentName)
 
+			_, events := tc.Broadcaster.Subscribe("")
 			tc.Pool.processJob(testWorkerID, job)
+			assertCompletionEvents(t, events, job.ID, "review", tt.wantClosed)
 
 			tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 			review, err := tc.DB.GetReviewByJobID(job.ID)
