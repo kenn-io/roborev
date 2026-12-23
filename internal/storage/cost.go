@@ -47,7 +47,7 @@ const hasCost = "json_valid(j.token_usage) AND " +
 // provider session, matching tokens.Usage.CostComplete. A priced row missing a
 // session still adds to total_usd but stays out of jobs_with_cost, so coverage
 // reads partial. Requires review_jobs aliased as "j".
-const costComplete = hasCost + " AND " +
+const costComplete = "j.attempt_dropped = 0 AND " + hasCost + " AND " +
 	"COALESCE(json_extract(j.token_usage, '$.expected_provider_sessions'), 0) <= " +
 	"COALESCE(json_array_length(j.token_usage, '$.provider_session_ids'), 0)"
 
@@ -133,7 +133,7 @@ func costAggregate(q querier, opts CostOptions) (CostAggregate, error) {
 		SELECT
 			COALESCE(SUM(CASE WHEN ` + aggregateEligible + ` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN ` + costEligible + `
-				AND j.attempt_dropped = 0 AND ` + costComplete + ` THEN 1 ELSE 0 END), 0),
+				AND ` + costComplete + ` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN ` + costEligible + `
 				AND ` + hasCost + `
 				THEN json_extract(j.token_usage, '$.cost_usd') ELSE 0 END), 0)

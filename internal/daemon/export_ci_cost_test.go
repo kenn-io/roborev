@@ -166,6 +166,20 @@ func TestHumaExportCICostsCursorPreservesSince(t *testing.T) {
 	assert.Equal(t, *secondJob.UUID, resumed.Jobs[0].JobUUID)
 }
 
+func TestHumaExportRejectsEmptyFilters(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	for _, route := range []string{"reviews", "ci-metrics", "ci-costs"} {
+		filters := []string{"since=", "until=%20", "until=0001-01-01T00:00:00Z"}
+		if route == "reviews" {
+			filters = append(filters, "repo=", "project=", "updated_since=")
+		}
+		for _, filter := range filters {
+			rr := serveHuma(t, srv, http.MethodGet, "/api/export/"+route+"?"+filter, nil)
+			assert.Equal(t, http.StatusBadRequest, rr.Code, "%s?%s", route, filter)
+		}
+	}
+}
+
 func TestHumaExportRejectsSinceAfterUntil(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 

@@ -2881,6 +2881,7 @@ func TestRunFixList(t *testing.T) {
 		_ = newMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{{
 				ID:           44,
+				RepoPath:     repo.Dir,
 				GitRef:       "compact",
 				Agent:        "test",
 				Status:       storage.JobStatusDone,
@@ -4475,6 +4476,18 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 			assert.Equal(t, want, stderr.String())
 			assert.Equal(t, wantCalls, calls.Load())
 		})
+	}
+}
+
+func TestOtherCloneJobAppliesRequiresEndpoint(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"file": "text"})
+	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: "HEAD...HEAD"})
+	require.NoError(t, err)
+	assert.True(t, applies)
+	for _, ref := range []string{"", "dirty", "task"} {
+		applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: ref})
+		require.NoError(t, err)
+		assert.False(t, applies, ref)
 	}
 }
 

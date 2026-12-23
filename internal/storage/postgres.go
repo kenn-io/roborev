@@ -23,7 +23,7 @@ import (
 )
 
 // PostgreSQL schema version - increment when schema changes
-const pgSchemaVersion = 27
+const pgSchemaVersion = 28
 
 type pgSchemaTooNewError struct{ current int }
 
@@ -34,7 +34,7 @@ func (e *pgSchemaTooNewError) Error() string {
 // pgSchemaName is the PostgreSQL schema used to isolate roborev tables
 const pgSchemaName = "roborev"
 
-//go:embed schemas/postgres_v27.sql
+//go:embed schemas/postgres_v28.sql
 var pgSchemaSQL string
 
 // pgSchemaStatements returns the individual DDL statements for schema creation.
@@ -553,6 +553,10 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 			return err
 		}
 	}
+	return p.migrateJobColumns(ctx, currentVersion)
+}
+
+func (p *PgPool) migrateJobColumns(ctx context.Context, currentVersion int) error {
 	if currentVersion < 25 {
 		if _, err := p.pool.Exec(ctx, `ALTER TABLE review_jobs ADD COLUMN IF NOT EXISTS session_cli TEXT`); err != nil {
 			return fmt.Errorf("v25 migration (add session CLI): %w", err)
@@ -575,6 +579,14 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 		}
 		if _, err := p.pool.Exec(ctx, `INSERT INTO schema_version (version) VALUES (27) ON CONFLICT (version) DO NOTHING`); err != nil {
 			return fmt.Errorf("v27 schema version: %w", err)
+		}
+	}
+	if currentVersion < 28 {
+		if _, err := p.pool.Exec(ctx, `ALTER TABLE review_jobs ADD COLUMN IF NOT EXISTS attempt_dropped BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
+			return fmt.Errorf("v28 migration (dropped attempts): %w", err)
+		}
+		if _, err := p.pool.Exec(ctx, `INSERT INTO schema_version (version) VALUES (28) ON CONFLICT (version) DO NOTHING`); err != nil {
+			return fmt.Errorf("v28 schema version: %w", err)
 		}
 	}
 	return nil
@@ -1261,6 +1273,7 @@ type PulledJob struct {
 	Status                string
 	Agentic               bool
 	AgentInvoked          bool
+	AttemptDropped        bool
 	EnqueuedAt            time.Time
 	StartedAt             *time.Time
 	FinishedAt            *time.Time
@@ -1312,7 +1325,7 @@ func pgNewestReviewPrompt(filter string) string {
 var pgPullJobsQuery = `
 		SELECT
 			j.uuid, parent.identity, COALESCE(j.repo_identity_source, ''), COALESCE(parent.sha, ''), COALESCE(parent.author, ''), COALESCE(parent.subject, ''), COALESCE(parent.timestamp, '1970-01-01'::timestamptz),
-			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, '')::uuid, j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), j.rubric_sha256, COALESCE(j.patch_id, ''), j.status, j.agentic, COALESCE(j.agent_invoked, FALSE),
+			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, '')::uuid, j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), j.rubric_sha256, COALESCE(j.patch_id, ''), j.status, j.agentic, COALESCE(j.agent_invoked, FALSE), j.attempt_dropped,
 			j.enqueued_at, j.started_at, j.finished_at,
 			` + pgPulledJobPromptExpr + `,
 			j.diff_content, j.dirty_files, COALESCE(j.error, ''), COALESCE(j.token_usage, ''),
@@ -1368,7 +1381,7 @@ func (p *PgPool) PullJobs(ctx context.Context, excludeMachineID uuid.UUID, curso
 
 		err := rows.Scan(
 			&j.UUID, &j.RepoIdentity, &j.RepoIdentitySource, &j.CommitSHA, &j.CommitAuthor, &j.CommitSubject, &j.CommitTimestamp,
-			&j.GitRef, &j.Branch, &j.SessionID, &j.SessionCLI, &j.ResumeSourceJobUUID, &j.Agent, &j.Model, &j.Provider, &j.RequestedModel, &j.RequestedProvider, &j.Reasoning, &j.JobType, &j.ReviewType, &j.RubricSHA256, &j.PatchID, &j.Status, &j.Agentic, &j.AgentInvoked,
+			&j.GitRef, &j.Branch, &j.SessionID, &j.SessionCLI, &j.ResumeSourceJobUUID, &j.Agent, &j.Model, &j.Provider, &j.RequestedModel, &j.RequestedProvider, &j.Reasoning, &j.JobType, &j.ReviewType, &j.RubricSHA256, &j.PatchID, &j.Status, &j.Agentic, &j.AgentInvoked, &j.AttemptDropped,
 			&j.EnqueuedAt, &j.StartedAt, &j.FinishedAt,
 			&j.Prompt, &diffContent, &dirtyFiles, &j.Error, &j.TokenUsage,
 			&j.WorktreePath, &j.Source, &j.MinSeverity, &j.BackupAgent, &j.BackupModel,
@@ -1857,8 +1870,8 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				enqueued_at, started_at, finished_at, prompt, diff_content, dirty_files, error, token_usage,
 				worktree_path, source, min_severity,
 				panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json,
-				source_machine_id, backup_agent, backup_model, agent_invoked, non_voting, repo_identity_source, rubric_sha256, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, clock_timestamp())
+				source_machine_id, backup_agent, backup_model, agent_invoked, non_voting, repo_identity_source, rubric_sha256, attempt_dropped, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, clock_timestamp())
 			ON CONFLICT (uuid) DO UPDATE SET
 				status = EXCLUDED.status,
 			agent = EXCLUDED.agent,
@@ -1883,13 +1896,13 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				prompt = CASE WHEN (review_jobs.enqueued_at, review_jobs.source_machine_id) < (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id) THEN EXCLUDED.prompt ELSE COALESCE(NULLIF(EXCLUDED.prompt, ''), review_jobs.prompt) END,
 				dirty_files = COALESCE(EXCLUDED.dirty_files, review_jobs.dirty_files),
 				token_usage = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.token_usage ELSE COALESCE(EXCLUDED.token_usage, review_jobs.token_usage) END,
+				attempt_dropped = review_jobs.attempt_dropped OR EXCLUDED.attempt_dropped,
 				agent_invoked = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.agent_invoked ELSE (review_jobs.agent_invoked OR EXCLUDED.agent_invoked) END,
 				worktree_path = COALESCE(EXCLUDED.worktree_path, review_jobs.worktree_path),
 				source = COALESCE(EXCLUDED.source, review_jobs.source),
 				repo_identity_source = CASE WHEN review_jobs.repo_id = EXCLUDED.repo_id THEN COALESCE(EXCLUDED.repo_identity_source, review_jobs.repo_identity_source) ELSE review_jobs.repo_identity_source END,
 				min_severity = EXCLUDED.min_severity,
-				backup_agent = EXCLUDED.backup_agent,
-				backup_model = EXCLUDED.backup_model,
+				backup_agent = EXCLUDED.backup_agent, backup_model = EXCLUDED.backup_model,
 				panel_run_uuid = EXCLUDED.panel_run_uuid,
 				panel_role = EXCLUDED.panel_role,
 				panel_name = EXCLUDED.panel_name,
@@ -1904,6 +1917,6 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 		cmp.Or(j.JobType, "review"), j.ReviewType, nullString(j.PatchID), postgresJobStatus(j.Status), j.Agentic, j.EnqueuedAt, j.StartedAt, j.FinishedAt,
 		nullString(sanitizePostgresText(j.Prompt)), sanitizePostgresTextPointer(j.DiffContent), nullString(dirtyFilesJSON), nullString(sanitizePostgresText(j.Error)), nullString(j.TokenUsage), nullString(j.WorktreePath), nullString(j.Source), normalizeMinSeverityForWrite(j.MinSeverity),
 		j.PanelRunUUID, nullString(j.PanelRole), nullString(j.PanelName), nullString(j.PanelMemberName), j.PanelMemberIndex, nullString(j.PanelMemberConfigJSON),
-		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting, nullString(j.RepoIdentitySource), j.RubricSHA256)
+		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting, nullString(j.RepoIdentitySource), j.RubricSHA256, j.AttemptDropped)
 	return nil
 }

@@ -21,7 +21,7 @@ import (
 )
 
 func validateReportSince(cmd *cobra.Command, since string) error {
-	if since == "" {
+	if since == "" && !cmd.Flags().Changed("since") {
 		return nil
 	}
 	if _, err := daemon.ParseReportDuration(since); err != nil {

@@ -124,7 +124,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 	// Parse --since duration
 	sinceTime, err := parseSinceDuration(opts.since)
 	if err != nil {
-		return fmt.Errorf("invalid --since value %q: %w", opts.since, err)
+		return validationErr(cmd, fmt.Errorf("invalid --since value %q: %w", opts.since, err))
 	}
 
 	// Ensure daemon is running
@@ -227,21 +227,9 @@ func parseSinceDuration(s string) (time.Time, error) {
 		return time.Now().Add(-d), nil
 	}
 
-	// Parse day-based durations (e.g., "7d", "30d")
-	if strings.HasSuffix(s, "d") {
-		var days int
-		if _, err := fmt.Sscanf(s, "%dd", &days); err == nil && days > 0 {
-			return time.Now().AddDate(0, 0, -days), nil
-		}
+	d, err := daemon.ParseReportDuration(s)
+	if err != nil {
+		return time.Time{}, err
 	}
-
-	// Parse week-based durations (e.g., "2w", "4w")
-	if strings.HasSuffix(s, "w") {
-		var weeks int
-		if _, err := fmt.Sscanf(s, "%dw", &weeks); err == nil && weeks > 0 {
-			return time.Now().AddDate(0, 0, -weeks*7), nil
-		}
-	}
-
-	return time.Time{}, fmt.Errorf("expected format like 7d, 4w, or 720h")
+	return time.Now().Add(-d), nil
 }

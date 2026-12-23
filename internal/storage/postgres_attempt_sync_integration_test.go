@@ -38,6 +38,23 @@ func startImportedAttempt(t *testing.T, node testNode, id int64, prompt string) 
 	require.NoError(t, node.DB.SaveJobPrompt(id, prompt))
 }
 
+func TestIntegrationSyncedRetryCost(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	_, a, b, sourceID, _ := importedAttemptNodes(t)
+	seedCost(t, a.DB, sourceID, `{"has_cost":true,"cost_usd":2}`)
+	startImportedAttempt(t, a, sourceID, "retry")
+	require.NoError(t, completeReviewFixture(a.DB, sourceID, "test", "retry", "Retried review."))
+	seedCost(t, a.DB, sourceID, `{"has_cost":true,"cost_usd":1}`)
+	_, err := a.Worker.SyncNow()
+	require.NoError(t, err)
+	_, err = b.Worker.SyncNow()
+	require.NoError(t, err)
+	for _, node := range []testNode{a, b} {
+		cost, err := node.DB.GetCostAggregate(CostOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, CostAggregate{TotalUSD: 1, JobsTotal: 1}, cost)
+	}
+}
+
 func TestIntegrationImportedRerunWithoutReview(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	for _, tc := range []struct {
 		name   string

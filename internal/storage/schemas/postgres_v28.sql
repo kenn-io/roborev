@@ -1,4 +1,4 @@
--- PostgreSQL schema v27. Stores repository identity source and rubric digests with each job.
+-- PostgreSQL schema v28. Tracks dropped attempts for cost reporting.
 -- Note: Version is managed by EnsureSchema(), not this file.
 
 CREATE SCHEMA IF NOT EXISTS roborev;
@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS roborev.review_jobs (
   patch_id TEXT,
   status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'done', 'failed', 'canceled', 'applied', 'rebased', 'skipped')),
   agentic BOOLEAN DEFAULT FALSE,
+  attempt_dropped BOOLEAN NOT NULL DEFAULT FALSE,
   agent_invoked BOOLEAN NOT NULL DEFAULT FALSE,
   enqueued_at TIMESTAMP WITH TIME ZONE NOT NULL,
   started_at TIMESTAMP WITH TIME ZONE,

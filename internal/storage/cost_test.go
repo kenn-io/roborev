@@ -30,6 +30,7 @@ func TestCostAggregateReadsCostIndex(t *testing.T) {
 		opts CostOptions
 	}{
 		{"all", CostOptions{}},
+		{"shared history", CostOptions{History: &CheckoutHistory{CheckoutID: 1, RepoIDs: []int64{1, 2}}}},
 		{"repo", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}}},
 		{"repo branch", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}, Branch: "main"}},
 		{"repo empty branch", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}, BranchEmpty: true}},

@@ -81,8 +81,8 @@ func summaryCI(q querier, opts SummaryOptions) (*CISummary, error) {
   WHERE `+strings.Join(conditions, " AND ")+`
  ), costs AS (
   SELECT j.panel_run_uuid,
-   SUM(CASE WHEN `+costEligible+` THEN 1 ELSE 0 END) AS eligible,
-   SUM(CASE WHEN `+costEligible+` AND `+hasCost+` THEN 1 ELSE 0 END) AS priced,
+   SUM(CASE WHEN `+aggregateEligible+` THEN 1 ELSE 0 END) AS eligible,
+   SUM(CASE WHEN `+costEligible+` AND `+costComplete+` THEN 1 ELSE 0 END) AS priced,
    SUM(CASE WHEN `+costEligible+` AND `+hasCost+` THEN json_extract(j.token_usage, '$.cost_usd') ELSE 0 END) AS usd
   FROM review_jobs j
   WHERE j.panel_run_uuid IN (SELECT panel_run_uuid FROM selected)

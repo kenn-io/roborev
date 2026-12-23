@@ -2352,7 +2352,7 @@ func parseExportWindow(rawSince, rawUntil string) (since, until time.Time, since
 		return since, until, nil, nil, errors.New("invalid since")
 	}
 	until, untilOut, untilDateOnly, err := parseExportTimeBound(rawUntil, true)
-	if err != nil {
+	if err != nil || untilOut != nil && until.IsZero() {
 		return since, until, nil, nil, errors.New("invalid until")
 	}
 	if sinceOut != nil && untilOut != nil {

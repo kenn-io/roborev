@@ -226,11 +226,28 @@ func (i *ExportReviewsInput) Resolve(ctx huma.Context) []error {
 			}
 		}
 	}
-	if count > 0 {
-		i.schemaVersionPresent = true
-	}
-	if count > 1 {
-		i.schemaVersionMultiple = true
+	i.schemaVersionPresent = count > 0
+	i.schemaVersionMultiple = count > 1
+	return validateExportFilters(ctx, "since", "until", "updated_since", "repo", "project")
+}
+
+func (ExportCIMetricsInput) Resolve(ctx huma.Context) []error {
+	return validateExportFilters(ctx, "since", "until")
+}
+
+func (ExportCICostInput) Resolve(ctx huma.Context) []error {
+	return validateExportFilters(ctx, "since", "until")
+}
+
+func validateExportFilters(ctx huma.Context, names ...string) []error {
+	u := ctx.URL()
+	query := u.Query()
+	for _, name := range names {
+		for _, value := range query[name] {
+			if strings.TrimSpace(value) == "" {
+				return []error{huma.Error400BadRequest(name + " cannot be empty")}
+			}
+		}
 	}
 	return nil
 }

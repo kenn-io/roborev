@@ -896,16 +896,13 @@ func otherCloneJobApplies(
 	if job.JobType == storage.JobTypeCompact {
 		return false, nil
 	}
-	ref := job.GitRef
-	if ref == "" || job.IsDirtyJob() || job.IsTaskJob() {
-		return true, nil
-	}
 	if job.Branch != "" {
 		target, err := refineBranchTarget(ctx, worktreeRoot, job)
 		return target != "", err
 	}
-	if _, end, ok := git.ParseRange(ref); ok {
-		ref = end
+	ref, ok := refinePlanReviewEndpoint(job.GitRef)
+	if !ok {
+		return false, nil
 	}
 	_, err := git.ResolveCommitCtx(ctx, worktreeRoot, ref)
 	return err == nil, nil
