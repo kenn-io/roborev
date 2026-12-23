@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	tomlv2 "github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -893,4 +894,22 @@ func TestSetConfigValuePathGlobs(t *testing.T) {
 	assert.Equal(t, want, cfg.AutoDesignReview.SkipPaths)
 	assert.Equal(t, want, cfg.Schedule.Paths)
 	require.NoError(t, cfg.Validate())
+}
+
+func TestConfigHookTables(t *testing.T) {
+	cfg := &Config{Hooks: []HookConfig{
+		{Event: "review.completed", Command: "echo 'hi'"},
+		{Type: "webhook", URL: "https://example.org/secret/1234"},
+	}}
+	got, err := GetConfigValue(cfg, "hooks")
+	require.NoError(t, err)
+	listed := toMap(ListExplicitKeys(cfg, map[string]any{"hooks": true}))
+	assert.Equal(t, got, listed["hooks"])
+	var parsed Config
+	require.NoError(t, tomlv2.Unmarshal([]byte("hooks = "+got), &parsed))
+	require.Len(t, parsed.Hooks, 2)
+	assert.Equal(t, cfg.Hooks[0].Command, parsed.Hooks[0].Command)
+	assert.Equal(t, "review.completed", parsed.Hooks[0].Event)
+	assert.Equal(t, "****1234", parsed.Hooks[1].URL)
+	assert.NotContains(t, got, "secret")
 }

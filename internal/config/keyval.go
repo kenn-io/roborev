@@ -739,7 +739,18 @@ func formatValue(v reflect.Value) string {
 					masked[i].URL = MaskValue(hook.URL)
 				}
 			}
-			return fmt.Sprint(masked)
+			v = reflect.ValueOf(masked)
+		}
+		if v.Type().Elem().Kind() == reflect.Struct {
+			if v.Len() == 0 {
+				return "[]"
+			}
+			encoded, err := encodeInlineSetting(v.Interface())
+			if err != nil {
+				return ""
+			}
+			_, value, _ := strings.Cut(string(encoded), "=")
+			return strings.TrimSpace(value)
 		}
 		return fmt.Sprintf("%v", v.Interface())
 	case reflect.Map:

@@ -200,11 +200,11 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 		default:
 			continue
 		}
-		var encoded bytes.Buffer
-		if err := tomlv2.NewEncoder(&encoded).SetTablesInline(true).Encode(map[string]any{"value": value}); err != nil {
+		encoded, err := encodeInlineSetting(value)
+		if err != nil {
 			return nil, nil, err
 		}
-		replacement := bytes.TrimSpace(encoded.Bytes()[bytes.IndexByte(encoded.Bytes(), '=')+1:])
+		replacement := bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])
 		v := expr.Value()
 		start, end := int(v.Raw.Offset), int(expr.Raw.Offset+expr.Raw.Length)
 		data = slices.Concat(data[:start], replacement, data[end:])
@@ -385,16 +385,22 @@ func headerEnd(data []byte) int {
 	return end
 }
 
+func encodeInlineSetting(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	err := tomlv2.NewEncoder(&buf).SetTablesInline(true).Encode(map[string]any{"value": value})
+	return buf.Bytes(), err
+}
+
 func editField[T any](data []byte, key string, value any) ([]byte, error) {
 	parts := settingsKeyParts(key)
 	leaf := parts[len(parts)-1]
 	var encoded []byte
 	if value != nil {
-		var buf bytes.Buffer
-		if err := tomlv2.NewEncoder(&buf).SetTablesInline(true).Encode(map[string]any{"value": value}); err != nil {
+		var err error
+		encoded, err = encodeInlineSetting(value)
+		if err != nil {
 			return nil, err
 		}
-		encoded = buf.Bytes()
 	}
 	var parser unstable.Parser
 	parser.KeepComments = true
