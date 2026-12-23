@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 )
@@ -1257,6 +1258,30 @@ func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 	repo.CommitFile("three.txt", "three", "three")
 	runPostCommit(t, "--repo", repo.Dir)
 	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
+}
+
+func TestPostCommitConfigErrorRetriesWithNextCommit(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	repo, mux := setupTestEnvironment(t)
+	requests := mockEnqueueCapture(t, mux)
+	base := repo.CommitFile("base", "base", "base")
+	first := repo.CommitFile("a", "a", "a")
+	path := config.GlobalConfigPath()
+	require.NoError(t, os.WriteFile(path, []byte("post_commit_batch_size = "), 0600))
+	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, stderr, "the next commit or push will retry it")
+	assert.Empty(t, requests)
+
+	_, _, err = executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", repo.Run("branch", "--show-current"), "--quiet-head", first)
+	require.ErrorContains(t, err, "quiet flush not queued")
+	assert.Empty(t, requests)
+
+	require.NoError(t, os.Remove(path))
+	head := repo.CommitFile("b", "b", "b")
+	runPostCommit(t, "--repo", repo.Dir)
+	require.Len(t, requests, 1)
+	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 }
 
 func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
