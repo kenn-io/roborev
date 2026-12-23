@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,10 @@ import (
 func TestMain(m *testing.M) {
 	if path := os.Getenv("ROBOREV_FAKE_ARGS"); path != "" {
 		exe, err := os.Executable()
+		if err == nil {
+			// macOS reports the path as called, and its temp directory is a link.
+			exe, err = filepath.EvalSymlinks(exe)
+		}
 		if err == nil {
 			err = os.WriteFile(path, []byte(strings.Join(append([]string{exe}, os.Args[1:]...), "\n")), 0o644)
 		}

@@ -449,12 +449,20 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 				job, err := readUpdateJob(t.Context(), old.endpoint, queued.ID)
 				return err != nil || job.Status != storage.JobStatusQueued
 			}, 250*time.Millisecond, 25*time.Millisecond)
-			// The held review keeps the old daemon draining until here.
-			require.NoError(t, os.WriteFile(release, nil, 0o600))
+			finishReview := func() { require.NoError(t, os.WriteFile(release, nil, 0o600)) }
+			if policy == policyWait {
+				// The held review keeps the old daemon draining until here.
+				finishReview()
+			}
 
 			drainCtx, cancelDrain := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancelDrain()
 			require.NoError(t, waitForPreparedDrain(drainCtx, session, io.Discard))
+			if policy == policyInterrupt {
+				// The review is still held, so the drain ended by interrupting it.
+				assert.Equal(t, storage.JobStatusQueued, getUpdateJob(t, old.endpoint, active.ID).Status)
+				finishReview()
+			}
 			require.NoError(t, session.shutdown(t.Context()))
 			waitForIsolatedUpdateDaemonExit(t, old, 10*time.Second)
 
