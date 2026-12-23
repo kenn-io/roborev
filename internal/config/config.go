@@ -873,7 +873,7 @@ type RepoConfig struct {
 	Model                           string                          `toml:"model" comment:"Default model for this repo when no workflow-specific model is set."` // Model for agents (format varies by agent)
 	BackupAgent                     string                          `toml:"backup_agent" comment:"Backup agent for this repo if the primary agent fails."`
 	BackupModel                     string                          `toml:"backup_model" comment:"Backup model for this repo if the primary model fails."`
-	ReviewContextCount              *int                            `toml:"review_context_count" comment:"Number of earlier reviews to include as context for this repo. Unset uses the global value; 0 disables context."`
+	ReviewContextCount              *int                            `toml:"review_context_count" comment:"Number of earlier reviews to include as context for this repo. Unset uses the global value; 0 leaves out earlier reviews, including earlier attempts at the same review and their comments, but a range review still includes reviews of the commits inside it."`
 	ReviewGuidelines                string                          `toml:"review_guidelines" comment:"Extra review instructions added to prompts for this repo."`
 	ReviewMDFallback                *bool                           `toml:"review_md_fallback" comment:"Use REVIEW.md when review_guidelines is empty or unset."`
 	ReviewGuidelinesSupersedeGlobal bool                            `toml:"review_guidelines_supersede_global" comment:"Use repo review_guidelines instead of appending global review_guidelines."`

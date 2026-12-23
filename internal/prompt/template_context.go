@@ -22,6 +22,7 @@ type ReviewOptionalContext struct {
 	PreviousReviews       []PreviousReviewTemplateContext
 	InRangeReviews        []InRangeReviewTemplateContext
 	PriorRangeReviewsFile string
+	CommitComments        []ReviewCommentTemplateContext
 	PreviousAttempts      []ReviewAttemptTemplateContext
 }
 

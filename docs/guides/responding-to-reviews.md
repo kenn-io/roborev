@@ -96,6 +96,10 @@ are included in the prompt:
 - **Clarifications**: "This is test code, different standards apply"
 - **Acknowledgments**: "Good catch, will fix in next commit"
 
+If `review_context_count` is `0`, reviewing the same commit or range again
+leaves out earlier attempts and their comments. A range review still includes
+reviews of the commits inside it, along with their comments.
+
 !!! tip
 
     Comments help train the AI's understanding of your codebase conventions and
