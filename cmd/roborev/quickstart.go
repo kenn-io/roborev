@@ -117,12 +117,13 @@ func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) q
 		c.Status = statusMissing
 		c.Details = "commits are not auto-reviewed"
 		if githook.NotInstalled(ctx, repoRoot, "post-commit") {
-			c.FixCommand = "roborev install-hook"
 			if githook.NonShellHook(ctx, repoRoot, "post-commit") {
-				c.FixCommand = "make the post-commit hook run 'roborev post-commit'"
+				c.Details += "; make the post-commit hook run 'roborev post-commit'"
+			} else {
+				c.FixCommand = "roborev install-hook"
 			}
 		} else if runtime.GOOS == "windows" {
-			c.FixCommand = "make the post-commit hook readable"
+			c.Details += "; make the post-commit hook readable"
 		} else if dir, err := gitrepo.HooksPath(ctx, repoRoot); err == nil {
 			command, _ := kitagenthook.BuildCommand("chmod", "+rx", filepath.Join(dir, "post-commit"))
 			c.FixCommand = command.POSIX

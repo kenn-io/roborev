@@ -523,7 +523,9 @@ func TestInitNoDaemon(t *testing.T) {
 				"Make the hook run 'roborev post-commit'",
 			},
 			postCheck: func(t *testing.T, repo *testutil.TestRepo) {
-				assert.Contains(t, checkPostCommitHook(t.Context(), repo.Root, true).FixCommand, "roborev post-commit")
+				hook := checkPostCommitHook(t.Context(), repo.Root, true)
+				assert.Empty(t, hook.FixCommand)
+				assert.Contains(t, hook.Details, "roborev post-commit")
 				repo.WriteNamedHook("post-commit", "#!/usr/bin/env python3\nimport subprocess\nsubprocess.run(['roborev', 'post-commit'])\n")
 				output := captureStdout(t, func() {
 					require.NoError(t, runInit("--no-daemon"))
