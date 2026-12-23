@@ -11,7 +11,6 @@ import (
 	"go.kenn.io/kit/pathenv"
 
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/config"
 )
 
 // smokeSchema is the strict-mode JSON Schema that check-agents sends to agents
@@ -21,18 +20,6 @@ var smokeSchema = jsontext.Value(
 		`"properties":{"ok":{"type":"boolean"}}}`)
 
 const smokePadding = "// padding line\n"
-
-// applyDaemonAgentSettings launches agents with the daemon's permissions and
-// sandbox settings, and returns a func that restores the previous ones.
-func applyDaemonAgentSettings(cfg *config.Config) func() {
-	unsafe, sandboxDisabled := agent.AllowUnsafeAgents(), agent.CodexSandboxDisabled()
-	agent.SetAllowUnsafeAgents(cfg.AllowUnsafeAgents != nil && *cfg.AllowUnsafeAgents)
-	agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
-	return func() {
-		agent.SetAllowUnsafeAgents(unsafe)
-		agent.SetCodexSandboxDisabled(sandboxDisabled)
-	}
-}
 
 func checkAgentsCmd() *cobra.Command {
 	var (
@@ -61,7 +48,8 @@ Examples:
 				return fmt.Errorf("load global config: %w", err)
 			}
 
-			defer applyDaemonAgentSettings(cfg)()
+			agent.SetAllowUnsafeAgents(cfg.AllowUnsafeAgents != nil && *cfg.AllowUnsafeAgents)
+			agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 
 			repoCfg, repoPath, err := loadCommandRepoConfig(cmd)
 			if err != nil {

@@ -16,8 +16,8 @@ roborev acts as the ACP **client**. The agent process is the ACP **server**.
 1. Communication happens via stdin/stdout JSON-RPC
 1. roborev negotiates a session mode and model with the agent
 1. Prompts are sent, and the agent streams responses back
-1. roborev allows or refuses the file and terminal operations the agent requests
-    (read-only vs read-write)
+1. roborev enforces file access boundaries (read-only vs read-write) at the
+    operation level
 
 ## Setup with Well-Known Agents
 
@@ -97,8 +97,8 @@ disable_mode_negotiation = true
 ```
 
 Goose does not expose ACP session modes, so its entry must disable mode
-negotiation. During reviews, roborev still refuses edits and commands that Goose
-asks it to allow, but can't stop ones Goose makes without asking.
+negotiation. roborev still enforces read-only file and terminal permissions for
+review flows.
 
 Run one single-agent review with Goose:
 
@@ -339,8 +339,8 @@ and run commands. This is used during `roborev refine` and
 
 Some agents don't support ACP session modes. Set
 `disable_mode_negotiation = true` to skip the `SetSessionMode` RPC call. roborev
-still allows or refuses the operations the agent requests (read-only vs
-read-write) regardless of this setting.
+still enforces its own authorization boundaries (read-only vs read-write)
+regardless of this setting.
 
 ## Security
 
@@ -350,10 +350,9 @@ ACP agents run as subprocesses with the following guardrails:
     against the repository root using symlink-aware path resolution. Terminal
     operations in read-write mode are not path-bounded and can execute arbitrary
     commands.
-- **Mode enforcement**: In read-only mode, roborev refuses write and terminal
-    operations the agent requests. It can't stop an agent that edits or runs
-    commands without asking, so `mode` and `read_only_mode` must name a
-    read-only agent mode.
+- **Mode enforcement**: Write and terminal operations are blocked at the
+    operation boundary in read-only mode, independent of what the agent
+    requests.
 - **Bounded reads**: File reads are capped at 10 MB. Terminal output is capped
     at 1 MB.
 
@@ -361,10 +360,10 @@ ACP agents run as subprocesses with the following guardrails:
 
 ### "stopped because roborev refused"
 
-In read-only jobs, roborev refuses requests to run commands or edit files. When
-it refuses one, some agents, including Codex, may end the whole turn. roborev
-then asks the agent once more, telling it not to run commands or edit files, and
-to say so if it can't read something it needs.
+Read-only jobs can't run commands or edit files. When roborev refuses one, some
+agents, including Codex, may end the whole turn. roborev then asks the agent
+once more, telling it not to run commands or edit files, and to say so if it
+can't read something it needs.
 
 If you see this error, the review didn't finish. The job log may show which
 command or edit was refused. Pass `--agent <other>` to use another reviewer, or

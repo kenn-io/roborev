@@ -129,6 +129,11 @@ func TestCheckAgentsCodexReviewSettings(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture is a POSIX shell script")
 	}
+	unsafe, sandboxDisabled := agent.AllowUnsafeAgents(), agent.CodexSandboxDisabled()
+	t.Cleanup(func() {
+		agent.SetAllowUnsafeAgents(unsafe)
+		agent.SetCodexSandboxDisabled(sandboxDisabled)
+	})
 	for _, tt := range []struct {
 		name, config   string
 		ignore, bypass bool
