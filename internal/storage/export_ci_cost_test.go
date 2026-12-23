@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -102,13 +103,19 @@ func TestExportCICostsMatchesExperimentsToEachJob(t *testing.T) {
 	assignExperiment(t, db, ReviewUnitPanel, testUUID("run-panel"), "panel-exp")
 	assignExperiment(t, db, ReviewUnitJob, *jobs[1].UUID, "single-exp")
 
-	// The page must release its connection before it reads anything else.
+	// Every page, truncated or not, must release its connection before it
+	// reads anything else.
 	db.SetMaxOpenConns(1)
-	page, err := db.ExportCICosts(ExportCICostOptions{})
+	first, err := db.ExportCICosts(ExportCICostOptions{Limit: 2})
 	require.NoError(t, err)
-	assert.Equal(t, reviewJobUUIDs(jobs...), costJobUUIDs(page.Jobs))
+	require.True(t, first.Truncated)
+	rest, err := db.ExportCICosts(ExportCICostOptions{Limit: 2, Cursor: *first.NextCursor})
+	require.NoError(t, err)
+	require.False(t, rest.Truncated)
+	exported := slices.Concat(first.Jobs, rest.Jobs)
+	assert.Equal(t, reviewJobUUIDs(jobs...), costJobUUIDs(exported))
 	experiments := [][]string{}
-	for _, job := range page.Jobs {
+	for _, job := range exported {
 		experiments = append(experiments, experimentIDs(job.Experiments))
 	}
 	assert.Equal(t, [][]string{{"panel-exp"}, {"single-exp"}, {}}, experiments)

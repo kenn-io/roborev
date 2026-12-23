@@ -388,28 +388,31 @@ func TestExportCIMetricsPagesTiedPanelsWithTheirOwnRecords(t *testing.T) {
 
 	// Each page must release its connection before it reads anything else.
 	db.SetMaxOpenConns(1)
-	var shas []string
-	opts := ExportCIMetricsOptions{Limit: 1}
-	for {
-		page, err := db.ExportCIMetrics(opts)
-		require.NoError(t, err)
-		require.Len(t, page.Panels, 1)
-		panel := page.Panels[0]
-		shas = append(shas, panel.HeadSHA)
-		assert.Equal(t, experiments[panel.HeadSHA], experimentIDs(panel.Experiments), panel.HeadSHA)
-		var memberIDs []uuid.UUID
-		for _, job := range panel.Jobs {
-			if job.Role == PanelRoleMember {
-				memberIDs = append(memberIDs, job.JobUUID)
+	for _, limit := range []int{1, 2} {
+		var shas []string
+		opts := ExportCIMetricsOptions{Limit: limit}
+		for {
+			page, err := db.ExportCIMetrics(opts)
+			require.NoError(t, err)
+			require.Len(t, page.Panels, limit)
+			for _, panel := range page.Panels {
+				shas = append(shas, panel.HeadSHA)
+				assert.Equal(t, experiments[panel.HeadSHA], experimentIDs(panel.Experiments), panel.HeadSHA)
+				var memberIDs []uuid.UUID
+				for _, job := range panel.Jobs {
+					if job.Role == PanelRoleMember {
+						memberIDs = append(memberIDs, job.JobUUID)
+					}
+				}
+				assert.Equal(t, jobs[panel.HeadSHA], memberIDs, panel.HeadSHA)
 			}
+			if !page.Truncated {
+				break
+			}
+			opts.Cursor = *page.NextCursor
 		}
-		assert.Equal(t, jobs[panel.HeadSHA], memberIDs, panel.HeadSHA)
-		if !page.Truncated {
-			break
-		}
-		opts.Cursor = *page.NextCursor
+		assert.Equal(t, []string{"sha-d", "sha-a", "sha-b", "sha-c"}, shas)
 	}
-	assert.Equal(t, []string{"sha-d", "sha-a", "sha-b", "sha-c"}, shas)
 }
 
 func TestExportCIMetricsRejectsCursorFromDifferentDatabase(t *testing.T) {

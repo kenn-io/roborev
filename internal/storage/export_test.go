@@ -879,12 +879,17 @@ func TestExportReviewsMatchesSubagentsAndExperimentsToEachReview(t *testing.T) {
 	assignExperiment(t, db, ReviewUnitPanel, second, "second-exp")
 	assignExperiment(t, db, ReviewUnitJob, *job.UUID, "single-exp")
 
-	// The page must release its connection before it reads anything else.
+	// Every page, truncated or not, must release its connection before it
+	// reads anything else.
 	db.SetMaxOpenConns(1)
-	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
+	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 3})
 	require.NoError(t, err)
+	require.True(t, page.Truncated)
+	rest, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 3, Cursor: *page.NextCursor})
+	require.NoError(t, err)
+	require.False(t, rest.Truncated)
 	members, ids := [][]string{}, [][]string{}
-	for _, review := range page.Reviews {
+	for _, review := range slices.Concat(page.Reviews, rest.Reviews) {
 		require.NotNil(t, review.Subagents)
 		names := []string{}
 		for _, subagent := range review.Subagents {

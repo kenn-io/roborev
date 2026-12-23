@@ -205,47 +205,45 @@ func findingMemberStats(ctx context.Context, q querier, reviews []*findingReview
 	syntheses := slices.DeleteFunc(slices.Clone(reviews), func(r *findingReview) bool {
 		return r.kind != JobTypeSynthesis
 	})
-	var panels map[string]panelExecutions
-	for i, r := range syntheses {
-		if i%memberRunBatch == 0 {
-			var err error
-			batch := syntheses[i:min(i+memberRunBatch, len(syntheses))]
-			if panels, err = loadMemberExecutions(ctx, q, batch, asOf); err != nil {
-				return nil, err
-			}
+	for batch := range slices.Chunk(syntheses, memberRunBatch) {
+		panels, err := loadMemberExecutions(ctx, q, batch, asOf)
+		if err != nil {
+			return nil, err
 		}
-		members, valid := panels[r.run].members, !panels[r.run].invalid
-		contributions, attributed := memberAttribution(r.doc, members)
-		attributed = attributed && valid && r.run != ""
-		if !attributed {
-			stats.SkippedPanelRuns++
-		}
-		costs := make(map[int64]CostAggregate, len(r.executions))
-		for _, execution := range r.executions {
-			costs[execution.id] = execution.cost
-		}
-		for i, m := range members {
-			k := memberKey{r.repoPath, r.panelName, m.name}
-			row := cells[k]
-			if row == nil {
-				row = &MemberStatsRow{RepoPath: r.repoPath, PanelName: r.panelName, MemberName: m.name}
-				cells[k] = row
-			}
-			row.Runs++
+		for _, r := range batch {
+			members, valid := panels[r.run].members, !panels[r.run].invalid
+			contributions, attributed := memberAttribution(r.doc, members)
+			attributed = attributed && valid && r.run != ""
 			if !attributed {
-				row.SkippedRuns++
-				continue
+				stats.SkippedPanelRuns++
 			}
-			row.AttributedRuns++
-			if m.status == string(JobStatusDone) && m.doc != nil && m.doc.Legacy == nil && !m.doc.UnableToReview() {
-				row.StructuredRuns++
-				row.FindingsRaised += len(m.doc.Findings)
+			costs := make(map[int64]CostAggregate, len(r.executions))
+			for _, execution := range r.executions {
+				costs[execution.id] = execution.cost
 			}
-			row.Cited += contributions[i].cited
-			row.Agreed += contributions[i].agreed
-			row.Solo += contributions[i].solo
-			addFindingCost(&row.Cost, costs[m.id])
-			addFindingCost(&stats.Cost, costs[m.id])
+			for i, m := range members {
+				k := memberKey{r.repoPath, r.panelName, m.name}
+				row := cells[k]
+				if row == nil {
+					row = &MemberStatsRow{RepoPath: r.repoPath, PanelName: r.panelName, MemberName: m.name}
+					cells[k] = row
+				}
+				row.Runs++
+				if !attributed {
+					row.SkippedRuns++
+					continue
+				}
+				row.AttributedRuns++
+				if m.status == string(JobStatusDone) && m.doc != nil && m.doc.Legacy == nil && !m.doc.UnableToReview() {
+					row.StructuredRuns++
+					row.FindingsRaised += len(m.doc.Findings)
+				}
+				row.Cited += contributions[i].cited
+				row.Agreed += contributions[i].agreed
+				row.Solo += contributions[i].solo
+				addFindingCost(&row.Cost, costs[m.id])
+				addFindingCost(&stats.Cost, costs[m.id])
+			}
 		}
 	}
 	keys := make([]memberKey, 0, len(cells))
