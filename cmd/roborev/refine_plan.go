@@ -25,12 +25,25 @@ func refineReviewIncludes(ctx context.Context, repoPath string, review *storage.
 	if !ok {
 		return false
 	}
-	resolved, err := gitrepo.Resolve(ctx, repoPath, endpoint)
+	resolved, err := resolveReviewEndpoint(ctx, repoPath, endpoint)
 	if err != nil {
 		return false
 	}
 	includes, err := gitrepo.IsAncestor(ctx, repoPath, sha, resolved)
 	return err == nil && includes
+}
+
+// resolveReviewEndpoint is Git's rev-parse without a process for a full commit ID,
+// which reviews almost always hold.
+func resolveReviewEndpoint(ctx context.Context, repoPath, endpoint string) (string, error) {
+	resolved, err := git.ResolveSHAsCtx(ctx, repoPath, []string{endpoint})
+	if err != nil {
+		return "", err
+	}
+	if resolved[endpoint] == "" {
+		return "", fmt.Errorf("unknown revision %q", endpoint)
+	}
+	return resolved[endpoint], nil
 }
 
 // runRefinePlanOnly takes one snapshot without closing or queueing reviews.
