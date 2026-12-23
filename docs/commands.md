@@ -220,8 +220,8 @@ roborev version --json           # Show stable machine-readable version data
 roborev doctor                   # Diagnose setup and configuration problems
 ```
 
-`roborev init --agent codex` sets the repo agent only when it creates
-`.roborev.toml`. If the file already exists, run `roborev config set agent codex`.
+If `.roborev.toml` already exists, `roborev init --agent codex` doesn't change
+it. Run `roborev config set agent codex` to set the agent for that repo.
 
 When the binary was built without the production web assets, the human-readable
 `roborev version` output appends
