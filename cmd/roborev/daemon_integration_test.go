@@ -190,21 +190,7 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 
 	require.NoError(t, cmd.Start(), "failed to start daemon")
 
-	// Ensure cleanup in case of failure
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
-			_ = cmd.Process.Kill()
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-			}
-		}
-	})
+	exit := watchDaemonExit(t, cmd)
 
 	// 3. Wait for daemon to be ready
 	// The daemon writes runtime/daemon.<pid>.json
@@ -229,8 +215,8 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 	// 5. Wait for exit
 
 	select {
-	case err := <-done:
-		if err != nil {
+	case <-exit.done:
+		if err := exit.err; err != nil {
 			// Check if it's an exit status error. Ideally exit code 0.
 			if exitErr, ok := err.(*exec.ExitError); ok {
 				require.Condition(t, func() bool {
@@ -341,17 +327,7 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 	cmd.Stderr = outputBuffer
 	require.NoError(t, cmd.Start(), "failed to start daemon")
 
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
-			_ = cmd.Process.Kill()
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-			}
-		}
-	})
+	exit := watchDaemonExit(t, cmd)
 
 	// Wait for the daemon to publish its runtime record and answer pings.
 	pid := cmd.Process.Pid
@@ -395,20 +371,43 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 	resp.Body.Close()
 
 	select {
-	case <-done:
-		// Daemon exited.
+	case <-exit.done:
+		require.NoError(t, exit.err, "daemon exited with an error. Output:\n%s", outputBuffer.String())
 	case <-time.After(15 * time.Second):
 		require.Fail(t, "daemon did not exit after /api/shutdown", "Output:\n%s", outputBuffer.String())
 	}
 	assert.False(t, daemon.ProcessExists(pid), "daemon process must be gone after shutdown")
 }
 
+// daemonExit is a started daemon's exit. Read err only after done is closed.
+type daemonExit struct {
+	done chan struct{}
+	err  error
+}
+
+// watchDaemonExit waits for cmd in the background and kills it when the test ends.
+func watchDaemonExit(t *testing.T, cmd *exec.Cmd) *daemonExit {
+	t.Helper()
+	exit := &daemonExit{done: make(chan struct{})}
+	go func() {
+		exit.err = cmd.Wait()
+		close(exit.done)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill() // does nothing once the daemon has exited
+		select {
+		case <-exit.done:
+		case <-time.After(2 * time.Second):
+		}
+	})
+	return exit
+}
+
 type isolatedUpdateDaemon struct {
 	cmd      *exec.Cmd
 	endpoint daemon.DaemonEndpoint
-	done     chan error
+	exit     *daemonExit
 	output   *syncBuffer
-	waited   bool
 }
 
 func TestUpdateDrainCutoverIntegration(t *testing.T) {
@@ -437,6 +436,11 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			assertDaemonUpdateVersion(t, old.endpoint, "v-old")
 			active := enqueueUpdateJob(t, old.endpoint, repo.Path(), firstSHA)
 			waitForUpdateJobStatus(t, old.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
+			// A job counts as running before its agent starts, so wait for the agent too.
+			require.True(t, waitFor(t, 10*time.Second, func() bool {
+				_, err := os.Stat(release + ".started")
+				return err == nil
+			}), "the review agent never started")
 
 			session, err := prepareUpdateDaemon(
 				t.Context(), old.endpoint, "integration-owner", policy, io.Discard,
@@ -539,14 +543,15 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{
 	return path
 }
 
-// holdUpdateAgent makes the fake agent wait until release exists. It also stops when
+// holdUpdateAgent makes the fake agent wait until release exists. The agent creates
+// release.started once its review is running. It also stops when
 // the test's directory is gone, so a failed test leaves nothing running.
 func holdUpdateAgent(t *testing.T, script, release string) {
 	t.Helper()
 	body, err := os.ReadFile(script)
 	require.NoError(t, err)
 	require.Contains(t, string(body), "sleep 2")
-	body = bytes.Replace(body, []byte("sleep 2"), []byte(fmt.Sprintf("while [ -d %q ] && [ ! -f %q ]; do sleep 0.05; done", filepath.Dir(release), release)), 1)
+	body = bytes.Replace(body, []byte("sleep 2"), []byte(fmt.Sprintf(": > %q\nwhile [ -d %q ] && [ ! -f %q ]; do sleep 0.05; done", release+".started", filepath.Dir(release), release)), 1)
 	require.NoError(t, os.WriteFile(script, body, 0o755))
 }
 
@@ -565,18 +570,8 @@ func startIsolatedUpdateDaemon(
 	cmd.Stderr = output
 	require.NoError(t, cmd.Start())
 	instance := &isolatedUpdateDaemon{
-		cmd: cmd, done: make(chan error, 1), output: output,
+		cmd: cmd, exit: watchDaemonExit(t, cmd), output: output,
 	}
-	go func() { instance.done <- cmd.Wait() }()
-	t.Cleanup(func() {
-		if !instance.waited {
-			_ = cmd.Process.Kill()
-			select {
-			case <-instance.done:
-			case <-time.After(2 * time.Second):
-			}
-		}
-	})
 	// Wall-clock wait: update daemon subprocess exit.
 	require.Eventually(t, func() bool {
 		info, err := daemon.ReadRuntimeForPID(cmd.Process.Pid)
@@ -593,16 +588,12 @@ func waitForIsolatedUpdateDaemonExit(
 	t *testing.T, instance *isolatedUpdateDaemon, timeout time.Duration,
 ) {
 	t.Helper()
-	exited := false
-	var exitErr error
 	select {
-	case exitErr = <-instance.done:
-		exited = true
-		instance.waited = true
+	case <-instance.exit.done:
 	case <-time.After(timeout):
+		require.FailNow(t, "daemon exit timed out", "output:\n%s", instance.output.String())
 	}
-	require.True(t, exited, "daemon exit timed out; output:\n%s", instance.output.String())
-	require.NoError(t, exitErr, "daemon output:\n%s", instance.output.String())
+	require.NoError(t, instance.exit.err, "daemon output:\n%s", instance.output.String())
 }
 
 func shutdownIsolatedUpdateDaemon(t *testing.T, instance *isolatedUpdateDaemon) {
