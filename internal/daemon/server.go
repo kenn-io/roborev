@@ -154,6 +154,7 @@ type Server struct {
 const dailyTelemetryInterval = 24 * time.Hour
 
 var (
+	serverReadyTimeout           = 2 * time.Second
 	shutdownCleanupTimeout       = 35 * time.Second
 	shutdownCleanupRetryInterval = 200 * time.Millisecond
 )
@@ -442,7 +443,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.startSearch(ctx)
 	s.startAutoDesignRepoScan()
 
-	ready, serveExited, err := waitForServerReady(ctx, ep, 2*time.Second, serveErrCh, s.startupAuth())
+	ready, serveExited, err := waitForServerReady(ctx, ep, serverReadyTimeout, serveErrCh, s.startupAuth())
 	if err != nil {
 		_ = listener.Close()
 		s.configWatcher.Stop()
@@ -473,7 +474,7 @@ func (s *Server) Start(ctx context.Context) error {
 				auxServeErrCh <- s.httpServer.Serve(auxListener)
 			}()
 			auxReady, auxExited, readyErr := waitForServerReady(
-				ctx, *candidate, 2*time.Second, auxServeErrCh, s.startupAuth(),
+				ctx, *candidate, serverReadyTimeout, auxServeErrCh, s.startupAuth(),
 			)
 			if readyErr != nil || !auxReady {
 				_ = auxListener.Close()

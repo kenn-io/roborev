@@ -37,6 +37,9 @@ var (
 	pollStartInterval = 1 * time.Second
 	pollMaxInterval   = 5 * time.Second
 
+	// statusRequestTimeout bounds the status command's request - exposed for testing.
+	statusRequestTimeout = 2 * time.Second
+
 	// Update daemon restart controls - exposed for testing. The wait must
 	// absorb slow Windows cold starts (antivirus rescans a freshly updated
 	// binary) before reporting that manual intervention is needed.

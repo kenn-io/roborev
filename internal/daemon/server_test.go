@@ -384,6 +384,9 @@ func TestAwaitServeExitOnUnreadyStartupWaitsForServeExit(t *testing.T) {
 
 func TestServerStartReadinessFailureDoesNotLeavePanelSweep(t *testing.T) {
 	testenv.SetDataDir(t)
+	oldTimeout := serverReadyTimeout
+	serverReadyTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { serverReadyTimeout = oldTimeout })
 
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()

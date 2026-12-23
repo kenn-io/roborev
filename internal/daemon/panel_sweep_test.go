@@ -226,6 +226,7 @@ func TestPanelSweepRecoversRejectedWorkerFailure(t *testing.T) {
 			// A later job on the single worker proves the rejected attempt returned.
 			probe := tc.createJob(t, members[0].GitRef)
 			releaseAgent()
+			tc.Pool.wake() // the probe went straight into the database
 			for {
 				// Wall-clock wait: the worker processes the probe job with git and SQLite.
 				event := testutil.ReceiveWithTimeout(t, events, 10*time.Second)
@@ -255,6 +256,7 @@ func TestPanelSweepRecoversRejectedWorkerFailure(t *testing.T) {
 			require.NotEmpty(t, events, "the sweep announces the failure before returning")
 			event := <-events
 			assert.Equal(job.ID, event.JobID)
+			tc.Pool.wake() // the pool's own check for the released job comes every two seconds
 			for {
 				// Wall-clock wait: the worker runs the released synthesis job with SQLite.
 				event := testutil.ReceiveWithTimeout(t, events, 10*time.Second)
