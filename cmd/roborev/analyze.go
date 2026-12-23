@@ -22,7 +22,6 @@ import (
 	"github.com/spf13/cobra"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
-	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
@@ -890,13 +889,7 @@ func analysisFileRel(root, path string) (string, error) {
 		if i < len(rest) && !os.IsPathSeparator(rest[i]) {
 			continue
 		}
-		dir, resolveErr := pathresolve.EvalSymlinks(prefix + rest[:i])
-		if resolveErr != nil {
-			break
-		}
-		if base, err := filepath.Rel(root, dir); err == nil && filepath.IsLocal(base) {
-			return filepath.Join(base, rest[min(i+1, len(rest)):]), nil
-		}
+		dir := prefix + rest[:i]
 		if info, statErr := os.Stat(dir); statErr == nil && os.SameFile(rootInfo, info) {
 			return filepath.Clean(rest[min(i+1, len(rest)):]), nil
 		}
@@ -904,52 +897,76 @@ func analysisFileRel(root, path string) (string, error) {
 	return rel, err
 }
 
-// matchPattern returns the path named by pattern if it exists, else its glob
-// matches and their literal base directory. Relative patterns resolve against workDir, as shell expansion does.
-func matchPattern(workDir, pattern string) ([]string, string, error) {
-	absPattern := pattern
+// Shell-expanded paths can still contain glob characters like [id].
+func matchPattern(ctx context.Context, workDir, pattern string, cache map[string]map[string]bool) ([]string, error) {
+	path := pattern
 	if !filepath.IsAbs(pattern) {
-		absPattern = filepath.Join(workDir, pattern)
+		path = filepath.Join(workDir, pattern)
 	}
-
-	// Shell-expanded paths can still contain glob characters like [id].
-	_, err := os.Lstat(absPattern)
-	if err == nil {
-		if _, err = os.Stat(absPattern); err == nil {
-			return []string{absPattern}, "", nil
-		}
-		return nil, "", fmt.Errorf("stat %q: %w", pattern, err)
+	if _, err := os.Stat(path); err == nil {
+		return []string{path}, nil
 	}
-	if errors.Is(err, fs.ErrPermission) {
-		return nil, "", fmt.Errorf("stat %q: %w", pattern, err)
-	}
-
 	if !filepath.IsAbs(pattern) {
-		absPattern = filepath.Join(escapeGlob(workDir), pattern)
+		path = filepath.Join(escapeGlob(workDir), pattern)
 	}
-	matches, err := filepath.Glob(absPattern)
+	matches, err := filepath.Glob(path)
 	if err != nil {
-		return nil, "", fmt.Errorf("invalid pattern %q: %w", pattern, err)
+		return nil, fmt.Errorf("invalid pattern %q: %w", pattern, err)
 	}
 	if len(matches) == 0 {
-		return nil, "", fmt.Errorf("no files match pattern %q", pattern)
+		return nil, fmt.Errorf("no files match pattern %q", pattern)
 	}
-	i := strings.IndexAny(pattern, "*?[")
-	if i < 0 {
-		return matches, "", nil
+
+	// Check every component from the first wildcard, including any
+	// directory that could lead into an ignored checkout.
+	depth := 1
+	clean := filepath.ToSlash(filepath.Clean(pattern))
+	if i := strings.IndexAny(clean, "*?["); i >= 0 {
+		depth += strings.Count(clean[i:], "/")
 	}
-	base := filepath.Dir(pattern[:i])
-	if !filepath.IsAbs(pattern) {
-		base = filepath.Join(escapeGlob(workDir), base)
+	allowed := matches[:0]
+	for _, match := range matches {
+		ok, err := globMatchAllowed(ctx, match, depth, cache)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			allowed = append(allowed, match)
+		}
 	}
-	dirs, err := filepath.Glob(base)
-	if err != nil {
-		return nil, "", fmt.Errorf("invalid pattern %q: %w", pattern, err)
+	return allowed, nil
+}
+
+func globMatchAllowed(ctx context.Context, path string, depth int, cache map[string]map[string]bool) (bool, error) {
+	parent := filepath.Dir(path)
+	if depth > 1 {
+		if ok, err := globMatchAllowed(ctx, parent, depth-1, cache); err != nil || !ok {
+			return false, err
+		}
 	}
-	if len(dirs) == 0 {
-		return nil, "", fmt.Errorf("no files match pattern %q", pattern)
+	info, err := os.Lstat(path)
+	if isMissing(err) {
+		return false, nil
 	}
-	return matches, dirs[0], nil
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return false, err
+	}
+	children, ok := cache[parent]
+	if !ok {
+		names, err := analysisGitFiles(ctx, parent)
+		if err != nil {
+			return false, err
+		}
+		if names != nil {
+			children = make(map[string]bool)
+			for _, name := range names {
+				child, _, _ := strings.Cut(name, "/")
+				children[child] = true
+			}
+		}
+		cache[parent] = children
+	}
+	return children == nil || children[info.Name()], nil
 }
 
 // escapeGlob makes filepath.Glob treat every character of path literally.
@@ -981,174 +998,90 @@ func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns 
 		return nil
 	}
 
+	readSource := func(path string) error {
+		if !isSourceFile(path) {
+			return nil
+		}
+		return read(path)
+	}
+	cache := make(map[string]map[string]bool)
 	for _, pattern := range patterns {
 		recursive := pattern == "./..." || pattern == "..."
-		base := repoRoot
 		matches := []string{repoRoot}
 		if !recursive {
 			var err error
-			matches, base, err = matchPattern(workDir, pattern)
+			matches, err = matchPattern(ctx, workDir, pattern, cache)
 			if err != nil {
 				return nil, err
 			}
-			if base == "" {
-				base = matches[0]
-				info, err := os.Stat(base)
-				if err != nil {
-					return nil, err
-				}
-				if !info.IsDir() {
-					if err := read(base); err != nil {
-						return nil, err
-					}
-					continue
-				}
+		}
+		for _, match := range matches {
+			info, err := os.Stat(match)
+			if err != nil {
+				return nil, err
 			}
-		}
-
-		resolved, err := filepath.EvalSymlinks(base)
-		if err != nil {
-			return nil, err
-		}
-		root, err := filepath.EvalSymlinks(repoRoot)
-		if err != nil {
-			return nil, err
-		}
-		if rel, err := filepath.Rel(root, resolved); err != nil || !filepath.IsLocal(rel) {
-			root = resolved
-		} else if rel != "." {
-			resolved = analysisDirSpelling(root, rel)
-		}
-		targets, err := resolveMatches(base, resolved, matches)
-		if err != nil {
-			return nil, err
-		}
-		var list []string
-		err = readAnalysisDir(ctx, root, analysisSelection{targets, recursive}, func(name string) error {
-			list = append(list, name)
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		slices.Sort(list)
-		for i, match := range matches {
-			target := targets[i]
-			if _, found := slices.BinarySearch(list, target); found {
-				if err := read(match); err != nil {
-					return nil, err
-				}
-				continue
+			if info.IsDir() {
+				err = readAnalysisDir(ctx, match, recursive, readSource)
+			} else if info.Mode().IsRegular() {
+				err = read(match)
 			}
-			sep := string(filepath.Separator)
-			prefix := strings.TrimSuffix(target, sep) + sep
-			start, _ := slices.BinarySearch(list, prefix)
-			for _, name := range list[start:] {
-				child, ok := strings.CutPrefix(name, prefix)
-				if !ok {
-					break
-				}
-				if !isSourceFile(child) {
-					continue
-				}
-				if err := read(filepath.Join(match, child)); err != nil {
-					return nil, err
-				}
+			if err != nil {
+				return nil, err
 			}
 		}
 	}
 	return files, nil
 }
 
-// analysisDirSpelling uses the directory names Git and WalkDir will list.
-// A case-insensitive match alone could select a different directory.
-func analysisDirSpelling(root, rel string) string {
-	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
-		path := filepath.Join(root, part)
-		// Keep the supplied spelling if the parent isn't readable.
-		entries, _ := os.ReadDir(root)
-		for _, entry := range entries {
-			if entry.Name() == part {
-				break
-			}
-			if !entry.IsDir() || !strings.EqualFold(entry.Name(), part) {
-				continue
-			}
-			actual, err := entry.Info()
-			selected, statErr := os.Stat(path)
-			if err == nil && statErr == nil && os.SameFile(actual, selected) {
-				path = filepath.Join(root, entry.Name())
-				break
-			}
-		}
-		root = path
-	}
-	return root
-}
-
-// resolveMatches places each match found under base at the same spot under resolved.
-func resolveMatches(base, resolved string, matches []string) ([]string, error) {
-	targets := make([]string, len(matches))
-	for i, match := range matches {
-		rel, err := filepath.Rel(base, match)
-		if err != nil {
-			return nil, err
-		}
-		targets[i] = filepath.Join(resolved, rel)
-	}
-	return targets, nil
-}
-
-type analysisSelection struct {
-	targets   []string
-	recursive bool
-}
-
-// reachesTargets reports whether path is inside a target or is a parent of one.
-func (s analysisSelection) reachesTargets(path string) bool {
-	return slices.ContainsFunc(s.targets, func(target string) bool {
-		return isWithin(path, target) || isWithin(target, path)
-	})
-}
-
-func isWithin(path, dir string) bool {
-	rest, ok := strings.CutPrefix(path, strings.TrimSuffix(dir, string(filepath.Separator)))
-	return ok && (rest == "" || os.IsPathSeparator(rest[0]))
-}
-
-func readAnalysisDir(ctx context.Context, dir string, selection analysisSelection, read func(string) error) error {
+// analysisGitFiles returns nil outside Git and an empty list in a Git metadata directory.
+func analysisGitFiles(ctx context.Context, dir string) ([]string, error) {
 	runner := git.UserConfigRunner()
 	dir = filepath.Clean(dir)
 	runner.Env = append(runner.Env, "LC_ALL=C")
 	out, err := runner.Output(ctx, dir, "rev-parse", "--is-inside-work-tree")
 	var gitErr *gitcmd.GitError
 	if ctx.Err() == nil && errors.As(err, &gitErr) && strings.Contains(err.Error(), "not a git repository (or any") {
-		return walkAnalysisDir(ctx, dir, selection, read)
+		return nil, nil
 	}
-	if err != nil || strings.TrimSpace(string(out)) != "true" {
-		return err
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(string(out)) != "true" {
+		return []string{}, nil
 	}
 	out, err = runner.Output(ctx, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	if err != nil {
+		return nil, err
+	}
+	return strings.Split(string(out), "\x00"), nil
+}
+
+func readAnalysisDir(ctx context.Context, dir string, recursive bool, read func(string) error) error {
+	dir = filepath.Clean(dir)
+	names, err := analysisGitFiles(ctx, dir)
+	if err != nil {
 		return err
 	}
-	for name := range strings.SplitSeq(string(out), "\x00") {
+	if names == nil {
+		return walkAnalysisDir(dir, recursive, read)
+	}
+	for _, name := range names {
 		name = strings.TrimSuffix(name, "/")
 		if name == "" || name == "." {
 			continue
 		}
 		path := filepath.Join(dir, filepath.FromSlash(name))
-		if !selection.reachesTargets(path) || selection.recursive && inCommonDir(name) {
+		if recursive && inCommonDir(name) {
 			continue
 		}
-		if err := readAnalysisEntry(ctx, dir, path, selection, read); err != nil {
+		if err := readAnalysisEntry(ctx, dir, path, recursive, read); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func readAnalysisEntry(ctx context.Context, dir, path string, selection analysisSelection, read func(string) error) error {
+func readAnalysisEntry(ctx context.Context, dir, path string, recursive bool, read func(string) error) error {
 	linked, err := underSymlink(dir, path)
 	if err != nil || linked {
 		return err
@@ -1160,10 +1093,10 @@ func readAnalysisEntry(ctx context.Context, dir, path string, selection analysis
 	case err != nil:
 		return err
 	case info.IsDir():
-		if selection.recursive && isCommonDir(info.Name()) {
+		if recursive && isCommonDir(info.Name()) {
 			return nil
 		}
-		return readAnalysisDir(ctx, path, selection, read)
+		return readAnalysisDir(ctx, path, recursive, read)
 	case info.Mode().IsRegular():
 		return read(path)
 	}
@@ -1189,25 +1122,13 @@ func isMissing(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
-func walkAnalysisDir(ctx context.Context, dir string, selection analysisSelection, read func(string) error) error {
+func walkAnalysisDir(dir string, recursive bool, read func(string) error) error {
 	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if !selection.reachesTargets(path) {
-			if entry != nil && entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() && path != dir {
-			if selection.recursive && isCommonDir(entry.Name()) {
-				return filepath.SkipDir
-			}
-			if opensAsRepo(ctx, path) {
-				if err := readAnalysisDir(ctx, path, selection, read); err != nil {
-					return err
-				}
+			if recursive && isCommonDir(entry.Name()) {
 				return filepath.SkipDir
 			}
 		}
@@ -1216,15 +1137,6 @@ func walkAnalysisDir(ctx context.Context, dir string, selection analysisSelectio
 		}
 		return nil
 	})
-}
-
-// opensAsRepo reports whether Git opens dir as a repository of its own.
-func opensAsRepo(ctx context.Context, dir string) bool {
-	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
-		return false
-	}
-	out, err := git.UserConfigRunner().Output(ctx, dir, "rev-parse", "--is-inside-work-tree")
-	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
 func isCommonDir(base string) bool {
@@ -1386,7 +1298,7 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	}
 
 	if len(codeFiles) == 0 {
-		return nil, "", fmt.Errorf("no code files changed on branch after excluding deletions and submodules")
+		return nil, "", fmt.Errorf("no code files changed on branch (found %d non-code files)", len(changedFiles))
 	}
 
 	if !opts.quiet && !opts.jsonOutput {
@@ -1399,6 +1311,10 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	for _, f := range codeFiles {
 		content, readErr := git.ReadFile(ctx, repoRoot, targetSHA, f)
 		if readErr != nil {
+			// A submodule points to a commit in another repository.
+			if strings.Contains(readErr.Error(), "bad object") {
+				continue
+			}
 			return nil, "", fmt.Errorf("read %s at %s: %w", f, targetRef, readErr)
 		}
 		files[f] = string(content)

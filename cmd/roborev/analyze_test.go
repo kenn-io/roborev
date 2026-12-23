@@ -81,12 +81,6 @@ func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
 		assert.Equal(t, []string{want}, normalizeAnalysisFiles(files), pattern)
 		assert.Equal(t, want, normalizeListFile(root, filepath.Join(link, want)))
 	}
-	sub := filepath.Join(t.TempDir(), "sub")
-	require.NoError(t, os.Symlink(filepath.Join(root, "pkg"), sub))
-	assert.Equal(t, "pkg/rule.go", normalizeListFile(root, filepath.Join(sub, "rule.go")))
-	files, err = expandAndReadFiles(t.Context(), sub, root, []string{"."})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"pkg/rule.go"}, normalizeAnalysisFiles(files))
 	require.NoError(t, os.Rename(filepath.Join(root, "pkg"), filepath.Join(root, "old")))
 	assert.Equal(t, "pkg/rule.go", normalizeListFile(root, filepath.Join(link, "pkg/rule.go")))
 }
@@ -160,15 +154,18 @@ func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
 	repo.Run("init", "clone")
 	repo.WriteFile("clone/app.go", "private")
 	repo.WriteFile("clone/pkg/app.go", "private")
-	for _, pattern := range []string{"clone", "*", "clone/pkg", "clone/p*", "clone/*", "*/*/*.go"} {
+	repo.WriteFile("clone/.gitignore", "secret.go\n")
+	repo.WriteFile("clone/secret.go", "secret")
+	for _, pattern := range []string{"*", "*/*.go", "*/*/*.go"} {
 		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
 		require.NoError(t, err)
 		assert.NotContains(t, files, filepath.Join("clone", "app.go"), pattern)
 		assert.NotContains(t, files, filepath.Join("clone", "pkg", "app.go"), pattern)
 	}
-	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"clone/app.go"})
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"clone"})
 	require.NoError(t, err)
 	assert.Equal(t, "private", files[filepath.Join("clone", "app.go")])
+	assert.NotContains(t, files, filepath.Join("clone", "secret.go"))
 
 	clone := filepath.Join(repo.Dir, "clone")
 	files, err = expandAndReadFiles(t.Context(), clone, clone, []string{"pkg", "*.go"})
@@ -184,9 +181,8 @@ func TestExpandAndReadFilesLeftoverGitFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{filepath.Join("old", "app.go"): "app"}, files)
 
-	files, err = expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"*/*"})
-	require.NoError(t, err)
-	assert.Equal(t, "app", files[filepath.Join("old", "app.go")])
+	_, err = expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"*/*"})
+	require.Error(t, err)
 }
 
 func TestExpandAndReadFilesFolderBecameFile(t *testing.T) {
@@ -311,28 +307,6 @@ func TestExpandAndReadFilesUnrelatedPaths(t *testing.T) {
 			require.NoError(t, err, pattern)
 			assert.Equal(t, map[string]string{filepath.Join("svc", "app.go"): "app"}, files, pattern)
 		}
-	}
-}
-
-func TestExpandAndReadFilesFolderOfRepos(t *testing.T) {
-	repo := newTestGitRepo(t)
-	projects := writeTestFiles(t, map[string]string{
-		"app/.gitignore": "private.go\n",
-		"app/app.go":     "app",
-		"app/private.go": "private",
-		"old/.git":       "gitdir: ../missing\n",
-		"old/app.go":     "old",
-	})
-	repo.Run("init", filepath.Join(projects, "app"))
-	rel, err := filepath.Rel(repo.Dir, projects)
-	require.NoError(t, err)
-	for _, pattern := range []string{projects, filepath.Join(projects, "*", "*.go")} {
-		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
-		require.NoError(t, err, pattern)
-		assert.Equal(t, map[string]string{
-			filepath.Join(rel, "app", "app.go"): "app",
-			filepath.Join(rel, "old", "app.go"): "old",
-		}, files, pattern)
 	}
 }
 
@@ -463,26 +437,6 @@ func TestExpandAndReadFilesGlobInLiteralDir(t *testing.T) {
 			assert.Equal(t, map[string]string{"main.go": "literal"}, files)
 		})
 	}
-}
-
-func TestExpandAndReadFilesDanglingLiteralSymlink(t *testing.T) {
-	dir := writeTestFiles(t, map[string]string{"main.go": "package main"})
-	if err := os.Symlink("missing.go", filepath.Join(dir, "[id].go")); err != nil {
-		t.Skipf("cannot create symlink: %v", err)
-	}
-	_, err := expandAndReadFiles(t.Context(), dir, dir, []string{"[id].go", "main.go"})
-	require.ErrorContains(t, err, `stat "[id].go":`)
-	assert.ErrorIs(t, err, os.ErrNotExist)
-}
-
-func TestExpandAndReadFilesLiteralSymlinkLoop(t *testing.T) {
-	dir := writeTestFiles(t, map[string]string{"i.go": "other"})
-	if err := os.Symlink("[id].go", filepath.Join(dir, "[id].go")); err != nil {
-		t.Skipf("cannot create symlink: %v", err)
-	}
-	files, err := expandAndReadFiles(t.Context(), dir, dir, []string{"[id].go"})
-	require.Error(t, err)
-	assert.NotContains(t, files, "i.go")
 }
 
 func TestExpandAndReadFilesHiddenRoot(t *testing.T) {
@@ -1234,8 +1188,6 @@ func TestGetBranchFiles(t *testing.T) {
 		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "feature", baseBranch: "main"})
 		require.ErrorContains(t, err, "no code files changed")
 
-		repo.Run("update-index", "--add", "--cacheinfo", "160000", repo.HeadSHA(), "module.go")
-		repo.Run("commit", "-m", "add submodule")
 		repo.CommitFile(" rule.go", "package changed", "add spaced name")
 		repo.CommitFile("東京.go", "package tokyo", "add Unicode name")
 		repo.Run("checkout", "main")

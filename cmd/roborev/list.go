@@ -79,8 +79,8 @@ Examples:
 			// Use worktree root for branch detection, main repo root for API queries
 			// (daemon stores jobs under the main repo path).
 			localRepoPath := repoPath
-			if !ep.IsRemote() && (repoPath == "" || len(analysisFiles) > 0) {
-				if root, err := gitrepo.Root(ctx, cmp.Or(repoPath, ".")); err == nil {
+			if localRepoPath == "" && !ep.IsRemote() {
+				if root, err := gitrepo.Root(ctx, "."); err == nil {
 					localRepoPath = root
 				}
 			}

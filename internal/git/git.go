@@ -2053,25 +2053,33 @@ func ChangedBinaryFiles(ctx context.Context, repoPath, gitRef string, extraExclu
 		return nil, fmt.Errorf("git diff binary files: %w", err)
 	}
 
-	// Raw records precede numstat records ("<added>\t<deleted>\t<path>").
-	// Numstat reports binary files as "-\t-".
-	records, numstat := splitRawDiff(out)
+	// Raw records (":<modes> <oids> <status>", path) precede numstat records
+	// ("<added>\t<deleted>\t<path>"). Numstat reports binary files as "-\t-".
 	raw := make(map[string]BinaryChange)
-	for _, r := range records {
-		change := BinaryChange{Path: r.path, Status: "modified", OID: r.newOID}
-		mode := r.newMode
-		switch r.status {
-		case "A":
-			change.Status = "added"
-		case "D":
-			change.Status, change.OID, mode = "deleted", "", r.oldMode
-		}
-		if mode == "100644" || mode == "100755" {
-			raw[change.Path] = change
-		}
-	}
 	var binary []string
-	for _, token := range numstat {
+	tokens := strings.Split(string(out), "\x00")
+	for i := 0; i < len(tokens); i++ {
+		token := tokens[i]
+		if header, ok := strings.CutPrefix(token, ":"); ok {
+			i++
+			fields := strings.Fields(header)
+			if len(fields) != 5 || i >= len(tokens) {
+				continue
+			}
+			oldMode, newMode, newOID, status := fields[0], fields[1], fields[3], fields[4]
+			change := BinaryChange{Path: tokens[i], Status: "modified", OID: newOID}
+			mode := newMode
+			switch status {
+			case "A":
+				change.Status = "added"
+			case "D":
+				change.Status, change.OID, mode = "deleted", "", oldMode
+			}
+			if mode == "100644" || mode == "100755" {
+				raw[change.Path] = change
+			}
+			continue
+		}
 		if path, ok := strings.CutPrefix(token, "-\t-\t"); ok {
 			binary = append(binary, path)
 		}
@@ -2083,43 +2091,6 @@ func ChangedBinaryFiles(ctx context.Context, repoPath, gitRef string, extraExclu
 		}
 	}
 	return changes, nil
-}
-
-// rawDiffRecord is one record of `git diff --raw --no-renames -z` output.
-type rawDiffRecord struct {
-	oldMode, newMode, newOID, status, path string
-}
-
-// splitRawDiff separates the raw records, each a ":<modes> <oids> <status>"
-// header followed by its path, from the other NUL-terminated tokens.
-func splitRawDiff(out []byte) (records []rawDiffRecord, rest []string) {
-	tokens := strings.Split(string(out), "\x00")
-	for i := 0; i < len(tokens); i++ {
-		header, ok := strings.CutPrefix(tokens[i], ":")
-		if !ok {
-			rest = append(rest, tokens[i])
-			continue
-		}
-		i++
-		fields := strings.Fields(header)
-		if len(fields) == 5 && i < len(tokens) {
-			records = append(records, rawDiffRecord{fields[0], fields[1], fields[3], fields[4], tokens[i]})
-		}
-	}
-	return records, rest
-}
-
-// nonSubmodulePaths returns the paths in raw diff output whose new side is not
-// a submodule.
-func nonSubmodulePaths(out []byte) []string {
-	records, _ := splitRawDiff(out)
-	var paths []string
-	for _, r := range records {
-		if r.newMode != "160000" {
-			paths = append(paths, r.path)
-		}
-	}
-	return paths
 }
 
 // ReadBlob returns the contents of a blob object.
@@ -2172,15 +2143,18 @@ func isBinaryContent(content []byte) bool {
 func GetRangeFilesChangedCtx(
 	ctx context.Context, repoPath, rangeRef string,
 ) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff", "--raw", "--no-renames", "-z", "--diff-filter=d", rangeRef, "--")
+	cmd := newGitCmdContext(ctx, "diff", "--name-only", "-z", "--diff-filter=d", rangeRef, "--")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
 	if err != nil {
-		return nil, fmt.Errorf("git diff --raw: %w", err)
+		return nil, fmt.Errorf("git diff --name-only: %w", err)
 	}
 
-	return nonSubmodulePaths(out), nil
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
 }
 
 // GetRangeStartCtx returns the start commit (first parent before range) for
