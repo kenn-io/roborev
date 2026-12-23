@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,11 +26,16 @@ func TestRemoteEndpointUsesNativeSignedClient(t *testing.T) {
 	_, err := rand.Read(secret)
 	require.NoError(t, err)
 	key := requestsigning.Key{ID: "reader", Secret: secret}
+	var refuse atomic.Bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Empty(t, r.Header.Get("Authorization"), "the daemon auth_key must stay on the server")
 		_, err := requestsigning.VerifyHeaders(r, "https://"+r.Host+r.URL.RequestURI(), map[string]requestsigning.Key{key.ID: key}, time.Now())
 		assert.NoError(t, err)
 		assert.Equal(t, "/history/api/ping", r.URL.Path)
+		if refuse.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		_, _ = w.Write([]byte(`{"ok":true,"service":"roborev","version":"test"}`))
 	}))
 	defer server.Close()
@@ -45,6 +51,11 @@ func TestRemoteEndpointUsesNativeSignedClient(t *testing.T) {
 	require.NoError(t, err)
 	resp.Body.Close()
 	assert.Equal(t, 200, resp.StatusCode)
+	refuse.Store(true)
+	_, err = ProbeDaemon(ep, time.Second)
+	require.ErrorIs(t, err, ErrDaemonAccessDenied)
+	require.ErrorContains(t, err, "[remote_client]")
+	assert.NotContains(t, err.Error(), "auth_key")
 	// Selecting another HTTPS origin or prefix cannot reuse these credentials.
 	_, err = ParseEndpoint("https://other.example.com/history")
 	require.ErrorContains(t, err, "differs from configured credential origin")
