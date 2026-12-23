@@ -505,6 +505,8 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 		lookupErr error
 		state     string
 	}{
+		{"running analysis", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeTask, AnalysisType: "refactor", Status: storage.JobStatusRunning}}, nil, "pending"},
+		{"failed analysis", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeTask, AnalysisType: "refactor", Status: storage.JobStatusFailed, Error: "agent failed"}}, nil, "failed"},
 		{"running by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}}, nil, "pending"},
 		{"queued by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued, WebURL: "https://example.com/reviews/9"}}, nil, "pending"},
 		{"no job by full SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, nil, nil, "not_queued"},
