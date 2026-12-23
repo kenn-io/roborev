@@ -933,6 +933,7 @@ func TestSyncedRepoSummary(t *testing.T) {
 }
 
 func TestReportAbsoluteRepoPath(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if IsWindowsAbsPath(root) {
 		t.Skip("drive paths preserve their stored spelling")
