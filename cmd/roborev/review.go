@@ -534,6 +534,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	}
 
 	cfg = cfg.ForRepo(repoPath)
+	agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 	repoCfg, err := config.LoadRepoConfig(repoPath)
 	if err != nil {
 		return fmt.Errorf("load repository config: %w", err)
@@ -581,8 +582,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 
 	// Configure agent with model and reasoning. applyModelForAgent
 	// handles backup-vs-primary model resolution.
-	reasoningLevel := agent.ParseReasoningLevel(reasoning)
-	a = a.WithReasoning(reasoningLevel)
+	a = a.WithReasoning(agent.ParseReasoningLevel(reasoning))
 	a, model = applyModelForAgent(
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		model, repoPath, cfg, workflow, reasoning,

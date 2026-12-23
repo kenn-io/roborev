@@ -23,6 +23,7 @@ type CodexAgent struct {
 	Model                     string         // Model to use (e.g., "o3", "o4-mini")
 	Reasoning                 ReasoningLevel // Reasoning level for the agent
 	Agentic                   bool           // Whether agentic mode is enabled (allow file edits)
+	ProbeUnsafeFlag           bool           // Check agentic CLI support without enabling edits
 	SessionID                 string         // Existing session/thread ID to resume
 	SuppressSkillInstructions bool           // Whether to suppress Codex skill instructions
 	IgnoreUserConfig          bool           // Whether to pass --ignore-user-config
@@ -363,7 +364,7 @@ func (a *CodexAgent) review(
 	if planningReadOnly(ctx) && sandboxBroken {
 		return "", fmt.Errorf("planning requires the Codex read-only sandbox; sandbox is disabled")
 	}
-	agenticMode := effectiveAgentic(ctx, a.Agentic)
+	agenticMode := !a.ProbeUnsafeFlag && effectiveAgentic(ctx, a.Agentic)
 	runAgent := a
 	if a.sandbox != nil {
 		// The wrapped command starts in a private directory.
@@ -415,7 +416,7 @@ func (a *CodexAgent) review(
 		}
 	}
 
-	if agenticMode && a.sandbox == nil {
+	if (agenticMode || a.ProbeUnsafeFlag) && a.sandbox == nil {
 		supported, err := codexSupportsDangerousFlag(ctx, a.Command, runAgent.IgnoreUserConfig)
 		if err != nil {
 			return "", MarkUnavailable(err)
