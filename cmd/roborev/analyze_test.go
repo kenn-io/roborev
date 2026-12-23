@@ -1066,16 +1066,3 @@ func TestEnqueueAnalysisJobInvalidUTF8(t *testing.T) {
 	_, err = enqueueAnalysisJob(t.Context(), ep, "/repo", "prompt", "", "refactor", nil, analyzeOptions{agentName: "test", branch: "caf\xe9"})
 	require.ErrorContains(t, err, "encode enqueue request")
 }
-
-func TestAnalyzeFixBranchShadowsTag(t *testing.T) {
-	repo := setupBranchTestRepo(t)
-	repo.Run("tag", "feature")
-	repo.CommitFile("new.go", "package main\nfunc Updated() {}", "update feature")
-	cmd, _ := newTestCmd(t)
-	files, sha, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
-		branch: "feature", baseBranch: "main", fix: true,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, repo.HeadSHA(), sha)
-	assert.Equal(t, "package main\nfunc Updated() {}", files["new.go"])
-}

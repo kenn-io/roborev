@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -302,7 +301,7 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	if opts.branch != "" {
 		// Branch mode: discover changed files from git
 		var err error
-		files, err = readBranchFiles(ctx, cmd, repoRoot, &opts)
+		files, opts.analysisCommitSHA, err = getBranchFiles(ctx, cmd, repoRoot, opts)
 		if err != nil {
 			return err
 		}
@@ -600,40 +599,6 @@ func stateBeforeFix(ctx context.Context, repoRoot string) (string, map[string]st
 	return head, files, nil
 }
 
-// checkAnalyzedBranch refuses a --branch fix when the checkout has left the
-// analyzed branch.
-func checkAnalyzedBranch(ctx context.Context, repoRoot string, review *storage.Review, opts analyzeOptions) error {
-	current := gitrepo.CurrentBranch(ctx, repoRoot)
-	if opts.branch != "" && (review.Job == nil || review.Job.Branch != current) {
-		return fmt.Errorf("checkout changed to branch %q during analysis (analysis job %d stays open)", current, review.JobID)
-	}
-	return nil
-}
-
-// stateOnAnalyzedBranch is stateBeforeFix on the analyzed branch.
-func stateOnAnalyzedBranch(ctx context.Context, repoRoot string, review *storage.Review, opts analyzeOptions) (string, map[string]string, error) {
-	if err := checkAnalyzedBranch(ctx, repoRoot, review, opts); err != nil {
-		return "", nil, err
-	}
-	return stateBeforeFix(ctx, repoRoot)
-}
-
-// commitOnAnalyzedBranch re-runs the fix agent with commit instructions. An
-// agent failure only warns.
-func commitOnAnalyzedBranch(ctx context.Context, cmd *cobra.Command, repoRoot, agentName, model, prompt string, review *storage.Review, opts analyzeOptions) error {
-	if err := checkAnalyzedBranch(ctx, repoRoot, review, opts); err != nil {
-		return err
-	}
-	if !opts.quiet {
-		cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
-		cmd.Println()
-	}
-	if err := runFixAgent(cmd, repoRoot, agentName, model, opts.reasoning, prompt, opts.quiet); err != nil && !opts.quiet {
-		cmd.Printf("\nWarning: commit agent failed: %v\n", err)
-	}
-	return nil
-}
-
 // runAnalyzeAndFix waits for the analysis and runs the fix agent locally.
 func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot string, jobID int64, analysisType *analyze.AnalysisType, opts analyzeOptions) error {
 	ctx := cmd.Context()
@@ -686,7 +651,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", fixAgentName)
 	}
 
-	headBefore, before, err := stateOnAnalyzedBranch(ctx, repoRoot, review, opts)
+	headBefore, before, err := stateBeforeFix(ctx, repoRoot)
 	if err != nil {
 		return err
 	}
@@ -703,9 +668,16 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	if !commitCreated {
 		after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
 		if changed := agentChangedFiles(before, after); snapshotErr == nil && len(changed) > 0 {
+			if !opts.quiet {
+				cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
+				cmd.Println()
+			}
+
 			commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata, formatCommitScope(before, changed))
-			if err := commitOnAnalyzedBranch(ctx, cmd, repoRoot, fixAgentName, fixModel, commitPrompt, review, opts); err != nil {
-				return err
+			if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet); err != nil {
+				if !opts.quiet {
+					cmd.Printf("\nWarning: commit agent failed: %v\n", err)
+				}
 			}
 
 			// Check again if commit was created
@@ -1101,29 +1073,6 @@ func analysisCommitSHAForFiles(ctx context.Context, repoRoot string, files map[s
 	return analysisCommitContextForFiles(ctx, repoRoot).shaForFiles(ctx, repoRoot, files)
 }
 
-// readBranchFiles is getBranchFiles that records the analyzed commit and, for a
-// bare --branch, the checked-out branch, so every job names the branch the files
-// came from. A detached checkout keeps "HEAD".
-func readBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, opts *analyzeOptions) (map[string]string, error) {
-	current := gitrepo.CurrentBranch(ctx, repoRoot)
-	files, sha, err := getBranchFiles(ctx, cmd, repoRoot, *opts)
-	opts.analysisCommitSHA = sha
-	if opts.branch == "HEAD" {
-		opts.branch = cmp.Or(current, "HEAD")
-	}
-	return files, err
-}
-
-// namedRevision is the revision to read for --branch=<name>. With --fix the
-// branch is known to be checked out, and HEAD cannot resolve to a same-named
-// tag as the bare name would.
-func namedRevision(opts analyzeOptions) string {
-	if opts.fix {
-		return "HEAD"
-	}
-	return opts.branch
-}
-
 // getBranchFiles discovers files changed on a branch and reads their contents.
 // When opts.branch is "HEAD", uses the current branch. Otherwise uses the named branch.
 func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, opts analyzeOptions) (map[string]string, string, error) {
@@ -1139,7 +1088,7 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 		branchLabel = opts.branch
 		// Verify the ref exists
 		var err error
-		targetSHA, err = gitrepo.Resolve(ctx, repoRoot, namedRevision(opts))
+		targetSHA, err = gitrepo.Resolve(ctx, repoRoot, targetRef)
 		if err != nil {
 			return nil, "", fmt.Errorf("cannot resolve branch %q: %w", opts.branch, err)
 		}
