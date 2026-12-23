@@ -120,8 +120,8 @@ func (b *Builder) renderCustomReview(repoCfg *config.RepoConfig, resolved config
 	read := func(filePath string) (string, error) {
 		trimmedPath := strings.TrimSpace(filePath)
 		repoRelative := !isHomeRelativePath(trimmedPath) && !filepath.IsAbs(trimmedPath)
-		// Global types can refer to files provided by individual repositories.
-		if validating && !resolved.RepoDefined && repoRelative && b.resolvedConfigRepoPath() == "" {
+		// Global experiments also supply types through a repository overlay.
+		if validating && repoRelative && b.resolvedConfigRepoPath() == "" {
 			skipped = true
 			return "", nil
 		}

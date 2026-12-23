@@ -293,7 +293,7 @@ func validateConfigForScope(resolver RepoResolver, scope configScope, warnings i
 			return fmt.Errorf("validate global config: %w", err)
 		}
 		if err := config.ValidateExperimentConfigs(
-			globalCfg, nil, nil, structuredReviewExperimentCheck(globalCfg),
+			globalCfg, nil, nil, experimentReviewCheck("", globalCfg),
 		); err != nil {
 			return fmt.Errorf("validate global config: %w", err)
 		}
@@ -321,7 +321,7 @@ func validateConfigForScope(resolver RepoResolver, scope configScope, warnings i
 			return fmt.Errorf("validate local config: %w", err)
 		}
 		if err := config.ValidateRepoExperimentConfigs(
-			repoCfg, rawRepo, structuredReviewExperimentCheck(nil),
+			repoCfg, rawRepo, experimentReviewCheck(repoPath, nil),
 		); err != nil {
 			return fmt.Errorf("validate local config: %w", err)
 		}
@@ -357,7 +357,7 @@ func validateConfigForScope(resolver RepoResolver, scope configScope, warnings i
 			return fmt.Errorf("validate merged config: %w", err)
 		}
 		if err := config.ValidateExperimentConfigs(
-			globalCfg, repoCfg, rawRepo, structuredReviewExperimentCheck(globalCfg),
+			globalCfg, repoCfg, rawRepo, experimentReviewCheck(repoPath, globalCfg),
 		); err != nil {
 			return fmt.Errorf("validate merged config: %w", err)
 		}
@@ -425,12 +425,12 @@ func checkGlobalValues(global *config.Config) error {
 	return nil
 }
 
-// structuredReviewExperimentCheck applies the custom review type agent check
-// to each experiment's config, since an experiment can move a review type or
-// panel member onto an agent that cannot run it.
-func structuredReviewExperimentCheck(globalCfg *config.Config) config.ExperimentConfigCheck {
+func experimentReviewCheck(repoPath string, global *config.Config) config.ExperimentConfigCheck {
 	return func(effective *config.RepoConfig, raw map[string]any) error {
-		return agent.ValidateStructuredReviewConfig(effective, globalCfg, raw)
+		if err := agent.ValidateStructuredReviewConfig(effective, global, raw); err != nil {
+			return err
+		}
+		return prompt.CheckCustomReviewTypes(repoPath, effective, global)
 	}
 }
 

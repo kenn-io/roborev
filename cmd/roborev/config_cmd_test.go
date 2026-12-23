@@ -543,6 +543,13 @@ includes = { notes = "notes.md" }`, "")
 		require.NoError(t, cmd.Execute())
 	})
 
+	const experiment = `[experiments.try-ux]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+[experiments.try-ux.config.review.types.ux]
+template = "ux.md"
+`
 	const review = `[review.types.ux]
 template = "ux.md"
 includes = { notes = "notes.md" }
@@ -551,6 +558,9 @@ includes = { notes = "notes.md" }
 		name, global, local, template, want string
 		scope                               configScope
 	}{
+		{name: "missing local experiment template", local: experiment, scope: scopeLocal, want: "ux.md"},
+		{name: "malformed experiment template", local: experiment, template: "{{", want: "parse template"},
+		{name: "global experiment relative template", global: experiment, want: "ux.md"},
 		{name: "missing template", local: `[review.types.ux]
 template = "missing.md"`, scope: scopeLocal, want: "missing.md"},
 		{name: "local include", local: review, template: "{{.Includes.notes}}"},
