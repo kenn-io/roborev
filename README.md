@@ -3,7 +3,7 @@ last_edited: 2026-12-23
 ---
 
 <p align="center">
-  <img src="web/src/assets/favicon.svg" width="160" height="160" alt="roborev logo">
+  <img src="https://roborev.io/favicon.svg" width="160" height="160" alt="roborev logo">
 </p>
 
 <h1 align="center">roborev</h1>
