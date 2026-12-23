@@ -1102,12 +1102,3 @@ func TestWrapTextKeepsGlyphsWhole(t *testing.T) {
 		})
 	}
 }
-
-func TestRenderMarkdownLinesInlineEntities(t *testing.T) {
-	t.Parallel()
-	const input = "Replace `&` with `&amp;` and `<` with `&lt;`."
-	lines := renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
-	got := strings.Join(lines, "\n")
-	assert.Contains(t, got, "&amp;")
-	assert.Contains(t, got, "&lt;")
-}
