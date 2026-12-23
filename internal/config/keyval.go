@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"go.kenn.io/roborev/internal/agentname"
 )
 
 // KeyValue represents a config key and its value
@@ -490,7 +492,8 @@ func localWorkflowModel(repo *RepoConfig, global *Config, key string) string {
 	switch workflow {
 	case "review", "fix", "refine", "security", "design", "analyze":
 		level := strings.TrimPrefix(suffix, "_")
-		if ResolveAgentForWorkflowFromConfig("", repo, global, workflow, level) != ResolveAgentFromConfig("", repo, global) {
+		agent := ResolveAgentForWorkflowFromConfig("", repo, global, workflow, level)
+		if agentname.Canonical(agent) != agentname.Canonical(ResolveAgentFromConfig("", repo, global)) {
 			return ResolveWorkflowModelFromConfig(repo, nil, workflow, level)
 		}
 		return getWorkflowValue(repo, nil, workflow, level, false)

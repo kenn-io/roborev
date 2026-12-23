@@ -775,6 +775,15 @@ func TestMergedConfigWithOriginBackupFallbacks(t *testing.T) {
 	})
 }
 
+func TestMergedConfigWithOriginAgentAlias(t *testing.T) {
+	global := &Config{DefaultAgent: "claude-code", ReviewModel: "sonnet"}
+	repo := &RepoConfig{ReviewAgent: "claude", Model: "opus"}
+	raw := map[string]any{"review_agent": repo.ReviewAgent, "model": repo.Model}
+	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
+		"review_model": {"opus", "local"},
+	})
+}
+
 func TestMergedConfigWithOriginWorkflowFallbacks(t *testing.T) {
 	global := &Config{
 		JobTimeoutMinutes: 12, HookTimeoutSeconds: 8, ReviewAgent: "global", FixAgentHigh: "global",
