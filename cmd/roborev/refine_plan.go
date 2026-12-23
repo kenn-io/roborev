@@ -29,6 +29,9 @@ func refineReviewIncludes(ctx context.Context, repoPath string, review *storage.
 	if err != nil {
 		return false
 	}
+	if sha == resolved {
+		return true // usually the re-review of exactly this fix
+	}
 	includes, err := gitrepo.IsAncestor(ctx, repoPath, sha, resolved)
 	return err == nil && includes
 }
