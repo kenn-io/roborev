@@ -351,7 +351,7 @@ func TestLogCommandCancelsFormattedDownload(t *testing.T) {
 }
 
 func TestLogCmd_MissingRaw(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	setupIsolatedDataDir(t)
 	logTestAPI(t, nil)
 	cmd := logCmd()
 	cmd.SetArgs([]string{"--raw", "99999"})

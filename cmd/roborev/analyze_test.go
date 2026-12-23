@@ -768,15 +768,10 @@ func TestMarkJobClosed(t *testing.T) {
 }
 
 func TestRunFixAgent(t *testing.T) {
-	tmpDir := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, ".git"), 0o755))
-
+	env := setupConfigEnv(t, `fix_agent = "test"`, "")
 	cmd, output := newTestCmd(t)
 
-	data := t.TempDir()
-	t.Setenv("ROBOREV_DATA_DIR", data)
-	require.NoError(t, os.WriteFile(filepath.Join(data, "config.toml"), []byte(`fix_agent = "test"`), 0o600))
-	err := runFixAgent(cmd, tmpDir, "", "", "fast", "Fix the issues", false, true)
+	err := runFixAgent(cmd, env.RepoDir, "", "", "fast", "Fix the issues", false, true)
 	require.NoError(t, err, "runFixAgent failed: %v")
 
 	assert.Contains(t, output.String(), "Running fix agent (test) to apply changes...")

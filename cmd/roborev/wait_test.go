@@ -624,9 +624,7 @@ func TestWaitFoldedFindings(t *testing.T) {
 
 func TestWaitOutsideRepositoryWithServer(t *testing.T) {
 	chdir(t, t.TempDir())
-	oldAddr := serverAddr
-	t.Cleanup(func() { serverAddr = oldAddr })
-	serverAddr = "127.0.0.1:7374"
+	patchServerAddr(t, "127.0.0.1:7374")
 	cmd := waitCmd()
 	cmd.SetArgs([]string{"HEAD"})
 	err := cmd.Execute()
