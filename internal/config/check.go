@@ -69,14 +69,8 @@ func checkThresholds(section string, h AgentHookConfig) error {
 
 // CheckRepoSettings checks repository settings without changing review-time defaults.
 func CheckRepoSettings(cfg *RepoConfig) error {
-	if err := cfg.Schedule.Validate(); err != nil {
-		return err
-	}
 	if cfg.JobTimeoutMinutes < 0 {
 		return fmt.Errorf("job_timeout_minutes must be non-negative, got %d", cfg.JobTimeoutMinutes)
-	}
-	if err := cfg.validateReasoningAndSeverity(); err != nil {
-		return err
 	}
 	switch cfg.PostCommitReview {
 	case "", "commit", "branch":

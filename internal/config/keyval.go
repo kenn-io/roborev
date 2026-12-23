@@ -240,11 +240,7 @@ func SetConfigValue(cfg any, key string, value string) error {
 		return fmt.Errorf("expected pointer to struct, got %s", v.Kind())
 	}
 
-	err := setFieldByTOMLKey(v, key, value)
-	if err != nil && !isUnknownConfigKeyError(err) {
-		return fmt.Errorf("%s: %w", key, err)
-	}
-	return err
+	return setFieldByTOMLKey(v, key, value)
 }
 
 // ListExplicitKeys returns key-value pairs only for keys explicitly present
@@ -835,7 +831,7 @@ func setFieldValue(field reflect.Value, value string) error {
 	case reflect.Pointer:
 		// Handle optional scalar values.
 		switch field.Type().Elem().Kind() {
-		case reflect.Bool, reflect.Int, reflect.Float64, reflect.String:
+		case reflect.Bool, reflect.Int, reflect.Float64:
 			elem := reflect.New(field.Type().Elem())
 			if err := setFieldValue(elem.Elem(), value); err != nil {
 				return err

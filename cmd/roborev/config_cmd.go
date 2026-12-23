@@ -360,7 +360,6 @@ func validateConfigForScope(resolver RepoResolver, scope configScope) error {
 	}
 }
 
-// checkGlobalValues is shared by config validate and config set --global.
 func checkGlobalValues(global *config.Config) error {
 	if err := config.CheckGlobalSettings(global); err != nil {
 		return fmt.Errorf("validate global config: %w", err)
@@ -615,11 +614,10 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 	}
 
 	if isGlobal {
-		cfg, err := config.LoadGlobalForEdit(path)
+		cfg, err := config.LoadGlobalClientFrom(path)
 		if err != nil {
 			return fmt.Errorf("parse %s: %w", path, err)
 		}
-		before := reviewProblems(cfg, nil, nil)
 		if err := config.SetConfigValue(cfg, key, value); err != nil {
 			return err
 		}
@@ -628,94 +626,66 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 				return invalidValue(fmt.Errorf("%s: %w", key, err))
 			}
 		}
-		if err := checkReviewAssignment(cfg, nil, nil, key, before); err != nil {
+		if err := checkReviewReference(cfg, nil, key, value); err != nil {
 			return err
 		}
 		return config.UpdateGlobalField(path, cfg, key)
 	}
-	assignment := &config.RepoConfig{}
-	if err := config.SetConfigValue(assignment, key, value); err != nil {
+	repoDir := filepath.Dir(path)
+	repoCfg, err := config.LoadRepoConfig(repoDir)
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	if repoCfg == nil {
+		repoCfg = &config.RepoConfig{}
+	}
+	if err := config.SetConfigValue(repoCfg, key, value); err != nil {
 		return err
 	}
 	if key == "snapshot_dir" {
-		root := filepath.Dir(path)
-		dir, err := assignment.ResolveSnapshotDir(root)
+		dir, err := repoCfg.ResolveSnapshotDir(repoDir)
 		if err != nil {
 			return invalidValue(err)
 		}
-		if err := prompt.ValidateSnapshotRoot(root, dir); err != nil {
+		if err := prompt.ValidateSnapshotRoot(repoDir, dir); err != nil {
 			return invalidValue(fmt.Errorf("snapshot_dir: %w", err))
 		}
 	}
-	return config.UpdateRepoFieldChecked(path, assignment, key, func(old *config.RepoConfig, oldRaw map[string]any, next *config.RepoConfig, raw map[string]any) error {
-		global, err := config.LoadGlobalForEdit(config.GlobalConfigPath())
-		if err != nil {
-			switch key {
-			case "ci.review_types", "ci.panel", "review.default_panel", "review.hook_review_panel":
-				return err
-			}
-			global = config.DefaultConfig()
-		}
-		if strings.TrimSpace(value) == "" {
-			switch key {
-			case "ci.panel", "review.default_panel", "review.hook_review_panel":
-				if selectedPanel(key, next, global) == selectedPanel(key, old, global) {
-					return nil
-				}
-			}
-		}
-		return checkReviewAssignment(global, next, raw, key, reviewProblems(global, old, oldRaw))
-	})
+
+	if err := checkReviewReference(nil, repoCfg, key, value); err != nil {
+		return err
+	}
+	return config.UpdateRepoField(path, repoCfg, key)
 }
 
-func selectedPanel(key string, repo *config.RepoConfig, global *config.Config) string {
-	if key == "ci.panel" {
-		return config.ResolveCIPanelName(repo, global)
-	}
-	review := config.MergeReviewConfigFromConfig(repo, global)
-	if key == "review.hook_review_panel" {
-		return review.HookPanel
-	}
-	return review.DefaultPanel
-}
-
-func reviewProblems(global *config.Config, repo *config.RepoConfig, raw map[string]any) []string {
-	err := errors.Join(agent.ValidateStructuredReviewConfig(repo, global, raw),
-		config.ValidateExperimentConfigs(global, repo, raw, structuredReviewExperimentCheck(global)))
-	if err == nil {
+func checkReviewReference(global *config.Config, repo *config.RepoConfig, key, value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
 		return nil
 	}
-	return strings.Split(err.Error(), "\n")
-}
-
-func checkReviewAssignment(global *config.Config, repo *config.RepoConfig, raw map[string]any, key string, before []string) error {
-	var err error
 	switch key {
-	case "fix_min_severity", "refine_min_severity", "review_min_severity", "ci.min_severity",
-		"review_reasoning", "fix_reasoning", "refine_reasoning", "analyze_reasoning", "classify_reasoning", "ci.reasoning",
-		"post_commit_quiet_period", "schedule.interval", "schedule.types", "schedule.paths", "schedule.max_files", "schedule.enabled":
-		// validateKeyForScope already checked this independent value.
-		// Repairing it can expose another error in an experiment's inherited settings.
+	case "ci.review_types", "ci.panel", "review.default_panel", "review.hook_review_panel":
+	default:
 		return nil
-	case "ci.review_types":
+	}
+	var err error
+	if global == nil {
+		global, err = config.LoadGlobalClientFrom(config.GlobalConfigPath())
+		if err != nil {
+			return err
+		}
+	}
+	if key == "ci.review_types" {
 		types := global.CI.ReviewTypes
 		if repo != nil {
 			types = repo.CI.ReviewTypes
 		}
 		_, err = config.ValidateReviewTypesFromConfig(types, repo, global)
-	case "ci.panel", "review.default_panel", "review.hook_review_panel":
-		value := selectedPanel(key, repo, global)
-		if value != "" {
-			_, _, err = config.ResolveCIPanel(value, repo, global)
-		}
+	} else {
+		_, _, err = config.ResolveCIPanel(value, repo, global)
 	}
 	if err != nil {
 		return invalidValue(fmt.Errorf("%s: %w", key, err))
-	}
-	for _, problem := range reviewProblems(global, repo, raw) {
-		if !slices.Contains(before, problem) {
-			return invalidValue(fmt.Errorf("%s: %s", key, problem))
-		}
 	}
 	return nil
 }
@@ -737,16 +707,13 @@ func validateGlobalKey(key, value string) error {
 		}
 		return err
 	}
-	if err := config.ValidateAgentReferences(cfg); err != nil {
-		return err
-	}
 	if key == "auth_key_file" {
 		return nil
 	} // Check the active key after applying the edit.
 	if err := cfg.ValidateValues(); err != nil {
 		return err
 	}
-	return assignmentError(key, checkGlobalValues(cfg))
+	return checkGlobalValues(cfg)
 }
 
 func validateRepoKey(key, value string) error {
@@ -758,17 +725,5 @@ func validateRepoKey(key, value string) error {
 		}
 		return err
 	}
-	if err := repoCfg.Validate(); err != nil {
-		return assignmentError(key, err)
-	}
-	return assignmentError(key, config.CheckRepoSettings(repoCfg))
-}
-
-// assignmentError names key in err. The checked config holds only defaults plus
-// the assignment, so any failure belongs to key.
-func assignmentError(key string, err error) error {
-	if err != nil && !strings.HasPrefix(err.Error(), key+":") {
-		return fmt.Errorf("%s: %w", key, err)
-	}
-	return err
+	return config.CheckRepoSettings(repoCfg)
 }

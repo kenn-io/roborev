@@ -41,13 +41,13 @@ func (s ScheduleConfig) Validate() error {
 	seen := map[string]bool{}
 	for _, typ := range s.Types {
 		if analyze.GetType(typ) == nil || seen[typ] {
-			return fmt.Errorf("schedule.types: invalid schedule type %q", typ)
+			return fmt.Errorf("invalid schedule type %q", typ)
 		}
 		seen[typ] = true
 	}
 	for _, pattern := range s.Paths {
 		if !doublestar.ValidatePattern(pattern) {
-			return fmt.Errorf("schedule.paths: invalid schedule path %q", pattern)
+			return fmt.Errorf("invalid schedule path %q", pattern)
 		}
 	}
 	return nil

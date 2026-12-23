@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -142,33 +141,29 @@ func validateMaterializedExperimentConfigs(
 	global *Config, rawRepo map[string]any,
 	definitions map[string]ExperimentDefinition, check ExperimentConfigCheck,
 ) error {
-	var problems []error
 	for _, id := range sortedMapKeys(definitions) {
 		effectiveRaw, err := applyExperimentOverlay(
 			global, rawRepo, definitions[id].Config,
 		)
 		if err != nil {
-			problems = append(problems, fmt.Errorf("experiment %q config: %w", id, err))
-			continue
+			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
 		}
 		effectiveCfg, err := decodeExperimentRepoConfig(effectiveRaw)
 		if err != nil {
-			problems = append(problems, fmt.Errorf("experiment %q config: %w", id, err))
-			continue
+			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
 		}
 		effectiveCfg.experimentOverlay = cloneExperimentMap(definitions[id].Config)
 		if err := ValidateEffectiveReviewConfig(global, effectiveCfg); err != nil {
-			problems = append(problems, fmt.Errorf("experiment %q config: %w", id, err))
-			continue
+			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
 		}
 		if check == nil {
 			continue
 		}
 		if err := check(effectiveCfg, effectiveRaw); err != nil {
-			problems = append(problems, fmt.Errorf("experiment %q config: %w", id, err))
+			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
 		}
 	}
-	return markExperimentConfigError(errors.Join(problems...))
+	return nil
 }
 
 // ValidateEffectiveReviewConfig validates review-time settings after merging
