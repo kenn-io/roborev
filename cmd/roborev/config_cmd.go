@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/prompt"
+	"go.kenn.io/roborev/internal/tokens"
 )
 
 // configScope represents which configuration source to read/write.
@@ -359,6 +360,19 @@ func validateConfigForScope(resolver RepoResolver, scope configScope) error {
 	}
 }
 
+// checkGlobalValues is shared by config validate and config set --global.
+func checkGlobalValues(global *config.Config) error {
+	if err := config.CheckGlobalSettings(global); err != nil {
+		return fmt.Errorf("validate global config: %w", err)
+	}
+	if global.Cost.Endpoint != "" {
+		if err := tokens.ValidateEndpoint(global.Cost.Endpoint); err != nil {
+			return fmt.Errorf("cost.endpoint: %w", err)
+		}
+	}
+	return nil
+}
+
 // structuredReviewExperimentCheck applies the custom review type agent check
 // to each experiment's config, since an experiment can move a review type or
 // panel member onto an agent that cannot run it.
@@ -595,57 +609,150 @@ func printKeyValues(kvs []config.KeyValue) {
 
 // setConfigKey sets a key in a TOML config file.
 func setConfigKey(path, key, value string, isGlobal bool) error {
-	_, err := validateKeyForScope(key, value, isGlobal)
+	err := validateKeyForScope(key, value, isGlobal)
 	if err != nil {
 		return withHint(invalidValue(err), "run 'roborev config list' for keys; use --global for global settings")
 	}
 
 	if isGlobal {
-		cfg, err := config.LoadGlobalClientFrom(path)
+		cfg, err := config.LoadGlobalForEdit(path)
 		if err != nil {
 			return fmt.Errorf("parse %s: %w", path, err)
 		}
+		before := reviewProblems(cfg, nil, nil)
 		if err := config.SetConfigValue(cfg, key, value); err != nil {
+			return err
+		}
+		if key == "auth_key" || key == "auth_key_file" {
+			if err := cfg.ResolveAuthKey(); err != nil {
+				return invalidValue(fmt.Errorf("%s: %w", key, err))
+			}
+		}
+		if err := checkReviewAssignment(cfg, nil, nil, key, value, before); err != nil {
 			return err
 		}
 		return config.UpdateGlobalField(path, cfg, key)
 	}
-
-	repoDir := filepath.Dir(path)
-	repoCfg, err := config.LoadRepoConfig(repoDir)
-	if err != nil {
-		return fmt.Errorf("parse %s: %w", path, err)
-	}
-	if repoCfg == nil {
-		repoCfg = &config.RepoConfig{}
-	}
-	if err := config.SetConfigValue(repoCfg, key, value); err != nil {
+	assignment := &config.RepoConfig{}
+	if err := config.SetConfigValue(assignment, key, value); err != nil {
 		return err
 	}
-	return config.UpdateRepoField(path, repoCfg, key)
+	if key == "snapshot_dir" {
+		root := filepath.Dir(path)
+		dir, err := assignment.ResolveSnapshotDir(root)
+		if err != nil {
+			return invalidValue(err)
+		}
+		if err := prompt.ValidateSnapshotRoot(root, dir); err != nil {
+			return invalidValue(fmt.Errorf("snapshot_dir: %w", err))
+		}
+	}
+	return config.UpdateRepoFieldChecked(path, assignment, key, func(old *config.RepoConfig, oldRaw map[string]any, next *config.RepoConfig, raw map[string]any) error {
+		global, err := config.LoadGlobalForEdit(config.GlobalConfigPath())
+		if err != nil {
+			switch key {
+			case "ci.review_types", "ci.panel", "review.default_panel", "review.hook_review_panel":
+				return err
+			}
+			global = config.DefaultConfig()
+		}
+		if key == "ci.panel" && strings.TrimSpace(value) == "" && config.ResolveCIPanelName(old, global) == config.ResolveCIPanelName(next, global) {
+			return nil
+		}
+		return checkReviewAssignment(global, next, raw, key, value, reviewProblems(global, old, oldRaw))
+	})
+}
+
+func reviewProblems(global *config.Config, repo *config.RepoConfig, raw map[string]any) []string {
+	err := errors.Join(agent.ValidateStructuredReviewConfig(repo, global, raw),
+		config.ValidateExperimentConfigs(global, repo, raw, structuredReviewExperimentCheck(global)))
+	if err == nil {
+		return nil
+	}
+	return strings.Split(err.Error(), "\n")
+}
+
+func checkReviewAssignment(global *config.Config, repo *config.RepoConfig, raw map[string]any, key, value string, before []string) error {
+	var err error
+	switch key {
+	case "fix_min_severity", "refine_min_severity", "review_min_severity", "ci.min_severity":
+		// validateKeyForScope already checked this independent threshold.
+		// Repairing it can expose another error in an experiment's inherited settings.
+		return nil
+	case "ci.review_types":
+		types := global.CI.ReviewTypes
+		if repo != nil {
+			types = repo.CI.ReviewTypes
+		}
+		_, err = config.ValidateReviewTypesFromConfig(types, repo, global)
+	case "ci.panel", "review.default_panel", "review.hook_review_panel":
+		if key == "ci.panel" {
+			value = config.ResolveCIPanelName(repo, global)
+		}
+		if value != "" {
+			_, _, err = config.ResolveCIPanel(value, repo, global)
+		}
+	}
+	if err != nil {
+		return invalidValue(fmt.Errorf("%s: %w", key, err))
+	}
+	for _, problem := range reviewProblems(global, repo, raw) {
+		if !slices.Contains(before, problem) {
+			return invalidValue(fmt.Errorf("%s: %s", key, problem))
+		}
+	}
+	return nil
 }
 
 // validateKeyForScope validates a key against the appropriate config scope.
-func validateKeyForScope(key, value string, isGlobal bool) (any, error) {
+func validateKeyForScope(key, value string, isGlobal bool) error {
 	if isGlobal {
-		cfg := config.DefaultConfig()
-		if err := config.SetConfigValue(cfg, key, value); err != nil {
-			repoCfg := &config.RepoConfig{}
-			if key != "kata_rubrics.mode" && config.SetConfigValue(repoCfg, key, value) == nil {
-				return nil, fmt.Errorf("key %q is a per-repo setting (use without --global, or set in .roborev.toml)", key)
-			}
-			return nil, err
-		}
-		return cfg, nil
+		return validateGlobalKey(key, value)
 	}
+	return validateRepoKey(key, value)
+}
 
+func validateGlobalKey(key, value string) error {
+	cfg := config.DefaultConfig()
+	if err := config.SetConfigValue(cfg, key, value); err != nil {
+		repoCfg := &config.RepoConfig{}
+		if key != "kata_rubrics.mode" && config.SetConfigValue(repoCfg, key, value) == nil {
+			return fmt.Errorf("key %q is a per-repo setting (use without --global, or set in .roborev.toml)", key)
+		}
+		return err
+	}
+	if err := config.ValidateAgentReferences(cfg); err != nil {
+		return err
+	}
+	if key == "auth_key_file" {
+		return nil
+	} // Check the active key after applying the edit.
+	if err := cfg.ValidateValues(); err != nil {
+		return err
+	}
+	return assignmentError(key, checkGlobalValues(cfg))
+}
+
+func validateRepoKey(key, value string) error {
 	repoCfg := &config.RepoConfig{}
 	if err := config.SetConfigValue(repoCfg, key, value); err != nil {
 		cfg := config.DefaultConfig()
 		if key != "kata_rubrics.mode" && config.SetConfigValue(cfg, key, value) == nil {
-			return nil, fmt.Errorf("key %q is a global setting (use --global to set in %s)", key, config.GlobalConfigPath())
+			return fmt.Errorf("key %q is a global setting (use --global to set in %s)", key, config.GlobalConfigPath())
 		}
-		return nil, err
+		return err
 	}
-	return repoCfg, nil
+	if err := config.ValidateAgentReferences(repoCfg); err != nil {
+		return err
+	}
+	return assignmentError(key, config.CheckRepoSettings(repoCfg))
+}
+
+// assignmentError names key in err. The checked config holds only defaults plus
+// the assignment, so any failure belongs to key.
+func assignmentError(key string, err error) error {
+	if err != nil && !strings.HasPrefix(err.Error(), key+":") {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	return err
 }

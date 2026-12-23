@@ -24,11 +24,13 @@ import (
 	"github.com/BurntSushi/toml"
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/atomicfile"
+	kitdaemon "go.kenn.io/kit/daemon"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/requestsigning"
 	"go.kenn.io/roborev/internal/secretfile"
 )
 
@@ -603,7 +605,8 @@ func validateACPAgentConfigs(configs ACPAgentConfigs) error {
 	return nil
 }
 
-func validateAgentReferences(cfg any) error {
+// ValidateAgentReferences checks the names assigned to agent fields.
+func ValidateAgentReferences(cfg any) error {
 	return walkAgentReferences(reflect.ValueOf(cfg), "", func(path, name string) error {
 		if err := agentname.ValidateReference(name); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
@@ -683,6 +686,12 @@ func walkAgentReferences(value reflect.Value, path string, visit func(path, name
 }
 
 func validateConfig(cfg any, acp ACPAgentConfigs) error {
+	return validateConfigFields(cfg, acp, false)
+}
+
+// Single-field edits validate agent names separately on the assignment.
+// Existing review definitions are preserved verbatim by the field editor.
+func validateConfigFields(cfg any, acp ACPAgentConfigs, editing bool) error {
 	if global, ok := cfg.(*Config); ok {
 		if err := ValidateAuthKey(global.AuthKey); err != nil {
 			return err
@@ -727,6 +736,9 @@ func validateConfig(cfg any, acp ACPAgentConfigs) error {
 	case *RepoConfig:
 		review = typed.Review
 	}
+	if editing {
+		return nil
+	}
 	for _, name := range slices.Sorted(maps.Keys(review.Panels)) {
 		if _, err := NormalizeReasoning(review.Panels[name].SynthesisReasoning); err != nil {
 			return fmt.Errorf("review.panels.%q.synthesis_reasoning: %w", name, err)
@@ -735,7 +747,7 @@ func validateConfig(cfg any, acp ACPAgentConfigs) error {
 	if err := validateCustomReviewTypes(review.Types); err != nil {
 		return err
 	}
-	return validateAgentReferences(cfg)
+	return ValidateAgentReferences(cfg)
 }
 
 type namedConfigValue struct {
@@ -782,19 +794,10 @@ func (c *Config) Validate() (err error) {
 	defer func() {
 		err = markConfigValidationError(err)
 	}()
-	if err := validateCICheckLogDir(c.CI.CheckLogDir); err != nil {
-		return err
-	}
 	if err := c.Schedule.Validate(); err != nil {
 		return err
 	}
-	if err := validateAgentMemoryMaxMB(c.AgentMemoryMaxMB); err != nil {
-		return err
-	}
 	if err := validateKataRubricsMode(c.KataRubrics.Mode, true, false); err != nil {
-		return err
-	}
-	if err := validateReviewMCPAllowedTools(c.ReviewMCPAllowedTools); err != nil {
 		return err
 	}
 	if err := validateExperimentEntries(c.Experiments, true); err != nil {
@@ -803,11 +806,10 @@ func (c *Config) Validate() (err error) {
 	if err := validateConfig(c, c.ACP); err != nil {
 		return err
 	}
-	if _, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile); err != nil {
-		return err
-	}
-	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
-		return err
+	if c.AuthKey == "" && c.AuthKeyFile == "" {
+		if _, err := resolveAuthKey("", ""); err != nil {
+			return err
+		}
 	}
 	if err := c.SessionContext.Validate(); err != nil {
 		return err
@@ -827,6 +829,89 @@ func (c *Config) Validate() (err error) {
 	if err := validateHooks(c.Hooks); err != nil {
 		return err
 	}
+	if err := c.ValidateValues(); err != nil {
+		return err
+	}
+	return ValidateEffectiveReviewConfig(c, nil)
+}
+
+// ValidateValues checks independent settings, so config set can validate
+// a single assignment without requiring its companion settings.
+func (c *Config) ValidateValues() error {
+	if err := validateAgentMemoryMaxMB(c.AgentMemoryMaxMB); err != nil {
+		return err
+	}
+	if err := validateReviewMCPAllowedTools(c.ReviewMCPAllowedTools); err != nil {
+		return err
+	}
+	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
+		return err
+	}
+	if c.AuthKey != "" || c.AuthKeyFile != "" {
+		if _, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile); err != nil {
+			return err
+		}
+	}
+	if err := c.validateDaemonValues(); err != nil {
+		return err
+	}
+	if err := c.validateReasoningSettings(); err != nil {
+		return err
+	}
+	return validateMinSeverityValues(
+		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
+		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
+		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
+		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
+	)
+}
+
+// validateDaemonValues checks settings the daemon rejects on their own.
+func (c *Config) validateDaemonValues() error {
+	if err := validateServerAddr(c.ServerAddr); err != nil {
+		return err
+	}
+	if err := validateCICheckLogDir(c.CI.CheckLogDir); err != nil {
+		return err
+	}
+	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
+		return err
+	}
+	return validateCICommentMaxFindings(c.CI.CommentMaxFindings)
+}
+
+// validateServerAddr rejects an address that neither the daemon nor its
+// clients can use. https:// addresses name a remote daemon.
+func validateServerAddr(addr string) error {
+	if strings.HasPrefix(addr, "https://") {
+		return validateRemoteServerAddr(addr)
+	}
+	return validateLocalServerAddr(addr)
+}
+
+func validateRemoteServerAddr(addr string) error {
+	if _, err := requestsigning.ValidateBase(addr); err != nil {
+		return fmt.Errorf("server_addr: %w", err)
+	}
+	return nil
+}
+
+// validateLocalServerAddr rejects a local address the daemon cannot listen on.
+func validateLocalServerAddr(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	_, err := kitdaemon.ParseEndpoint(addr, kitdaemon.ParseEndpointOptions{
+		DefaultUnixPath: kitdaemon.DefaultSocketPath("roborev"),
+		TCPPolicy:       kitdaemon.RequireLoopback,
+	})
+	if err != nil {
+		return fmt.Errorf("server_addr %q must be a loopback or unix socket address: %w", addr, err)
+	}
+	return nil
+}
+
+func (c *Config) validateReasoningSettings() error {
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
 		{key: "ci.label_reasoning", value: c.CI.LabelReasoning},
@@ -837,24 +922,7 @@ func (c *Config) Validate() (err error) {
 		{key: "classify_reasoning", value: c.ClassifyReasoning},
 	}
 	reasoning = append(reasoning, analyzeReasoningValues(c.Analyze)...)
-	if err := validateReasoningValues(reasoning...); err != nil {
-		return err
-	}
-	if err := validateMinSeverityValues(
-		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
-		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
-		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
-		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
-	); err != nil {
-		return err
-	}
-	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
-		return err
-	}
-	if err := validateCICommentMaxFindings(c.CI.CommentMaxFindings); err != nil {
-		return err
-	}
-	return ValidateEffectiveReviewConfig(c, nil)
+	return validateReasoningValues(reasoning...)
 }
 
 // RepoAgentHookConfig holds optional repository reminder settings.
@@ -1064,7 +1132,9 @@ type RepoConfig struct {
 }
 
 // Validate checks values that cannot be constrained by TOML decoding alone.
-func (c *RepoConfig) Validate() (err error) {
+func (c *RepoConfig) Validate() error { return c.validate(false) }
+
+func (c *RepoConfig) validate(editing bool) (err error) {
 	if c == nil {
 		return nil
 	}
@@ -1083,7 +1153,7 @@ func (c *RepoConfig) Validate() (err error) {
 	if err := validateHooks(c.Hooks); err != nil {
 		return err
 	}
-	if err := validateConfig(c, c.ACP); err != nil {
+	if err := validateConfigFields(c, c.ACP, editing); err != nil {
 		return err
 	}
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
@@ -1095,6 +1165,25 @@ func (c *RepoConfig) Validate() (err error) {
 	if c.CI.CommentMaxFindings != nil && *c.CI.CommentMaxFindings < 0 {
 		return fmt.Errorf("ci.comment_max_findings must be non-negative")
 	}
+	if editing {
+		return nil
+	}
+	return c.validateReasoningAndSeverity()
+}
+
+func (c *RepoConfig) validateReasoningAndSeverity() error {
+	if err := c.validateReasoningSettings(); err != nil {
+		return err
+	}
+	return validateMinSeverityValues(
+		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
+		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
+		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
+		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
+	)
+}
+
+func (c *RepoConfig) validateReasoningSettings() error {
 	reasoning := []namedConfigValue{
 		{key: "analyze_reasoning", value: c.AnalyzeReasoning},
 		{key: "review_reasoning", value: c.ReviewReasoning},
@@ -1104,15 +1193,7 @@ func (c *RepoConfig) Validate() (err error) {
 		{key: "ci.reasoning", value: c.CI.Reasoning},
 	}
 	reasoning = append(reasoning, analyzeReasoningValues(c.Analyze)...)
-	if err := validateReasoningValues(reasoning...); err != nil {
-		return err
-	}
-	return validateMinSeverityValues(
-		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
-		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
-		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
-		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
-	)
+	return validateReasoningValues(reasoning...)
 }
 
 // UsesReviewMDFallback reports whether REVIEW.md may supply repo guidelines.
@@ -1221,11 +1302,18 @@ func LoadGlobal() (*Config, error) {
 // LoadGlobalClientFrom loads workflow settings without rejecting unrelated
 // daemon sections. The caller can report DaemonConfigWarnings separately.
 func LoadGlobalClientFrom(path string) (*Config, error) {
+	return loadGlobalClient(path, false)
+}
+
+// LoadGlobalForEdit allows repairing one field despite unrelated review errors.
+func LoadGlobalForEdit(path string) (*Config, error) { return loadGlobalClient(path, true) }
+
+func loadGlobalClient(path string, editing bool) (*Config, error) {
 	cfg, err := parseGlobalFrom(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := normalizeClientConfig(cfg); err != nil {
+	if err := normalizeClientConfig(cfg, editing); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	cfg.daemonErrs = applyDaemonSections(cfg)
@@ -1235,11 +1323,19 @@ func LoadGlobalClientFrom(path string) (*Config, error) {
 // LoadGlobalFrom loads and validates global configuration for a daemon or
 // whole-file diagnostic. Unlike LoadGlobal, it validates daemon-only sections.
 func LoadGlobalFrom(path string) (*Config, error) {
-	cfg, err := LoadGlobalClientFrom(path)
+	return loadGlobalFile(path, false)
+}
+
+func loadGlobalFile(path string, editing bool) (*Config, error) {
+	cfg, err := loadGlobalClient(path, editing)
 	if err != nil {
 		return nil, err
 	}
-	if err := errors.Join(errors.Join(cfg.daemonErrs...), validateAgentMemoryMaxMB(cfg.AgentMemoryMaxMB)); err != nil {
+	err = errors.Join(cfg.daemonErrs...)
+	if !editing {
+		err = errors.Join(err, validateAgentMemoryMaxMB(cfg.AgentMemoryMaxMB))
+	}
+	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return cfg, nil
@@ -1286,7 +1382,7 @@ func normalizeGlobalConfig(cfg *Config) error {
 	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, true, false); err != nil {
 		return err
 	}
-	if err := normalizeClientConfig(cfg); err != nil {
+	if err := normalizeClientConfig(cfg, false); err != nil {
 		return err
 	}
 	cfg.daemonErrs = applyDaemonSections(cfg)
@@ -1301,11 +1397,11 @@ func (c *Config) ValidateForDaemon() error {
 	return c.Validate()
 }
 
-func normalizeClientConfig(cfg *Config) error {
+func normalizeClientConfig(cfg *Config, editing bool) error {
 	if err := validateExperimentEntries(cfg.Experiments, true); err != nil {
 		return markExperimentConfigError(err)
 	}
-	if err := validateConfig(cfg, cfg.ACP); err != nil {
+	if err := validateConfigFields(cfg, cfg.ACP, editing); err != nil {
 		return err
 	}
 	return nil
@@ -1741,6 +1837,10 @@ func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig
 // parseRepoConfig decodes and validates repository config file contents. It
 // depends on nothing but data, so equal bytes always give an equal result.
 func parseRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
+	return decodeRepoFile(data, false)
+}
+
+func decodeRepoFile(data []byte, editing bool) (*RepoConfig, map[string]any, error) {
 	raw := make(map[string]any)
 	if _, err := toml.Decode(string(data), &raw); err != nil {
 		return nil, nil, err
@@ -1763,7 +1863,7 @@ func parseRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
 	if err := validateExperimentEntries(cfg.Experiments, false); err != nil {
 		return nil, nil, fmt.Errorf("config: %w", markExperimentConfigError(err))
 	}
-	if err := cfg.Validate(); err != nil {
+	if err := cfg.validate(editing); err != nil {
 		return nil, nil, fmt.Errorf("config: %w", err)
 	}
 
@@ -2261,14 +2361,22 @@ func loadRepoConfigFile(path string) (*RepoConfig, error) {
 // after a quota/session-limit error. Provider reset hints may shorten this
 // value, but daemon scheduling must not lengthen beyond operator config.
 func ResolveAgentQuotaCooldown(globalCfg *Config) time.Duration {
-	if globalCfg == nil || strings.TrimSpace(globalCfg.AgentQuotaCooldown) == "" {
-		return DefaultAgentQuotaCooldown
-	}
-	d, err := time.ParseDuration(globalCfg.AgentQuotaCooldown)
-	if err != nil || d <= 0 {
+	d, err := parseAgentQuotaCooldown(globalCfg)
+	if err != nil {
 		return DefaultAgentQuotaCooldown
 	}
 	return d
+}
+
+func parseAgentQuotaCooldown(globalCfg *Config) (time.Duration, error) {
+	if globalCfg == nil || strings.TrimSpace(globalCfg.AgentQuotaCooldown) == "" {
+		return DefaultAgentQuotaCooldown, nil
+	}
+	d, err := time.ParseDuration(globalCfg.AgentQuotaCooldown)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("agent_quota_cooldown must be a positive duration such as \"30m\", got %q", globalCfg.AgentQuotaCooldown)
+	}
+	return d, nil
 }
 
 // ResolveIsolateReviews returns whether committed reviews use daemon-owned
@@ -2587,13 +2695,19 @@ func clampKataMaxChars(n int) int {
 // ResolveSnapshotDir returns the absolute repo-local directory used for
 // temporary diff and prior-review snapshots.
 func ResolveSnapshotDir(repoPath string) (string, error) {
-	dir := DefaultSnapshotDir
-	if repoCfg, err := LoadRepoConfig(repoPath); err != nil {
+	cfg, err := LoadRepoConfig(repoPath)
+	if err != nil {
 		return "", err
-	} else if repoCfg != nil && strings.TrimSpace(repoCfg.SnapshotDir) != "" {
-		dir = repoCfg.SnapshotDir
 	}
-	dir = strings.TrimSpace(dir)
+	return cfg.ResolveSnapshotDir(repoPath)
+}
+
+// ResolveSnapshotDir resolves the configured path without rereading the repo file.
+func (c *RepoConfig) ResolveSnapshotDir(repoPath string) (string, error) {
+	dir := DefaultSnapshotDir
+	if c != nil && strings.TrimSpace(c.SnapshotDir) != "" {
+		dir = strings.TrimSpace(c.SnapshotDir)
+	}
 	if strings.ContainsFunc(dir, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 		return "", fmt.Errorf("snapshot_dir must not contain control characters: %q", dir)
 	}
@@ -2723,7 +2837,7 @@ func writeGlobalFile(path string, data []byte, validate bool) error {
 		return err
 	}
 	if validate {
-		if _, err := LoadGlobalFrom(tmpPath); err != nil {
+		if _, err := loadGlobalFile(tmpPath, true); err != nil {
 			if strings.Contains(err.Error(), tmpPath) {
 				return errors.New(strings.ReplaceAll(err.Error(), tmpPath, path))
 			}

@@ -453,7 +453,7 @@ func writeExternalSnapshot(repoPath, snapshotRoot, filename, content string) (st
 // createSnapshotDir creates a private, ignored snapshot directory under
 // snapshotRoot. Stale cleanup skips it until the returned cleanup runs.
 func createSnapshotDir(repoPath, snapshotRoot string) (string, func(), error) {
-	if err := validateSnapshotRoot(repoPath, snapshotRoot); err != nil {
+	if err := ValidateSnapshotRoot(repoPath, snapshotRoot); err != nil {
 		return "", nil, err
 	}
 	if err := ensureSnapshotRootIgnored(repoPath, snapshotRoot); err != nil {
@@ -462,7 +462,7 @@ func createSnapshotDir(repoPath, snapshotRoot string) (string, func(), error) {
 	if err := os.MkdirAll(snapshotRoot, 0o755); err != nil {
 		return "", nil, fmt.Errorf("create snapshot root: %w", err)
 	}
-	if err := validateSnapshotRoot(repoPath, snapshotRoot); err != nil {
+	if err := ValidateSnapshotRoot(repoPath, snapshotRoot); err != nil {
 		return "", nil, err
 	}
 	snapshotLifecycleMu.Lock()
@@ -522,9 +522,17 @@ func snapshotIsActive(dir string) bool {
 	return isActiveSnapshotLocked(dir)
 }
 
-func validateSnapshotRoot(repoPath, snapshotRoot string) error {
+// ValidateSnapshotRoot checks the snapshot location without creating it.
+func ValidateSnapshotRoot(repoPath, snapshotRoot string) error {
 	if err := git.ValidateRepoLocalPathNoSymlinks(repoPath, snapshotRoot); err != nil {
 		return fmt.Errorf("validate snapshot dir: %w", err)
+	}
+	if info, err := os.Stat(snapshotRoot); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("snapshot_dir is not a directory: %s", snapshotRoot)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	if err := git.EnsureNoTrackedFilesUnder(repoPath, snapshotRoot); err != nil {
 		return fmt.Errorf("validate snapshot dir: %w", err)
@@ -571,7 +579,7 @@ func (b *Builder) CleanupStaleSnapshots(olderThan time.Duration) error {
 	if err != nil {
 		return err
 	}
-	if err := validateSnapshotRoot(repoPath, snapshotRoot); err != nil {
+	if err := ValidateSnapshotRoot(repoPath, snapshotRoot); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(snapshotRoot)

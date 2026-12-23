@@ -4040,3 +4040,14 @@ func TestLoadGlobalPreservesClientSettingsWithInvalidDaemonConfig(t *testing.T) 
 		})
 	}
 }
+
+func TestLoadRepoConfigAllowsUnknownReviewModeAndHook(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`post_commit_review = "brnach"
+[[hooks]]
+type = "webhok"`), 0o600))
+	cfg, err := LoadRepoConfig(dir)
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	assert.Equal(t, "brnach", cfg.PostCommitReview)
+}

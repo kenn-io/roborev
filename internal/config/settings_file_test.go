@@ -177,7 +177,7 @@ func TestUpdateRepoFieldInheritsWorktreeConfig(t *testing.T) {
 	const original = "# inherited\nagent = 'codex'\nfuture = 1\n"
 	main, wt := newIgnoredConfigWorktree(t, original)
 	path := filepath.Join(wt, ".roborev.toml")
-	require.NoError(t, UpdateRepoField(path, &RepoConfig{DisplayName: "worktree"}, "display_name"))
+	require.NoError(t, UpdateRepoFieldChecked(path, &RepoConfig{DisplayName: "worktree"}, "display_name", nil))
 	local, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "display_name = 'worktree'\n# inherited\nagent = 'codex'\nfuture = 1\n", string(local))
@@ -199,7 +199,7 @@ func TestUpdateRepoFieldAmbiguousAgent(t *testing.T) {
 	const original = "AGENT = 'codex'\nagent = 'claude-code'\n"
 	path := filepath.Join(t.TempDir(), ".roborev.toml")
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
-	err := UpdateRepoField(path, &RepoConfig{Agent: "test"}, "agent")
+	err := UpdateRepoFieldChecked(path, &RepoConfig{Agent: "test"}, "agent", nil)
 	require.ErrorContains(t, err, "AGENT")
 	require.ErrorContains(t, err, "agent")
 	data, err := os.ReadFile(path)

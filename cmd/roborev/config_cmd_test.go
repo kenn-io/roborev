@@ -126,7 +126,7 @@ func setupConfigEnv(t *testing.T, globalTOML, localTOML string) configEnv {
 		require.NoError(t, os.WriteFile(globalPath, []byte(globalTOML), 0o644), "write global config")
 	}
 
-	repoDir := createFakeGitRepo(t)
+	repoDir := testutil.NewGitRepo(t).Root
 	if localTOML != "" {
 		localPath := filepath.Join(repoDir, ".roborev.toml")
 		require.NoError(t, os.WriteFile(localPath, []byte(localTOML), 0o644), "write local config")
@@ -685,6 +685,155 @@ func TestSetConfigKeyRejectsInvalidNamedACPWithoutChangingFile(t *testing.T) {
 			after, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, before, after)
+		})
+	}
+}
+
+func TestSetConfigKeyValidatesAssignedValue(t *testing.T) {
+	for _, scope := range []struct {
+		fileName string
+		global   bool
+	}{
+		{"config.toml", true},
+		{".roborev.toml", false},
+	} {
+		t.Run(scope.fileName, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), scope.fileName)
+			const original = "review_reasoning = 'low'\npost_commit_quiet_period = '1m'\n"
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+			err := setConfigKey(path, "post_commit_quiet_period", "nonsense", scope.global)
+			require.ErrorContains(t, err, "post_commit_quiet_period")
+			require.ErrorContains(t, err, "non-negative duration")
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, original, string(got))
+
+			require.NoError(t, setConfigKey(path, "post_commit_quiet_period", "5m", scope.global))
+			raw, err := config.LoadRawTOML(path)
+			require.NoError(t, err)
+			assert.Equal(t, "5m", raw["post_commit_quiet_period"])
+			assert.Equal(t, "low", raw["review_reasoning"])
+			require.ErrorContains(t, setConfigKey(path, "review_reasoning", "urgent", scope.global), "invalid reasoning")
+			require.NoError(t, setConfigKey(path, "review_reasoning", "high", scope.global))
+		})
+	}
+	for _, tt := range []struct {
+		key, value string
+		global     bool
+	}{
+		{"post_commit_review", "brnach", false},
+		{"cost.endpoint", "https://example.com/", true},
+	} {
+		t.Run(tt.key, func(t *testing.T) {
+			name := ".roborev.toml"
+			if tt.global {
+				name = "config.toml"
+			}
+			path := filepath.Join(t.TempDir(), name)
+			err := setConfigKey(path, tt.key, tt.value, tt.global)
+			require.ErrorContains(t, err, tt.key)
+			assert.NotContains(t, err.Error(), tt.key+": "+tt.key+":")
+			require.NoFileExists(t, path)
+		})
+	}
+}
+
+func TestSetConfigKeyReviewReferences(t *testing.T) {
+	env := setupConfigEnv(t, `
+[review.subagents.critic]
+agent = "test"
+
+[review.panels.shared]
+members = ["critic"]
+`, "agent = 'test'\n")
+	repoPath := config.RepoConfigPath(env.RepoDir)
+	for _, path := range []string{config.GlobalConfigPath(), repoPath} {
+		for _, key := range []string{"ci.review_types", "ci.panel", "review.default_panel", "review.hook_review_panel"} {
+			t.Run(filepath.Base(path)+"/"+key, func(t *testing.T) {
+				before, err := os.ReadFile(path)
+				require.NoError(t, err)
+				err = setConfigKey(path, key, "missing", path != repoPath)
+				require.ErrorContains(t, err, "missing")
+				after, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+			})
+		}
+	}
+	require.NoError(t, setConfigKey(repoPath, "review.default_panel", "shared", false))
+	for _, value := range []string{" shared ", "  "} {
+		require.NoError(t, setConfigKey(repoPath, "ci.panel", value, false))
+	}
+}
+
+func TestSetConfigKeyIgnoresUnassignedBrokenReferences(t *testing.T) {
+	const broken = `
+[ci]
+panel = "gone"
+review_types = ["nosuch"]
+[review.panels.broken]
+members = ["missing"]
+`
+	env := setupConfigEnv(t, broken, "agent = 'test'\n")
+	repoPath := config.RepoConfigPath(env.RepoDir)
+
+	require.NoError(t, setConfigKey(config.GlobalConfigPath(), "default_agent", "codex", true))
+	require.NoError(t, setConfigKey(repoPath, "agent", "codex", false))
+	require.NoError(t, setConfigKey(repoPath, "post_commit_quiet_period", "5m", false))
+	require.ErrorContains(t,
+		setConfigKey(config.GlobalConfigPath(), "review.default_panel", "missing", true), "missing")
+	require.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), "ci.panel", "missing", true), "missing")
+	require.ErrorContains(t, setConfigKey(repoPath, "ci.panel", "missing", false), "missing")
+	require.NoError(t, setConfigKey(repoPath, "ci.review_types", "security", false))
+}
+
+func TestSetConfigKeyRepoWithMalformedGlobal(t *testing.T) {
+	env := setupConfigEnv(t, "not toml [", "agent = 'test'\n")
+	repoPath := config.RepoConfigPath(env.RepoDir)
+
+	require.NoError(t, setConfigKey(repoPath, "agent", "codex", false))
+	raw, err := config.LoadRawTOML(repoPath)
+	require.NoError(t, err)
+	assert.Equal(t, "codex", raw["agent"])
+	require.ErrorContains(t,
+		setConfigKey(repoPath, "review.default_panel", "shared", false), "config.toml")
+}
+
+func TestSetConfigKeyNamesRejectedKey(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "nonexistent")
+	for _, tc := range []struct{ key, value string }{
+		{"auth_key_file", missing},
+		{"schedule.types", "nonsense"},
+		{"schedule.paths", "["},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			setupConfigEnv(t, "default_agent = 'test'\n", "")
+			path := config.GlobalConfigPath()
+
+			require.ErrorContains(t, setConfigKey(path, tc.key, tc.value, true), tc.key)
+			raw, err := config.LoadRawTOML(path)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{"default_agent": "test"}, raw)
+		})
+	}
+}
+
+func TestSetConfigKeyNamesUnparsableKey(t *testing.T) {
+	for _, tc := range []struct {
+		key    string
+		global bool
+	}{
+		{"max_workers", true},
+		{"sync.enabled", true},
+		{"review_context_count", false},
+		{"reuse_review_session", false},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+
+			require.ErrorContains(t, setConfigKey(path, tc.key, "nonsense", tc.global), tc.key+": invalid")
+			assert.NoFileExists(t, path)
 		})
 	}
 }
@@ -1366,4 +1515,125 @@ func TestSetConfigKeyRejectsGlobalInlineOverwrite(t *testing.T) {
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, original, string(got))
+}
+
+func TestSetConfigKeyDaemonValues(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"server_addr", "8.8.8.8:80"},
+		{"server_addr", "https://"},
+		{"auto_design_review.trigger_paths", "["},
+		{"auto_design_review.trigger_message_patterns", "("},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			setupConfigEnv(t, "[auto_design_review]\nenabled = true\n", "")
+			require.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), tc.key, tc.value, true), tc.key)
+		})
+	}
+}
+
+func TestSetConfigKeyInheritedReviewAgent(t *testing.T) {
+	for _, definition := range []string{
+		"[review.types.ux]\ntemplate = 'ux.md'",
+		"[experiments.try-ux]\nenabled = false\nratio = 0.5\nworkflows = ['review']\n[experiments.try-ux.config.review.types.ux]\ntemplate = 'ux.md'",
+	} {
+		t.Run(strings.Split(definition, "\n")[0], func(t *testing.T) {
+			env := setupConfigEnv(t, "default_agent = 'codex'\n"+definition, "agent = 'codex'\n")
+			require.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), "default_agent", "kilo", true), "schema-constrained")
+			require.ErrorContains(t, setConfigKey(config.RepoConfigPath(env.RepoDir), "agent", "kilo", false), "schema-constrained")
+		})
+	}
+}
+
+func TestSetConfigKeyExposedFallbacks(t *testing.T) {
+	env := setupConfigEnv(t, "auth_key = '"+strings.Repeat("a", 64)+"'\n[ci]\npanel = 'gone'\n", "[ci]\npanel = 'local'\n[review.panels.local]\nmembers = ['codex']\n")
+	path := config.GlobalConfigPath()
+	require.NoError(t, setConfigKey(path, "auth_key_file", filepath.Join(t.TempDir(), "missing"), true))
+	require.ErrorContains(t, setConfigKey(path, "auth_key", "", true), "auth_key")
+	for _, value := range []string{"", "  "} {
+		require.ErrorContains(t, setConfigKey(config.RepoConfigPath(env.RepoDir), "ci.panel", value, false), "gone")
+	}
+}
+
+func TestSetConfigKeyPreservesUnrelatedErrors(t *testing.T) {
+	for _, broken := range []string{"review_agent = 'bad name'", "[review.types.ux]\ntemplate = ''"} {
+		t.Run(broken, func(t *testing.T) {
+			env := setupConfigEnv(t, broken, broken)
+			for _, global := range []bool{true, false} {
+				path := config.GlobalConfigPath()
+				if !global {
+					path = config.RepoConfigPath(env.RepoDir)
+				}
+				require.NoError(t, setConfigKey(path, "review_context_count", "3", global))
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Contains(t, string(data), broken)
+				require.Error(t, setConfigKey(path, "review_agent", "bad name", global))
+			}
+		})
+	}
+}
+
+func TestSetConfigKeyRepairSeverityAndMemory(t *testing.T) {
+	env := setupConfigEnv(t, "agent_memory_max_mb = -1", "review_min_severity = 'bad'\nfix_min_severity = 'bad'")
+	path := config.RepoConfigPath(env.RepoDir)
+	require.NoError(t, setConfigKey(path, "review_min_severity", "high", false))
+	require.ErrorContains(t, setConfigKey(path, "fix_min_severity", "urgent", false), "fix_min_severity")
+	require.NoError(t, setConfigKey(path, "fix_min_severity", "low", false))
+	require.NoError(t, setConfigKey(config.GlobalConfigPath(), "review_context_count", "3", true))
+	require.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), "agent_memory_max_mb", "-2", true), "agent_memory_max_mb")
+}
+
+func TestSetConfigKeyRepairSeverityWithExperiment(t *testing.T) {
+	const local = `
+fix_min_severity = "urgent"
+review_min_severity = "urgent"
+
+[experiments.session-v1]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+
+[experiments.session-v1.config]
+reuse_review_session = true
+`
+	for _, order := range [][2]string{
+		{"fix_min_severity", "review_min_severity"},
+		{"review_min_severity", "fix_min_severity"},
+	} {
+		t.Run(order[0]+" first", func(t *testing.T) {
+			env := setupConfigEnv(t, "", local)
+			path := config.RepoConfigPath(env.RepoDir)
+			for _, key := range order {
+				require.NoError(t, setConfigKey(path, key, "low", false))
+			}
+			cfg, err := config.LoadRepoConfig(env.RepoDir)
+			require.NoError(t, err)
+			assert.Equal(t, "low", cfg.FixMinSeverity)
+			assert.Equal(t, "low", cfg.ReviewMinSeverity)
+		})
+	}
+}
+
+func TestSetConfigKeyRepairReasoning(t *testing.T) {
+	env := setupConfigEnv(t, "", "review_reasoning = 'urgent'\n")
+	path := config.RepoConfigPath(env.RepoDir)
+	require.NoError(t, setConfigKey(path, "agent", "test", false))
+	require.ErrorContains(t, setConfigKey(path, "review_reasoning", "urgent", false), "review_reasoning")
+	require.NoError(t, setConfigKey(path, "review_reasoning", "high", false))
+	cfg, err := config.LoadRepoConfig(env.RepoDir)
+	require.NoError(t, err)
+	assert.Equal(t, "high", cfg.ReviewReasoning)
+}
+
+func TestSetConfigKeySnapshotDir(t *testing.T) {
+	const original = "agent = 'test'\n"
+	env := setupConfigEnv(t, "", original)
+	path := config.RepoConfigPath(env.RepoDir)
+	for _, dir := range []string{"../outside", ".git/tmp", ".roborev.toml"} {
+		require.ErrorContains(t, setConfigKey(path, "snapshot_dir", dir, false), "snapshot_dir")
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, original, string(data))
+	}
+	require.NoError(t, setConfigKey(path, "snapshot_dir", "local/snapshots", false))
 }
