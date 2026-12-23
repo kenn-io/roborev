@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-21
+last_edited: 2026-12-22
 title: Command Cheat Sheet
 description: Quick reference for all roborev commands and flags
 ---
@@ -567,7 +567,7 @@ roborev export reviews --updated-since 2026-07-01T00:00:00Z
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--closed-only` | Include only reviews you have marked resolved |
 | `--updated-since <time>` | Inclusive `updated_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Combines with every other flag, including `--cursor`. Cannot be empty |
-| `--repo <id>` | Exact exported repo identifier, usually `github.com/org/repo`. Cannot be empty |
+| `--repo <id>` | Repository as exported in `repo`, such as `github.com/org/repo`. Also accepts its HTTPS, `ssh://`, or `git@host:org/repo` remote address. Cannot be empty |
 | `--project <name>` | Exact local project/workspace label. Cannot be empty |
 | `--limit <n>` | Maximum top-level reviews to emit |
 
@@ -578,8 +578,9 @@ Both profiles include these fields on each top-level review:
 |-------|------|---------|
 | `source_machine_id` | UUID | Machine that ran the review. Omitted when unknown. It differs from `exported_by_machine_id` when sync pulled the review from another machine |
 | `exported_by_machine_id` | UUID | Machine running the export |
+| `repo` | string | Repository the review belongs to. HTTPS, `ssh://`, and `git@host:org/repo` remotes export as `host/org/repo`, so clones of one repository share a value. A `.roborev-id` value or any other remote address exports unchanged. A repository without a remote exports `local://` plus its path, while older records with no identity export the directory name |
 
-A daemon that predates these fields omits both.
+A daemon that predates the machine ID fields omits both.
 
 roborev stores each review as a JSON review document. The default `content`
 profile exports that document in two fields, on every top-level review and on
@@ -771,9 +772,9 @@ by more than your sync delay so those changes are not missed.
 
 After upgrading, run one full export without `--cursor` or `--updated-since` to
 correct reviews exported by older releases: `source_machine_id` on any review,
-and `commit_sha`, which was `null` on panel reviews of a single commit. Reviews
-already stamped with the local machine remain indistinguishable from local
-reviews.
+`repo`, which held the raw remote address, and `commit_sha`, which was `null` on
+panel reviews of a single commit. Reviews already stamped with the local machine
+remain indistinguishable from local reviews.
 
 !!! warning "Review content may be sensitive"
 
