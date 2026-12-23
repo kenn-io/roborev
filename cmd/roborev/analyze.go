@@ -759,7 +759,6 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 	pollInterval := pollStartInterval
 	maxInterval := pollMaxInterval
 	var pause queuePauseNotice
-	defer pause.stop()
 
 	for {
 		// Check for cancellation/timeout
@@ -772,9 +771,6 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 		job, err := api.getJob(ctx, jobID)
 		if err != nil {
 			return nil, fmt.Errorf("check job status: %w", err)
-		}
-		if job.Status != storage.JobStatusQueued {
-			pause.stop()
 		}
 		switch job.Status {
 		case storage.JobStatusQueued:
@@ -789,8 +785,10 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 			return nil, fmt.Errorf("job was canceled")
 		}
 
-		if err := pause.wait(ctx, pollInterval); err != nil {
-			return nil, fmt.Errorf("waiting for job: %w", err)
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("waiting for job: %w", ctx.Err())
+		case <-time.After(pollInterval):
 		}
 
 		if pollInterval < maxInterval {

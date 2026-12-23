@@ -16,51 +16,19 @@ import (
 type queuePauseNotice struct {
 	nextCheck time.Time
 	reported  bool
-	result    chan bool
-	cancel    context.CancelFunc
-	output    io.Writer
-	ep        daemon.DaemonEndpoint
-}
-
-func (n *queuePauseNotice) stop() {
-	if n.cancel != nil {
-		n.cancel()
-		n.cancel = nil
-		n.result = nil
-	}
 }
 
 func (n *queuePauseNotice) check(ctx context.Context, ep daemon.DaemonEndpoint, output io.Writer) {
-	if n.reported || n.result != nil || time.Now().Before(n.nextCheck) {
+	if ep.IsRemote() || n.reported || time.Now().Before(n.nextCheck) {
 		return
 	}
 	// Full daemon status is more expensive than polling one job.
 	n.nextCheck = time.Now().Add(5 * time.Second)
-	ctx, n.cancel = context.WithCancel(ctx)
-	result := make(chan bool, 1)
-	n.result, n.output, n.ep = result, output, ep
-	go func() {
-		status, err := fetchDaemonStatus(ctx, ep)
-		result <- err == nil && status.QueuePaused
-	}()
-}
-
-// Handle the optional notice during the normal delay without moving the next poll.
-func (n *queuePauseNotice) wait(ctx context.Context, interval time.Duration) error {
-	next := time.After(interval)
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-next:
-			return nil
-		case paused := <-n.result:
-			n.stop()
-			if paused {
-				fmt.Fprintf(n.output, "\nThe queue is paused. To resume it, run: %s daemon resume\n", followupCommand(n.ep))
-				n.reported = true
-			}
-		}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if status, err := fetchDaemonStatus(ctx, ep); err == nil && status.QueuePaused {
+		fmt.Fprintf(output, "\nThe queue is paused. To resume it, run: %s daemon resume\n", followupCommand(ep))
+		n.reported = true
 	}
 }
 
@@ -74,11 +42,12 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 	lastStatus := ""
 	waitDots := 0
 	var pause queuePauseNotice
-	defer pause.stop()
 
 	for {
-		if err := pause.wait(ctx, pollInterval); err != nil {
-			return nil, err
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(pollInterval):
 		}
 
 		job, err := api.getJob(ctx, jobID)
@@ -96,9 +65,6 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 			continue
 		}
 
-		if job.Status != storage.JobStatusQueued {
-			pause.stop()
-		}
 		// Show status progress indicator while waiting
 		if output != nil && lastStatus != string(job.Status) {
 			lastStatus = string(job.Status)

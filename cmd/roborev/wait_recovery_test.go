@@ -263,7 +263,7 @@ func TestWaitPausedQueue(t *testing.T) {
 			ep := mustParseEndpoint(t, server.URL)
 			switch mode {
 			case "slow status":
-				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel()
 				_, err := waitForJobCompletion(ctx, server.URL, 7, out)
 				require.NoError(t, err)

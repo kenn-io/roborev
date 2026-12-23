@@ -83,7 +83,6 @@ func pollJobStatus(
 	const maxUnknownRetries = 10
 	unknownStatusCount := 0
 	var pause queuePauseNotice
-	defer pause.stop()
 	for {
 		job, err := getJob()
 		if err != nil {
@@ -91,9 +90,6 @@ func pollJobStatus(
 		}
 		if job.HasViewableOutput() {
 			return job, nil
-		}
-		if job.Status != storage.JobStatusQueued {
-			pause.stop()
 		}
 		switch job.Status {
 		case storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
@@ -112,8 +108,10 @@ func pollJobStatus(
 				cmd.Printf("\n(unknown status %q, continuing to poll...)", job.Status)
 			}
 		}
-		if err := pause.wait(ctx, interval); err != nil {
-			return nil, err
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(interval):
 		}
 		if interval < maxInterval {
 			interval = min(interval*3/2, maxInterval)

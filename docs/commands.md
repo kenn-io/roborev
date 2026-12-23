@@ -370,7 +370,8 @@ job may still be running.
 If the local queue pauses while your job is queued, these commands show how to
 resume it and keep waiting. So do `run --wait`, `analyze --wait`,
 `analyze --fix`, `compact --wait`, and `report insights`. `--quiet` hides the
-message. `job wait` also omits it for multiple jobs or a remote daemon.
+message. Each queue check waits up to one second for the daemon to reply.
+`job wait` also omits it for multiple jobs or a remote daemon.
 
 See: [Reviewing Code](/docs/guides/reviewing-code/)
 
