@@ -253,6 +253,53 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	}
 }
 
+func TestAnalyzeFixBranchChangedWhileWaiting(t *testing.T) {
+	setupFastPolling(t)
+	for _, flag := range []string{"--branch=feature", "--branch"} {
+		t.Run(flag, func(t *testing.T) {
+			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+			repo := setupBranchTestRepo(t)
+			t.Chdir(repo.Dir)
+			mainBefore := repo.Run("rev-parse", "main")
+			ts, state := newMockServer(t, MockServerOpts{
+				ReviewOutput: "Remove duplicate code",
+				OnJobs: func(w http.ResponseWriter, r *http.Request) {
+					if !r.URL.Query().Has("id") {
+						writeJobs(w, nil)
+						return
+					}
+					repo.Run("checkout", "main")
+					writeJobs(w, []storage.ReviewJob{{ID: 1, Status: storage.JobStatusDone}})
+				},
+			})
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/review" {
+					ts.Config.Handler.ServeHTTP(w, r)
+					return
+				}
+				writeJSON(w, storage.Review{
+					JobID:  1,
+					Output: "Remove duplicate code",
+					Job:    &storage.ReviewJob{ID: 1, Branch: "feature"},
+				})
+			}))
+			calls := 0
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "commit-fix", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				calls++
+				repo.CommitFile("base.go", "package main\n// fixed\n", "Apply fix")
+				return "Done", nil
+			}})
+			cmd := analyzeCmd()
+			cmd.SetArgs([]string{"refactor", "--fix", flag, "--base", "main", "--agent", "test", "--fix-agent", "commit-fix", "--quiet"})
+			err := cmd.ExecuteContext(t.Context())
+			assert.Error(t, err)
+			assert.Zero(t, calls)
+			assert.Zero(t, state.Closes())
+			assert.Equal(t, mainBefore, repo.Run("rev-parse", "main"))
+		})
+	}
+}
+
 func TestAnalyzeFixUncommitted(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
