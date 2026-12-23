@@ -44,11 +44,20 @@
   const jobType = $derived(displayedJobType(job.job_type));
   const typeLabel = $derived(reviewTypeColumnLabel(job));
 
-  function formatElapsed(j: ReviewJob): string {
-    const startedAt = panelElapsedStart(j, members);
+  const startedAt = $derived(panelElapsedStart(job, members));
+  let now = $state(Date.now());
+
+  $effect(() => {
+    if (!startedAt || job.finished_at) return;
+    now = Date.now();
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+
+  function formatElapsed(): string {
     if (!startedAt) return "--";
     const start = new Date(startedAt).getTime();
-    const end = j.finished_at ? new Date(j.finished_at).getTime() : Date.now();
+    const end = job.finished_at ? new Date(job.finished_at).getTime() : now;
     const secs = Math.floor((end - start) / 1000);
     if (secs < 60) return `${secs}s`;
     const mins = Math.floor(secs / 60);
@@ -179,7 +188,7 @@
   </td>
   <td class="col-closed">{closedLabel(job)}</td>
   <td class="col-elapsed">
-    {formatElapsed(job)}
+    {formatElapsed()}
   </td>
   <td class="col-cost">
     {formatCost(job)}
