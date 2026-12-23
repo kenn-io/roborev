@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -300,15 +299,19 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	var files map[string]string
 
 	if opts.branch != "" {
-		if opts.fix && opts.branch == "HEAD" {
-			opts.branch = cmp.Or(gitrepo.CurrentBranch(ctx, repoRoot), "HEAD")
-		}
+		// Branch mode: discover changed files from git
+		var err error
 		files, opts.analysisCommitSHA, err = getBranchFiles(ctx, cmd, repoRoot, opts)
+		if err != nil {
+			return err
+		}
 	} else {
+		// File pattern mode
+		var err error
 		files, err = expandAndReadFiles(workDir, repoRoot, filePatterns)
-	}
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
 	}
 
 	if len(files) == 0 {
@@ -635,16 +638,19 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	fixPrompt := buildFixPromptWithMetadata(analysisType, review.Output, metadata)
 
 	// Resolve fix agent (defaults to analysis agent)
-	fixAgentName := cmp.Or(opts.fixAgent, opts.agentName)
-	fixModel := cmp.Or(opts.fixModel, opts.model)
+	fixAgentName := opts.fixAgent
+	if fixAgentName == "" {
+		fixAgentName = opts.agentName
+	}
+	fixModel := opts.fixModel
+	if fixModel == "" {
+		fixModel = opts.model
+	}
 
 	if !opts.quiet {
 		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", fixAgentName)
 	}
 
-	if opts.branch != "" && opts.branch != "HEAD" && opts.branch != gitrepo.CurrentBranch(ctx, repoRoot) {
-		return fmt.Errorf("no longer on branch %q (analysis job %d stays open)", opts.branch, jobID)
-	}
 	headBefore, before, err := stateBeforeFix(ctx, repoRoot)
 	if err != nil {
 		return err
@@ -1073,18 +1079,21 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	// Determine which branch to analyze
 	targetRef := "HEAD"
 	branchLabel := gitrepo.CurrentBranch(ctx, repoRoot)
+	var targetSHA string
 	if opts.branch != "HEAD" {
+		targetRef = opts.branch
 		if opts.fix && opts.branch != branchLabel {
 			return nil, "", fmt.Errorf("not on branch %q (currently on %q) -- check out a local branch and pass its name to --branch", opts.branch, branchLabel)
 		}
-		if !opts.fix {
-			targetRef = opts.branch
-		}
 		branchLabel = opts.branch
-	}
-	targetSHA, err := gitrepo.Resolve(ctx, repoRoot, targetRef)
-	if err != nil && opts.branch != "HEAD" {
-		return nil, "", fmt.Errorf("cannot resolve branch %q: %w", opts.branch, err)
+		// Verify the ref exists
+		var err error
+		targetSHA, err = gitrepo.Resolve(ctx, repoRoot, targetRef)
+		if err != nil {
+			return nil, "", fmt.Errorf("cannot resolve branch %q: %w", opts.branch, err)
+		}
+	} else {
+		targetSHA, _ = gitrepo.Resolve(ctx, repoRoot, targetRef)
 	}
 
 	// Determine base branch
