@@ -594,6 +594,23 @@ func TestHumaExportReviewsValidation(t *testing.T) {
 	}
 }
 
+// seedManyExportReviews adds the same kind of rows as seedHumaExportReviews, but
+// lets SQLite make them: one statement per table instead of three per review.
+func seedManyExportReviews(t *testing.T, db *storage.DB, repoID int64, count int) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `
+		CREATE TEMP TABLE seed AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+			SELECT i, printf('%040x', i) AS sha, strftime('%Y-%m-%dT%H:%M:%SZ', '2026-06-29', i || ' seconds') AS at FROM n;
+		INSERT INTO commits (id, repo_id, sha, author, subject, timestamp)
+			SELECT i, ?2, sha, 'Test User', 'test commit', at FROM seed;
+		INSERT INTO review_jobs (id, repo_id, commit_id, uuid, git_ref, agent, status, enqueued_at, started_at, finished_at, job_type)
+			SELECT i, ?2, i, printf('00000000-0000-4000-8000-%012d', i), sha, 'test-agent', 'done', at, at, at, 'review' FROM seed;
+		INSERT INTO reviews (job_id, uuid, agent, output, created_at, updated_at, verdict_bool)
+			SELECT i, printf('00000000-0000-4000-9000-%012d', i), 'test-agent', 'No issues found.', at, at, 1 FROM seed;
+		DROP TABLE seed;`, count, repoID)
+	require.NoError(t, err)
+}
+
 func TestHumaExportReviewsLimitIsBounded(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -607,7 +624,7 @@ func TestHumaExportReviewsLimitIsBounded(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, db, _ := newTestServer(t)
 			repo := testutil.CreateTestRepo(t, db)
-			seedHumaExportReviews(t, db, repo.ID, tc.seed)
+			seedManyExportReviews(t, db, repo.ID, tc.seed)
 
 			rr := serveHuma(t, srv, http.MethodGet, "/api/export/reviews"+tc.query, nil)
 			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
