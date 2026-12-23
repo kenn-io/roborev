@@ -104,17 +104,26 @@ func TestExpandAndReadFilesLinkedSubdir(t *testing.T) {
 	assert.Equal(t, "src/pkg/app.go", normalizeListFile(root, path))
 }
 
-func TestExpandAndReadFilesLoopingAncestor(t *testing.T) {
+func TestExpandAndReadFilesLinkedAncestor(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("old/pkg/app.go", "old", "add old")
 	repo.WriteFile("app.go", "app")
 	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "old")))
-	if err := os.Symlink("old", filepath.Join(repo.Dir, "old")); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
+	locked := t.TempDir()
+	require.NoError(t, os.Chmod(locked, 0o600))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(locked, 0o700)) })
+	for name, target := range map[string]string{"loop": "old", "inaccessible": locked} {
+		t.Run(name, func(t *testing.T) {
+			link := filepath.Join(repo.Dir, "old")
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			t.Cleanup(func() { require.NoError(t, os.Remove(link)) })
+			files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"."})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"app.go": "app"}, files)
+		})
 	}
-	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"."})
-	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"app.go": "app"}, files)
 }
 
 func TestExpandAndReadFilesGitIgnore(t *testing.T) {

@@ -1089,22 +1089,22 @@ func readAnalysisDir(ctx context.Context, dir string, recursive bool, read func(
 		if name == "" || name == "." {
 			continue
 		}
-		path := filepath.Join(dir, filepath.FromSlash(name))
 		if recursive && inCommonDir(name) {
 			continue
 		}
-		if err := readAnalysisEntry(ctx, dir, path, recursive, read); err != nil {
+		if err := readAnalysisEntry(ctx, dir, name, recursive, read); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func readAnalysisEntry(ctx context.Context, dir, path string, recursive bool, read func(string) error) error {
-	linked, err := underSymlink(dir, path)
+func readAnalysisEntry(ctx context.Context, dir, name string, recursive bool, read func(string) error) error {
+	linked, err := underSymlink(dir, name)
 	if err != nil || linked {
 		return err
 	}
+	path := filepath.Join(dir, filepath.FromSlash(name))
 	info, err := os.Lstat(path)
 	switch {
 	case isMissing(err):
@@ -1122,10 +1122,13 @@ func readAnalysisEntry(ctx context.Context, dir, path string, recursive bool, re
 	return nil
 }
 
-// underSymlink reports whether a directory between dir and path is now a symlink.
-func underSymlink(dir, path string) (bool, error) {
-	for p := filepath.Dir(path); p != dir; p = filepath.Dir(p) {
-		info, err := os.Lstat(p)
+// underSymlink checks each directory in a Git entry before descending into it.
+func underSymlink(dir, name string) (bool, error) {
+	for i, c := range name {
+		if c != '/' {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name[:i])))
 		if isMissing(err) {
 			continue
 		}
