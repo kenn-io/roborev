@@ -925,8 +925,8 @@ template values, structured output, and examples.
 A review type in your global configuration can use a template or include that
 only some of your repositories have. It can't run in a repository without that
 file, so `roborev config validate` names the review type and the missing file in
-a warning there, but still succeeds. With `--global` or outside a repository,
-it doesn't look for repository-relative files.
+a warning there, but still succeeds. With `--global` or outside a repository, it
+doesn't look for repository-relative files.
 
 ### Strict Review Tool Policies
 
