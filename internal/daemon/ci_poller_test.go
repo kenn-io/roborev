@@ -639,7 +639,7 @@ func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
 	cfg.CI.GitHubAppPrivateKey = pemData
 	cfg.CI.GitHubAppInstallationID = 111111
 	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
-	require.NoError(t, p.loadTokenProvider(cfg))
+	require.NoError(t, p.connectGitHub(cfg))
 	var reloadedRequests atomic.Int32
 	reloadedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reloadedRequests.Add(1)
@@ -5003,6 +5003,70 @@ func TestPRDiscussionPreservesAllCommentsAndBodies(t *testing.T) {
 	for _, comment := range comments {
 		assert.Contains(t, context, comment.Body)
 	}
+}
+
+func TestCIPollerReloadFirstEnableUsesConfiguredGitHubAPIURL(t *testing.T) {
+	t.Setenv("GITHUB_API_URL", "")
+	t.Setenv("GH_TOKEN", "test-token")
+	synctest.Test(t, func(t *testing.T) {
+		db := testutil.OpenTestDB(t)
+		cfg := config.DefaultConfig()
+		cfg.CI.Enabled = false
+		path := filepath.Join(t.TempDir(), "config.toml")
+		server := newServerWithLogs(db, cfg, path, newTestErrorLog(), newTestActivityLog())
+		t.Cleanup(func() { require.NoError(t, server.Close()) })
+		p := NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+		p.repoResolver.canonicalRepoFn = nil
+		var requests []string
+		p.prListHTTP.Transport = handlerRoundTripper{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, r.URL.Host+r.URL.Path)
+			assert.NoError(t, json.NewEncoder(w).Encode([]any{}))
+		})}
+		server.SetCIPoller(p)
+
+		writeTestFile(t, path, `[ci]
+enabled = true
+github_api_url = "https://github.example.com/api/v3"
+repos = ["acme/api"]
+`)
+		require.NoError(t, server.configWatcher.reloadConfig())
+		synctest.Wait()
+		require.Equal(t, []string{"github.example.com/api/v3/repos/acme/api/pulls"}, requests)
+	})
+}
+
+type configGetterFunc func() *config.Config
+
+func (f configGetterFunc) Config() *config.Config { return f() }
+
+func TestCIPollerDisabledBeforeFirstPollDoesNotPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		h.Cfg.CI.Repos = []string{"acme/api"}
+		disabled := *h.Cfg
+		disabled.CI.Enabled = false
+		p := h.Poller
+		p.repoResolver.canonicalRepoFn = nil
+		// Only Start sees CI on: it goes off before the poll loop first looks.
+		var reads atomic.Int32
+		p.cfgGetter = configGetterFunc(func() *config.Config {
+			if reads.Add(1) == 1 {
+				return h.Cfg
+			}
+			return &disabled
+		})
+		var polls int
+		p.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+			polls++
+			return nil, nil
+		}
+
+		require.NoError(t, p.Start())
+		defer p.Stop()
+		time.Sleep(11 * time.Minute)
+		synctest.Wait()
+		assert.Zero(t, polls)
+	})
 }
 
 func TestCIPollerReloadEnabled(t *testing.T) {

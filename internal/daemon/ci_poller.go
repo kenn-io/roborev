@@ -115,7 +115,7 @@ type CIPoller struct {
 	cfgGetter     ConfigGetter
 	broadcaster   Broadcaster
 	tokenProvider *GitHubAppTokenProvider
-	githubAPIURL  string // Startup value; changing hosts requires a daemon restart.
+	githubAPIURL  string // Set by Start; changing hosts requires a daemon restart.
 	appAtStartup  bool   // The daemon started with a GitHub App configured.
 	prListHTTP    *http.Client
 
@@ -213,15 +213,10 @@ type ciRepoConfigSource = config.RepoConfigSource
 // NewCIPoller creates a new CI poller. Start loads GitHub App authentication.
 func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster) *CIPoller {
 	cfg := cfgGetter.Config()
-	githubAPIURL := strings.TrimSpace(cfg.CI.GitHubAPIURL)
-	if githubAPIURL == "" {
-		githubAPIURL = strings.TrimSpace(os.Getenv("GITHUB_API_URL"))
-	}
 	p := &CIPoller{
 		db:                 db,
 		cfgGetter:          cfgGetter,
 		broadcaster:        broadcaster,
-		githubAPIURL:       githubAPIURL,
 		appAtStartup:       cfg.CI.GitHubAppConfigured(),
 		prListHTTP:         ghpkg.NewConditionalHTTPClient(),
 		discordQuotaDedupe: make(map[string]time.Time),
@@ -245,7 +240,7 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	p.loadRepoConfigFn = loadCIRepoConfig
 	p.postPRCommentFn = p.postPRComment
 
-	p.repoResolver = &RepoResolver{baseURL: p.githubAPIBaseURL()}
+	p.repoResolver = &RepoResolver{}
 	p.repoResolver.canonicalRepoFn = func(ctx context.Context, ghRepo, token string) (string, error) {
 		owner, _, _ := strings.Cut(ghRepo, "/")
 		return ghCanonicalRepo(ctx, ghRepo, token, p.repoResolver.baseURL, p.repoResolver.httpClientForOwner(owner))
@@ -274,6 +269,24 @@ func (p *CIPoller) loadTokenProvider(cfg *config.Config) error {
 	return nil
 }
 
+// connectGitHub fixes the API URL for this run, then loads GitHub App
+// authentication against it. The config may have changed since construction.
+func (p *CIPoller) connectGitHub(cfg *config.Config) error {
+	p.githubAPIURL = strings.TrimSpace(cfg.CI.GitHubAPIURL)
+	if p.githubAPIURL == "" {
+		p.githubAPIURL = strings.TrimSpace(os.Getenv("GITHUB_API_URL"))
+	}
+	p.repoResolver.baseURL = p.githubAPIURL
+	// Polling without the App would post with the user's own credentials.
+	if cfg.CI.GitHubAppConfigured() && p.tokenProvider == nil {
+		// A failed load is retried, so a repaired key works on the next Start.
+		if err := p.loadTokenProvider(cfg); err != nil {
+			return fmt.Errorf("CI poller: GitHub App is configured but its authentication failed to load: %w", err)
+		}
+	}
+	return nil
+}
+
 // Start begins polling for PRs
 func (p *CIPoller) Start() error {
 	p.mu.Lock()
@@ -287,12 +300,8 @@ func (p *CIPoller) Start() error {
 	if !cfg.CI.Enabled {
 		return fmt.Errorf("CI poller not enabled")
 	}
-	// Polling without the App would post with the user's own credentials.
-	if cfg.CI.GitHubAppConfigured() && p.tokenProvider == nil {
-		// A failed load is retried, so a repaired key works on the next Start.
-		if err := p.loadTokenProvider(cfg); err != nil {
-			return fmt.Errorf("CI poller: GitHub App is configured but its authentication failed to load: %w", err)
-		}
+	if err := p.connectGitHub(cfg); err != nil {
+		return err
 	}
 
 	interval, err := time.ParseDuration(cfg.CI.PollInterval)
@@ -466,7 +475,7 @@ func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interv
 	defer close(doneCh)
 
 	// Poll immediately on start
-	p.poll(ctx)
+	p.pollIfEnabled(ctx)
 	p.mu.Lock()
 	p.initialPollPending = false
 	p.mu.Unlock()
@@ -480,10 +489,15 @@ func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interv
 			log.Println("CI poller stopped")
 			return
 		case <-ticker.C:
-			if p.cfgGetter.Config().CI.Enabled {
-				p.poll(ctx)
-			}
+			p.pollIfEnabled(ctx)
 		}
+	}
+}
+
+// pollIfEnabled skips the poll while a reload has CI turned off.
+func (p *CIPoller) pollIfEnabled(ctx context.Context) {
+	if p.cfgGetter.Config().CI.Enabled {
+		p.poll(ctx)
 	}
 }
 
