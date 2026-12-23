@@ -419,6 +419,7 @@ type hookTemplate struct {
 	marker         string
 	comment        string
 	funcName       string
+	standaloneBody string
 	embeddableBody string
 	endMarker      string
 }
@@ -442,6 +443,7 @@ var hookTemplates = map[string]hookTemplate{
 		marker:         PostCommitVersionMarker,
 		comment:        "auto-reviews every commit",
 		funcName:       "_roborev_hook",
+		standaloneBody: postCommitBody,
 		embeddableBody: postCommitBody,
 		endMarker:      roborevHookEndMarker + "\n",
 	},
@@ -449,6 +451,7 @@ var hookTemplates = map[string]hookTemplate{
 		marker:         PostRewriteVersionMarker,
 		comment:        "remaps reviews after rebase/amend",
 		funcName:       "_roborev_remap",
+		standaloneBody: `"$ROBOREV" remap --quiet 2>/dev/null`,
 		embeddableBody: replayStdin("post-rewrite", "remap --quiet"),
 		endMarker:      roborevHookEndMarker + "\n",
 	},
@@ -456,6 +459,7 @@ var hookTemplates = map[string]hookTemplate{
 		marker:         PostApplypatchVersionMarker,
 		comment:        "reviews patches applied by git am",
 		funcName:       "_roborev_applypatch",
+		standaloneBody: `"$ROBOREV" post-commit`,
 		embeddableBody: `"$ROBOREV" post-commit`,
 		endMarker:      roborevHookEndMarker + "\n",
 	},
@@ -463,6 +467,7 @@ var hookTemplates = map[string]hookTemplate{
 		marker:         PrePushVersionMarker,
 		comment:        "flushes pending post-commit batches before push",
 		funcName:       "_roborev_flush",
+		standaloneBody: `"$ROBOREV" post-commit --flush-push 2>/dev/null || true`,
 		embeddableBody: replayStdin("pre-push", "post-commit --flush-push"),
 		endMarker:      roborevHookEndMarker + "\n",
 	},
@@ -495,12 +500,22 @@ func GeneratePrePushWithBinary(roborevPath string) string {
 	return generateContentWithBinary("pre-push", roborevPath)
 }
 
+const standaloneHook = `#!/bin/sh
+# roborev %s - %s
+ROBOREV=%q
+if [ ! -x "$ROBOREV" ]; then
+    ROBOREV=$(command -v roborev 2>/dev/null) || true
+    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
+fi
+%s
+%s`
+
 func generateContentWithBinary(hookName, roborevPath string) string {
-	body := generateEmbeddableWithBinary(hookName, roborevPath)
-	if body == "" {
+	tmpl, ok := hookTemplates[hookName]
+	if !ok {
 		return ""
 	}
-	return "#!/bin/sh\n" + body
+	return fmt.Sprintf(standaloneHook, tmpl.marker, tmpl.comment, roborevPath, tmpl.standaloneBody, tmpl.endMarker)
 }
 
 func generateEmbeddableWithBinary(hookName, roborevPath string) string {

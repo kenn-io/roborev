@@ -88,6 +88,16 @@ func (f fakeDoctorDaemon) RepoTracked(context.Context, string) (bool, error) {
 	return !f.untracked, nil
 }
 
+func TestDoctorNonShellApplypatch(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	require.NoError(t, githook.InstallAllWithOptions(repo.HooksDir, githook.InstallOptions{}))
+	repo.WriteNamedHook("post-applypatch", "#!/usr/bin/env python3\nprint('patch')\n")
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: fakeDoctorDaemon{}}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+	assert.Contains(t, check.Fix, "run 'roborev init'")
+	assert.Contains(t, check.Fix, "'roborev post-commit' for post-applypatch")
+}
+
 func TestDoctorNonExecutableHook(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix executable bit")

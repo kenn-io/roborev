@@ -143,6 +143,25 @@ func TestPostCommitSkipsRebase(t *testing.T) {
 	}
 }
 
+func TestStandaloneHookWithoutTempDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	for _, name := range []string{hookPrePush, hookPostRewrite} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			binary := filepath.Join(dir, "roborev")
+			require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\ncat\n"), 0o755))
+			cmd := exec.CommandContext(t.Context(), "sh", "-c", generateContentWithBinary(name, binary))
+			cmd.Env = append(os.Environ(), "TMPDIR="+binary)
+			cmd.Stdin = strings.NewReader("old new\n")
+			out, err := cmd.Output()
+			require.NoError(t, err)
+			assert.Equal(t, "old new\n", string(out))
+		})
+	}
+}
+
 func TestHookReplaysStdinToFollowingCommands(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
@@ -158,7 +177,7 @@ func TestHookReplaysStdinToFollowingCommands(t *testing.T) {
 				"#!/bin/sh\ncat > \"$ROBOREV_CAPTURE\"\n",
 			), 0o755))
 
-			hook := generateContentWithBinary(name, fakeRoborev) + "cat > \"$DOWNSTREAM_CAPTURE\"\n"
+			hook := embedSnippet("#!/bin/sh\ncat > \"$DOWNSTREAM_CAPTURE\"\n", generateEmbeddableWithBinary(name, fakeRoborev))
 			hookPath := filepath.Join(tmpDir, name)
 			require.NoError(t, os.WriteFile(hookPath, []byte(hook), 0o755))
 

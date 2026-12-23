@@ -1513,6 +1513,11 @@ func TestSharedPiAndOmpKeepSkillPrefix(t *testing.T) {
 	require.Len(t, got, len(want))
 	for i := range want {
 		assert.Equal(t, want[i].Content, got[i].Content)
+		seen := make(map[string]bool)
+		for _, text := range got[i].variants {
+			require.False(t, seen[string(text)], "duplicate rendering for %s", got[i].DirName)
+			seen[string(text)] = true
+		}
 	}
 }
 

@@ -539,8 +539,7 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 		if err != nil {
 			continue
 		}
-		peer, err := os.Stat(path)
-		if err != nil || !os.SameFile(info, peer) || !Detected(other.agent) {
+		if peer, err := os.Stat(path); err != nil || !os.SameFile(info, peer) || !Detected(other.agent) {
 			continue
 		}
 		set, err := embeddedSkillsForAgent(other)
@@ -562,10 +561,9 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 		disable := slices.ContainsFunc(variants[name], func(text []byte) bool {
 			return bytes.Contains(text, []byte("\ndisable-model-invocation: true\n"))
 		})
-		stock := sharedSkill(name, skill.Content, disable)
 		alternate := sharedSkill(name, skill.Content, !disable)
-		variants[name] = append(variants[name], stock, alternate)
-		skill.Content = stock
+		skill.Content = sharedSkill(name, skill.Content, disable)
+		variants[name] = append(variants[name], skill.Content, alternate)
 		if !withPolicy {
 			skill.OpenAIYAML = nil
 		}
@@ -578,6 +576,8 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 		for _, text := range variants[skill.DirName] {
 			skill.variants = append(skill.variants, text, renderMCPSkill(text))
 		}
+		slices.SortFunc(skill.variants, bytes.Compare)
+		skill.variants = slices.CompactFunc(skill.variants, bytes.Equal)
 	}
 	return skills, nil
 }
@@ -659,8 +659,7 @@ func customized(skillDir string, skill embeddedSkill) bool {
 		}
 		return !slices.ContainsFunc(want, func(w []byte) bool { return bytes.Equal(got, w) })
 	}
-	known := append(skill.variants, skill.Content, renderMCPSkill(skill.Content))
-	return differs(filepath.Join(skillDir, "SKILL.md"), known...) ||
+	return differs(filepath.Join(skillDir, "SKILL.md"), skill.variants...) ||
 		skill.OpenAIYAML != nil && differs(filepath.Join(skillDir, "agents", "openai.yaml"), skill.OpenAIYAML)
 }
 
