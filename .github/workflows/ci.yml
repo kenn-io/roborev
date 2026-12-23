@@ -80,6 +80,8 @@ jobs:
               - '**/*_{windows,darwin,nonlinux,other}.go'
               - '**/*_{windows,darwin}_*.go'
               - 'internal/procutil/loginpath_unix*.go'
+              # Exercises filesystem error handling that differs on Windows.
+              - 'cmd/roborev/analyze_integration_test.go'
             # Files with the integration build tag. internal/storage uses the
             # postgres tag for files with the same naming.
             integration:
