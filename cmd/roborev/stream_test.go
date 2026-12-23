@@ -45,6 +45,10 @@ func TestStreamTermination(t *testing.T) {
 		err := cmd.Execute()
 		require.ErrorContains(t, err, "daemon closed the event stream")
 		assert.Contains(t, err.Error(), "same command")
+		var stderr bytes.Buffer
+		cmd.SetErr(&stderr)
+		renderCLIError(cmd, nil, err)
+		assert.NotContains(t, stderr.String(), "--help")
 		assert.Equal(t, event, output.String())
 	})
 	t.Run("cancel", func(t *testing.T) {

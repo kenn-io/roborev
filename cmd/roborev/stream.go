@@ -107,7 +107,7 @@ Examples:
 					return fmt.Errorf("read stream: %w", err)
 				}
 				if !ep.IsRemote() {
-					return fmt.Errorf("the daemon closed the event stream; run the same command again (you will miss events sent before it reconnects)")
+					return &exitError{code: 1, noHelp: true, cause: fmt.Errorf("the daemon closed the event stream; run the same command again (you will miss events sent before it reconnects)")}
 				}
 				if n > 0 {
 					delay = pollStartInterval

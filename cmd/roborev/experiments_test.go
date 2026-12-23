@@ -48,6 +48,11 @@ reuse_review_session = true
 		err := validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard)
 		if conflict {
 			require.ErrorContains(t, err, "use a new experiment ID")
+			var stderr bytes.Buffer
+			cmd := configValidateCmd()
+			cmd.SetErr(&stderr)
+			renderCLIError(cmd, nil, err)
+			assert.NotContains(t, stderr.String(), "--help")
 			doctor := loadDoctorEnv(t.Context(), env.RepoDir, newDoctorDaemon(getDaemonEndpoint()))
 			checks := checkDoctorExperiments(doctor)
 			require.Len(t, checks, 1)

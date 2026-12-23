@@ -50,6 +50,7 @@ type exitError struct {
 	hint   string
 	kind   string
 	silent bool
+	noHelp bool
 }
 
 func (e *exitError) Error() string {

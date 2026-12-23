@@ -187,6 +187,8 @@ func renderCLIError(cmd *cobra.Command, args []string, err error) int {
 		}
 		if exit.hint != "" {
 			hint = exit.hint
+		} else if exit.noHelp {
+			hint = ""
 		}
 	}
 	if isCLIHook(cmd) {

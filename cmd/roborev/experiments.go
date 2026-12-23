@@ -55,7 +55,7 @@ func checkStoredExperiments(ctx context.Context, global *config.Config, repo *co
 			}
 			report, err := decodeDaemonResponse[storage.ExperimentReport](resp, "read experiment definition")
 			if err == nil && report.DefinitionHash != "" && report.DefinitionHash != arm.DefinitionHash {
-				return storage.ExperimentDefinitionConflict(id)
+				return &exitError{code: 1, cause: storage.ExperimentDefinitionConflict(id), noHelp: true}
 			}
 		}
 	}

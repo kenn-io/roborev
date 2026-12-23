@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,6 +230,10 @@ func TestDaemonStartAdvice(t *testing.T) {
 	t.Run("refused key", func(t *testing.T) {
 		isolateDaemonSelection(t)
 		t.Setenv("ROBOREV_NO_AUTOSTART", "")
-		assert.Empty(t, checkDaemon(daemon.ErrDaemonAccessDenied).FixCommand)
+		serverAddr = "http://127.0.0.1:7373"
+		q := checkDaemon(&url.Error{Op: "Get", URL: serverAddr + "/api/ping", Err: daemon.ErrDaemonAccessDenied})
+		assert.Contains(t, q.Details, "refused the key")
+		assert.NotContains(t, q.Details, "/api/ping")
+		assert.Equal(t, daemon.LocalAuthKeyHint, q.FixCommand)
 	})
 }

@@ -99,7 +99,10 @@ func checkDaemon(err error) quickstartCheck {
 		return quickstartCheck{ID: "daemon_running", Status: statusOK, Details: "daemon is running"}
 	}
 	c := quickstartCheck{ID: "daemon_running", Status: statusMissing, Details: "daemon is not reachable"}
-	if daemon.IsDaemonAccessError(err) {
+	if errors.Is(err, daemon.ErrDaemonAccessDenied) {
+		c.Details = "the daemon refused the key because it is missing or wrong"
+		c.FixCommand = getDaemonEndpoint().AuthKeyHint()
+	} else if daemon.IsDaemonAccessError(err) {
 		c.Details = err.Error()
 		if errors.Is(err, daemon.ErrClientConfig) {
 			c.Details += "; " + clientConfigHint()
