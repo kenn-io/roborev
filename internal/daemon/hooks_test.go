@@ -51,6 +51,7 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 			b := NewBroadcaster()
 			hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
 			hr.shutdownGrace = 200 * time.Millisecond
+			hr.outputGrace = 50 * time.Millisecond
 			shutdown := sync.OnceFunc(hr.Shutdown)
 			t.Cleanup(shutdown)
 			b.Broadcast(Event{Type: "review.completed"})
@@ -128,11 +129,13 @@ func TestHookRunnerWaitsForBackgroundOutput(t *testing.T) {
 		t.Skip("requires sh")
 	}
 	marker := filepath.Join(t.TempDir(), "finished")
-	command := fmt.Sprintf("(sleep 2; echo late-output; touch %s) &", ShellEscape(marker))
+	command := fmt.Sprintf("(sleep 0.3; echo late-output; touch %s) &", ShellEscape(marker))
 	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
 	var logs bytes.Buffer
 	b := NewBroadcaster()
 	hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
+	// The output comes later than this. Only a shutdown may cut a hook off.
+	hr.outputGrace = 50 * time.Millisecond
 	b.Broadcast(Event{Type: "review.completed"})
 	hr.WaitUntilIdle()
 	hr.Stop()
@@ -472,6 +475,21 @@ func TestBeadsCommand(t *testing.T) {
 	require.NotEmpty(t, cmd)
 	assert.Contains(t, cmd, "-p 2")
 	assert.Contains(t, cmd, "roborev fix 7")
+}
+
+func TestBeadsCommandPanelRange(t *testing.T) {
+	for _, event := range []Event{
+		{Type: "review.completed", Verdict: "F", SHA: "123456789..abcdef123"},
+		{Type: "review.failed", SHA: "123456789...abcdef123"},
+	} {
+		t.Run(event.Type, func(t *testing.T) {
+			event.PanelRole = storage.PanelRoleMember
+			assert.Empty(t, beadsCommand(event))
+
+			event.PanelRole = storage.PanelRoleSynthesis
+			assert.Contains(t, beadsCommand(event), "(abcdef1)")
+		})
+	}
 }
 
 func TestBeadsCommandShortSHA(t *testing.T) {

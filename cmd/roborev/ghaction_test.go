@@ -32,6 +32,7 @@ func TestGhActionCmd(t *testing.T) {
 		t.Skip("skipping on Windows due to shell script stubs")
 	}
 
+	bothAgents := []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "@openai/codex@latest", "@anthropic-ai/claude-code@latest"}
 	tests := []struct {
 		name             string
 		flags            []string
@@ -40,6 +41,22 @@ func TestGhActionCmd(t *testing.T) {
 		errorContains    string
 		expectedContains []string
 	}{
+		{
+			name:             "repeated agent flags",
+			flags:            []string{"--agent", "codex", "--agent", "claude-code"},
+			expectedContains: bothAgents,
+		},
+		{
+			name:             "agent list split across lines",
+			flags:            []string{"--agent", "codex,\nclaude-code"},
+			expectedContains: bothAgents,
+		},
+		{
+			name:             "empty agent flags use repo config",
+			flags:            []string{"--agent", "", "--agent", ""},
+			repoConfig:       `agent = "gemini"`,
+			expectedContains: []string{"GOOGLE_API_KEY", "@google/gemini-cli@latest"},
+		},
 		{
 			name:             "default flags",
 			flags:            []string{},
@@ -53,7 +70,7 @@ func TestGhActionCmd(t *testing.T) {
 		{
 			name:             "multi-agent flag",
 			flags:            []string{"--agent", "codex,claude-code"},
-			expectedContains: []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "@openai/codex@latest", "@anthropic-ai/claude-code@latest"},
+			expectedContains: bothAgents,
 		},
 		{
 			name:             "pinned version",

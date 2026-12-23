@@ -317,7 +317,7 @@ Until every member reports cost, the value is a lower-bound estimate.
 The queue status line also shows approximate aggregate cost for the active
 filter scope when the scope contains jobs where an agent ran. This is the same
 lower-bound coverage model as `roborev report cost`: if only some eligible jobs
-reported cost, the status line includes the priced-job coverage.
+are fully priced, the status line includes the priced-job coverage.
 
 ## Mouse Interactions
 

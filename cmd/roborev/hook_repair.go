@@ -28,6 +28,7 @@ func installHookRepairCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "repair",
+		Args:  cobra.NoArgs,
 		Short: "Repair existing roborev-managed git hooks",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !opts.registered {
@@ -86,6 +87,9 @@ func repairHooks(ctx context.Context, opts repairHookOptions) error {
 		}
 		if found {
 			reconciled++
+			if warning := githook.IgnoredHooksWarning(ctx, root); warning != "" {
+				fmt.Fprintf(out, "%s: %s\n", root, warning)
+			}
 		}
 	}
 

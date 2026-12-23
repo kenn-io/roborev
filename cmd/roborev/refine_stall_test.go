@@ -27,9 +27,31 @@ func stallDocument(locations ...string) map[string]any {
 	return map[string]any{"schema_version": 2, "summary": "Cancellation requires another change", "verdict": "fail", "findings": findings}
 }
 
+// stubRefineFix replaces the worktree, patch, and commit steps of a fix with one
+// commit made in this process. The stall logic only needs each fix to add a
+// commit, and the real steps start about 30 Git processes per fix.
+func stubRefineFix(t *testing.T, repo *TestGitRepo) {
+	t.Helper()
+	state, fix := captureRefineRepoState, runRefineFix
+	t.Cleanup(func() { captureRefineRepoState, runRefineFix = state, fix })
+	captureRefineRepoState = func(context.Context, string) (refineRepoState, error) {
+		return refineRepoState{clean: true, head: repo.HeadSHA()}, nil
+	}
+	runRefineFix = func(ctx context.Context, step refineFixStep) (refineFixResult, error) {
+		output, err := step.agent.Review(ctx, step.repoPath, "HEAD", step.prompt, io.Discard)
+		if err != nil {
+			return refineFixResult{output: output, agentErr: err}, nil
+		}
+		content, err := os.ReadFile(filepath.Join(step.repoPath, "next.go"))
+		require.NoError(t, err)
+		return refineFixResult{newCommit: repo.CommitFile("next.go", string(content), "Address review findings"), output: output}, nil
+	}
+}
+
 func TestRefineStallLoop(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
+		realFix                   bool // run the real worktree, patch, and commit steps
 		severityOnly, bothSignals bool
 		otherFailed               bool
 		keepOtherFailed           bool
@@ -83,8 +105,8 @@ func TestRefineStallLoop(t *testing.T) {
 		{name: "failed re-review resets", rounds: 4, reviewFailure: true, wantCalls: 4, wantError: "max iterations"},
 		{name: "provider retries do not count", rounds: 3, retry: true, wantCalls: 3, wantError: "max iterations"},
 		{name: "final iteration advises", rounds: 3, wantCalls: 3, wantSignals: 1, wantError: "max iterations"},
-		{name: "default continues once", rounds: 4, wantCalls: 4, wantSignals: 1, wantError: "max iterations"},
-		{name: "stop before next fix", rounds: 5, stop: true, wantCalls: 3, wantSignals: 1, wantError: "stalled"},
+		{name: "default continues once", realFix: true, rounds: 4, wantCalls: 4, wantSignals: 1, wantError: "max iterations"},
+		{name: "stop before next fix", realFix: true, rounds: 5, stop: true, wantCalls: 3, wantSignals: 1, wantError: "stalled"},
 		{name: "comment failure continues", rounds: 4, commentFailure: true, wantCalls: 4, wantSignals: 1, wantError: "max iterations"},
 		{name: "comment failure still stops", rounds: 5, stop: true, commentFailure: true, wantCalls: 3, wantSignals: 1, wantError: "stalled"},
 	} {
@@ -194,6 +216,9 @@ func TestRefineStallLoop(t *testing.T) {
 			t.Cleanup(func() { agent.Unregister(fake.Name()) })
 			unsafe := agent.AllowUnsafeAgents()
 			t.Cleanup(func() { agent.SetAllowUnsafeAgents(unsafe) })
+			if !tc.realFix {
+				stubRefineFix(t, repo)
+			}
 			opts := refineOptions{since: base, agentName: fake.Name(), maxIterations: tc.rounds, quiet: true, unsafeFlagChanged: true}
 			run := func() error {
 				return runRefine(t.Context(), RunContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond}, opts)

@@ -17,6 +17,7 @@ func installHookCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "install-hook",
+		Args:  cobra.NoArgs,
 		Short: "Install post-commit hook in current repository",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -28,7 +29,7 @@ func installHookCmd() *cobra.Command {
 			if err := gitrepo.EnsureAbsoluteHooksPath(ctx, root); err != nil {
 				return fmt.Errorf("normalize hooks path: %w", err)
 			}
-			hooksDir, err := gitrepo.HooksPath(ctx, root)
+			hooksDir, err := githook.HooksDir(ctx, root)
 			if err != nil {
 				return fmt.Errorf("get hooks path: %w", err)
 			}
@@ -44,10 +45,14 @@ func installHookCmd() *cobra.Command {
 			if binaryResolution.Notice != "" {
 				fmt.Println(binaryResolution.Notice)
 			}
-			return githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{
+			err = githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{
 				Force:      force,
 				BinaryPath: binaryResolution.Path,
 			})
+			if warning := githook.IgnoredHooksWarning(ctx, root); warning != "" {
+				fmt.Println(warning)
+			}
+			return err
 		},
 	}
 
@@ -61,6 +66,7 @@ func installHookCmd() *cobra.Command {
 func uninstallHookCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "uninstall-hook",
+		Args:  cobra.NoArgs,
 		Short: "Remove roborev hooks from current repository",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -69,22 +75,28 @@ func uninstallHookCmd() *cobra.Command {
 				return fmt.Errorf("not a git repository: %w", err)
 			}
 
-			hooksDir, err := gitrepo.HooksPath(ctx, root)
+			hooksDir, err := githook.HooksDir(ctx, root)
 			if err != nil {
 				return fmt.Errorf("get hooks path: %w", err)
 			}
 
-			for _, hookName := range []string{
-				"post-commit", "post-rewrite", "pre-push",
-			} {
-				if err := githook.Uninstall(
-					filepath.Join(hooksDir, hookName),
-				); err != nil {
-					return err
-				}
+			gitDir, err := gitrepo.HooksPath(ctx, root)
+			if err != nil {
+				return fmt.Errorf("get hooks path: %w", err)
 			}
-
-			return nil
+			if err := uninstallHooks(hooksDir); err != nil || hooksDir == gitDir {
+				return err
+			}
+			return uninstallHooks(gitDir)
 		},
 	}
+}
+
+func uninstallHooks(dir string) error {
+	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+		if err := githook.Uninstall(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

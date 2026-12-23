@@ -113,6 +113,36 @@ func TestGenerateHooks(t *testing.T) {
 	}
 }
 
+func TestPostCommitSkipsRebase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	for _, state := range []string{"normal", "rebase-merge", "rebase-apply"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			repo := testutil.NewTestRepo(t)
+			fake := filepath.Join(repo.Root, "roborev")
+			require.NoError(t, os.WriteFile(fake, []byte("#!/bin/sh\necho \"$1\"\n"), 0o755))
+			want := "post-commit\n"
+			if state != "normal" {
+				require.NoError(t, os.Mkdir(filepath.Join(repo.Root, ".git", state), 0o755))
+				want = ""
+			}
+			run := func(script string) string {
+				t.Helper()
+				cmd := exec.CommandContext(t.Context(), "sh", "-ec", script)
+				cmd.Dir = repo.Root
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s", out)
+				return string(out)
+			}
+			assert.Equal(t, want+"appended\n", run(GeneratePostCommitWithBinary(fake)+"echo appended\n"))
+			embedded := embedSnippet("#!/bin/sh\necho existing\n", generateEmbeddableWithBinary(hookPostCommit, fake))
+			assert.Equal(t, want+"existing\n", run(embedded))
+		})
+	}
+}
+
 func TestEmbeddablePrePushReplaysStdinToExistingHook(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
@@ -397,6 +427,7 @@ func TestGenerateEmbeddableHooks(t *testing.T) {
 			assert.Contains(t, content, "return 0", "embeddable should use return, not exit")
 			assert.NotContains(t, content, "exit 0", "embeddable must not use exit 0")
 			assert.Contains(t, content, tc.marker, "embeddable should contain version marker")
+			content = strings.TrimSuffix(content, roborevHookEndMarker+"\n")
 			lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
 			assert.Equal(t, tc.funcName, strings.TrimSpace(lines[len(lines)-1]), "embeddable should end with function call")
 		})
@@ -725,10 +756,10 @@ func TestInstall(t *testing.T) {
 			expectExact:    "#!/usr/bin/env python3\nprint('hello')\n",
 		},
 		{
-			name:           "refuses upgrade of non-shell hook",
+			name:           "warns without changing a non-shell hook mentioning roborev only in comments",
+			expectedError:  ErrNonShellHook,
 			hookName:       hookPostCommit,
 			initialContent: "#!/usr/bin/env python3\n# reviewed by roborev\nprint('hello')\n",
-			expectedError:  ErrNonShellHook,
 			expectExact:    "#!/usr/bin/env python3\n# reviewed by roborev\nprint('hello')\n",
 		},
 		{
@@ -773,6 +804,7 @@ func TestInstall(t *testing.T) {
 		shebangs := []string{
 			"#!/bin/sh", "#!/usr/bin/env sh",
 			"#!/bin/bash", "#!/usr/bin/env bash",
+			"#!/usr/bin/bash -e", "#! /bin/sh", "#!/usr/bin/env -S bash -e",
 			"#!/bin/zsh", "#!/usr/bin/env zsh",
 			"#!/bin/ksh", "#!/usr/bin/env ksh",
 			"#!/bin/dash", "#!/usr/bin/env dash",
@@ -1335,3 +1367,100 @@ fi
 "$ROBOREV" enqueue --quiet 2>/dev/null &
 `
 )
+
+func TestHuskyReinstall(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.Run("config", "core.hooksPath", ".husky/_")
+	dir := filepath.Join(repo.Root, ".husky")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "_"), 0o755))
+	wrapper := shebang + `. "$(dirname "$0")/h"` + "\n"
+	for name := range hookTemplates {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "_", name), []byte(wrapper), 0o755))
+	}
+	path := filepath.Join(dir, "post-commit")
+	require.NoError(t, os.WriteFile(path, []byte("echo existing\n"), 0o644))
+	hooks, err := HooksDir(t.Context(), repo.Root)
+	require.NoError(t, err)
+	require.NoError(t, InstallAllWithOptions(hooks, InstallOptions{}))
+	for name := range hookTemplates {
+		data, err := os.ReadFile(filepath.Join(dir, "_", name))
+		require.NoError(t, err)
+		assert.Equal(t, wrapper, string(data))
+		assert.True(t, HookActive(t.Context(), repo.Root, name))
+	}
+	assert.Empty(t, IgnoredHooksWarning(t.Context(), repo.Root))
+	inside, err := HooksInsideGitDir(t.Context(), repo.Root)
+	require.NoError(t, err)
+	assert.False(t, inside)
+	require.NoError(t, Uninstall(path))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "echo existing\n", string(data))
+}
+
+func TestHookActiveQuotedHash(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.WriteNamedHook(hookPostCommit, shebang+`echo "build #1"; roborev post-commit`)
+	assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+}
+
+func TestHuskyWrapperSelection(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	dir := filepath.Join(repo.Root, ".husky")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "_"), 0o755))
+	wrapper := filepath.Join(dir, "_", hookPostCommit)
+	repo.Run("config", "core.hooksPath", ".husky/_")
+	require.NoError(t, os.WriteFile(wrapper, []byte(shebang+`. "${0%/*}/h"`), 0o755))
+	hooks, err := HooksDir(t.Context(), repo.Root)
+	require.NoError(t, err)
+	want, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	assert.Equal(t, want, hooks)
+
+	if runtime.GOOS != "windows" {
+		repo.Run("config", "core.hooksPath", ".husky")
+		require.NoError(t, os.WriteFile(wrapper, []byte(shebang+`. "$(dirname "$0")/h"`), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, hookPostCommit), []byte(GeneratePostCommit()), 0o644))
+		assert.False(t, HookActive(t.Context(), repo.Root, hookPostCommit))
+	}
+}
+
+func TestHuskyMissingBinary(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires sh")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	missing := filepath.Join(dir, "roborev")
+	for _, script := range []string{generateContentWithBinary(hookPrePush, missing), generateEmbeddableWithBinary(hookPrePush, missing)} {
+		assert.NoError(t, exec.CommandContext(t.Context(), sh, "-ec", script).Run())
+	}
+}
+
+func TestRepairHuskyWrapper(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.Run("config", "core.hooksPath", ".husky/_")
+	dir := filepath.Join(repo.Root, ".husky")
+	generated := filepath.Join(dir, "_")
+	require.NoError(t, os.MkdirAll(generated, 0o755))
+	wrapper := shebang + `. "$(dirname "$0")/h"` + "\n"
+	path := filepath.Join(generated, hookPostCommit)
+	require.NoError(t, os.WriteFile(path, []byte(wrapper), 0o755))
+	require.NoError(t, InstallWithOptions(generated, hookPostCommit, InstallOptions{}))
+	binary := filepath.Join(t.TempDir(), "roborev")
+	require.NoError(t, os.WriteFile(binary, []byte(shebang), 0o755))
+	user := filepath.Join(dir, hookPostCommit)
+	require.NoError(t, os.WriteFile(user, []byte("echo existing\n"), 0o644))
+
+	found, err := RepairRepoHooks(t.Context(), repo.Root, binary)
+	require.NoError(t, err)
+	require.True(t, found)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, wrapper, string(data))
+	data, err = os.ReadFile(user)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "echo existing")
+	assert.True(t, hookUsesBinary(string(data), binary))
+}

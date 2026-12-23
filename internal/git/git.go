@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -907,7 +908,7 @@ func GetDiff(
 func GetDiffCtx(
 	ctx context.Context, repoPath, sha string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"show", sha, "--format=", "--"}
+	args := []string{"show", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)
@@ -1536,11 +1537,9 @@ func IsMissingPathError(err error) bool {
 		strings.Contains(msg, "exists on disk, but not in")
 }
 
-// GetParentCommitsCtx returns the count commits before sha (not including
-// it), most recent parent first.
-func GetParentCommitsCtx(ctx context.Context, repoPath, sha string, count int) ([]string, error) {
-	// Use git log to get parent commits, skipping the commit itself
-	cmd := newGitCmdContext(ctx, "log", "--format=%H", "-n", fmt.Sprintf("%d", count), "--skip=1", sha)
+// GetParentCommitsCtx returns up to count commits from sha, newest first, after skipping skip commits.
+func GetParentCommitsCtx(ctx context.Context, repoPath, sha string, count, skip int) ([]string, error) {
+	cmd := newGitCmdContext(ctx, "log", "--format=%H", "-n", fmt.Sprintf("%d", count), fmt.Sprintf("--skip=%d", skip), sha)
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1636,7 +1635,7 @@ func GetRangeCommitsCtx(ctx context.Context, repoPath, rangeRef string) ([]strin
 func GetRangeDiffCtx(
 	ctx context.Context, repoPath, rangeRef string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"diff", rangeRef, "--"}
+	args := []string{"diff", "--src-prefix=a/", "--dst-prefix=b/", rangeRef, "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)
@@ -1650,7 +1649,12 @@ func GetRangeDiffCtx(
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
 // untracked working-tree changes before review diff exclusions are applied.
 func GetDirtyFilesChanged(repoPath string) ([]string, error) {
-	cmd := newGitCmd("status", "--porcelain=v1", "-z", "-uall")
+	return GetDirtyFilesChangedCtx(context.Background(), repoPath)
+}
+
+// GetDirtyFilesChangedCtx lists uncommitted paths, including untracked files.
+func GetDirtyFilesChangedCtx(ctx context.Context, repoPath string) ([]string, error) {
+	cmd := newGitCmdContext(ctx, "status", "--porcelain=v1", "-z", "-uall")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1681,6 +1685,101 @@ func GetDirtyFilesChanged(repoPath string) ([]string, error) {
 	}
 	slices.Sort(files)
 	return files, nil
+}
+
+// SnapshotDirtyFiles records uncommitted paths without modifying the index.
+func SnapshotDirtyFiles(ctx context.Context, repoPath string) (map[string]string, error) {
+	root, err := GetRepoRootCtx(ctx, repoPath)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := GetDirtyFilesChangedCtx(ctx, root)
+	if err != nil || len(paths) == 0 {
+		return nil, err
+	}
+	files := make(map[string]string, len(paths))
+	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		disk, err := diskFingerprint(ctx, filepath.Join(root, path))
+		if err != nil {
+			return nil, fmt.Errorf("snapshot %q: %w", path, err)
+		}
+		files[strings.TrimSuffix(path, "/")] = disk
+	}
+	return files, nil
+}
+
+// DirtyFilesUnchanged compares working copies, including paths that became
+// clean when the agent staged content that already matched HEAD.
+func DirtyFilesUnchanged(ctx context.Context, root string, before, after map[string]string) (bool, error) {
+	for path, disk := range after {
+		if before[path] != disk {
+			return false, nil
+		}
+	}
+	for path, old := range before {
+		if _, dirty := after[path]; dirty {
+			continue
+		}
+		disk, err := diskFingerprint(ctx, filepath.Join(root, path))
+		if err != nil {
+			return false, fmt.Errorf("snapshot %q: %w", path, err)
+		}
+		if disk != old {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func diskFingerprint(ctx context.Context, path string) (string, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return "missing", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case info.Mode().IsRegular():
+		mode := info.Mode() & 0o100
+		f, err := os.Open(path)
+		if errors.Is(err, fs.ErrPermission) {
+			return fmt.Sprintf("unreadable:%o", mode), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		hash := sha256.New()
+		if _, err := io.Copy(hash, f); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%o:%x", mode, hash.Sum(nil)), nil
+	case info.Mode()&os.ModeSymlink != 0:
+		target, err := os.Readlink(path)
+		return "link:" + target, err
+	case info.IsDir():
+		if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+			head, err := ResolveSHACtx(ctx, path, "HEAD")
+			if err != nil {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				break
+			}
+			dirty, err := SnapshotDirtyFiles(ctx, path)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s:%q", head, dirty), nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return info.Mode().Type().String(), nil
 }
 
 // EmptyTreeSHA is the SHA of an empty tree in git, used for diffing against
@@ -2056,12 +2155,11 @@ func isBinaryContent(content []byte) bool {
 	return false
 }
 
-// GetRangeFilesChangedCtx returns the files changed in a range (e.g.
-// "mergeBase..HEAD").
+// GetRangeFilesChangedCtx returns changed paths present at the end of the range.
 func GetRangeFilesChangedCtx(
 	ctx context.Context, repoPath, rangeRef string,
 ) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff", "--name-only", rangeRef)
+	cmd := newGitCmdContext(ctx, "diff", "--name-only", "-z", "--diff-filter=d", rangeRef, "--")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -2069,20 +2167,10 @@ func GetRangeFilesChangedCtx(
 		return nil, fmt.Errorf("git diff --name-only: %w", err)
 	}
 
-	text := strings.TrimSpace(string(out))
-	if text == "" {
+	if len(out) == 0 {
 		return nil, nil
 	}
-
-	lines := strings.Split(text, "\n")
-	var files []string
-	for _, line := range lines {
-		if line != "" {
-			files = append(files, line)
-		}
-	}
-
-	return files, nil
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
 }
 
 // GetRangeStartCtx returns the start commit (first parent before range) for
@@ -2223,12 +2311,21 @@ func WorktreePathForBranch(repoPath, branch string) (string, bool, error) {
 	return repoPath, false, nil
 }
 
-// GetHooksPath returns the path to the hooks directory,
-// respecting core.hooksPath. Relative paths are resolved
-// against the main repository root (not the worktree root)
-// so that linked worktrees share the same hooks directory.
-func GetHooksPath(repoPath string) (string, error) {
-	cmd := newGitCmd("rev-parse", "--git-path", "hooks")
+// EffectiveHooksPath returns where Git runs hooks in this checkout,
+// including global and system configuration.
+func EffectiveHooksPath(ctx context.Context, root string) (string, error) {
+	path, err := queryHooksPath(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	return path, nil
+}
+
+func queryHooksPath(ctx context.Context, repoPath string) (string, error) {
+	cmd := newGitCmdContext(ctx, "rev-parse", "--git-path", "hooks")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -2238,8 +2335,18 @@ func GetHooksPath(repoPath string) (string, error) {
 		)
 	}
 
-	hooksPath := normalizeMSYSPath(string(out))
+	return normalizeMSYSPath(string(out)), nil
+}
 
+// GetHooksPath returns the path to the hooks directory,
+// respecting core.hooksPath. Relative paths are resolved
+// against the main repository root (not the worktree root)
+// so that linked worktrees share the same hooks directory.
+func GetHooksPath(repoPath string) (string, error) {
+	hooksPath, err := queryHooksPath(context.Background(), repoPath)
+	if err != nil {
+		return "", err
+	}
 	if !filepath.IsAbs(hooksPath) {
 		// Resolve against the main repo root so linked
 		// worktrees get the same hooks directory.

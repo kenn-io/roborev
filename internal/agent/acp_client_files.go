@@ -155,6 +155,7 @@ func (c *acpClient) WriteTextFile(ctx context.Context, params acp.WriteTextFileR
 	// Enforce authorization at point of operation.
 	if !c.agent.mutatingOperationsAllowed() {
 		if c.agent.effectivePermissionMode() == c.agent.ReadOnlyMode {
+			c.recordToolRefusal()
 			return acp.WriteTextFileResponse{}, fmt.Errorf("write operation not permitted in read-only mode")
 		}
 		return acp.WriteTextFileResponse{}, fmt.Errorf("write operation not permitted unless auto-approve mode is explicitly enabled")
@@ -169,6 +170,10 @@ func (c *acpClient) WriteTextFile(ctx context.Context, params acp.WriteTextFileR
 	validatedPath, err := c.validateAndResolvePath(params.Path, true) // true = write operation
 	if err != nil {
 		return acp.WriteTextFileResponse{}, fmt.Errorf("failed to validate write path %s: %w", params.Path, err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(validatedPath), 0o755); err != nil {
+		return acp.WriteTextFileResponse{}, fmt.Errorf("failed to create parent directories for %s: %w", validatedPath, err)
 	}
 
 	// Write via temp file + rename to avoid validate-then-write races.
@@ -207,7 +212,7 @@ func (c *acpClient) validateAndResolvePath(requestedPath string, forWrite bool) 
 	if forWrite {
 		// For writes, validate parent directory only since file may not exist yet
 		parentDir := filepath.Dir(absPath)
-		resolvedParent, err := pathresolve.EvalSymlinks(parentDir)
+		resolvedParent, err := pathresolve.EvalSymlinksAllowMissing(parentDir)
 		if err != nil {
 			return "", fmt.Errorf("%w: failed to resolve parent directory symlinks for path %s: %w", ErrPathTraversal, requestedPath, err)
 		}

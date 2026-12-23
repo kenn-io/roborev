@@ -29,7 +29,7 @@ func TestMain(m *testing.M) {
 	case "":
 		// Set the test cadence before any sampler starts. A sampler can outlive
 		// the test that registered it, so later tests must not change it.
-		sampleInterval = 50 * time.Millisecond
+		sampleInterval.Store(int64(50 * time.Millisecond))
 		os.Exit(m.Run())
 	case "setsid":
 		if _, err := syscall.Setsid(); err != nil {

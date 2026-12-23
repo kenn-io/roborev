@@ -143,6 +143,11 @@ roborev enqueue --quiet 2>/dev/null
 
 If the file is missing, run `roborev hook install` to create it.
 
+If that command warns that reviews may not run, a global or system
+`core.hooksPath` points Git to another directory. See
+[Git Hook Maintenance](/docs/guides/repository-management/#git-hook-maintenance)
+for when to ignore the warning and how to fix it.
+
 ### Check the daemon is running
 
 The hook enqueues commits, but the daemon must be running to process the queue.
@@ -228,11 +233,12 @@ persistent failure stays unhealthy until that operation succeeds.
 
 ### Post-commit hook log
 
-roborev logs every post-commit hook invocation to `~/.roborev/post-commit.log`
-as JSONL. Each entry records a timestamp, the repository path, the outcome (`ok`
-or `error`), and a reason when the hook skips or fails. This is useful for
-diagnosing silent hook failures, especially in linked git worktrees where path
-resolution issues can prevent the hook from firing.
+Except during a rebase, roborev logs every post-commit hook invocation to
+`~/.roborev/post-commit.log` as JSONL. Each entry records a timestamp, the
+repository path, the outcome (`ok` or `error`), and a reason when the hook skips
+or fails. This is useful for diagnosing silent hook failures, especially in
+linked git worktrees where path resolution issues can prevent the hook from
+firing.
 
 When the hook cannot queue a commit, it also prints a warning after
 `git commit`, for example

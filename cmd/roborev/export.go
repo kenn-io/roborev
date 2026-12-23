@@ -101,6 +101,9 @@ next_cursor value from a previous export to resume strictly after that position.
 still apply. Every non-empty export includes next_cursor; truncated means more
 matching rows are available immediately.
 
+An empty --since, --until, --updated-since, --repo, or --project, or a --since
+later than --until, is an error.
+
 A cursor that can no longer resume exits with code 3: it is from another
 database, or its review was rerun or removed. Discard it and backfill with
 --since. Other cursor errors exit 1.
@@ -129,6 +132,9 @@ unstructured Markdown reviews).`),
 			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
 				return errors.New("invalid export cursor: empty value")
 			}
+			if err := rejectEmptyExportValues(cmd, "since", "until", "updated-since", "repo", "project"); err != nil {
+				return err
+			}
 			limitSet := cmd.Flags().Changed("limit")
 			opts.schemaVersionSet = cmd.Flags().Changed("schema-version")
 			if err := validateExportReviewsOpts(&opts, limitSet); err != nil {
@@ -154,14 +160,26 @@ unstructured Markdown reviews).`),
 		fmt.Sprintf("export schema version (supported: %s; omit for daemon default %d)", daemon.FormatSupportedExportReviewsSchemaVersions(), daemon.ExportReviewsSchemaVersion),
 	)
 	cmd.Flags().StringVar(&opts.since, "since", "", "inclusive completed_at lower bound (RFC3339 or YYYY-MM-DD)")
-	cmd.Flags().StringVar(&opts.until, "until", "", "exclusive completed_at upper bound (RFC3339 or YYYY-MM-DD)")
+	cmd.Flags().StringVar(&opts.until, "until", "", "completed_at upper bound (RFC3339 exclusive; YYYY-MM-DD includes that UTC day)")
 	cmd.Flags().StringVar(&opts.cursor, "cursor", "", "opaque next_cursor from a previous export; resumes after that cursor and cannot be used with --since")
 	cmd.Flags().BoolVar(&opts.closedOnly, "closed-only", false, "only include reviews marked closed")
 	cmd.Flags().StringVar(&opts.updatedSince, "updated-since", "", "inclusive updated_at lower bound (RFC3339 or YYYY-MM-DD); a filter that combines with --cursor and the other flags")
-	cmd.Flags().StringVar(&opts.repo, "repo", "", "exact exported repo identifier filter")
+	cmd.Flags().StringVar(&opts.repo, "repo", "", "repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address")
 	cmd.Flags().StringVar(&opts.project, "project", "", "exact project display-name filter")
 	cmd.Flags().IntVar(&opts.limit, "limit", 0, "maximum number of top-level reviews to emit")
 	return cmd
+}
+
+// rejectEmptyExportValues stops an explicit empty time bound or filter, such as
+// one read from an unset shell variable, from widening the export.
+func rejectEmptyExportValues(cmd *cobra.Command, names ...string) error {
+	for _, name := range names {
+		flag := cmd.Flags().Lookup(name)
+		if flag.Changed && strings.TrimSpace(flag.Value.String()) == "" {
+			return fmt.Errorf("invalid --%s: empty value", name)
+		}
+	}
+	return nil
 }
 
 func validateExportReviewsOpts(opts *exportReviewsOpts, limitSet bool) error {

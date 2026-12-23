@@ -41,14 +41,6 @@ command = "codex-acp"
 
 Grok Build is a first-class CommandAgent (`--agent grok`), not an ACP adapter.
 
-### Environment Variable Override
-
-Override the ACP command for a single invocation without editing config files:
-
-```bash
-ROBOREV_ACP_ADAPTER_COMMAND=/opt/agents/my-custom-acp roborev review HEAD
-```
-
 ### Verifying the Setup
 
 Confirm the configured command is on your PATH, then run a review to test
@@ -363,6 +355,18 @@ ACP agents run as subprocesses with the following guardrails:
     at 1 MB.
 
 ## Troubleshooting
+
+### "stopped because roborev refused"
+
+Read-only jobs can't run commands or edit files. When roborev refuses one, some
+agents, including Codex, may end the whole turn. roborev then asks the agent
+once more, telling it not to run commands or edit files, and to say so if it
+can't read something it needs.
+
+If you see this error, the review didn't finish. The job log may show which
+command or edit was refused. Pass `--agent <other>` to use another reviewer, or
+set [`default_backup_agent`](/docs/configuration/#backup-agents) so roborev
+switches for you.
 
 ### "no Codex ACP wrapper command was found"
 

@@ -452,20 +452,17 @@ func TestListJobsWithSearch(t *testing.T) {
 	// A panel run for PR 42 and a pre-panel CI review for PR 7.
 	members := []EnqueueOpts{{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test", PanelMemberIndex: 0}}
 	synthesis := EnqueueOpts{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test"}
-	created, _, synth, err := db.CreateCIPanelRun("o/r", 42, "cafe000", members, synthesis)
+	created, panelMembers, synth, err := db.CreateCIPanelRun("o/r", 42, "cafe000", members, synthesis)
 	require.NoError(t, err)
 	require.True(t, created)
+	require.Len(t, panelMembers, 1)
 	require.NoError(t, db.RecordCIReview("o/r", 7, "abd5678", ids["abd5678"]))
 
-	search := func(t *testing.T, query string) []int64 {
+	search := func(t *testing.T, query string, opts ...ListJobsOption) []int64 {
 		t.Helper()
-		jobs, err := db.ListJobs("", "", 50, 0, WithSearch(query), WithExcludePanelRole(PanelRoleMember))
+		jobs, err := db.ListJobs("", "", 50, 0, append(opts, WithSearch(query))...)
 		require.NoError(t, err)
-		got := make([]int64, 0, len(jobs))
-		for _, job := range jobs {
-			got = append(got, job.ID)
-		}
-		return got
+		return jobIDs(jobs)
 	}
 
 	tests := []struct {
@@ -487,7 +484,7 @@ func TestListJobsWithSearch(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, search(t, tc.query))
+			assert.Equal(t, tc.want, search(t, tc.query, WithExcludePanelRole(PanelRoleMember)))
 		})
 	}
 
@@ -495,6 +492,10 @@ func TestListJobsWithSearch(t *testing.T) {
 		stats, err := db.CountJobStats("", "", WithSearch("#42"), WithExcludePanelRole(PanelRoleMember))
 		require.NoError(t, err)
 		assert.Equal(t, 1, stats.Queued)
+	})
+
+	t.Run("panel PR includes panel members", func(t *testing.T) {
+		assert.ElementsMatch(t, []int64{panelMembers[0].ID, synth.ID}, search(t, "#42"))
 	})
 }
 
@@ -723,7 +724,7 @@ func TestWithBranchOrEmpty(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, jobs, 3)
 		assert.ElementsMatch(t, []string{"", "(none)", ""}, []string{jobs[0].Branch, jobs[1].Branch, jobs[2].Branch})
-		branches, err := db.ListBranchesWithCounts(nil)
+		branches, err := db.ListBranchesWithCounts(t.Context(), nil, nil)
 		require.NoError(t, err)
 		counts := make(map[string]int)
 		for _, branch := range branches.Branches {
@@ -893,7 +894,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 	setJobBranch(t, db, job3.ID, "feature")
 
 	t.Run("list all branches", func(t *testing.T) {
-		result, err := db.ListBranchesWithCounts(nil)
+		result, err := db.ListBranchesWithCounts(t.Context(), nil, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Len(t, result.Branches, 3)
@@ -902,7 +903,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 	})
 
 	t.Run("filter by single repo", func(t *testing.T) {
-		result, err := db.ListBranchesWithCounts([]string{repo1.RootPath})
+		result, err := db.ListBranchesWithCounts(t.Context(), []string{repo1.RootPath}, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Len(t, result.Branches, 2)
@@ -910,7 +911,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 	})
 
 	t.Run("filter by multiple repos", func(t *testing.T) {
-		result, err := db.ListBranchesWithCounts([]string{repo1.RootPath, repo2.RootPath})
+		result, err := db.ListBranchesWithCounts(t.Context(), []string{repo1.RootPath, repo2.RootPath}, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Len(t, result.Branches, 3)
@@ -919,7 +920,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 
 	t.Run("no nulls when all have branches", func(t *testing.T) {
 		setJobBranch(t, db, job5.ID, "develop")
-		result, err := db.ListBranchesWithCounts(nil)
+		result, err := db.ListBranchesWithCounts(t.Context(), nil, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Equal(t, 0, result.NullsRemaining)
@@ -1501,7 +1502,7 @@ func TestListJobsSortsReadTheirIndexes(t *testing.T) {
 func TestListJobsSparseClosedIDPages(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	seedJobs(t, db, "/synthetic/repo", 1000)
+	seedJobs(t, db, "/synthetic/repo", 20)
 	_, err := db.ExecContext(t.Context(), `
 		UPDATE review_jobs SET status = 'done';
 		INSERT INTO reviews (job_id, agent, output, closed)

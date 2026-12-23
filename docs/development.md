@@ -165,7 +165,6 @@ To add an agent:
     `internal/ghaction/ghaction.go`, and to the `AgentInstallCmd` switch (and
     `AgentEnvVar` if it needs an API key) in the same file. Leaving an agent
     out of `allowedAgents` is deliberate for agents that cannot run in Actions.
-    Update the `--agent` help in `cmd/roborev/ghaction.go` to match.
 1. Add the agent to the `--agent` help strings in `cmd/roborev/init_cmd.go` and
     `cmd/roborev/review.go`.
 1. Add the agent to `expectedAgents` in
@@ -291,8 +290,9 @@ starts a daemon, service, or container. Run the pull request tests locally with
 
 CI uses GitHub-hosted `ubuntu-26.04`, `macos-latest`, and `windows-2025`
 runners. Test jobs restore a daily Go module and build cache saved by main's
-test legs for each OS. Other jobs use the default `actions/setup-go` cache. The
-lint job also restores main's custom golangci-lint binary and analysis cache.
+test legs for each OS. The lint job restores its own daily cache saved on main:
+Go build results, modules, the custom golangci-lint binary, and its analysis
+results. Other jobs use the default `actions/setup-go` cache.
 
 The exceptions are the seconds-long `CI gate`, `go-changes`, and
 `Sibling pins on main` jobs. They run on the Namespace profile

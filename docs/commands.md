@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-21
+last_edited: 2026-12-22
 title: Command Cheat Sheet
 description: Quick reference for all roborev commands and flags
 ---
@@ -102,10 +102,9 @@ roborev job comment --job 42 "Fixed and verified the findings"
 roborev job close 42
 ```
 
-`fix` runs a foreground agent that can edit and commit code and closes completed
-jobs automatically. Re-review the resulting commit for fresh verification.
-`fix --list` previews work, and `refine` automates repeated review and fix
-cycles.
+`fix` runs a foreground agent that can edit and commit code and requests a
+review of the fix commit. `fix --list` previews work, and `refine` automates
+repeated review and fix cycles.
 
 ### IDs, repositories and servers
 
@@ -195,6 +194,13 @@ specialized hook and sync overrides.
 
 ## Essentials
 
+If the repository already has a `post-commit` hook, `roborev init` adds its
+review command only when the hook is a shell script. Make a hook in another
+language, such as Python or Node, run `roborev post-commit` itself. On macOS and
+Linux, Git skips a hook that isn't executable, so run `chmod +rx` on it. Run
+`roborev doctor` to check whether Git can run the hook and whether it calls
+roborev.
+
 ```bash
 roborev init --agent codex    # Initialize repo + daemon + hook
                                  # --no-daemon: skip auto-starting daemon
@@ -219,6 +225,11 @@ roborev version                  # Show version
 roborev version --json           # Show stable machine-readable version data
 roborev doctor                   # Diagnose setup and configuration problems
 ```
+
+If `.roborev.toml` already exists, `roborev init --agent codex` doesn't change
+it. To set this repo's default agent, set `agent = 'codex'` in `.roborev.toml`,
+above any `[section]`. Workflow settings in `.roborev.toml`, like
+`review_agent`, override that default.
 
 When the binary was built without the production web assets, the human-readable
 `roborev version` output appends
@@ -405,8 +416,8 @@ current branch by default. Use `--all-branches` to omit the branch filter.
 `--all-branches` and `--branch` cannot be combined.
 
 `--status` takes one of `queued`, `running`, `done`, `failed`, `canceled`,
-`applied`, `rebased` or `skipped`. An unknown status exits with code `4`. A
-repeated `--status` or a positional argument exits with code `2`. Run one
+`applied`, `rebased` or `skipped`. An unknown or empty status exits with code
+`4`. A repeated `--status` or a positional argument exits with code `2`. Run one
 command per status to check several states.
 
 Jobs created by `roborev analyze` record the analysis type and the files that
@@ -551,13 +562,13 @@ roborev export reviews --updated-since 2026-07-01T00:00:00Z
 | `--format json` | Output format. JSON is the only supported format and the default |
 | `--profile content\|metadata` | Export profile. `content` is the default |
 | `--schema-version <n>` | Export schema version to request (supported: `2`). Omit to use the connected daemon's current default (`2`); consumers requiring stability across upgrades should pass `--schema-version 2` explicitly |
-| `--since <time>` | Inclusive `completed_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD` |
-| `--until <time>` | Exclusive `completed_at` upper bound. Accepts RFC3339 or `YYYY-MM-DD` |
+| `--since <time>` | Inclusive `completed_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty or later than `--until` |
+| `--until <time>` | `completed_at` upper bound. RFC3339 is exclusive; `YYYY-MM-DD` includes that full UTC day. Cannot be empty |
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--closed-only` | Include only reviews you have marked resolved |
-| `--updated-since <time>` | Inclusive `updated_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Combines with every other flag, including `--cursor` |
-| `--repo <id>` | Exact exported repo identifier, usually `github.com/org/repo` |
-| `--project <name>` | Exact local project/workspace label |
+| `--updated-since <time>` | Inclusive `updated_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Combines with every other flag, including `--cursor`. Cannot be empty |
+| `--repo <id>` | Repository as exported in `repo`, such as `github.com/org/repo`. Also accepts its HTTPS, `ssh://`, or `git@host:org/repo` remote address. Cannot be empty |
+| `--project <name>` | Exact local project/workspace label. Cannot be empty |
 | `--limit <n>` | Maximum top-level reviews to emit |
 
 `roborev export reviews` emits one JSON document containing completed reviews.
@@ -567,8 +578,9 @@ Both profiles include these fields on each top-level review:
 |-------|------|---------|
 | `source_machine_id` | UUID | Machine that ran the review. Omitted when unknown. It differs from `exported_by_machine_id` when sync pulled the review from another machine |
 | `exported_by_machine_id` | UUID | Machine running the export |
+| `repo` | string | Repository the review belongs to. HTTPS, `ssh://`, and `git@host:org/repo` remotes export as `host/org/repo`, so clones of one repository share a value. A `.roborev-id` value or any other remote address exports unchanged. A repository without a remote exports `local://` plus its path, while older records with no identity export the directory name |
 
-A daemon that predates these fields omits both.
+A daemon that predates the machine ID fields omits both.
 
 roborev stores each review as a JSON review document. The default `content`
 profile exports that document in two fields, on every top-level review and on
@@ -760,9 +772,9 @@ by more than your sync delay so those changes are not missed.
 
 After upgrading, run one full export without `--cursor` or `--updated-since` to
 correct reviews exported by older releases: `source_machine_id` on any review,
-and `commit_sha`, which was `null` on panel reviews of a single commit. Reviews
-already stamped with the local machine remain indistinguishable from local
-reviews.
+`repo`, which held the raw remote address, and `commit_sha`, which was `null` on
+panel reviews of a single commit. Reviews already stamped with the local machine
+remain indistinguishable from local reviews.
 
 !!! warning "Review content may be sensitive"
 
@@ -784,8 +796,8 @@ roborev export ci-metrics --legacy
 | Flag | Description |
 |------|-------------|
 | `--format json` | Output format. JSON is the only supported format and the default |
-| `--since <time>` | Inclusive `posted_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD` |
-| `--until <time>` | Exclusive `posted_at` upper bound. Accepts RFC3339 or `YYYY-MM-DD` |
+| `--since <time>` | Inclusive `posted_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty or later than `--until` |
+| `--until <time>` | `posted_at` upper bound. RFC3339 is exclusive; `YYYY-MM-DD` includes that full UTC day. Cannot be empty |
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--limit <n>` | Maximum panels to emit |
 | `--legacy` | Export the frozen pre-panel CI era as a one-time backfill instead of panel runs |
@@ -834,8 +846,8 @@ roborev export ci-costs --legacy
 | Flag | Description |
 |------|-------------|
 | `--format json` | Output format. JSON is the only supported format and the default |
-| `--since <time>` | Inclusive `finished_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD` |
-| `--until <time>` | `finished_at` upper bound. RFC3339 is exclusive; `YYYY-MM-DD` includes that full UTC day |
+| `--since <time>` | Inclusive `finished_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty or later than `--until` |
+| `--until <time>` | `finished_at` upper bound. RFC3339 is exclusive; `YYYY-MM-DD` includes that full UTC day. Cannot be empty |
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--limit <n>` | Maximum jobs to emit |
 | `--legacy` | Export the frozen pre-panel CI era as a one-time backfill instead of panel jobs |
@@ -967,8 +979,8 @@ of a fix that changes only documentation and tests. See
 
 `refine`, `--list`, `--plan-only`, and `--all-branches` share committed reviews
 across clones of the same repository. Branch discovery checks that the local
-branch contains the reviewed commit or range endpoint. Uncommitted reviews stay
-with their checkout.
+branch contains the reviewed commit or range endpoint. `roborev fix` skips
+uncommitted and compacted reviews from other checkouts.
 
 `--plan-only` snapshots completed failed reviews in the selected branch or
 `--since` range, including range reviews. Single-branch selection uses commit
@@ -1020,6 +1032,26 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 
 ## Fixing Reviews
 
+`roborev fix` queues a review of the fix commit if it doesn't already have one.
+If your hook batches commits, waits for a quiet period, or reviews whole
+branches, the fix commit gets its own review in addition to the hook's review.
+
+`roborev fix` closes a review after the agent makes changes for it. If the agent
+changes nothing, the review stays open with a comment containing the agent's
+report, unless the agent reports that every finding is below the minimum
+severity. A commit, a change to a tracked file (even one with uncommitted
+edits), or adding or removing an untracked file that Git doesn't ignore counts
+as a change. Edits to existing untracked files count, too.
+
+With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
+the agent changes anything, roborev closes every review in that batch, including
+ones whose findings the agent skipped.
+
+If `fix` can't queue a review of the fix commit, it leaves the original reviews
+open and comments on each with the commit ID. If the fix commit is excluded from
+reviews, or reviews are paused for the repository, no review is queued and the
+original reviews still close.
+
 ```bash
 roborev fix                        # Fix all open reviews on this branch
 roborev fix 123                    # Fix a specific review by job ID
@@ -1053,7 +1085,7 @@ roborev fix --min-severity medium  # Skip low-severity findings
 | `--batch-size <n>` | Pack up to N reviews into each agent invocation, bounded by `max_prompt_size`. Multiple invocations are issued when more than N reviews are open. Mutually exclusive with `--batch` and `--list`. |
 | `--resume` | Reuse the agent's session ID across calls within a single fix run so chained fixes build on prior context |
 | `--resume-session <id>` | Start fixing in an existing agent session and reuse it across calls |
-| `--list` | List open reviews with details (job ID, ref, branch, agent, verdict) without running any fixes |
+| `--list` | List open reviews with details (job ID, ref or analysis type and files, branch, agent, verdict) without running any fixes |
 | `--newest-first` | Process jobs newest first instead of oldest first |
 | `--min-severity <level>` | Only fix findings at or above this severity (`low`/`medium`/`high`/`critical`) |
 
@@ -1206,11 +1238,11 @@ selected reviews:
 - From a detached HEAD, a default run creates one branchless compact job.
 
 A branchless compact job, made only by `--all-branches` or a detached HEAD,
-belongs to the whole repository. `roborev fix` finds it from any branch or
-detached HEAD, including a branch that lacks its original commits, but not with
-`fix --branch`. Compact prints every job it creates; with `--wait` it waits for
-each in turn and prints how to fix it. If one fails, compact keeps waiting for
-the rest and reports every failure at the end.
+appears in shared history. In its own clone, `roborev fix` finds it from any
+branch or detached HEAD, including a branch that lacks its original commits, but
+not with `fix --branch`. Compact prints every job it creates; with `--wait` it
+waits for each in turn and prints how to fix it. If one fails, compact keeps
+waiting for the rest and reports every failure at the end.
 
 Each compact review replaces its sources. They close in the same database
 transaction that saves it, so a failed or canceled compact closes nothing.
@@ -1233,6 +1265,10 @@ because rerunning would delete the only copy of the findings its closed sources
 handed over. Run `roborev compact` again instead.
 
 ## Review Statistics
+
+For the current repository, `report summary` and `report cost` include committed
+reviews from matching checkouts, even when reviews synced before you cloned the
+repository. Use `--repo` to limit results to one checkout.
 
 ```bash
 roborev report summary                     # Last 7 days, current repo
@@ -1270,7 +1306,13 @@ The summary includes:
 - **Repos** (with `--all`): Per-repo breakdown with pass/fail/addressed counts
 - **Failures**: Total failures, retries, and error categories
 - **Cost**: Approximate agent spend for eligible jobs in the same time window,
-    with coverage when only some jobs reported cost
+    with coverage when only some jobs are fully priced
+
+A review panel counts once, by its combined verdict, in **Verdicts** and in the
+pass, fail, and addressed counts under **Repos**. **Agent breakdown** counts
+each job's own verdict, so its passes and failures can differ from those totals.
+For example, a panel whose combined verdict is fail adds one failure to
+**Verdicts**, while a member that passed still adds a pass for its agent.
 
 ### CI run health
 
@@ -1447,8 +1489,14 @@ roborev report cost --json              # Structured output for scripting
 Cost is approximate and partial by design. roborev sums stored `cost_usd` values
 from jobs where an agent actually ran, so the result is a lower bound when some
 agents or models do not report cost. Human output shows coverage, for example
-`Approx cost: ~$12.50  (8/10 jobs reported cost)`. JSON output includes
+`Approx cost: ~$12.50  (8/10 jobs fully priced)`. JSON output includes
 `total_usd`, `jobs_with_cost`, `jobs_total`, and `complete`.
+
+`report cost`, the cost total in `report summary`, and the aggregate cost in the
+terminal UI's queue status line mark coverage incomplete when this machine
+records that a job discarded an attempt in which an agent ran, whether through a
+retry, failover, rerun, interruption, or promotion to a design review by the
+classifier; the total includes only the latest attempt's known cost.
 
 See [Token Usage](#token-usage) for how per-job token and cost data is
 collected.
@@ -1626,7 +1674,7 @@ roborev report insights --json                  # Output as JSON
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
 | `--wait` | Wait for completion and display result (default: true) |
-| `--json` | Output job info as JSON |
+| `--json` | Return job info immediately, overriding the default wait. Omit `--wait` or use `--wait=false`. |
 
 Analyzes failing code reviews together with measured finding outcomes for the
 same completion-time window to identify recurring patterns and recommend at most
@@ -1750,14 +1798,14 @@ roborev ci review --comment                  # Post results as PR/MR comment
 
 | Flag | Description |
 |------|-------------|
-| `--ref <range>` | Git ref or range to review (default: auto-detect from `GITHUB_REF` or `CI_COMMIT_SHA`) |
+| `--ref <range>` | Git ref or range to review (default: in GitHub Actions, the PR's merge base to its head, from `GITHUB_EVENT_PATH`; in GitLab CI, the [detected range](/docs/integrations/gitlab/)) |
 | `--comment` | Post results as a PR comment (GitHub) or MR note (GitLab) |
 | `--gh-repo <owner/repo>` | GitHub repo (default: `GITHUB_REPOSITORY` env var) |
 | `--gl-repo <group/project>` | GitLab project path, subgroups allowed (default: `CI_MERGE_REQUEST_PROJECT_PATH`, then `CI_PROJECT_PATH`); mutually exclusive with `--gh-repo` |
 | `--gl-host <url>` | GitLab server URL or hostname; selects GitLab (default: `CI_SERVER_URL`, then `GITLAB_HOST`/`GL_HOST`); hardcode it in the job script when `GITLAB_TOKEN` is protected; mutually exclusive with `--gh-repo` |
 | `--pr <number>` | PR number / GitLab MR IID (default: `GITHUB_EVENT_PATH` or `CI_MERGE_REQUEST_IID`) |
-| `--agent <names>` | Agents to use (comma-separated, default: auto-detect) |
-| `--review-types <types>` | Review types to run (comma-separated: `security`, `design`, `lookahead`, `test-value`, `exhaustive`, `default`) |
+| `--agent <names>` | Agents to use (comma-separated, default: `[ci]` config, then auto-detect) |
+| `--review-types <types>` | Review types to run (comma-separated: `security`, `design`, `lookahead`, `test-value`, `exhaustive`, `default`; default: `[ci]` config, then `security`) |
 | `--reasoning <level>` | Legacy (`fast`/`standard`/`thorough`/`maximum`) or exact (`low`/`medium`/`high`/`xhigh`/`max`) reasoning |
 | `--min-severity <level>` | Lowest severity that fails the combined review (`low`/`medium`/`high`/`critical`); lower findings are still reported |
 | `--upsert-comments` | Update the previous roborev comment instead of adding one (overrides `[ci] upsert_comments`) |
@@ -1770,12 +1818,23 @@ Refs such as `HEAD~3..HEAD` resolve to commit SHAs before the agents start.
 Prompts, finding location checks, synthesis, and the final comment use those
 same commits even if a branch moves during the review.
 
+Without flags, `ci review` runs the agents and review types from the `[ci]`
+config, including a `[ci.reviews]` table. With only `--agent`, each agent runs
+the types the config gives it. An agent with no types in the table, whether
+unlisted or set to `[]`, runs every type in the table; to skip an agent, leave
+it out of `--agent`. With `--review-types`, every agent runs the types you name.
+The agents come from `--agent`, or else from `[ci] agents` or auto-detection,
+not from the table. If the config lists no reviews, as with an empty
+`[ci.reviews]` table in the repo, `ci review` skips the review and exits `0`
+unless you pass `--review-types`.
+
 With `--comment`, roborev calls the forge only when at least one completed agent
 produced substantive review output. Empty responses and roborev's empty-output
 placeholder do not qualify. If every agent fails before producing output, the
 command writes its diagnostic summary to the CI log, makes no comment request,
-and exits nonzero for actionable failures. An all-quota batch keeps its existing
-successful exit because there is no actionable review failure.
+and exits nonzero for actionable failures. A batch stopped only by exhausted
+quota or provider outages exits successfully because there is no actionable
+review failure.
 
 In GitHub Actions, `ci review` auto-detects `GITHUB_REPOSITORY`, `GITHUB_REF`,
 and `GITHUB_EVENT_PATH` so you can run it with no flags. Outside GitHub Actions,
@@ -1799,7 +1858,7 @@ script is not. See the [GitLab Integration](/docs/integrations/gitlab/) trust
 model.
 
 Exit codes: `0` on success or when all agents were skipped due to quota
-exhaustion, non-zero on real failures.
+exhaustion or provider outages, non-zero on real failures.
 
 See: [GitHub Integration](/docs/integrations/github/),
 [GitLab Integration](/docs/integrations/gitlab/)
@@ -1846,14 +1905,18 @@ See: [GitHub Integration](/docs/integrations/github/)
 
 ```bash
 roborev analyze duplication ./...                   # Find duplication
-roborev analyze refactor --fix *.go                # Suggest and apply refactors
-roborev analyze complexity --per-file src/*.go      # One job per file
-roborev analyze test-fixtures internal/*_test.go   # Find test helper opportunities
+roborev analyze refactor --fix "*.go"              # Suggest and apply refactors
+roborev analyze complexity --per-file "src/*.go"    # One job per file
+roborev analyze test-fixtures "internal/*_test.go" # Find test helper opportunities
 roborev analyze refactor --branch                  # Analyze changed files on branch
 roborev analyze refactor --branch=feature-xyz      # Analyze a specific branch
 roborev analyze security ./...                     # Security-focused analysis
 roborev analyze --list                             # List analysis types
 ```
+
+With `--fix`, the analysis job stays open if the agent makes no changes or
+leaves changes uncommitted without making any commit. If the agent commits only
+part of a fix, the job still closes, so check `git status` for the rest.
 
 | Flag | Description |
 |------|-------------|
@@ -1863,13 +1926,18 @@ roborev analyze --list                             # List analysis types
 | `--wait` | Wait for completion and display result |
 | `--quiet` | Suppress output |
 | `--branch [name]` | Analyze files changed on branch (optionally specify branch name) |
-| `--base <branch>` | Base branch for `--branch` comparison (default: auto-detect) |
+| `--base <branch>` | Set the comparison base (default: auto-detect). Requires `--branch`. |
 | `--per-file` | One analysis job per file |
-| `--fix` | Analyze then apply fixes automatically |
+| `--fix` | Analyze then apply fixes automatically. With `--branch`, check out the named branch first. |
 | `--fix-agent <name>` | Agent for fix step |
-| `--json` | Output job info as JSON |
+| `--json` | Return job info immediately, including in `--per-file` mode. Incompatible with `--wait` and `--fix`. |
 | `--list` | List available analysis types |
 | `--show-prompt <type>` | Show prompt template |
+
+With `--fix`, if roborev can't queue a review of the fix commit, it leaves the
+analysis job open and comments on it with the commit ID. It prints a warning
+even with `--quiet`. If the fix commit is excluded from reviews, the analysis
+job still closes.
 
 See: [Assisted Refactoring](/docs/guides/assisted-refactoring/)
 
@@ -1899,8 +1967,12 @@ See: [Custom Agent Tasks](/docs/advanced/custom-tasks/)
 
 ## Configuration
 
+By default, `config get` and `config list` show each key's own value across
+global, project, and repo settings. They don't substitute another key's value
+when a review would fall back to it.
+
 ```bash
-roborev config get agent             # Get value (merged: local then global)
+roborev config get agent             # Get merged value for this repo
 roborev config get default_agent --global    # Get from global config only
 roborev config get agent --local     # Get from repo config only
 
@@ -1919,7 +1991,7 @@ roborev config validate --local      # Validate repo config only
 |------|-------------|
 | `--global` | Use global config (`~/.roborev/config.toml`) |
 | `--local` | Use repo config (`.roborev.toml`) |
-| `--show-origin` | Show origin column (global/local/default) in list output |
+| `--show-origin` | Show where each value comes from (`local`, `project`, `global`, `default`, or `local+global`) in list output |
 
 See: [Configuration](/docs/configuration/)
 

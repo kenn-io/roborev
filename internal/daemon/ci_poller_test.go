@@ -639,7 +639,7 @@ func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
 	cfg.CI.GitHubAppPrivateKey = pemData
 	cfg.CI.GitHubAppInstallationID = 111111
 	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
-	require.NoError(t, p.loadTokenProvider(cfg))
+	require.NoError(t, p.connectGitHub(cfg))
 	var reloadedRequests atomic.Int32
 	reloadedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reloadedRequests.Add(1)
@@ -670,7 +670,7 @@ func TestFormatPanelPRComment_TruncationUTF8Safe(t *testing.T) {
 		},
 	}
 
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "", review.UnreadCoverage{})
 
 	require.True(t, utf8.ValidString(comment), "truncated panel comment is not valid UTF-8")
 	assert.Contains(t, comment, "...(truncated)", "expected truncation suffix")
@@ -687,7 +687,7 @@ func TestFormatPanelPRComment_DoesNotTruncateWhenCommentFits(t *testing.T) {
 		},
 	}
 
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "", review.UnreadCoverage{})
 
 	assert.LessOrEqual(t, len(comment), review.MaxCommentLen)
 	assert.NotContains(t, comment, "...(truncated)")
@@ -5003,4 +5003,134 @@ func TestPRDiscussionPreservesAllCommentsAndBodies(t *testing.T) {
 	for _, comment := range comments {
 		assert.Contains(t, context, comment.Body)
 	}
+}
+
+func TestCIPollerReloadFirstEnableUsesConfiguredGitHubAPIURL(t *testing.T) {
+	t.Setenv("GITHUB_API_URL", "")
+	t.Setenv("GH_TOKEN", "test-token")
+	synctest.Test(t, func(t *testing.T) {
+		db := testutil.OpenTestDB(t)
+		cfg := config.DefaultConfig()
+		cfg.CI.Enabled = false
+		path := filepath.Join(t.TempDir(), "config.toml")
+		server := newServerWithLogs(db, cfg, path, newTestErrorLog(), newTestActivityLog())
+		t.Cleanup(func() { require.NoError(t, server.Close()) })
+		p := NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+		p.repoResolver.canonicalRepoFn = nil
+		var requests []string
+		p.prListHTTP.Transport = handlerRoundTripper{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, r.URL.Host+r.URL.Path)
+			assert.NoError(t, json.NewEncoder(w).Encode([]any{}))
+		})}
+		server.SetCIPoller(p)
+
+		writeTestFile(t, path, `[ci]
+enabled = true
+github_api_url = "https://github.example.com/api/v3"
+repos = ["acme/api"]
+`)
+		require.NoError(t, server.configWatcher.reloadConfig())
+		synctest.Wait()
+		require.Equal(t, []string{"github.example.com/api/v3/repos/acme/api/pulls"}, requests)
+	})
+}
+
+// Workers authenticate git through the poller even when it never starts.
+func TestCIPollerNeverStartedUsesConfiguredGitHubAPIURL(t *testing.T) {
+	t.Setenv("GITHUB_API_URL", "")
+	t.Setenv("GH_TOKEN", "test-token")
+	cfg := config.DefaultConfig()
+	cfg.CI.Enabled = false
+	cfg.CI.GitHubAPIURL = "https://github.example.com/api/v3"
+	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
+
+	env := strings.Join(p.gitEnvForRepo("acme/api"), "\n")
+
+	assert.Contains(t, env, "=http.https://github.example.com/.extraheader")
+}
+
+type configGetterFunc func() *config.Config
+
+func (f configGetterFunc) Config() *config.Config { return f() }
+
+func TestCIPollerDisabledBeforeFirstPollDoesNotPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		h.Cfg.CI.Repos = []string{"acme/api"}
+		disabled := *h.Cfg
+		disabled.CI.Enabled = false
+		p := h.Poller
+		p.repoResolver.canonicalRepoFn = nil
+		// Only Start sees CI on: it goes off before the poll loop first looks.
+		var reads atomic.Int32
+		p.cfgGetter = configGetterFunc(func() *config.Config {
+			if reads.Add(1) == 1 {
+				return h.Cfg
+			}
+			return &disabled
+		})
+		var polls int
+		p.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+			polls++
+			return nil, nil
+		}
+
+		require.NoError(t, p.Start())
+		defer p.Stop()
+		time.Sleep(11 * time.Minute)
+		synctest.Wait()
+		assert.Zero(t, polls)
+	})
+}
+
+func TestCIPollerReloadEnabled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		h.Cfg.CI.Enabled = false
+		path := filepath.Join(t.TempDir(), "config.toml")
+		server := newServerWithLogs(h.DB, h.Cfg, path, newTestErrorLog(), newTestActivityLog())
+		t.Cleanup(func() { require.NoError(t, server.Close()) })
+		p := h.Poller
+		p.broadcaster = server.Broadcaster()
+		comments := h.CaptureComments()
+		p.cfgGetter = server.ConfigWatcher()
+		p.repoResolver.canonicalRepoFn = nil
+		var polls int
+		p.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+			polls++
+			return nil, nil
+		}
+		server.SetCIPoller(p)
+		reload := func(enabled bool) {
+			writeTestFile(t, path, fmt.Sprintf(`[ci]
+enabled = %t
+repos = ["acme/api"]
+poll_interval = "30s"
+`, enabled))
+			require.NoError(t, server.configWatcher.reloadConfig())
+			synctest.Wait()
+		}
+
+		reload(true)
+		require.Equal(t, 1, polls)
+		panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 20, "headrec111", "base..headrec111",
+			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Finding R"}})
+		reload(false)
+		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+		for _, component := range health.Components {
+			assert.NotEqual(t, "ci", component.Name)
+		}
+		h.completeSynthesisWithReview(t, synth.ID, "## Combined\nVerified finding R.")
+		server.Broadcaster().Broadcast(ciEvent(synth.ID, "review.completed"))
+		synctest.Wait()
+		assert.Len(t, *comments, 1)
+		assert.True(t, h.panelPostedAt(t, panel.ID))
+		time.Sleep(65 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, 1, polls)
+		reload(true)
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, 2, polls)
+	})
 }

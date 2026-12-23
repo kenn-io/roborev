@@ -132,7 +132,7 @@ func (s daemonAgentHookSource) ListOpenFailedReviewJobs(
 	ctx context.Context, repoRoot, branch string,
 ) ([]storage.ReviewJob, bool) {
 	jobs, err := s.listReviewJobs(ctx, repoRoot, branch, string(storage.JobStatusDone),
-		storage.WithoutPrompt(), storage.WithOpenFailedReviews())
+		storage.WithoutPrompt(), storage.WithOpenFailedReviews(), storage.WithFindingCounts())
 	if err != nil {
 		// The agent-hook contract reports this as ok=false and every
 		// reminder goes quiet, so the database error must stay visible.
@@ -149,7 +149,7 @@ func (s daemonAgentHookSource) ListJobsForCommits(
 	ctx context.Context, repoRoot, branch string, shas []string, observed []int64,
 ) ([]storage.ReviewJob, bool) {
 	jobs, err := s.listReviewJobs(ctx, repoRoot, branch, "",
-		storage.WithGitRefsOrRanges(shas...), storage.WithActiveOrJobIDs(observed), storage.WithoutAnyPrompt())
+		storage.WithGitRefsOrRanges(shas...), storage.WithActiveOrJobIDs(observed), storage.WithoutAnyPrompt(), storage.WithFindingCounts())
 	if err != nil {
 		if s.errorLog != nil {
 			s.errorLog.LogError("agent-hook", fmt.Sprintf(

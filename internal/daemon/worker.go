@@ -774,6 +774,14 @@ func (wp *WorkerPool) ownsJob(workerID string, jobID int64) bool {
 	return ownedJobID == workerClaimingJobID || ownedJobID == jobID || pendingRequeue
 }
 
+func unsafeWorktreeFallback(job *storage.ReviewJob, agentRepoPath string) string {
+	if (job.Agentic || agent.AllowUnsafeAgents() || agent.CodexSandboxDisabled()) && !job.IsFixJob() &&
+		job.WorktreePath != "" && job.WorktreePath != job.RepoPath && samePath(agentRepoPath, job.RepoPath) {
+		return fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
+	}
+	return ""
+}
+
 // resolveEffectiveRepoPath returns the non-CI checkout a job should run
 // against: its worktree when set and still a valid checkout of the same repo,
 // otherwise the main repo path.
@@ -869,7 +877,7 @@ func (wp *WorkerPool) prepareJobCheckout(
 		if err != nil {
 			return preparedJobCheckout{}, err
 		}
-		if !exact {
+		if !exact && unsafeWorktreeFallback(job, repoPath) == "" {
 			return checkout, nil
 		}
 		checkout.isolatedLocalReview = true
@@ -896,6 +904,28 @@ func (wp *WorkerPool) prepareJobCheckout(
 	return checkout, nil
 }
 
+// buildDirtyPrompt lists earlier reviews from the commit saved at enqueue,
+// since HEAD may have moved while the job waited.
+func (wp *WorkerPool) buildDirtyPrompt(
+	pb *prompt.Builder, job *storage.ReviewJob, contextCount int, minSeverity string,
+) (prompt.BuildResult, error) {
+	diffContent := ""
+	if job.DiffContent != nil {
+		diffContent = *job.DiffContent
+	}
+	savedSHA := ""
+	if job.CommitID != nil {
+		commit, err := wp.db.GetCommitByID(*job.CommitID)
+		if err != nil {
+			return prompt.BuildResult{}, fmt.Errorf("get saved commit: %w", err)
+		}
+		savedSHA = commit.SHA
+	}
+	return pb.BuildDirtyResult(
+		diffContent, job.DirtyFiles, contextCount, job.Agent, job.ReviewType, minSeverity, savedSHA,
+	)
+}
+
 func (wp *WorkerPool) promptBuilderForJob(
 	ctx context.Context,
 	checkout preparedJobCheckout,
@@ -904,7 +934,7 @@ func (wp *WorkerPool) promptBuilderForJob(
 ) (*prompt.Builder, error) {
 	builder := wp.basePromptBuilderForJob(ctx, checkout, job, cfg)
 	if job.IsCIReview() && strings.TrimSpace(job.CIBaseBranch) != "" {
-		repoConfig, err := loadCIRepoConfig(checkout.resolvedConfigRepoPath())
+		repoConfig, err := loadCIRepoConfigContext(ctx, checkout.resolvedConfigRepoPath())
 		if err != nil {
 			if !config.IsConfigParseError(err) {
 				return nil, fmt.Errorf("load CI review config: %w", err)
@@ -1154,10 +1184,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 
 	// Get timeout from config (per-repo or global, default 30 minutes), then
 	// overlay any frozen panel-member timeout captured at enqueue time.
-	configRoot := job.RepoPath
-	if job.IsGoalReviewJob() {
-		configRoot = GoalReviewConfigRepoPath(job)
-	}
+	configRoot := GoalReviewConfigRepoPath(job)
 	var timeoutMinutes int
 	if hasSuppliedReviewSettings(job) {
 		timeoutMinutes = config.ResolveJobTimeoutFromConfig(nil, cfg)
@@ -1185,6 +1212,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	ctx, cancel := withWallClockTimeout(context.Background(), timeoutDuration)
 	defer cancel()
 	ctx = context.WithValue(ctx, jobTimeoutKey{}, jobTimeoutDuration)
+	ctx = config.RememberDefaultBranchConfigs(ctx)
 	if job.IsCIReview() {
 		// CI jobs run in a checkout of the pull request head, so the agent
 		// must not load project configuration its author controls.
@@ -1379,7 +1407,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	checkout = wp.refreshIsolatedReviewConfigPath(workerID, checkout, job)
 	checkout.snapshotTarget.IgnoreRepoConfig = hasSuppliedReviewSettings(job)
 	// Settings frozen at enqueue time decide this review's tools and evidence.
-	settings, err := reviewJobSettings(job, checkout.resolvedConfigRepoPath(), cfg)
+	settings, err := reviewJobSettings(ctx, job, checkout.resolvedConfigRepoPath(), cfg)
 	if err != nil {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, err.Error())
 		return
@@ -1413,6 +1441,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
 			return
 		}
+	}
+	if message := unsafeWorktreeFallback(job, checkout.agentRepoPath); message != "" {
+		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
+		return
 	}
 	var reviewPrompt string
 	var rubricDigest *string
@@ -1522,14 +1554,8 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 
 		if job.IsDirtyJob() {
 			// Dirty job - use pre-captured diff
-			diffContent := ""
-			if job.DiffContent != nil {
-				diffContent = *job.DiffContent
-			}
 			var built prompt.BuildResult
-			built, err = pb.BuildDirtyResult(
-				diffContent, job.DirtyFiles, contextCount, job.Agent, job.ReviewType, effectiveMinSeverity,
-			)
+			built, err = wp.buildDirtyPrompt(pb, job, contextCount, effectiveMinSeverity)
 			reviewPrompt = built.Prompt
 			if built.RubricSHA256 != "" {
 				rubricDigest = &built.RubricSHA256
@@ -2149,7 +2175,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		if verdict == storage.VerdictUnknown {
 			verdict = storage.ParseVerdict(output)
 		}
-		wp.autoClosePassingReview(workerID, job, verdict)
+		closed := wp.autoClosePassingReview(workerID, job, verdict)
 
 		if tokenUsage != nil {
 			wp.storeTokenUsageForSession(workerID, job, *tokenUsage)
@@ -2177,7 +2203,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 
 		// Broadcast completion event
 		eventVerdict := string(verdict)
-		if job.Source == storage.JobSourceRebuttal {
+		if job.IsTaskJob() || job.Source == storage.JobSourceRebuttal {
 			eventVerdict = ""
 		}
 		event := eventForJob("review.completed", job, job.ID)
@@ -2185,7 +2211,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		event.Verdict = eventVerdict
 		event.Findings = output
 		event.WorktreePath = eventWorktreePath
-		wp.broadcaster.Broadcast(event)
+		wp.broadcastReviewCompletion(job, event, closed)
 	})
 	if completed && jobEligibleForArchive && rubricArchiveSkipReason != "" {
 		log.Printf("rubric archive for job %d skipped: %s", job.ID, rubricArchiveSkipReason)
@@ -2310,23 +2336,35 @@ func (wp *WorkerPool) failJobAndInvalidateBudget(jobID int64, workerID, errorMsg
 
 func (wp *WorkerPool) autoClosePassingReview(
 	workerID string, job *storage.ReviewJob, verdict storage.Verdict,
-) {
+) bool {
 	if !job.IsReviewJob() && !job.IsSynthesisJob() {
-		return
+		return false
 	}
 	if verdict != "P" {
-		return
+		return false
 	}
 	cfg := wp.cfgGetter.Config()
 	autoClose := cfg.AutoClosePassingReviews
 	if !hasSuppliedReviewSettings(job) {
-		autoClose = config.ResolveAutoClosePassingReviews(job.RepoPath, cfg)
+		autoClose = config.ResolveAutoClosePassingReviews(GoalReviewConfigRepoPath(job), cfg)
 	}
 	if !autoClose {
-		return
+		return false
 	}
 	if err := wp.db.MarkReviewClosedByJobID(job.ID, true); err != nil {
 		log.Printf("[%s] Warning: auto-close passing review for job %d: %v", workerID, job.ID, err)
+		return false
+	}
+	return true
+}
+
+func (wp *WorkerPool) broadcastReviewCompletion(job *storage.ReviewJob, event Event, closed bool) {
+	wp.broadcaster.Broadcast(event)
+	if closed {
+		closedEvent := eventForJob(jobEventType(job, "closed"), job, job.ID)
+		closedEvent.Agent = event.Agent
+		closedEvent.WorktreePath = event.WorktreePath
+		wp.broadcaster.Broadcast(closedEvent)
 	}
 }
 
@@ -2676,10 +2714,7 @@ func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
 		return ""
 	}
 	cfg := wp.cfgGetter.Config()
-	configRoot := job.RepoPath
-	if job.IsGoalReviewJob() {
-		configRoot = GoalReviewConfigRepoPath(job)
-	}
+	configRoot := GoalReviewConfigRepoPath(job)
 	resolution, err := agent.ResolveWorkflowConfig(
 		"", configRoot, cfg, failoverWorkflow(job), "",
 	)
@@ -2722,10 +2757,7 @@ func (wp *WorkerPool) resolveBackupModel(job *storage.ReviewJob) string {
 		return ""
 	}
 	cfg := wp.cfgGetter.Config()
-	configRoot := job.RepoPath
-	if job.IsGoalReviewJob() {
-		configRoot = GoalReviewConfigRepoPath(job)
-	}
+	configRoot := GoalReviewConfigRepoPath(job)
 	resolution, err := agent.ResolveWorkflowConfig(
 		"", configRoot, cfg, failoverWorkflow(job), "",
 	)

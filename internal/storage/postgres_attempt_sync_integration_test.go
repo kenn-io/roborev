@@ -38,6 +38,23 @@ func startImportedAttempt(t *testing.T, node testNode, id int64, prompt string) 
 	require.NoError(t, node.DB.SaveJobPrompt(id, prompt))
 }
 
+func TestIntegrationSyncedRetryCost(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	_, a, b, sourceID, _ := importedAttemptNodes(t)
+	seedCost(t, a.DB, sourceID, `{"has_cost":true,"cost_usd":2}`)
+	startImportedAttempt(t, a, sourceID, "retry")
+	require.NoError(t, completeReviewFixture(a.DB, sourceID, "test", "retry", "Retried review."))
+	seedCost(t, a.DB, sourceID, `{"has_cost":true,"cost_usd":1}`)
+	_, err := a.Worker.SyncNow()
+	require.NoError(t, err)
+	_, err = b.Worker.SyncNow()
+	require.NoError(t, err)
+	for _, node := range []testNode{a, b} {
+		cost, err := node.DB.GetCostAggregate(CostOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, CostAggregate{TotalUSD: 1, JobsTotal: 1}, cost)
+	}
+}
+
 func TestIntegrationImportedRerunWithoutReview(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	for _, tc := range []struct {
 		name   string
@@ -46,17 +63,22 @@ func TestIntegrationImportedRerunWithoutReview(t *testing.T) { //nolint:parallel
 	}{
 		{"failed", JobStatusFailed, "unsuccessful attempt prompt"},
 		{"canceled", JobStatusCanceled, "unsuccessful attempt prompt"},
-		{"failed before prompt", JobStatusFailed, ""},
+		{"skipped", JobStatusSkipped, "unsuccessful attempt prompt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status := tc.status
 			_, a, b, sourceID, importedID := importedAttemptNodes(t)
 			startImportedAttempt(t, b, importedID, tc.prompt)
-			if status == JobStatusFailed {
+			switch status {
+			case JobStatusFailed:
 				changed, err := b.DB.FailJob(importedID, "attempt-worker", "Synthetic failure")
 				require.NoError(t, err)
 				require.True(t, changed)
-			} else {
+			case JobStatusSkipped:
+				changed, err := b.DB.SkipJob(t.Context(), importedID, "attempt-worker", "Synthetic skip")
+				require.NoError(t, err)
+				require.True(t, changed)
+			default:
 				require.NoError(t, b.DB.CancelJob(importedID))
 				changed, err := b.DB.ReleaseCanceledJob(importedID, "attempt-worker")
 				require.NoError(t, err)
@@ -66,17 +88,40 @@ func TestIntegrationImportedRerunWithoutReview(t *testing.T) { //nolint:parallel
 			require.NoError(t, err)
 			_, err = a.Worker.SyncNow()
 			require.NoError(t, err)
-			for i, node := range []testNode{a, b} {
-				id := []int64{sourceID, importedID}[i]
-				job, err := node.DB.GetJobByID(id)
-				require.NoError(t, err)
-				assert.Equal(t, status, job.Status)
-				assert.Equal(t, tc.prompt, job.Prompt)
-				_, err = node.DB.GetReviewByJobID(id)
-				assert.ErrorIs(t, err, sql.ErrNoRows)
-			}
+			local, err := b.DB.GetJobByID(importedID)
+			require.NoError(t, err)
+			assert.Equal(t, status, local.Status)
+			assert.Equal(t, tc.prompt, local.Prompt)
+			_, err = b.DB.GetReviewByJobID(importedID)
+			require.ErrorIs(t, err, sql.ErrNoRows)
+
+			original, err := a.DB.GetJobByID(sourceID)
+			require.NoError(t, err)
+			assert.Equal(t, JobStatusDone, original.Status)
+			assert.Equal(t, "original prompt", original.Prompt)
+			review, err := a.DB.GetReviewByJobID(sourceID)
+			require.NoError(t, err)
+			assert.Equal(t, "Original review.", review.StructuredOutput["summary"])
 		})
 	}
+
+	t.Run("failed on original machine", func(t *testing.T) {
+		_, a, b, sourceID, importedID := importedAttemptNodes(t)
+		startImportedAttempt(t, a, sourceID, "")
+		changed, err := a.DB.FailJob(sourceID, "attempt-worker", "Synthetic failure")
+		require.NoError(t, err)
+		require.True(t, changed)
+		_, err = a.Worker.SyncNow()
+		require.NoError(t, err)
+		_, err = b.Worker.SyncNow()
+		require.NoError(t, err)
+		job, err := b.DB.GetJobByID(importedID)
+		require.NoError(t, err)
+		assert.Equal(t, JobStatusFailed, job.Status)
+		assert.Empty(t, job.Prompt)
+		_, err = b.DB.GetReviewByJobID(importedID)
+		assert.ErrorIs(t, err, sql.ErrNoRows)
+	})
 }
 
 func TestIntegrationOlderAttemptFinishesLast(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL

@@ -7,8 +7,6 @@ import (
 	"strings"
 	"unicode"
 
-	gitrepo "go.kenn.io/kit/git/repo"
-
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -161,7 +159,7 @@ func refineFindingFiles(ctx context.Context, repoPath string, review *storage.Re
 	if !ok {
 		return nil
 	}
-	resolved, err := gitrepo.Resolve(ctx, repoPath, endpoint)
+	resolved, err := resolveReviewEndpoint(ctx, repoPath, endpoint)
 	if err != nil {
 		return nil
 	}

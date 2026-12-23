@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json/jsontext"
@@ -8,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -305,8 +309,7 @@ type exportReviewRow struct {
 	panelRunUUID        sql.Null[uuid.UUID]
 	panelRole           sql.NullString
 	tokenUsage          sql.NullString
-	project             string
-	repoIdentity        sql.NullString
+	repo                Repo
 	commitSHA           sql.NullString
 	ciGitHubRepo        sql.NullString
 	ciPRNumber          sql.NullInt64
@@ -346,6 +349,9 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 
 	pageLimit := opts.Limit
 	page := ExportReviewsPage{Reviews: []ExportReview{}}
+	var units []experimentUnit
+	// Synthesis reviews by panel run, as indexes into page.Reviews.
+	syntheses := make(map[uuid.UUID][]int)
 	for rows.Next() {
 		row, err := scanExportReviewRow(rows)
 		if err != nil {
@@ -355,21 +361,37 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 			page.Truncated = true
 			break
 		}
-		review := row.toExportReview(opts.Profile, machineID)
-		review.Experiments, err = db.GetExperimentAssignmentsForJobUUID(row.jobUUID)
-		if err != nil {
-			return ExportReviewsPage{}, err
-		}
 		if row.panelRole.String == PanelRoleSynthesis && row.panelRunUUID.Valid {
-			review.Subagents, err = db.exportSubagents(row.panelRunUUID.V, opts.Profile)
-			if err != nil {
-				return ExportReviewsPage{}, err
-			}
+			syntheses[row.panelRunUUID.V] = append(syntheses[row.panelRunUUID.V], len(page.Reviews))
 		}
-		page.Reviews = append(page.Reviews, review)
+		units = append(units, jobExperimentUnit(row.jobUUID, row.panelRunUUID))
+		page.Reviews = append(page.Reviews, row.toExportReview(opts.Profile, machineID))
 	}
 	if err := rows.Err(); err != nil {
 		return ExportReviewsPage{}, err
+	}
+	// Release the page's connection and WAL snapshot before the next queries.
+	if err := rows.Close(); err != nil {
+		return ExportReviewsPage{}, err
+	}
+
+	// ExportReviews takes no caller context yet.
+	ctx := context.Background()
+	assignments, err := experimentAssignmentsByUnit(ctx, db, units)
+	if err != nil {
+		return ExportReviewsPage{}, err
+	}
+	for i, unit := range units {
+		page.Reviews[i].Experiments = assignments[unit]
+	}
+	subagents, err := db.exportSubagents(ctx, slices.Collect(maps.Keys(syntheses)), opts.Profile)
+	if err != nil {
+		return ExportReviewsPage{}, err
+	}
+	for run, members := range subagents {
+		for _, i := range syntheses[run] {
+			page.Reviews[i].Subagents = members
+		}
 	}
 	if len(page.Reviews) > 0 {
 		last := page.Reviews[len(page.Reviews)-1]
@@ -385,12 +407,38 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 	return page, nil
 }
 
+func (r Repo) exportName() string {
+	if strings.TrimSpace(r.Identity) == "" {
+		return r.Name
+	}
+	if r.IdentitySource != "explicit" {
+		if name := config.HistoryRemoteIdentity(r.Identity); name != "" {
+			return name
+		}
+	}
+	return r.Identity
+}
+
 func (db *DB) queryExportReviewRows(opts ExportReviewsOptions, cursor *exportCursor) (*sql.Rows, error) {
-	query, args := exportReviewRowsQuery(opts, cursor)
+	var ids []int64
+	if opts.Repo != "" {
+		repos, err := db.ListRepos()
+		if err != nil {
+			return nil, err
+		}
+		remote := config.HistoryRemoteIdentity(opts.Repo)
+		for _, repo := range repos {
+			name := repo.exportName()
+			if name == opts.Repo || name == remote {
+				ids = append(ids, repo.ID)
+			}
+		}
+	}
+	query, args := exportReviewRowsQuery(opts, cursor, ids)
 	return db.Query(query, args...)
 }
 
-func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor) (string, []any) {
+func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor, ids []int64) (string, []any) {
 	outputExpr := "NULL"
 	if opts.Profile == ExportProfileContent {
 		outputExpr = "rv.structured_output"
@@ -419,8 +467,9 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor) (str
 		args = append(args, opts.UpdatedSince.UTC().Format(time.RFC3339))
 	}
 	if opts.Repo != "" {
-		conditions = append(conditions, "COALESCE(NULLIF(TRIM(rp.identity), ''), rp.name) = ?")
-		args = append(args, opts.Repo)
+		clause, values := repoIDFilter(ids)
+		conditions = append(conditions, "+"+clause)
+		args = append(args, values...)
 	}
 	if opts.Project != "" {
 		conditions = append(conditions, "rp.name = ?")
@@ -447,7 +496,7 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor) (str
 		       j.status, j.enqueued_at, j.started_at, j.finished_at, j.agent, j.model,
 		       j.git_ref, COALESCE(j.job_type, 'review'), j.branch, j.ci_base_branch,
 		       j.panel_run_uuid, j.panel_role, j.token_usage,
-		       rp.name, rp.identity, c.sha,
+		       rp.name, COALESCE(rp.identity, ''), rp.identity_source, c.sha,
 		       cp.github_repo, cp.pr_number, cp.head_sha, j.resume_source_job_uuid
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
@@ -483,8 +532,9 @@ func scanExportReviewRow(rows *sql.Rows) (exportReviewRow, error) {
 		&row.panelRunUUID,
 		&row.panelRole,
 		&row.tokenUsage,
-		&row.project,
-		&row.repoIdentity,
+		&row.repo.Name,
+		&row.repo.Identity,
+		&row.repo.IdentitySource,
 		&row.commitSHA,
 		&row.ciGitHubRepo,
 		&row.ciPRNumber,
@@ -497,6 +547,9 @@ func scanExportReviewRow(rows *sql.Rows) (exportReviewRow, error) {
 			return row, decodeErr
 		}
 		row.output.String = doc.Markdown("")
+		if row.jobType == JobTypeSynthesis && row.verdictBool.Valid && row.verdictBool.Int64 == 0 && len(doc.Findings) == 0 && doc.Legacy == nil {
+			row.output.String = IncompletePanelOutput(row.output.String)
+		}
 		row.document = &ExportDocument{Document: doc}
 	}
 
@@ -505,10 +558,6 @@ func scanExportReviewRow(rows *sql.Rows) (exportReviewRow, error) {
 
 func (row exportReviewRow) toExportReview(profile ExportProfile, machineID uuid.UUID) ExportReview {
 	completed := parseSQLiteTime(row.reviewCreated)
-	repo := row.project
-	if row.repoIdentity.Valid && strings.TrimSpace(row.repoIdentity.String) != "" {
-		repo = row.repoIdentity.String
-	}
 	review := ExportReview{
 		ReviewID:            row.reviewID,
 		ExportedByMachineID: machineID,
@@ -519,8 +568,8 @@ func (row exportReviewRow) toExportReview(profile ExportProfile, machineID uuid.
 		Closed:              row.closed,
 		UpdatedAt:           formatExportTime(row.exportUpdatedAt(completed)),
 		DurationMS:          exportDurationMS(row.startedAt, row.finishedAt),
-		Project:             row.project,
-		Repo:                repo,
+		Project:             row.repo.Name,
+		Repo:                row.repo.exportName(),
 		Branch:              stringPtrNonEmpty(firstNonEmpty(row.branch, row.ciBaseBranch)),
 		CommitSHA:           stringPtrNonEmpty(row.exportCommitSHA()),
 		PRNumber:            int64PtrValid(row.ciPRNumber),
@@ -584,31 +633,42 @@ func (row exportReviewRow) exportCommitSHA() string {
 	}
 }
 
-func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]ExportSubagent, error) {
+// exportSubagents returns the completed members of each panel run in member
+// order. Runs without one have no entry.
+func (db *DB) exportSubagents(ctx context.Context, panelRuns []uuid.UUID, profile ExportProfile) (map[uuid.UUID][]ExportSubagent, error) {
+	if len(panelRuns) == 0 {
+		return nil, nil
+	}
+	list, err := json.Marshal(panelRuns)
+	if err != nil {
+		return nil, err
+	}
 	outputExpr := "NULL"
 	if profile == ExportProfileContent {
 		outputExpr = "rv.structured_output"
 	}
-	rows, err := db.Query(`
-		SELECT rv.uuid, rv.verdict_bool, rv.created_at, `+outputExpr+`,
+	// Unary + keeps the status index, which holds every finished job, from
+	// displacing the panel index.
+	rows, err := db.QueryContext(ctx, `
+		SELECT j.panel_run_uuid, rv.uuid, rv.verdict_bool, rv.created_at, `+outputExpr+`,
 		       j.agent, j.model, j.review_type, j.panel_member_name, j.started_at, j.finished_at,
 		       j.token_usage, j.resume_source_job_uuid, j.non_voting
 		FROM review_jobs j
 		JOIN reviews rv ON rv.job_id = j.id
-		WHERE j.panel_run_uuid = ?
+		WHERE j.panel_run_uuid IN (SELECT value FROM json_each(?))
 		  AND j.panel_role = 'member'
-		  AND j.status = 'done'
+		  AND +j.status = 'done'
 		  AND `+exportReviewHasVerdictExpr+`
-		ORDER BY j.panel_member_index ASC, j.id ASC
-	`, panelRunUUID)
+		ORDER BY j.panel_run_uuid ASC, j.panel_member_index ASC, j.id ASC
+	`, string(list))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	out := []ExportSubagent{}
+	out := make(map[uuid.UUID][]ExportSubagent)
 	for rows.Next() {
-		var reviewID uuid.UUID
+		var panelRun, reviewID uuid.UUID
 		var verdictBool sql.NullInt64
 		var completedAt string
 		var output sql.NullString
@@ -621,7 +681,7 @@ func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]
 		var tokenUsage sql.NullString
 		var resumeSource sql.Null[uuid.UUID]
 		var nonVoting bool
-		if err := rows.Scan(&reviewID, &verdictBool, &completedAt, &output,
+		if err := rows.Scan(&panelRun, &reviewID, &verdictBool, &completedAt, &output,
 			&agentName, &model, &reviewType, &memberName, &startedAt,
 			&finishedAt, &tokenUsage, &resumeSource, &nonVoting); err != nil {
 			return nil, err
@@ -653,7 +713,7 @@ func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]
 			sub.Content = new(doc.Markdown(""))
 			sub.Document = &ExportDocument{Document: doc}
 		}
-		out = append(out, sub)
+		out[panelRun] = append(out[panelRun], sub)
 	}
 	return out, rows.Err()
 }

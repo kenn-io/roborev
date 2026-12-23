@@ -67,11 +67,21 @@ func TestCLIUsageRecovery(t *testing.T) {
 		{[]string{"list", "--bogus"}, 2, "roborev list --help"},
 		{[]string{"completion", "bash", "extra"}, 2, "roborev completion bash --help"},
 		{[]string{"list", "--limit", "many"}, 2, "roborev list --help"},
+		{[]string{"init", "other-repo"}, 2, "roborev init --help"},
+		{[]string{"hook", "install", "other-repo"}, 2, "roborev hook install --help"},
+		{[]string{"hook", "install", "repair", "other-repo"}, 2, "roborev hook install repair --help"},
+		{[]string{"hook", "uninstall", "other-repo"}, 2, "roborev hook uninstall --help"},
+		{[]string{"job", "compact", "1"}, 2, "roborev job compact --help"},
 		{[]string{"job", "list", "queued"}, 2, "roborev job list --help"},
 		{[]string{"job", "list", "--status", "queued", "--status", "running"}, 2, "roborev job list --help"},
 		{[]string{"config", "set", "foo"}, 2, "roborev config set --help"},
 		{[]string{"signing-init"}, 2, "roborev signing-init --help"},
 		{[]string{"snooze", "off", "--duration", "1h"}, 2, "roborev snooze --help"},
+		{[]string{"review", "--wait", "--reasoning", "bogus"}, 4, "--reasoning"},
+		{[]string{"review", "--wait", "--min-severity", "bogus"}, 4, "--min-severity"},
+		{[]string{"review", "--local", "--reasoning", "bogus"}, 4, "--reasoning"},
+		{[]string{"review", "--local", "--min-severity", "bogus"}, 4, "--min-severity"},
+		{[]string{"review", "--type", "goal", "--min-severity", "bogus"}, 2, "goal review does not support --min-severity"},
 		{[]string{"review", "--branch", "--dirty"}, 2, "roborev review --help"},
 		{[]string{"fix", "--list", "--batch"}, 2, "roborev fix --help"},
 		{[]string{"wait", "--sha", "HEAD", "42"}, 2, "roborev wait --help"},
@@ -191,6 +201,24 @@ func TestCLIJSONBuffersDiagnostics(t *testing.T) {
 	}
 }
 
+func TestQuietReviewOutsideRepo(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	testenv.SetDataDir(t)
+	dir := t.TempDir()
+	testutil.NonGitDir(t, dir)
+	t.Chdir(dir)
+	for _, flag := range []string{"--reasoning", "--min-severity"} {
+		t.Run(flag, func(t *testing.T) {
+			root := newRootCmd()
+			var output strings.Builder
+			root.SetOut(&output)
+			root.SetErr(&output)
+			assert.Equal(t, 0, executeCLI(root, []string{"review", "--quiet", flag, "bogus"}))
+			assert.Empty(t, output.String())
+		})
+	}
+}
+
 func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 	isolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
@@ -206,6 +234,8 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 		{[]string{"list", "--server", "invalid"}, 4, "roborev list --help"},
 		{[]string{"job", "list", "--status", "cancelled"}, 4, "roborev job list --help"},
 		{[]string{"job", "list", "--status", "queued,running"}, 4, "roborev job list --help"},
+		{[]string{"job", "list", "--status="}, 4, "roborev job list --help"},
+		{[]string{"job", "list", "--status", ""}, 4, "roborev job list --help"},
 		{[]string{"cancel", "abc"}, 4, "roborev list"},
 		{[]string{"fix", "abc"}, 4, "roborev fix --help"},
 		{[]string{"fix", "42abc"}, 4, "roborev fix --help"},
@@ -242,6 +272,37 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 			assert.Empty(t, out.String())
 			assert.Contains(t, stderr.String(), tc.hint)
 			assert.Contains(t, stderr.String(), "hint:")
+		})
+	}
+}
+
+func TestCLIExperimentReportErrors(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	testenv.SetDataDir(t)
+	server := daemon.NewServer(testutil.OpenTestDB(t), config.DefaultConfig(), "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	srv := httptest.NewServer(server.Handler())
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		args    []string
+		message string
+	}{
+		{[]string{"--since", "2026-01-01"}, "since must be an RFC3339 timestamp"},
+		{[]string{"--until="}, "until must be an RFC3339 timestamp"},
+		{[]string{"--since", "2026-01-02T00:00:00Z", "--until", "2026-01-01T00:00:00Z"}, "since must not be after until"},
+		{[]string{"--min-subjects", "0"}, "min_subjects must be a positive integer"},
+		{[]string{"--json", "--since", "2026-01-01"}, `"validation"`},
+		{[]string{"--json", "--min-subjects", "0"}, `"validation"`},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			root := newRootCmd()
+			var out, stderr strings.Builder
+			root.SetOut(&out)
+			root.SetErr(&stderr)
+			args := append([]string{"--server", srv.URL, "report", "experiment", "x-v1"}, tc.args...)
+			assert.Equal(t, 4, executeCLI(root, args))
+			assert.Empty(t, out.String())
+			assert.Contains(t, stderr.String(), tc.message)
 		})
 	}
 }
@@ -333,7 +394,7 @@ func TestCLIJSONErrorsAcrossCommands(t *testing.T) {
 	}
 }
 
-func TestCLIJobListStatusErrorsJSON(t *testing.T) {
+func TestCLIInputErrorsJSON(t *testing.T) {
 	isolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, tc := range []struct {
@@ -342,8 +403,16 @@ func TestCLIJobListStatusErrorsJSON(t *testing.T) {
 		kind string
 	}{
 		{[]string{"job", "list", "--json", "--status", "cancelled"}, 4, "validation"},
+		{[]string{"report", "summary", "--json", "--findings", "--since", "106752d"}, 4, "validation"},
+		{[]string{"report", "cost", "--json", "--since", "999999d"}, 4, "validation"},
+		{[]string{"report", "cost", "--json", "--since="}, 4, "validation"},
+		{[]string{"report", "summary", "--json", "--since="}, 4, "validation"},
+		{[]string{"job", "list", "--json", "--status="}, 4, "validation"},
 		{[]string{"job", "list", "--json", "--status", "queued", "--status", "running"}, 2, "usage"},
 		{[]string{"job", "list", "--json", "queued"}, 2, "usage"},
+		{[]string{"report", "summary", "--json", "--by", "member"}, 2, "usage"},
+		{[]string{"report", "summary", "--json", "--findings", "--by", "bogus"}, 4, "validation"},
+		{[]string{"report", "summary", "--json", "--findings", "--min-samples", "0"}, 4, "validation"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			root := newRootCmd()
@@ -539,4 +608,82 @@ func isolateCLIErrorGlobals(t *testing.T) {
 		serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint
 		verbose, fromSkill = oldVerbose, oldFromSkill
 	})
+}
+
+func TestCLIReportRejectsPositionalArgs(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	for _, name := range []string{"summary", "insights"} {
+		t.Run(name, func(t *testing.T) {
+			root := newRootCmd()
+			cmd, _, err := root.Find([]string{"report", name})
+			require.NoError(t, err)
+			cmd.RunE = func(*cobra.Command, []string) error {
+				t.Fatal("report ran with a positional argument")
+				return nil
+			}
+			var stderr strings.Builder
+			root.SetErr(&stderr)
+			require.Equal(t, 2, executeCLI(root, []string{"report", name, "project", "--json"}))
+			var envelope struct {
+				Error struct {
+					Code     string `json:"code"`
+					ExitCode int    `json:"exit_code"`
+					Hint     string `json:"hint"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stderr.String()), &envelope))
+			assert.Equal(t, "usage", envelope.Error.Code)
+			assert.Equal(t, 2, envelope.Error.ExitCode)
+			assert.Contains(t, envelope.Error.Hint, "--repo")
+		})
+	}
+}
+
+func TestJSONLaunchFlags(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	repo := createTestRepo(t, map[string]string{"example.go": "package example\n"})
+	t.Chdir(repo.Dir)
+	h := mockServerHandler{state: &MockServerState{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/enqueue", h.handleEnqueue)
+	daemonFromHandler(t, mux)
+
+	for _, args := range [][]string{
+		{"analyze", "refactor", "example.go", "--json", "--wait"},
+		{"analyze", "refactor", "example.go", "--json", "--fix"},
+		{"analyze", "refactor", "example.go", "--json", "--per-file", "--wait"},
+		{"analyze", "refactor", "example.go", "--json", "--per-file", "--fix"},
+		{"insights", "--json", "--wait"},
+		{"report", "insights", "--json", "--wait"},
+		{"insights", "--json"},
+		{"report", "insights", "--wait=false", "--json"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out, stderr strings.Builder
+			root := newRootCmd()
+			root.SetOut(&out)
+			root.SetErr(&stderr)
+			before := h.state.Enqueues()
+			code := executeCLI(root, args)
+			flag := args[len(args)-1]
+			if flag == "--json" {
+				require.Equal(t, 0, code, stderr.String())
+				assert.Equal(t, before+1, h.state.Enqueues())
+				assert.Contains(t, out.String(), fmt.Sprintf(`"job_id":%d`, before+1))
+				return
+			}
+			assert.Equal(t, before, h.state.Enqueues())
+			assert.Equal(t, 2, code)
+			assert.Empty(t, out.String())
+			var envelope struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stderr.String()), &envelope))
+			assert.Equal(t, "usage", envelope.Error.Code)
+			assert.Equal(t, "--json cannot be combined with "+flag, envelope.Error.Message)
+		})
+	}
 }

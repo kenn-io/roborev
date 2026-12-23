@@ -33,9 +33,12 @@ import (
 var lifecycleOut io.Writer = os.Stderr
 
 var (
-	// Polling intervals for waitForJob - exposed for testing
+	// Review waits use a fixed interval. Other job polls and stream reconnects back off to the maximum.
 	pollStartInterval = 1 * time.Second
 	pollMaxInterval   = 5 * time.Second
+
+	// statusRequestTimeout bounds the status command's request - exposed for testing.
+	statusRequestTimeout = 2 * time.Second
 
 	// Update daemon restart controls - exposed for testing. The wait must
 	// absorb slow Windows cold starts (antivirus rescans a freshly updated
@@ -373,6 +376,10 @@ func ignoreUpgradeDeferred(err error) error {
 	return err
 }
 
+func clientConfigHint() string {
+	return "fix " + config.GlobalConfigPath() + ", or the auth key, TLS file, or environment variable named in the error, and try again"
+}
+
 func ensureDaemonWith(keepBusy bool) (err error) {
 	defer func() {
 		if err == nil {
@@ -382,7 +389,9 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 			return
 		}
 		hint := "start the local daemon with 'roborev daemon start', or run 'roborev doctor' to diagnose setup"
-		if serverAddr != "" {
+		if errors.Is(err, daemon.ErrClientConfig) {
+			hint = clientConfigHint()
+		} else if serverAddr != "" {
 			hint = "check the --server address and that daemon's availability, or omit --server to use the local daemon"
 		}
 		if exit, ok := errors.AsType[*exitError](err); ok && exit.hint != "" {

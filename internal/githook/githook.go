@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -74,9 +75,9 @@ func HasRealErrors(err error) bool {
 // Bump these when the hook template changes to trigger
 // upgrade warnings and auto-upgrades.
 const (
-	PostCommitVersionMarker  = "post-commit hook v5"
-	PostRewriteVersionMarker = "post-rewrite hook v2"
-	PrePushVersionMarker     = "pre-push hook v3"
+	PostCommitVersionMarker  = "post-commit hook v7"
+	PostRewriteVersionMarker = "post-rewrite hook v3"
+	PrePushVersionMarker     = "pre-push hook v4"
 	roborevHookEndMarker     = "# roborev hook end"
 )
 
@@ -102,7 +103,7 @@ var ReadFile = os.ReadFile
 // NeedsUpgrade checks whether a repo's named hook contains
 // roborev but is outdated (missing the given version marker).
 func NeedsUpgrade(ctx context.Context, repoPath, hookName, versionMarker string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
 		return false
 	}
@@ -118,14 +119,14 @@ func NeedsUpgradeInDir(hooksDir, hookName, versionMarker string) bool {
 		return false
 	}
 	s := string(content)
-	return strings.Contains(strings.ToLower(s), "roborev") &&
+	return shellHookInDir(hooksDir, s) && strings.Contains(strings.ToLower(s), "roborev") &&
 		!strings.Contains(s, versionMarker)
 }
 
 // NotInstalled checks whether the named hook file is absent
 // or does not contain any roborev content.
 func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
 		return false
 	}
@@ -135,33 +136,32 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return os.IsNotExist(err)
 	}
-	return !strings.Contains(
-		strings.ToLower(string(content)), "roborev",
-	)
+	return !referencesRoborev(string(content))
 }
 
 // HookActive reports whether the named hook exists in repoPath's effective
-// hooks directory, is executable, and invokes roborev.
+// hooks directory, is executable, and references roborev outside comments.
 func HookActive(ctx context.Context, repoPath, hookName string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
 		return false
 	}
 	hookPath := filepath.Join(hooksDir, hookName)
-	if !isExecutableFile(hookPath) {
+	gitHooks, err := gitrepo.HooksPath(ctx, repoPath)
+	if err != nil || !isExecutableFile(filepath.Join(gitHooks, hookName)) {
 		return false
 	}
 	content, err := os.ReadFile(hookPath)
 	if err != nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(string(content)), "roborev")
+	return referencesRoborev(string(content))
 }
 
 // Missing checks whether a repo has roborev installed
 // (post-commit hook present) but is missing the named hook.
 func Missing(ctx context.Context, repoPath, hookName string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
 		return false
 	}
@@ -395,10 +395,14 @@ func isMiseManagedRoborev(path string) bool {
 
 func isExecutableFile(path string) bool {
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	return runtime.GOOS == "windows" || info.Mode()&0o111 != 0
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	_, err = exec.LookPath(path)
+	return err == nil
 }
 
 func isHomebrewBin(path string) bool {
@@ -417,13 +421,20 @@ type hookTemplate struct {
 	endMarker      string
 }
 
+// Mirror git.IsRebaseInProgress before starting roborev for each replayed commit.
+const postCommitBody = `if ! _roborev_git_dir=$(git rev-parse --git-dir 2>/dev/null) ||
+    { [ ! -d "$_roborev_git_dir/rebase-merge" ] && [ ! -d "$_roborev_git_dir/rebase-apply" ]; }; then
+    "$ROBOREV" post-commit
+fi`
+
 var hookTemplates = map[string]hookTemplate{
 	"post-commit": {
 		marker:         PostCommitVersionMarker,
 		comment:        "auto-reviews every commit",
 		funcName:       "_roborev_hook",
-		standaloneBody: `"$ROBOREV" post-commit`,
-		embeddableBody: `"$ROBOREV" post-commit`,
+		standaloneBody: postCommitBody + "\n" + roborevHookEndMarker,
+		embeddableBody: postCommitBody,
+		endMarker:      roborevHookEndMarker + "\n",
 	},
 	"post-rewrite": {
 		marker:         PostRewriteVersionMarker,
@@ -482,7 +493,7 @@ func generateContentWithBinary(hookName, roborevPath string) string {
 # roborev %s - %s
 ROBOREV=%q
 if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null)
+    ROBOREV=$(command -v roborev 2>/dev/null) || true
     [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
 fi
 %s
@@ -498,7 +509,7 @@ func generateEmbeddableWithBinary(hookName, roborevPath string) string {
 %s() {
 ROBOREV=%q
 if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null)
+    ROBOREV=$(command -v roborev 2>/dev/null) || true
     [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && return 0
 fi
 %s
@@ -555,16 +566,18 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 			return fmt.Errorf("resolve %s hook: %w", hookName, err)
 		}
 		existingStr := string(existing)
-		if !strings.Contains(
-			strings.ToLower(existingStr), "roborev",
-		) {
-			if !isShellHook(existingStr) {
-				return fmt.Errorf(
-					"%s hook: %w; add the roborev snippet "+
-						"manually or use --force to overwrite",
-					hookName, ErrNonShellHook,
-				)
+		mentionsRoborev := strings.Contains(strings.ToLower(existingStr), "roborev")
+		if !shellHookInDir(hooksDir, existingStr) {
+			if referencesRoborev(existingStr) {
+				return nil
 			}
+			return fmt.Errorf(
+				"%s hook: %w; add the roborev snippet "+
+					"manually or use --force to overwrite",
+				hookName, ErrNonShellHook,
+			)
+		}
+		if !mentionsRoborev {
 			hookContent = embedSnippet(
 				existingStr,
 				generateEmbeddableWithBinary(hookName, resolution.Path),
@@ -574,7 +587,6 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 				hookContent, err = renderUpdatedHookContent(
 					hookPath,
 					hookName,
-					existingStr,
 					resolution.Path,
 				)
 				if err != nil {
@@ -591,7 +603,6 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 			hookContent, err = renderUpdatedHookContent(
 				hookPath,
 				hookName,
-				existingStr,
 				resolution.Path,
 			)
 			if err != nil {
@@ -614,14 +625,8 @@ func hookUsesBinary(content, roborevPath string) bool {
 }
 
 func renderUpdatedHookContent(
-	hookPath, hookName, existingStr, roborevPath string,
+	hookPath, hookName, roborevPath string,
 ) (string, error) {
-	if !isShellHook(existingStr) {
-		return "", fmt.Errorf(
-			"%s hook: %w; add the roborev snippet "+
-				"manually or use --force to overwrite",
-			hookName, ErrNonShellHook)
-	}
 	if rmErr := Uninstall(hookPath); rmErr != nil {
 		return "", fmt.Errorf("upgrade %s: %w", hookName, rmErr)
 	}
@@ -772,16 +777,35 @@ func removeRoborevHookBlock(
 	return nil
 }
 
+// NonShellHook reports whether an existing hook needs manual integration.
+func NonShellHook(ctx context.Context, repoPath, hookName string) bool {
+	hooksDir, err := HooksDir(ctx, repoPath)
+	if err != nil {
+		return false
+	}
+	content, err := os.ReadFile(filepath.Join(hooksDir, hookName))
+	return err == nil && !shellHookInDir(hooksDir, string(content))
+}
+
 // isShellHook returns true if the hook content starts with a
 // POSIX-compatible shell shebang.
 func isShellHook(content string) bool {
 	first, _, _ := strings.Cut(content, "\n")
-	first = strings.TrimSpace(first)
-	for _, sh := range []string{
-		"sh", "bash", "zsh", "ksh", "dash",
-	} {
-		if strings.HasPrefix(first, "#!/bin/"+sh) ||
-			strings.HasPrefix(first, "#!/usr/bin/env "+sh) {
+	line, ok := strings.CutPrefix(first, "#!")
+	fields := strings.Fields(line)
+	if !ok || len(fields) == 0 {
+		return false
+	}
+	envShell := ""
+	if fields[0] == "/usr/bin/env" && len(fields) > 1 {
+		envShell = fields[1]
+		if envShell == "-S" && len(fields) > 2 {
+			envShell = fields[2]
+		}
+	}
+	for _, sh := range []string{"sh", "bash", "zsh", "ksh", "dash"} {
+		if fields[0] == "/bin/"+sh || fields[0] == "/usr/bin/"+sh ||
+			envShell == sh {
 			return true
 		}
 	}
@@ -858,4 +882,43 @@ func isRoborevSnippetLine(line string) bool {
 		strings.HasPrefix(trimmed, "_roborev_hook") ||
 		strings.HasPrefix(trimmed, "_roborev_remap") ||
 		strings.HasPrefix(trimmed, "_roborev_flush")
+}
+
+// HooksDir returns the user hooks that survive Husky regenerating its wrappers.
+func HooksDir(ctx context.Context, root string) (string, error) {
+	dir, err := gitrepo.HooksPath(ctx, root)
+	if err == nil && isHuskyWrapperDir(dir) {
+		return filepath.Dir(dir), nil
+	}
+	return dir, err
+}
+
+func isHuskyWrapperDir(dir string) bool {
+	return filepath.Base(dir) == "_" && isHuskyDir(filepath.Dir(dir))
+}
+
+func isHuskyDir(dir string) bool {
+	if filepath.Base(dir) != ".husky" {
+		return false
+	}
+	wrapper, err := os.ReadFile(filepath.Join(dir, "_", "post-commit"))
+	return err == nil && strings.HasSuffix(strings.TrimSpace(string(wrapper)), `/h"`)
+}
+
+func shellHookInDir(dir, content string) bool {
+	// Husky invokes user scripts with sh, even without a shebang.
+	return isShellHook(content) || (!strings.HasPrefix(content, "#!") && isHuskyDir(dir))
+}
+
+func referencesRoborev(content string) bool {
+	for line := range strings.Lines(content) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+			continue
+		}
+		if strings.Contains(strings.ToLower(line), "roborev") {
+			return true
+		}
+	}
+	return false
 }

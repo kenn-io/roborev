@@ -802,7 +802,8 @@ func TestScheduledAnalysisPromptBudget(t *testing.T) {
 		"a.go": strings.Repeat("a", 3500), "a.js": "const a = '\x01';\n", "latin.go": "// caf\xe9\npackage latin\n",
 		"large.go": strings.Repeat("x", 3501), "pdf.go": "%PDF-1.4\n", "invalid.go": "\xff", "mixed.go": "\x01\xffx", "nullbyte.go": "a\x00b", "z.go": "package z\n",
 	}
-	for i := range 500 {
+	// More binary files than the default file limit: none may use a place in it.
+	for i := range config.DefaultScheduleMaxFiles + 5 {
 		files[fmt.Sprintf("binary/%04d.go", i)] = "\x00binary"
 	}
 	repo.CommitFiles(files, "add files")

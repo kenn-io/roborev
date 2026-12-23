@@ -305,7 +305,7 @@ func TestSuppliedPanelNamesFailedReviewerAfterCheckDropsFindings(t *testing.T) {
 	review, err := db.GetReviewByJobID(synthesisID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.VerdictFail, review.Verdict())
-	assert.Contains(t, review.Output, "No issues found.")
+	assert.NotContains(t, review.Output, "No issues found.")
 	assert.Contains(t, review.Output, "**Reviewers:** reviewer completed; security failed. A required reviewer failed, so this review does not pass.")
 }
 

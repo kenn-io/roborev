@@ -202,6 +202,9 @@ func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {
 }
 
 func TestStatusCmdDoesNotReportNotRunningWhenStatusRequestTimesOut(t *testing.T) {
+	oldTimeout := statusRequestTimeout
+	statusRequestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { statusRequestTimeout = oldTimeout })
 	md := NewMockDaemon(t, MockRefineHooks{
 		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
 			<-r.Context().Done()
@@ -555,4 +558,13 @@ func statusDaemon(t *testing.T, status any, health storage.HealthStatus) *MockDa
 			_ = json.NewEncoder(w).Encode(health)
 		}},
 	})
+}
+
+func TestStatusIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	md := NewMockDaemon(t, MockRefineHooks{})
+	defer md.Close()
+	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev review HEAD\n")
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, global)
 }

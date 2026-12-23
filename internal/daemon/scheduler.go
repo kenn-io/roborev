@@ -547,6 +547,10 @@ func (w *analysisScheduler) enqueueType(ctx context.Context, repo storage.Repo, 
 		return 0, err
 	}
 	defer unlock()
+	// Run the hook while only the registration lock is held.
+	if w.testHookBeforeEnqueue != nil {
+		w.testHookBeforeEnqueue()
+	}
 	w.server.settingsMu.Lock()
 	defer w.server.settingsMu.Unlock()
 	state, err := w.server.db.RepoReviewState(ctx, repo.RootPath)
@@ -555,9 +559,6 @@ func (w *analysisScheduler) enqueueType(ctx context.Context, repo storage.Repo, 
 	}
 	if state == storage.RepoReviewsRemoved {
 		return 0, fmt.Errorf("scheduled repository was removed")
-	}
-	if w.testHookBeforeEnqueue != nil {
-		w.testHookBeforeEnqueue()
 	}
 	result, err := w.server.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: typ, ReviewType: analyze.ReviewType(typ), CustomPrompt: prompt, OutputPrefix: analyze.BuildOutputPrefix(typ, names), AnalysisType: typ, AnalysisFiles: names, AnalysisCommitSHA: head, Source: storage.JobSourceScheduled}})
 	if err != nil {

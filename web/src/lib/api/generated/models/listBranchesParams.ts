@@ -4,6 +4,10 @@
 
 export type ListBranchesParams = {
   /**
+   * Include committed reviews from checkouts sharing the given local repository’s identity
+   */
+  shared_history?: boolean;
+  /**
    * Filter to branches in these repo paths
    */
   repo?: string[];

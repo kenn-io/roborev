@@ -7,12 +7,18 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/glamour/v2"
 	gansi "charm.land/glamour/v2/ansi"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
 	"github.com/rivo/uniseg"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/renderer"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -684,6 +690,84 @@ func stripTrailingPadding(line string, noColor bool) string {
 	return line + "\x1b[0m"
 }
 
+// Match whole tags so Markdown inside attributes stays literal.
+type literalTagParser struct{ parser.InlineParser }
+
+func (p literalTagParser) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.Node {
+	tag, ok := p.InlineParser.Parse(parent, block, pc).(*ast.RawHTML)
+	if !ok {
+		return nil
+	}
+	return literalTagText(parent, tag.Segments, block.Source())
+}
+
+// Keep Glamour from decoding entities and Markdown escapes across each split.
+func literalTagText(parent ast.Node, segments *text.Segments, source []byte) ast.Node {
+	var part text.Segment
+	for i := range segments.Len() {
+		part = segments.At(i)
+		for j := part.Start; j < part.Stop; j++ {
+			if source[j] == '&' || source[j] == '\\' {
+				parent.AppendChild(parent, ast.NewTextSegment(part.WithStop(j+1)))
+				part.Start = j + 1
+			}
+		}
+		if i < segments.Len()-1 {
+			parent.AppendChild(parent, ast.NewTextSegment(part))
+		}
+	}
+	return ast.NewTextSegment(part)
+}
+
+type reviewAutoLinkParser struct{ parser.InlineParser }
+
+var namespacePrefix = regexp.MustCompile(`^<[A-Za-z][A-Za-z0-9+.-]*(?:::[^/:<>\x00-\x20]*)+>`)
+
+func (p reviewAutoLinkParser) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.Node {
+	line, _ := block.PeekLine()
+	if namespacePrefix.Match(line) {
+		return nil // C++ namespaces such as <std::string>.
+	}
+	return p.InlineParser.Parse(parent, block, pc)
+}
+
+// Leave a line that starts with a tag such as <p> to the paragraph parser, so
+// its Markdown still renders. Only <pre>, <script>, <style>, and <textarea> hold raw text.
+type rawTextBlockParser struct{ parser.BlockParser }
+
+func (p rawTextBlockParser) Open(parent ast.Node, reader text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	line, segment := reader.Position()
+	node, state := p.BlockParser.Open(parent, reader, pc)
+	if block, ok := node.(*ast.HTMLBlock); ok && block.HTMLBlockType == ast.HTMLBlockType1 {
+		return node, state
+	}
+	reader.SetPosition(line, segment)
+	return nil, parser.NoChildren
+}
+
+type literalHTMLBlocks struct{}
+
+func (literalHTMLBlocks) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
+	preserveHTMLBlocks(doc)
+}
+
+func preserveHTMLBlocks(parent ast.Node) {
+	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
+		block, ok := child.(*ast.HTMLBlock)
+		if !ok {
+			preserveHTMLBlocks(child)
+			continue
+		}
+		code := ast.NewCodeBlock()
+		code.SetLines(block.Lines())
+		if block.HasClosure() {
+			code.Lines().Append(block.ClosureLine)
+		}
+		parent.ReplaceChild(parent, block, code)
+		child = code
+	}
+}
+
 // renderMarkdownLines renders markdown text using glamour and splits into lines.
 // wrapWidth controls glamour's word-wrap column (capped for readability).
 // maxWidth controls line truncation (actual terminal width).
@@ -693,20 +777,40 @@ func renderMarkdownLines(text string, wrapWidth, maxWidth int, glamourStyle gans
 	// Truncate long lines before glamour so they don't get word-wrapped.
 	// Use maxWidth (terminal width) so content fills the available space.
 	text = truncateLongLines(text, maxWidth, tabWidth)
-	r, err := glamour.NewTermRenderer(
-		glamour.WithStyles(glamourStyle),
-		glamour.WithWordWrap(wrapWidth),
-		glamour.WithPreservedNewLines(),
-	)
-	if err != nil {
-		return sanitizeLines(wrapText(text, wrapWidth))
+	inlines := parser.DefaultInlineParsers()
+	for i, p := range inlines {
+		switch p.Value {
+		case parser.NewRawHTMLParser():
+			inlines[i].Value = literalTagParser{parser.NewRawHTMLParser()}
+		case parser.NewAutoLinkParser():
+			inlines[i].Value = reviewAutoLinkParser{parser.NewAutoLinkParser()}
+		}
 	}
-	out, err := r.Render(text)
-	if err != nil {
+	blocks := parser.DefaultBlockParsers()
+	for i, p := range blocks {
+		if p.Value == parser.NewHTMLBlockParser() {
+			blocks[i].Value = rawTextBlockParser{parser.NewHTMLBlockParser()}
+		}
+	}
+	p := parser.NewParser(
+		parser.WithBlockParsers(blocks...),
+		parser.WithASTTransformers(util.Prioritized(literalHTMLBlocks{}, 100)),
+		parser.WithInlineParsers(inlines...),
+		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
+		parser.WithAutoHeadingID(),
+	)
+	ansi := gansi.NewRenderer(gansi.Options{Styles: glamourStyle, WordWrap: wrapWidth, PreserveNewLines: true})
+	md := goldmark.New(
+		goldmark.WithParser(p),
+		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
+		goldmark.WithRenderer(renderer.NewRenderer(renderer.WithNodeRenderers(util.Prioritized(ansi, 100)))),
+	)
+	var out strings.Builder
+	if err := md.Convert([]byte(text), &out); err != nil {
 		return sanitizeLines(wrapText(text, wrapWidth))
 	}
 	noColor := colorProfile == termenv.Ascii
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
 	for i, line := range lines {
 		line = stripTrailingPadding(line, noColor)
 		line = sanitizeEscapes(line)

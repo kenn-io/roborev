@@ -1419,7 +1419,7 @@ func TestPostCommitSendsLocalRepoPath(t *testing.T) {
 // TestPostCommitSkipsEnqueueDuringRebase exercises the real Go code path
 // (postCommitCmd → git.IsRebaseInProgress) by simulating a rebase state
 // with a synthetic rebase-merge directory. This is the unit-level
-// complement to TestPostCommitDoesNotEnqueueDuringRebase which tests the
+// complement to TestPostCommitDoesNotLaunchRoborevDuringRebase which tests the
 // end-to-end shell hook flow.
 func TestPostCommitSkipsEnqueueDuringRebase(t *testing.T) {
 	tests := []struct {
@@ -1460,70 +1460,29 @@ func TestPostCommitSkipsEnqueueDuringRebase(t *testing.T) {
 	}
 }
 
-// mockRoborevBinary creates a mock "roborev" shell script in a temp directory
-// and returns the directory (to prepend to PATH). The mock script handles
-// "post-commit" by using roborev's same rebase detection logic: it checks
-// for rebase-merge/rebase-apply in git-dir and writes to the marker file
-// only when NOT rebasing.
+// Record every launch so the fake cannot hide a missing hook guard.
 func mockRoborevBinary(t *testing.T, marker string) string {
 	t.Helper()
 	binDir := t.TempDir()
-	script := fmt.Sprintf(`#!/bin/sh
-# Mock roborev binary for testing post-commit hook behavior.
-# Only handles the "post-commit" subcommand.
-case "$1" in
-  post-commit)
-    git_dir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
-    [ -d "$git_dir/rebase-merge" ] && exit 0
-    [ -d "$git_dir/rebase-apply" ] && exit 0
-    echo enqueued >> %q
-    ;;
-esac
-`, marker)
-	require.NoError(t, os.WriteFile(
-		filepath.Join(binDir, "roborev"),
-		[]byte(script), 0o755))
+	script := fmt.Sprintf("#!/bin/sh\necho launched >> %q\n", marker)
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "roborev"), []byte(script), 0o755))
 	return binDir
 }
 
-// installMockHook installs the real githook-generated post-commit hook with
-// the ROBOREV= line patched to point at a mock binary.
 func installMockHook(t *testing.T, repoDir, mockBinDir string) {
 	t.Helper()
 	hooksDir, err := gitrepo.HooksPath(t.Context(), repoDir)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(hooksDir, 0o755))
 
-	hookContent := githook.GeneratePostCommit()
-	mockBin := filepath.Join(mockBinDir, "roborev")
-	lines := strings.Split(hookContent, "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(line, "ROBOREV=") {
-			lines[i] = fmt.Sprintf("ROBOREV=%q", mockBin)
-			break
-		}
-	}
-	require.NoError(t, os.WriteFile(
-		filepath.Join(hooksDir, "post-commit"),
-		[]byte(strings.Join(lines, "\n")), 0o755))
+	hook := githook.GeneratePostCommitWithBinary(filepath.Join(mockBinDir, "roborev"))
+	require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "post-commit"), []byte(hook), 0o755))
 }
 
-// TestPostCommitDoesNotEnqueueDuringRebase runs a real clean git rebase with
-// hooks installed via githook.GeneratePostCommit and a mock roborev binary in
-// PATH. It asserts that roborev's rebase detection prevents any enqueue during
-// replayed commits.
-//
-// The mock binary reimplements the rebase guard in shell using the same
-// git rev-parse --git-dir + rebase-merge/rebase-apply check that
-// git.IsRebaseInProgress uses. TestPostCommitSkipsEnqueueDuringRebase (above)
-// tests the real Go code path (postCommitCmd) via simulated rebase state; this
-// test validates the end-to-end hook installation and invocation flow during
-// an actual git rebase.
-//
 // The "hook before commits" variant installs the hook before the branch
 // topology commits, so the hook fires for every setup commit as well. The
 // "hook after commits" variant installs just before the rebase.
-func TestPostCommitDoesNotEnqueueDuringRebase(t *testing.T) {
+func TestPostCommitDoesNotLaunchRoborevDuringRebase(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses shell hooks and Unix PATH semantics")
 	}
@@ -1541,7 +1500,7 @@ func TestPostCommitDoesNotEnqueueDuringRebase(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := tt.setup(t)
 
-			marker := filepath.Join(r.repo.Dir, "hook-enqueues.log")
+			marker := filepath.Join(r.repo.Dir, "hook-launches.log")
 			mockBinDir := mockRoborevBinary(t, marker)
 
 			// Build env with mock roborev first in PATH so the hook finds it.
@@ -1592,7 +1551,7 @@ func TestPostCommitDoesNotEnqueueDuringRebase(t *testing.T) {
 			gitCmd("commit", "--allow-empty", "-m", "positive control commit")
 			data, err := os.ReadFile(marker)
 			require.NoError(t, err, "hook should have fired on normal commit")
-			preRebaseCount := strings.Count(string(data), "enqueued")
+			preRebaseCount := strings.Count(string(data), "launched")
 			require.GreaterOrEqual(t, preRebaseCount, 1,
 				"hook must fire at least once before rebase to prove it works")
 
@@ -1604,13 +1563,36 @@ func TestPostCommitDoesNotEnqueueDuringRebase(t *testing.T) {
 			require.NoError(t, err, "rebase should succeed cleanly: %s", out)
 
 			// After the rebase, the marker count should be unchanged.
-			// If the hook enqueued during the rebase, there would be more.
+			// If the hook started roborev during the rebase, there would be more.
 			data, err = os.ReadFile(marker)
 			require.NoError(t, err)
-			postRebaseCount := strings.Count(string(data), "enqueued")
+			postRebaseCount := strings.Count(string(data), "launched")
 			assert.Equal(t, preRebaseCount, postRebaseCount,
-				"hook should not have enqueued during rebase (got %d, want %d)",
+				"hook should not have started roborev during rebase (got %d, want %d)",
 				postRebaseCount, preRebaseCount)
 		})
 	}
+}
+
+func TestPostCommitLogsInvalidUTF8Branch(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS rejects invalid UTF-8 in Git ref filenames")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows converts command arguments to UTF-16")
+	}
+	repo, mux := setupTestEnvironment(t)
+	var sent atomic.Bool
+	mux.HandleFunc("/api/enqueue", func(http.ResponseWriter, *http.Request) {
+		sent.Store(true)
+	})
+	logFile := patchHookLog(t)
+	repo.CommitFile("file.txt", "content", "initial")
+	repo.Run("checkout", "-b", "caf\xe9")
+	runPostCommit(t, "--repo", repo.Dir)
+	assert.False(t, sent.Load())
+	data, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"outcome":"fail"`)
+	assert.Contains(t, string(data), "encode enqueue request")
 }

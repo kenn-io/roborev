@@ -87,7 +87,11 @@ func (m model) renderFilterView() string {
 			if node.loading {
 				suffix = " ..."
 			}
-			line = fmt.Sprintf("  %s %s (%d)%s", chevron, sanitizeForDisplay(node.name), node.count, suffix)
+			count := node.count
+			if node.historyCount != nil {
+				count = *node.historyCount
+			}
+			line = fmt.Sprintf("  %s %s (%d)%s", chevron, sanitizeForDisplay(node.name), count, suffix)
 		} else {
 			// Branch node (indented)
 			node := m.filterTree[entry.repoIdx]
@@ -96,7 +100,7 @@ func (m model) renderFilterView() string {
 		}
 
 		if i == m.filterSelectedIdx {
-			b.WriteString(selectedStyle.Render(line))
+			b.WriteString(selectedStyle.Render("> " + line[2:]))
 		} else {
 			b.WriteString(line)
 		}
