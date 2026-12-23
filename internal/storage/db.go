@@ -242,8 +242,10 @@ type DB struct {
 
 	machineIDMu sync.Mutex
 	machineID   uuid.UUID
-	// claimAttemptTimeout replaces claimJobBusyAttemptTimeout when set. Only tests set it.
+	// Only tests set these. claimAttemptTimeout replaces claimJobBusyAttemptTimeout,
+	// and claimRetryNotify hears about each claim attempt that will be retried.
 	claimAttemptTimeout time.Duration
+	claimRetryNotify    func(error, time.Duration)
 }
 
 // DefaultDBPath returns the default database path

@@ -20,6 +20,7 @@ import (
 
 func openUnmigratedDB(t *testing.T) *DB {
 	t.Helper()
+	require.NoError(t, registerContentFunctions())
 	raw, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "reviews.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = raw.Close() })
@@ -455,6 +456,7 @@ func TestUnknownSyncedOriginMigrationFromVersion20(t *testing.T) {
 
 func TestRepoIdentitySourceMigration(t *testing.T) {
 	t.Parallel()
+	require.NoError(t, registerContentFunctions())
 	path := filepath.Join(t.TempDir(), "reviews.db")
 	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)

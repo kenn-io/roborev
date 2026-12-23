@@ -677,7 +677,7 @@ func (db *DB) ClaimJobContext(ctx context.Context, workerID string) (*ReviewJob,
 	defer cancelOperation()
 
 	attemptTimeout := cmp.Or(db.claimAttemptTimeout, claimJobBusyAttemptTimeout)
-	return retryOnSQLiteBusy(operationCtx, claimJobBusyAttempts, attemptTimeout, claimJobBusyBackoff, nil, func(attemptCtx context.Context) (*ReviewJob, error) {
+	return retryOnSQLiteBusy(operationCtx, claimJobBusyAttempts, attemptTimeout, claimJobBusyBackoff, db.claimRetryNotify, func(attemptCtx context.Context) (*ReviewJob, error) {
 		return db.claimJobAttempt(attemptCtx, operationCtx, workerID)
 	})
 }

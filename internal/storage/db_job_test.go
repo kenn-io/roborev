@@ -301,7 +301,16 @@ func TestClaimJobRetriesAfterBusyTransactionTimeout(t *testing.T) {
 	t.Parallel()
 	env := setupJobEnv(t, "/tmp/claim-busy-retry", "claim-busy-retry")
 	env.db.claimAttemptTimeout = 200 * time.Millisecond //nolint:kennlint // deadlinetest: SQLite's busy handler waits on the wall clock
-	lockConn, err := env.db.Conn(t.Context())
+	retried := make(chan error, claimJobBusyAttempts)
+	env.db.claimRetryNotify = func(err error, _ time.Duration) { retried <- err }
+	// Another process holds the lock, so the claim gets past this process's own
+	// write queue and waits inside SQLite.
+	var path string
+	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path))
+	other, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, other.Close()) })
+	lockConn, err := other.Conn(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, lockConn.Close()) })
 	_, err = lockConn.ExecContext(t.Context(), "BEGIN IMMEDIATE")
@@ -321,7 +330,12 @@ func TestClaimJobRetriesAfterBusyTransactionTimeout(t *testing.T) {
 		}{job: job, err: err}
 	}()
 
-	time.Sleep(env.db.claimAttemptTimeout + 100*time.Millisecond) //nolint:kennlint // sleeptest: holds a SQLite file lock while the claim sleeps in the busy handler
+	select {
+	case err := <-retried:
+		require.True(t, IsSQLiteBusy(err), "the first attempt times out while the lock is held: %v", err)
+	case result := <-resultCh:
+		require.FailNow(t, "the claim ended while the lock was held", "%+v", result)
+	}
 	var status string
 	require.NoError(t, env.db.QueryRowContext(t.Context(),
 		`SELECT status FROM review_jobs WHERE id = ?`, env.job.ID,
