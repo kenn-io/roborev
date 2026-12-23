@@ -467,3 +467,14 @@ func TestFindPendingJobForRef(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewMainRoot(t *testing.T) {
+	root, run := createTestGitRepo(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	run("worktree", "add", "--detach", linked, "HEAD")
+	for _, checkout := range []string{root, linked} {
+		got, err := reviewMainRoot(t.Context(), checkout)
+		require.NoError(t, err)
+		assert.Equal(t, root, got)
+	}
+}

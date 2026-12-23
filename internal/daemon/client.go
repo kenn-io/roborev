@@ -204,10 +204,12 @@ func (c *HTTPClient) getReview(ctx context.Context, query *generated.GetReviewQu
 	return &review, nil
 }
 
+var reviewGit = gitcmd.New()
+
 // reviewMainRoot resolves the common case in one Git process. Leave linked
 // worktrees and ambiguous output (such as paths with newlines) to kit.
 func reviewMainRoot(ctx context.Context, repoPath string) (string, error) {
-	out, err := gitcmd.New().Output(ctx, repoPath, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
+	out, err := reviewGit.Output(ctx, repoPath, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
 	if err != nil {
 		return "", err
 	}

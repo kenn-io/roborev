@@ -520,7 +520,10 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 	// Automatic reviews remain untouched; skips last only for this invocation.
 	skippedFixes := make(map[string]bool)
 
-	checkRangeReview := config.RefineRangeReviewCheck(ctx, repoPath)
+	reviewRoot, err := gitrepo.MainRoot(ctx, repoPath)
+	if err != nil {
+		reviewRoot = repoPath
+	}
 
 	// A final fix can still have a deferred review. Recover and observe it
 	// without permitting another fix or enqueueing a new branch review.
@@ -560,8 +563,8 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			// A repo that acts on its first failed review reviews every commit
 			// at once, but the commit after the setting lands can drain an
 			// older checkpoint into a range job only this lookup finds.
-			if checkRangeReview() {
-				hookJob, err := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, headSHA)
+			if config.RefineNeedsRangeReview(ctx, repoPath) {
+				hookJob, err := client.FindPostCommitRangeReviewForHead(ctx, reviewRoot, branchName, headSHA)
 				if err != nil {
 					return fmt.Errorf("fetch pending post-commit range review: %w", err)
 				}
@@ -570,7 +573,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				}
 			}
 			for _, pendingRef := range pendingRefs {
-				pendingReview, pendingJob, err := resolvePendingReviewRef(ctx, client, repoPath, pendingRef)
+				pendingReview, pendingJob, err := resolvePendingReviewRef(ctx, client, reviewRoot, pendingRef)
 				if err != nil {
 					if waitAbandoned(ctx, err) {
 						return err
@@ -613,7 +616,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		// Only search for a new failed review if we don't have one to work on
 		// (either first iteration, or previous fix passed).
 		if currentFailedReview == nil {
-			currentFailedReview, err = findFailedReviewForBranch(ctx, client, repoPath, reviewCommits, skippedReviews)
+			currentFailedReview, err = findFailedReviewForBranch(ctx, client, reviewRoot, reviewCommits, skippedReviews)
 			if err != nil {
 				return fmt.Errorf("error finding reviews: %w", err)
 			}
@@ -621,7 +624,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 
 		if currentFailedReview == nil {
 			// Check for pending jobs before triggering a branch review
-			pendingJob, err := findPendingJobForBranch(ctx, client, repoPath, reviewCommits)
+			pendingJob, err := findPendingJobForBranch(ctx, client, reviewRoot, reviewCommits)
 			if err != nil {
 				return fmt.Errorf("error checking pending jobs: %w", err)
 			}
@@ -670,7 +673,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				var review *storage.Review
 				// Check for a pending branch review first. If it completed since
 				// its status was checked, recover the result before the limit or enqueue.
-				existingJob, err := client.FindPendingJobForRef(ctx, repoPath, rangeRef)
+				existingJob, err := client.FindPendingJobForRef(ctx, reviewRoot, rangeRef)
 				if err != nil {
 					return fmt.Errorf("error checking for existing branch review: %w", err)
 				}
@@ -686,7 +689,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				} else {
 					// Check the exact range after pending jobs so we also catch
 					// a review that finished between the two lookups.
-					review, err = client.GetReviewBySHA(ctx, repoPath, rangeRef)
+					review, err = client.GetReviewBySHA(ctx, reviewRoot, rangeRef)
 					if err != nil {
 						return fmt.Errorf("fetch branch review: %w", err)
 					}
@@ -1049,7 +1052,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		// Wait for new commit to be reviewed
 		time.Sleep(commitWaitDelay)
 
-		newJob, err := client.FindJobForCommit(ctx, repoPath, newCommit)
+		newJob, err := client.FindJobForCommit(ctx, reviewRoot, newCommit)
 		if err != nil || newJob == nil {
 			currentFailedReview = nil
 			continue
