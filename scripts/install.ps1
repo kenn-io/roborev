@@ -239,14 +239,7 @@ function Install-Roborev {
         }
 
         Write-Info "Extracting..."
-        # Expand-Archive runs in a module that reads the session preference.
-        $savedProgress = $global:ProgressPreference
-        try {
-            $global:ProgressPreference = 'SilentlyContinue'
-            Expand-Archive -LiteralPath $archivePath -DestinationPath $tmpDir -Force
-        } finally {
-            $global:ProgressPreference = $savedProgress
-        }
+        Expand-Archive -LiteralPath $archivePath -DestinationPath $tmpDir -Force
 
         # Stage on the destination volume before moving the running executable aside.
         $binaryPath = Join-Path $tmpDir $binaryName
