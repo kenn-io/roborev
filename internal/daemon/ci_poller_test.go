@@ -5038,7 +5038,6 @@ github_app_installations = { other = 2 }
 			synctest.Wait()
 		}
 
-		go p.gitEnvForRepo("acme/api")
 		reload(true)
 		require.NotNil(t, p.tokenProvider)
 		require.Equal(t, 1, polls)

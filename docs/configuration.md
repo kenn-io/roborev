@@ -1742,9 +1742,7 @@ pool size fixed and the daemon logs that it ignored the new file value.
 Changing `[ci] enabled` starts or stops GitHub polling without a restart. After
 you turn it off, the daemon starts no more polls, and a review already running
 still posts when it finishes. Retries, cleanup of closed PRs, and the CI time
-limit (`batch_timeout`) wait until CI is on again. After you turn it back on,
-polling resumes at the next poll interval, or right away if the daemon started
-with CI off.
+limit (`batch_timeout`) wait until CI is on again.
 
 ### Browser Application
 

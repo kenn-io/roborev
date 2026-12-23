@@ -114,7 +114,7 @@ func Synthesize(
 
 	// Multiple results — synthesize with LLM
 	comment, err := runSynthesis(ctx, results, opts, commentConfig)
-	if err != nil && opts.BackupAgent != "" && ctx.Err() == nil {
+	if err != nil && opts.BackupAgent != "" {
 		log.Printf("ci review: synthesis failed: %v (trying %s)", err, opts.BackupAgent)
 		opts.Agent, opts.Model = opts.BackupAgent, ""
 		comment, err = runSynthesis(ctx, results, opts, commentConfig)

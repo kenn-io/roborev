@@ -1760,7 +1760,7 @@ roborev ci review --comment                  # Post results as PR/MR comment
 | `--reasoning <level>` | Legacy (`fast`/`standard`/`thorough`/`maximum`) or exact (`low`/`medium`/`high`/`xhigh`/`max`) reasoning |
 | `--min-severity <level>` | Lowest severity that fails the combined review (`low`/`medium`/`high`/`critical`); lower findings are still reported |
 | `--upsert-comments` | Update the previous roborev comment instead of adding one (overrides `[ci] upsert_comments`) |
-| `--synthesis-agent <name>` | Agent for combining multi-job results; if it fails, the global `[ci] synthesis_backup_agent` is tried before raw reviews are posted |
+| `--synthesis-agent <name>` | Agent for combining multi-job results |
 | `--synthesis-model <model>` | Model for combining multi-job results (overrides project and `[ci]` config) |
 
 Runs a one-shot review without a daemon or database. Designed for CI pipelines

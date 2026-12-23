@@ -2421,18 +2421,15 @@ func (p *CIPoller) githubTokenForRepo(ghRepo string) string {
 func (p *CIPoller) resolveGitHubToken(ctx context.Context, ghRepo string) (token string, appErr error) {
 	// Extract owner from "owner/repo"
 	owner, _, _ := strings.Cut(ghRepo, "/")
-	p.mu.Lock()
-	provider := p.tokenProvider
-	p.mu.Unlock()
-	if provider == nil && p.appAtStartup && p.cfgGetter.Config().CI.GitHubAppConfigured() {
+	if p.tokenProvider == nil && p.appAtStartup && p.cfgGetter.Config().CI.GitHubAppConfigured() {
 		return "", errors.New("GitHub App authentication is not loaded")
 	}
-	if provider != nil {
+	if p.tokenProvider != nil {
 		cfg := p.cfgGetter.Config()
 		installationID := cfg.CI.InstallationIDForOwner(owner)
 		if installationID == 0 {
 			log.Printf("CI poller: no installation ID for owner %q, using fallback GitHub token", owner)
-		} else if token, err := provider.TokenForInstallation(ctx, installationID); err != nil {
+		} else if token, err := p.tokenProvider.TokenForInstallation(ctx, installationID); err != nil {
 			log.Printf("CI poller: WARNING: GitHub App token failed for %q, falling back to environment token: %v", owner, err)
 			appErr = err
 		} else {

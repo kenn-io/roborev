@@ -1140,7 +1140,7 @@ func (s *Server) SetCIPoller(cp *CIPoller) {
 			return
 		}
 		cp.mu.Lock()
-		running := cp.running || cp.stopping
+		running := cp.running
 		cp.mu.Unlock()
 		if running {
 			return
