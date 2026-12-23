@@ -354,7 +354,7 @@ Examples:
 				if diffContent == "" && !prompt.HasDependencyMetadataFiles(dirtyFiles) {
 					included, err := git.GetDirtyFilesChanged(root, git.ReviewPathspecArgs(excludes...)...)
 					if err != nil {
-						return fmt.Errorf("get included dirty files: %w", err)
+						return fmt.Errorf("list uncommitted files left after exclusions: %w", err)
 					}
 					if len(included) == 0 {
 						return &prompt.NoReviewableChangesError{Ref: "the working tree", Excluded: len(dirtyFiles)}

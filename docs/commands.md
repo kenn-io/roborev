@@ -288,7 +288,9 @@ roborev review --branch --panel branch_final  # Run a named review panel
 roborev review --branch --panel none          # Force single-agent review
 ```
 
-When exclusions remove every changed file, `--dirty` reports how many files were excluded.
+If every uncommitted file is excluded from review, `--dirty` stops with an error
+that says how many files were excluded. See
+[Exclude Patterns](/docs/configuration/#exclude-patterns).
 
 | Flag | Description |
 |------|-------------|
