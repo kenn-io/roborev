@@ -113,6 +113,8 @@ func (wp *WorkerPool) checkSynthesis(ctx context.Context, job *storage.ReviewJob
 			checked = doc
 			checked.Check = &structuredreview.Check{Status: structuredreview.CheckFailed}
 		} else if len(checked.Findings) < len(doc.Findings) {
+			// Dropping a finding replaced the summary, which named failed reviewers.
+			annotateLocalPanelOutcome(job, &checked, res.outcome)
 			checked.Verdict = map[bool]string{true: structuredreview.VerdictPass, false: structuredreview.VerdictFail}[reviewpkg.SynthesisVerdict(checked, job.MinSeverity).Passed()]
 		}
 		if reflect.DeepEqual(checked.Findings, doc.Findings) {

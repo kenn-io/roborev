@@ -265,6 +265,50 @@ func TestSuppliedPanelChecksFindingsAtThreshold(t *testing.T) {
 	}
 }
 
+func TestSuppliedPanelNamesFailedReviewerAfterCheckDropsFindings(t *testing.T) {
+	testenv.SetDataDir(t)
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	head := repo.CommitFile("file.txt", "target", "target")
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "refuted-panel-member", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		return `{"schema_version":4,"summary":"One problem","verdict":"fail","findings":[` +
+			`{"severity":"medium","kind":"defect","confidence":0.8,"problem":"Build breaks.","fix":"Fix it.","file":null,"start_line":null,"end_line":null}]}`, nil
+	}})
+	server.workerPool.ciCheck = func(_ context.Context, _ *storage.ReviewJob, _ ciCheckConfig, doc structuredreview.Document, _ []string, out io.Writer) (structuredreview.Document, error) {
+		return applyCICheck(doc, jsontext.Value(`{"verdicts":[{"finding":1,"keep":false,"evidence":"go build succeeded","reason":"It builds."}]}`), out)
+	}
+	w := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/panel/enqueue", map[string]any{
+		"repo_path": repo.Path(), "git_ref": head,
+		"members": []any{
+			map[string]any{"name": "reviewer", "agent": "refuted-panel-member", "review_prompt": "Review.", "review_settings": map[string]any{}},
+			map[string]any{"name": "security", "agent": "refuted-panel-member", "review_prompt": "Review.", "review_settings": map[string]any{}},
+		},
+		"synthesis": map[string]any{"agent": "test", "min_severity": "medium", "check": map[string]any{"model": "check-model"}},
+	}))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var synthesisID int64
+	for range 3 {
+		job, err := db.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		if job.PanelMemberName == "security" {
+			failed, err := db.FailJob(job.ID, testWorkerID, "boom")
+			require.NoError(t, err)
+			require.True(t, failed)
+			require.NoError(t, db.MaybeReleasePanelSynthesis(*job.PanelRunUUID))
+			continue
+		}
+		server.workerPool.processJob(testWorkerID, job)
+		synthesisID = job.ID
+	}
+	review, err := db.GetReviewByJobID(synthesisID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.VerdictFail, review.Verdict())
+	assert.Contains(t, review.Output, "No issues found.")
+	assert.Contains(t, review.Output, "**Reviewers:** reviewer completed; security failed. A required reviewer failed, so this review does not pass.")
+}
+
 func TestSuppliedPanelRestoresPrimaryAgentsAfterFailover(t *testing.T) {
 	testenv.SetDataDir(t)
 	server, db, _ := newTestServer(t)

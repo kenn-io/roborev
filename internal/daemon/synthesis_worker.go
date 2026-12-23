@@ -105,7 +105,7 @@ func (wp *WorkerPool) processSynthesisJob(
 			return
 		}
 		single.Output = doc.Markdown(job.MinSeverity)
-		wp.checkAndCompleteSynthesis(ctx, workerID, job, synthesisResult{review: single, blocked: outcome.blocked}, doc, cfg.Check)
+		wp.checkAndCompleteSynthesis(ctx, workerID, job, synthesisResult{review: single, outcome: outcome}, doc, cfg.Check)
 	default:
 		if allMembersPassed(results, succeeded) && !anyRetainedFindings(succeeded) {
 			doc := structuredreview.Document{
@@ -220,7 +220,7 @@ func (wp *WorkerPool) synthesizeSucceededResults(
 		review:       result,
 		tokenUsage:   tokenUsage,
 		captureUsage: true,
-		blocked:      outcome.blocked,
+		outcome:      outcome,
 	}, doc, check)
 }
 
@@ -487,9 +487,8 @@ type synthesisResult struct {
 	tokenUsage   sessionTokenUsage
 	captureUsage bool
 	checkerUsage *tokens.Usage
-	// blocked means a required panel member failed, so the review must not
-	// pass whatever its findings say.
-	blocked bool
+	// When outcome is blocked, the review must not pass whatever its findings say.
+	outcome panelOutcome
 }
 
 // completeSynthesisContext stores the synthesis review, guards against the
@@ -516,7 +515,7 @@ func (wp *WorkerPool) completeSynthesisLocked(
 	workerID string, job *storage.ReviewJob, res synthesisResult, tokenUsage *sessionTokenUsage,
 ) {
 	agentName, output := res.review.Agent, res.review.Output
-	if res.blocked && res.review.Verdict == storage.VerdictPass {
+	if res.outcome.blocked && res.review.Verdict == storage.VerdictPass {
 		res.review.Verdict = storage.VerdictFail
 	}
 	completeErr := wp.db.CompleteJobResult(job.ID, agentName, storage.ReviewCompletion{
@@ -859,7 +858,7 @@ func (wp *WorkerPool) completeSynthesisDocument(workerID string, job *storage.Re
 		wp.failSynthesisWithoutReviewContext(context.Background(), workerID, job, err.Error())
 		return
 	}
-	wp.completeSynthesisContext(workerID, job, synthesisResult{review: result, blocked: outcome.blocked})
+	wp.completeSynthesisContext(workerID, job, synthesisResult{review: result, outcome: outcome})
 }
 
 func synthesisDocumentResult(job *storage.ReviewJob, doc structuredreview.Document) (reviewpkg.ReviewResult, error) {
