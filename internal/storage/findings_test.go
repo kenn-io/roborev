@@ -8,6 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestIncompletePanelOutput(t *testing.T) {
+	t.Parallel()
+	const summary = "## Summary\n\nNo issues found.\n\n**Reviewers:**"
+	assert.Equal(t, "## Summary\n\n**Reviewers:** A\n\n"+summary, IncompletePanelOutput(summary+" A\n\n"+summary+"\nNo issues found.\n"))
+}
+
 func TestReviewFindingCounts(t *testing.T) {
 	t.Parallel()
 	structured := `{"schema_version":2,"summary":"review","verdict":"fail","findings":[{"severity":"critical","problem":"p","fix":"f","location":null},{"severity":"high","problem":"p","fix":"f","location":null},{"severity":"medium","problem":"p","fix":"f","location":null},{"severity":"low","problem":"p","fix":"f","location":null}]}`
@@ -158,4 +164,22 @@ func TestListJobsFindingCountsOmitsTypedDiffContent(t *testing.T) {
 	require.Len(t, jobs, 1)
 	assert.Equal(t, job.ID, jobs[0].ID)
 	assert.Nil(t, jobs[0].DiffContent)
+}
+
+func TestIncompletePanel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, kind, verdict string
+		counts              *FindingCounts
+		want                bool
+	}{
+		{"empty", JobTypeSynthesis, "F", &FindingCounts{}, true},
+		{"low finding", JobTypeSynthesis, "F", &FindingCounts{Low: 1}, false},
+		{"unknown", JobTypeSynthesis, "F", nil, false},
+		{"pass", JobTypeSynthesis, "P", &FindingCounts{}, false},
+		{"standalone", JobTypeReview, "F", &FindingCounts{}, false},
+	} {
+		job := ReviewJob{JobType: tc.kind, Verdict: &tc.verdict, FindingCounts: tc.counts}
+		assert.Equal(t, tc.want, job.IncompletePanel(), tc.name)
+	}
 }

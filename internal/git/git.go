@@ -908,7 +908,7 @@ func GetDiff(
 func GetDiffCtx(
 	ctx context.Context, repoPath, sha string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"show", sha, "--format=", "--"}
+	args := []string{"show", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)
@@ -1537,11 +1537,9 @@ func IsMissingPathError(err error) bool {
 		strings.Contains(msg, "exists on disk, but not in")
 }
 
-// GetParentCommitsCtx returns the count commits before sha (not including
-// it), most recent parent first.
-func GetParentCommitsCtx(ctx context.Context, repoPath, sha string, count int) ([]string, error) {
-	// Use git log to get parent commits, skipping the commit itself
-	cmd := newGitCmdContext(ctx, "log", "--format=%H", "-n", fmt.Sprintf("%d", count), "--skip=1", sha)
+// GetParentCommitsCtx returns up to count commits from sha, newest first, after skipping skip commits.
+func GetParentCommitsCtx(ctx context.Context, repoPath, sha string, count, skip int) ([]string, error) {
+	cmd := newGitCmdContext(ctx, "log", "--format=%H", "-n", fmt.Sprintf("%d", count), fmt.Sprintf("--skip=%d", skip), sha)
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1619,7 +1617,7 @@ func GetRangeCommitsCtx(ctx context.Context, repoPath, rangeRef string) ([]strin
 func GetRangeDiffCtx(
 	ctx context.Context, repoPath, rangeRef string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"diff", rangeRef, "--"}
+	args := []string{"diff", "--src-prefix=a/", "--dst-prefix=b/", rangeRef, "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)
@@ -2139,12 +2137,11 @@ func isBinaryContent(content []byte) bool {
 	return false
 }
 
-// GetRangeFilesChangedCtx returns the files changed in a range (e.g.
-// "mergeBase..HEAD").
+// GetRangeFilesChangedCtx returns changed paths present at the end of the range.
 func GetRangeFilesChangedCtx(
 	ctx context.Context, repoPath, rangeRef string,
 ) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff", "--name-only", rangeRef)
+	cmd := newGitCmdContext(ctx, "diff", "--name-only", "-z", "--diff-filter=d", rangeRef, "--")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -2152,20 +2149,10 @@ func GetRangeFilesChangedCtx(
 		return nil, fmt.Errorf("git diff --name-only: %w", err)
 	}
 
-	text := strings.TrimSpace(string(out))
-	if text == "" {
+	if len(out) == 0 {
 		return nil, nil
 	}
-
-	lines := strings.Split(text, "\n")
-	var files []string
-	for _, line := range lines {
-		if line != "" {
-			files = append(files, line)
-		}
-	}
-
-	return files, nil
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
 }
 
 // GetRangeStartCtx returns the start commit (first parent before range) for

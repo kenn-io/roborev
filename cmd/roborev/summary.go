@@ -15,9 +15,20 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
+
+func validateReportSince(cmd *cobra.Command, since string) error {
+	if since == "" && !cmd.Flags().Changed("since") {
+		return nil
+	}
+	if _, err := daemon.ParseReportDuration(since); err != nil {
+		return validationErr(cmd, fmt.Errorf("invalid --since: %w", err))
+	}
+	return nil
+}
 
 func summaryCmd() *cobra.Command {
 	var (
@@ -33,6 +44,7 @@ func summaryCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "summary",
+		Args:  reportNoArgs,
 		Short: "Show aggregate review statistics",
 		Long: `Show aggregate review statistics from existing data.
 
@@ -49,15 +61,18 @@ Examples:
   roborev summary --findings          # Finding outcomes by severity`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !findings && (cmd.Flags().Changed("by") || cmd.Flags().Changed("min-samples")) {
-				return fmt.Errorf("--by and --min-samples require --findings")
+				return usageErr(cmd, fmt.Errorf("--by and --min-samples require --findings"))
 			}
 			if err := storage.ValidateFindingOptions(findings, groupBy, 0); err != nil {
-				return err
+				return validationErr(cmd, err)
 			}
 			if minSamples < 1 {
-				return fmt.Errorf("--min-samples must be a positive integer")
+				return validationErr(cmd, fmt.Errorf("--min-samples must be a positive integer"))
 			}
 			ctx := cmd.Context()
+			if err := validateReportSince(cmd, since); err != nil {
+				return err
+			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
@@ -65,7 +80,8 @@ Examples:
 			ep := getDaemonEndpoint()
 
 			// Auto-resolve repo from cwd when not specified (unless --all)
-			if !allRepos && repoPath == "" {
+			currentCheckout := !allRepos && repoPath == ""
+			if currentCheckout {
 				root, err := gitrepo.MainRoot(ctx, ".")
 				if err != nil {
 					return fmt.Errorf("not in a git repo; use --all for all repos or --repo to specify one")
@@ -86,6 +102,9 @@ Examples:
 				params.MinSamples = new(int64(minSamples))
 			}
 			if repoPath != "" {
+				if currentCheckout {
+					params.SharedHistory = new(true)
+				}
 				params.Repo = new(repoPath)
 			}
 			if branch != "" {
@@ -252,7 +271,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 		if s.Cost.Complete {
 			cmd.Printf("  Approx: ~$%.2f\n", s.Cost.TotalUSD)
 		} else {
-			cmd.Printf("  Approx: ~$%.2f  (%d/%d jobs reported cost)\n",
+			cmd.Printf("  Approx: ~$%.2f  (%d/%d jobs fully priced)\n",
 				s.Cost.TotalUSD, s.Cost.JobsWithCost, s.Cost.JobsTotal)
 		}
 		cmd.Println()
@@ -313,7 +332,7 @@ func printCISummary(cmd *cobra.Command, ci storage.CISummary) {
 
 func formatCICost(cost storage.CostAggregate) string {
 	amount := "unavailable"
-	if cost.JobsWithCost > 0 {
+	if cost.HasUsableSpend() {
 		amount = fmt.Sprintf("$%.2f", cost.TotalUSD)
 	}
 	return fmt.Sprintf("%s (%d/%d eligible jobs priced)", amount, cost.JobsWithCost, cost.JobsTotal)
@@ -675,4 +694,15 @@ func printMemberFindingSummary(cmd *cobra.Command, stats *storage.MemberStats) {
 	_ = w.Flush()
 	cmd.Println("  Cited/Agreed count synthesis citations (volume, not confirmed outcomes); multi-member findings count under each citing member.")
 	cmd.Println()
+}
+
+func reportNoArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	return &exitError{
+		code: 2, kind: "usage",
+		cause: fmt.Errorf("%s takes no positional arguments", cmd.CommandPath()),
+		hint:  "use --repo <path> to select a repository",
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -866,4 +867,42 @@ func TestExportCmdsRetryLaterPageCursorRejection(t *testing.T) {
 			assert.Equal(t, 2, calls)
 		})
 	}
+}
+
+func TestExportCmdsRejectEmptyValues(t *testing.T) {
+	var calls atomic.Int32
+	routes := map[string]http.HandlerFunc{}
+	for _, name := range []string{"reviews", "ci-metrics", "ci-costs"} {
+		routes["/api/export/"+name] = func(http.ResponseWriter, *http.Request) {
+			calls.Add(1)
+		}
+	}
+	NewMockDaemon(t, MockRefineHooks{Routes: routes})
+
+	for _, tc := range []struct{ name, flag string }{
+		{"reviews", "since"},
+		{"reviews", "until"},
+		{"reviews", "updated-since"},
+		{"reviews", "repo"},
+		{"reviews", "project"},
+		{"ci-metrics", "since"},
+		{"ci-metrics", "until"},
+		{"ci-costs", "since"},
+		{"ci-costs", "until"},
+	} {
+		flag := "--" + tc.flag
+		for _, args := range [][]string{{flag, ""}, {flag + "="}, {flag, " "}} {
+			var out, diagnostics bytes.Buffer
+			root := newRootCmd()
+			root.SetOut(&out)
+			root.SetErr(&diagnostics)
+
+			code := executeCLI(root, append([]string{"export", tc.name}, args...))
+
+			assert.Equal(t, 1, code, "%s %q", tc.name, args)
+			assert.Contains(t, diagnostics.String(), "invalid "+flag+": empty value")
+			assert.Empty(t, out.String())
+		}
+	}
+	assert.Zero(t, calls.Load(), "empty value reached the daemon")
 }

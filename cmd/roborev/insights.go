@@ -34,6 +34,7 @@ func insightsCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "insights",
+		Args:  reportNoArgs,
 		Short: "Analyze review patterns and suggest guideline improvements",
 		Long: `Analyze failing code reviews to identify recurring patterns and suggest
 improvements to review guidelines.
@@ -59,6 +60,9 @@ Examples:
   roborev insights --agent gemini --wait    # Use specific agent, wait for result
   roborev insights --json                   # Output job info as JSON`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if jsonOutput && wait && cmd.Flags().Changed("wait") {
+				return usageErr(cmd, fmt.Errorf("--json cannot be combined with --wait"))
+			}
 			return runInsights(cmd.Context(), cmd, insightsOptions{
 				repoPath:   repoPath,
 				branch:     branch,
@@ -79,7 +83,7 @@ Examples:
 	cmd.Flags().StringVar(&model, "model", "", "model for agent")
 	cmd.Flags().StringVar(&reasoning, "reasoning", "", "reasoning level: legacy presets fast, standard, thorough, maximum; exact tiers low, medium, high, xhigh, max")
 	cmd.Flags().BoolVar(&wait, "wait", true, "wait for completion and display result")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output job info as JSON")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output job info as JSON without waiting (incompatible with explicit --wait)")
 	registerAgentCompletion(cmd)
 	registerReasoningCompletion(cmd)
 
@@ -123,7 +127,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 	// Parse --since duration
 	sinceTime, err := parseSinceDuration(opts.since)
 	if err != nil {
-		return fmt.Errorf("invalid --since value %q: %w", opts.since, err)
+		return validationErr(cmd, fmt.Errorf("invalid --since value %q: %w", opts.since, err))
 	}
 
 	// Ensure daemon is running

@@ -24,12 +24,13 @@ func TestGoalWorkerUsesConfigurationForItsTrigger(t *testing.T) {
 		removed, badMain   bool
 		wantSnapshotDir    string
 		wantTimeout        time.Duration
+		wantClosed         bool
 	}{
-		{name: "manual", mainMax: 1, linkedMax: 100000, wantTimeout: 7 * time.Minute},
-		{name: "gate", source: "goal_gate", mainMax: 100000, linkedMax: 1, wantSnapshotDir: ".linked-snapshots", wantTimeout: 7 * time.Minute},
+		{name: "manual", mainMax: 1, linkedMax: 100000, wantTimeout: 7 * time.Minute, wantClosed: true},
+		{name: "gate", source: "goal_gate", mainMax: 100000, linkedMax: 1, wantSnapshotDir: ".linked-snapshots", wantTimeout: 7 * time.Minute, wantClosed: true},
 		{name: "watcher", source: "goal_watch", mainMax: 1, linkedMax: 100000, wantSnapshotDir: ".main-snapshots", wantTimeout: 3 * time.Minute},
 		{name: "removed worktree", removed: true, mainMax: 1, linkedMax: 100000, wantSnapshotDir: ".main-snapshots", wantTimeout: 3 * time.Minute},
-		{name: "malformed main config", badMain: true, source: "goal_gate", mainMax: 1, linkedMax: 1, wantSnapshotDir: ".linked-snapshots", wantTimeout: 7 * time.Minute},
+		{name: "malformed main config", badMain: true, source: "goal_gate", mainMax: 1, linkedMax: 1, wantSnapshotDir: ".linked-snapshots", wantTimeout: 7 * time.Minute, wantClosed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newWorkerTestContext(t, 1)
@@ -37,12 +38,12 @@ func TestGoalWorkerUsesConfigurationForItsTrigger(t *testing.T) {
 			c.Pool.cfgGetter.Config().DefaultMaxPromptSize = 1
 			linked := filepath.Join(t.TempDir(), "linked")
 			c.GitRepo.RunGit("worktree", "add", "--detach", linked)
-			mainConfig := fmt.Sprintf("job_timeout_minutes = 3\nmax_prompt_size = %d\nsnapshot_dir = '.main-snapshots'\n", tc.mainMax)
+			mainConfig := fmt.Sprintf("auto_close_passing_reviews = false\njob_timeout_minutes = 3\nmax_prompt_size = %d\nsnapshot_dir = '.main-snapshots'\n", tc.mainMax)
 			if tc.badMain {
 				mainConfig = "malformed ["
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(c.TmpDir, ".roborev.toml"), []byte(mainConfig), 0o600))
-			linkedConfig := fmt.Sprintf("job_timeout_minutes = 7\nmax_prompt_size = %d\nsnapshot_dir = '.linked-snapshots'\n", tc.linkedMax)
+			linkedConfig := fmt.Sprintf("auto_close_passing_reviews = true\njob_timeout_minutes = 7\nmax_prompt_size = %d\nsnapshot_dir = '.linked-snapshots'\n", tc.linkedMax)
 			require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(linkedConfig), 0o600))
 			executionRoot := linked
 			if tc.removed {
@@ -87,6 +88,10 @@ func TestGoalWorkerUsesConfigurationForItsTrigger(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
 			assert.True(t, invoked)
+			review, err := c.DB.GetReviewByJobID(job.ID)
+			require.NoError(t, err)
+			require.Equal(t, storage.VerdictPass, review.Verdict())
+			assert.Equal(t, tc.wantClosed, review.Closed)
 		})
 	}
 }

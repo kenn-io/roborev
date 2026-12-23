@@ -859,6 +859,12 @@ func TestJobColumnsSyncRoundTrip(t *testing.T) {
 	assert.True(got.NonVoting)
 	assert.Equal(0, claimBlocked)
 
+	pulled.AttemptDropped = true
+	require.NoError(t, dst.db.UpsertPulledJob(pulled, dst.repo.ID, nil))
+	var dropped bool
+	require.NoError(t, dst.db.QueryRowContext(t.Context(), "SELECT attempt_dropped FROM review_jobs WHERE uuid = ?", s.UUID).Scan(&dropped))
+	assert.True(dropped)
+
 	pulled.SessionID = "replacement-session"
 	pulled.SessionCLI = "agy"
 	pulled.UpdatedAt = pulled.UpdatedAt.Add(time.Second)

@@ -532,3 +532,69 @@ func TestMaybeDispatchAutoDesign_InvalidConfig_NoRow(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoDesignLinkedWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		wantStatus storage.JobStatus
+	}{
+		{"migration", "migrations/001.sql", storage.JobStatusQueued},
+		{"skip docs", "README.md", storage.JobStatusSkipped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, db, _ := newTestServer(t)
+			repo := testutil.InitTestRepo(t)
+			sha := repo.CommitFile(tc.path, "change", "update file")
+			linked := filepath.Join(t.TempDir(), "linked")
+			repo.RunGit("worktree", "add", "-b", "feature", linked)
+			repo.WriteFile(".roborev.toml", "[auto_design_review]\nenabled = false")
+			require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`design_agent = "test"
+design_model = "linked-model"
+[auto_design_review]
+enabled = true
+trigger_paths = ["migrations/**"]
+skip_paths = ["README.md"]
+`), 0o644))
+
+			job := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
+			require.Equal(t, 1, autoDesignRowsForSHA(t, db, job.RepoID, sha))
+			var id int64
+			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT id FROM review_jobs WHERE source = 'auto_design'").Scan(&id))
+			design, err := db.GetJobByID(id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantStatus, design.Status)
+			assert.DirExists(t, job.WorktreePath)
+			assert.Equal(t, job.WorktreePath, design.WorktreePath)
+			if tc.wantStatus == storage.JobStatusQueued {
+				assert.Equal(t, "test", design.Agent)
+				assert.Equal(t, "linked-model", design.Model)
+			}
+		})
+	}
+}
+
+func TestAutoDesignLinkedWorktreeBackup(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", linked)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`design_backup_agent = "test"
+design_backup_model = "linked-backup"
+`), 0o644))
+	pool := NewWorkerPool(nil, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
+	job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: linked, Source: "auto_design", ReviewType: "design", Agent: "codex"}
+	assert.Equal(t, "test", pool.resolveBackupAgent(job))
+	assert.Equal(t, "linked-backup", pool.resolveBackupModel(job))
+}
+
+func TestAutoDesignLinkedWorktreeACPAgent(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", linked)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`[acp.reviewer]
+command = "git"
+`), 0o644))
+	job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: linked, Source: "auto_design", ReviewType: "design", Agent: "acp.reviewer"}
+	configured, err := resolveReviewJobAgent(job, config.DefaultConfig())
+	require.NoError(t, err)
+	assert.Equal(t, "acp.reviewer", configured.Name())
+}

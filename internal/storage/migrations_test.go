@@ -248,6 +248,7 @@ func TestIndexMigrations(t *testing.T) {
 		{"pending jobs", 14, "idx_review_jobs_sync_pending", "ON review_jobs(source_machine_id, id) WHERE status IN"},
 		{"pending reviews", 14, "idx_reviews_sync_pending", "ON reviews(job_id) WHERE uuid IS NOT NULL"},
 		{"pending experiment assignments", 28, "idx_experiment_assignments_sync_pending", "WHERE synced_at IS NULL"},
+		{"dropped attempt cost", 30, "idx_review_jobs_cost", "attempt_dropped = 1"},
 	}
 	slices.SortStableFunc(cases, func(a, b indexCase) int { return a.version - b.version })
 	for _, tc := range cases {

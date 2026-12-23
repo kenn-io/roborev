@@ -79,8 +79,8 @@ Examples:
 			// Use worktree root for branch detection, main repo root for API queries
 			// (daemon stores jobs under the main repo path).
 			localRepoPath := repoPath
-			if localRepoPath == "" && !ep.IsRemote() {
-				if root, err := gitrepo.Root(ctx, "."); err == nil {
+			if !ep.IsRemote() && (repoPath == "" || len(analysisFiles) > 0) {
+				if root, err := gitrepo.Root(ctx, cmp.Or(repoPath, ".")); err == nil {
 					localRepoPath = root
 				}
 			}
@@ -260,7 +260,7 @@ func normalizeListFile(repoRoot, file string) string {
 			path = filepath.Join(repoRoot, path)
 		}
 		if abs, err := filepath.Abs(path); err == nil {
-			if rel, err := filepath.Rel(repoRoot, abs); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if rel, err := analysisFileRel(repoRoot, abs); err == nil && rel != "." && filepath.IsLocal(rel) {
 				clean = rel
 			}
 		}

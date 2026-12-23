@@ -118,6 +118,12 @@ member that reaches its own `timeout` fails; set `allow_failure` too if that
 reviewer should not block the panel. CI panels list reviewers in the PR comment
 footer and apply the same rule to their commit status.
 
+If a required reviewer fails and the other reviewers report no findings, there
+is nothing to fix, so the panel needs a rerun. Select it in the `roborev tui`
+queue and press `r`. The old review stays open after the rerun until you close
+it with `roborev close <job_id>`. `roborev fix`, `roborev refine`, and agent
+reminders skip it.
+
 When a panel uses `min_severity`, member findings below the threshold stay in
 the combined output. The threshold only decides whether the panel passes or
 fails.
