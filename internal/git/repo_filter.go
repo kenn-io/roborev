@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 
 	gitrepo "go.kenn.io/kit/git/repo"
-	"go.kenn.io/kit/pathresolve"
 )
 
 // ResolveRepoFilter returns the registered root, or "" when lookup finds none.
@@ -16,16 +15,7 @@ func ResolveRepoFilter(ctx context.Context, abs, path string, lookup func(string
 	if !filepath.IsAbs(abs) {
 		return lookup(abs)
 	}
-	resolved, err := pathresolve.EvalSymlinksAllowMissing(abs)
-	if err != nil {
-		return "", err
-	}
-	if abs != resolved && path != "." {
-		if stored, err := lookup(abs); err != nil || stored != "" {
-			return stored, err
-		}
-	}
-	root, err := registeredRoot(ctx, resolved, path == ".", lookup)
+	root, err := registeredRoot(ctx, abs, path == ".", lookup)
 	if err != nil || root != "" || path == abs {
 		return root, err
 	}

@@ -28,10 +28,6 @@ func TestExplicitRepoPathNativeSeparators(t *testing.T) {
 
 func TestRepoLinkedWorktreePaths(t *testing.T) {
 	repo, worktree := setupWorktree(t)
-	alias := filepath.Join(t.TempDir(), "parent")
-	if err := os.Symlink(filepath.Dir(worktree), alias); err == nil {
-		worktree = filepath.Join(alias, filepath.Base(worktree))
-	}
 	chdir(t, worktree)
 	t.Setenv("PWD", worktree)
 
@@ -41,13 +37,21 @@ func TestRepoLinkedWorktreePaths(t *testing.T) {
 	assertPath(t, mustRepoIdentifier(t, worktree), canonical)
 	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
 		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("identifier") == repo.Dir {
+				fmt.Fprint(w, `{"repo":{"id":2,"name":"main"},"review_counts":true}`)
+				return
+			}
 			assert.Equal(t, canonical, r.URL.Query().Get("identifier"))
 			fmt.Fprint(w, `{"repo":{"id":1,"name":"linked"},"review_counts":true}`)
 		},
 	}})
 	cmd := repoCmd()
-	cmd.SetArgs([]string{"show", worktree})
+	cmd.SetArgs([]string{"show", canonical})
 	require.NoError(t, cmd.Execute())
+	t.Chdir(canonical)
+	cmd = repoCmd()
+	cmd.SetArgs([]string{"delete", "--cascade", "--yes", "."})
+	require.ErrorContains(t, cmd.Execute(), "pass the full path")
 	target, err := resolveMoveTargetPath(t.Context(), ".")
 	require.NoError(t, err)
 	assert.Equal(t, filepath.ToSlash(repo.Dir), target)
@@ -616,7 +620,7 @@ func TestRepoFilterCheckout(t *testing.T) {
 	t.Chdir(linked)
 	src := filepath.Join(linked, "src")
 	require.NoError(t, os.Mkdir(src, 0o755))
-	old := filepath.Join(linked, "old")
+	old := filepath.Join(t.TempDir(), "old", filepath.Base(main))
 	both := []string{main, linked}
 	for _, tc := range []struct {
 		name, path string
@@ -625,7 +629,7 @@ func TestRepoFilterCheckout(t *testing.T) {
 	}{
 		{"dot", ".", both, main},
 		{"dot conflict", ".", []string{src, main, linked}, ""},
-		{"redirected checkout", old, []string{old, main}, old},
+		{"redirected checkout", old, []string{old, main}, ""},
 		{"dot fallback", ".", []string{linked}, linked},
 		{"exact", linked, both, linked},
 		{"relative", "./src", both, linked},
@@ -634,19 +638,13 @@ func TestRepoFilterCheckout(t *testing.T) {
 		{"stored only", src, []string{src}, src},
 		{"conflict", src, []string{src, linked}, ""},
 		{"daemon relative", "./other", nil, ""},
-		{"missing below link", "./alias/missing", []string{filepath.Join(main, "missing")}, filepath.Join(main, "missing")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "dot conflict" {
 				t.Chdir(src)
 			}
 			if tc.name == "redirected checkout" {
-				if err := os.Symlink(main, old); err != nil {
-					t.Skip(err)
-				}
-			}
-			if tc.name == "missing below link" {
-				if err := os.Symlink(main, "alias"); err != nil {
+				if err := os.Symlink(filepath.Dir(main), filepath.Dir(old)); err != nil {
 					t.Skip(err)
 				}
 			}
@@ -831,50 +829,6 @@ func TestRepoNestedStoredPath(t *testing.T) {
 			assert.Equal(t, tc.want, renamed)
 		})
 	}
-}
-
-func TestRepoDeleteFromSymlinkedParent(t *testing.T) {
-	root, err := filepath.EvalSymlinks(newTestGitRepo(t).Dir)
-	require.NoError(t, err)
-	nested := filepath.Join(root, "component")
-	require.NoError(t, os.Mkdir(nested, 0o755))
-	link := filepath.Join(t.TempDir(), "outer")
-	if err := os.Symlink(root, link); err != nil {
-		t.Skip(err)
-	}
-	t.Chdir(link)
-	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
-		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
-			path := r.URL.Query().Get("identifier")
-			id, ok := map[string]int{root: 1, nested: 2}[path]
-			if !ok {
-				w.Header().Set("Content-Type", "application/problem+json")
-				w.WriteHeader(http.StatusNotFound)
-				fmt.Fprint(w, `{"status":404,"detail":"repository not found"}`)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": id, "name": filepath.Base(path), "root_path": path, "created_at": "2026-01-01T00:00:00Z"}})
-		},
-		"/api/repos/delete": func(w http.ResponseWriter, r *http.Request) {
-			t.Error("unexpected repository deletion")
-			w.WriteHeader(http.StatusBadRequest)
-		},
-	}})
-	checkRepoDeleteRefused(t, "./component", nested)
-	checkRepoDeleteRefused(t, filepath.Join(link, "component"), nested)
-	t.Run("leaf symlink", func(t *testing.T) {
-		alias := filepath.Join(t.TempDir(), "alias")
-		require.NoError(t, os.Symlink(nested, alias))
-		checkRepoDeleteRefused(t, alias, nested)
-	})
-}
-
-func checkRepoDeleteRefused(t *testing.T, arg, nested string) {
-	t.Helper()
-	command := repoCmd()
-	command.SetArgs([]string{"delete", "--cascade", "--yes", arg})
-	require.ErrorContains(t, command.Execute(), "temporarily rename "+nested+" on disk")
 }
 
 func TestMoveOutsideMainCheckout(t *testing.T) {

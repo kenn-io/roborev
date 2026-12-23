@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
-	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
@@ -41,18 +40,11 @@ func resolveRepoIdentifier(ctx context.Context, arg string) (repoIdentifier, err
 	}
 	id.root = root
 	if arg == "." {
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return repoIdentifier{}, err
-		}
 		main, err := git.MainCheckoutRoot(ctx, root)
 		if err != nil {
 			return repoIdentifier{}, fmt.Errorf("resolve main checkout: %w", err)
 		}
 		id.root = main
-		if main != root && resolved == root {
-			id.arg = main
-		}
 	}
 	return id, nil
 }
@@ -71,46 +63,17 @@ func fetchManagedRepo(ctx context.Context, api *roborevclient.Client, identifier
 	})
 }
 
-func storedRepoPath(arg string) (string, error) {
-	path, err := filepath.Abs(arg)
-	if err != nil {
-		return path, err
-	}
-	parent, err := pathresolve.EvalSymlinksAllowMissing(filepath.Dir(path))
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(parent, filepath.Base(path)), nil
-}
-
-// fetchStoredRepo looks up path as spelled, then with every symlink resolved,
-// unless that resolves to root, which the caller looks up itself.
-func fetchStoredRepo(ctx context.Context, api *roborevclient.Client, path, root string) (*generated.GetRepoResponse, error) {
-	repo, err := fetchManagedRepo(ctx, api, path)
-	if !daemonNotFound(err) {
-		return repo, err
-	}
-	full, resolveErr := pathresolve.EvalSymlinksAllowMissing(path)
-	if resolveErr != nil {
-		return nil, resolveErr
-	}
-	if full == path || full == root {
-		return nil, err
-	}
-	return fetchManagedRepo(ctx, api, full)
-}
-
 // lookupRepo returns nil when the caller should use the resolved identifier.
 // A retired checkout can become an ordinary subdirectory of another repository.
 func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string) (*generated.GetRepoResponse, error) {
 	if !filepath.IsAbs(root) {
 		return nil, nil
 	}
-	path, err := storedRepoPath(arg)
+	path, err := filepath.Abs(arg)
 	if err != nil || path == root {
 		return nil, err
 	}
-	exact, err := fetchStoredRepo(ctx, api, path, root)
+	exact, err := fetchManagedRepo(ctx, api, path)
 	if daemonNotFound(err) {
 		return nil, nil
 	}
@@ -131,6 +94,11 @@ func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string
 		return nil, err
 	}
 	if exact.Repo.ID != enclosing.Repo.ID {
+		if arg == "." {
+			if checkout, err := gitrepo.Root(ctx, path); err == nil && checkout == path {
+				return nil, fmt.Errorf("worktree and main checkout have separate histories; pass the full path to select one: %s or %s", path, root)
+			}
+		}
 		return nil, fmt.Errorf("%s is stored as repository %q, but Git now resolves it to repository %q at %s\n"+
 			"To select %q, temporarily rename %s on disk and retry with that full path.\n"+
 			"To select %q, pass %s",
