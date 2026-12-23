@@ -411,6 +411,17 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 			if len(global.Experiments) > 0 {
 				origin = "local+global"
 			}
+		case key == "analyze" && repo != nil && len(repo.Analyze) > 0 && len(global.Analyze) > 0:
+			merged := maps.Clone(global.Analyze)
+			for name, local := range repo.Analyze {
+				base := merged[name]
+				merged[name] = AnalyzeConfig{
+					Agent:     cmp.Or(strings.TrimSpace(local.Agent), base.Agent),
+					Model:     cmp.Or(strings.TrimSpace(local.Model), base.Model),
+					Reasoning: cmp.Or(strings.TrimSpace(local.Reasoning), base.Reasoning),
+				}
+			}
+			value, origin = formatValue(reflect.ValueOf(merged)), "local+global"
 		case key == "exclude_patterns":
 			var local []string
 			if repo != nil {

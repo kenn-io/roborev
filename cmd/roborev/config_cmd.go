@@ -519,10 +519,6 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([
 
 	cfg, err := loadClientConfig()
 	if err != nil {
-		if config.IsKeyInTOMLFile(rawRepo, key) {
-			value, err := config.GetConfigValue(repoCfg, key)
-			return []config.KeyValueOrigin{{Key: key, Value: value, Origin: "local"}}, rawRepo, err
-		}
 		return nil, nil, fmt.Errorf("load global config: %w", err)
 	}
 	// List expands these maps into leaves, but get also accepts the whole map.

@@ -813,6 +813,15 @@ func TestSetConfigKeyWritesComments(t *testing.T) {
 	}
 }
 
+func TestGetValueForScopeMergedMalformedGlobalConfig(t *testing.T) {
+	env := setupConfigEnv(t, "invalid toml [[[", `review_agent = "codex"`)
+	_, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
+	require.ErrorContains(t, err, "load global config")
+	got, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeLocal)
+	require.NoError(t, err)
+	assert.Equal(t, "codex", got)
+}
+
 func TestGetValueForScopeMergedMalformedLocalConfig(t *testing.T) {
 	env := setupConfigEnv(t, `review_agent = "codex"`, "invalid toml [[[")
 
@@ -1150,6 +1159,11 @@ func TestMergedConfigReads(t *testing.T) {
 	env := setupConfigEnv(t, `review_model = "base-model"
 review_reasoning = "low"
 exclude_patterns = ["file.txt"]
+[analyze.refactor]
+agent = "codex"
+model = "base"
+[analyze.security]
+reasoning = "high"
 [ci.reviews]
 codex = ["default"]
 [projects."example.invalid/team/repo"]
@@ -1185,7 +1199,10 @@ review_reasoning = "high"
 review_model = "local-model"
 review_reasoning = ""
 exclude_patterns = ["other.txt"]
+[analyze.refactor]
+model = "local"
 [ci.reviews]`)
+	check("analyze", "refactor:{agent=codex model=local reasoning=},security:{agent= model= reasoning=high}", "local+global")
 	check("display_name", "Local Repo", "local")
 	check("review_model", "local-model", "local")
 	check("ci.reviews", "", "local")
