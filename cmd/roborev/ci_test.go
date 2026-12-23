@@ -2025,3 +2025,22 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 			"an absolute path that resolves into the checkout is still the checkout")
 	})
 }
+
+func TestCIReviewBackupAgent(t *testing.T) {
+	clearForgeCIEnv(t)
+	dir := testenv.SetDataDir(t)
+	t.Chdir(testutil.NewTestRepoWithCommit(t).Path())
+	for _, name := range []string{"test", "kiro"} {
+		cfg := fmt.Sprintf("[ci]\nsynthesis_backup_agent = \" %s \"\n", name)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfg), 0o600))
+		cmd := ciCmd()
+		cmd.SetArgs([]string{"review", "--ref", "HEAD", "--agent", "test", "--review-types", "default,security", "--synthesis-agent", "missing-synth"})
+		output := captureOutput(t, cmd.Execute)
+		if name == "kiro" {
+			assert.Contains(t, output, "Synthesis unavailable")
+			continue
+		}
+		assert.Contains(t, output, "Test review output")
+		assert.NotContains(t, output, "Synthesis unavailable")
+	}
+}

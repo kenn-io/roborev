@@ -337,6 +337,13 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// Resolve synthesis agent
 	synthAgent := config.ResolveCISynthesisAgent(
 		opts.synthesisAgent, repoCfg, globalCfg)
+	var backupAgent string
+	if globalCfg != nil {
+		backupAgent = strings.TrimSpace(globalCfg.CI.SynthesisBackupAgent)
+		if backupAgent == "kiro" {
+			backupAgent = ""
+		}
+	}
 	if synthAgent == "kiro" {
 		return fmt.Errorf(
 			"kiro cannot run in CI reviews because CI agents do not receive GitHub publishing credentials")
@@ -386,6 +393,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	synthesis, synthErr := review.Synthesize(
 		ctx, results, review.SynthesizeOpts{
 			Agent:        synthAgent,
+			BackupAgent:  backupAgent,
 			Model:        config.ResolveCISynthesisModel(opts.synthesisModel, globalCfg),
 			Reasoning:    globalCfg.ProjectSynthesisReasoning(),
 			MinSeverity:  ciMinSev,

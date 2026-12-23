@@ -887,6 +887,11 @@ panels use their own `synthesis_agent`, `synthesis_model`,
 `synthesis_instructions` fields under `[review.panels.<name>]`. The implicit
 matrix has no synthesis instructions setting; use a named panel for that.
 
+`roborev ci review` tries the global `synthesis_backup_agent` after any
+synthesis failure and posts the raw reviews only if the backup fails too. The
+backup runs with its own default model, not `synthesis_model`. A `kiro` backup
+is ignored because Kiro can't run in `ci review`.
+
 ## Comment display policy
 
 The GitHub daemon poller can cap synthesized comments and stay silent when
