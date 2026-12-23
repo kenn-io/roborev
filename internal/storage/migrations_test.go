@@ -243,26 +243,38 @@ func TestIndexMigrations(t *testing.T) {
 		{"pending experiment assignments", 28, "idx_experiment_assignments_sync_pending", "WHERE synced_at IS NULL"},
 		{"dropped attempt cost", 30, "idx_review_jobs_cost", "attempt_dropped = 1"},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			migrations := schemaMigrations[:tc.version]
-			db := openDBAtVersion(t, tc.version-1)
-			var versions []int
-			for _, migration := range migrations {
-				versions = append(versions, migration.version)
-			}
-			for range 2 {
-				require.NoError(t, db.runSchemaMigrations(t.Context(), migrations))
-				var indexSQL string
-				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sql FROM sqlite_master
-					WHERE type = 'index' AND name = ?`, tc.index).Scan(&indexSQL))
-				assert.Contains(t, indexSQL, tc.fragment)
-				assert.Equal(t, versions, appliedVersions(t, db))
-				// Retry after creating the index but before recording the migration.
-				_, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version = ?`, tc.version)
+	slices.SortStableFunc(cases, func(a, b indexCase) int { return a.version - b.version })
+	db := openUnmigratedDB(t)
+	for len(cases) > 0 {
+		version := cases[0].version
+		end := 1
+		for end < len(cases) && cases[end].version == version {
+			end++
+		}
+		group := cases[:end]
+		cases = cases[end:]
+		migrations := schemaMigrations[:version]
+		var versions []int
+		for _, migration := range migrations {
+			versions = append(versions, migration.version)
+		}
+		for attempt := range 2 {
+			if attempt == 1 {
+				// Retry after creating the indexes but before recording the migration.
+				_, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version = ?`, version)
 				require.NoError(t, err)
 			}
-		})
+			require.NoError(t, db.runSchemaMigrations(t.Context(), migrations))
+			assert.Equal(t, versions, appliedVersions(t, db))
+			for _, tc := range group {
+				t.Run(tc.name, func(t *testing.T) {
+					var indexSQL string
+					require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sql FROM sqlite_master
+						WHERE type = 'index' AND name = ?`, tc.index).Scan(&indexSQL))
+					assert.Contains(t, indexSQL, tc.fragment)
+				})
+			}
+		}
 	}
 }
 

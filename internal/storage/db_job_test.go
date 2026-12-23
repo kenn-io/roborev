@@ -301,15 +301,6 @@ func TestClaimJobRetriesAfterBusyTransactionTimeout(t *testing.T) {
 	t.Parallel()
 	env := setupJobEnv(t, "/tmp/claim-busy-retry", "claim-busy-retry")
 	env.db.claimAttemptTimeout = 200 * time.Millisecond //nolint:kennlint // deadlinetest: SQLite's busy handler waits on the wall clock
-	retried := make(chan error, claimJobBusyAttempts)
-	released := make(chan struct{})
-	env.db.claimRetryNotify = func(err error, _ time.Duration) {
-		retried <- err
-		select {
-		case <-released:
-		case <-t.Context().Done():
-		}
-	}
 	// Another process holds the lock, so the claim gets past this process's own
 	// write queue and waits inside SQLite.
 	var path string
@@ -325,37 +316,27 @@ func TestClaimJobRetriesAfterBusyTransactionTimeout(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	resultCh := make(chan struct {
-		job *ReviewJob
-		err error
-	}, 1)
-	go func() {
-		job, err := env.db.ClaimJobContext(ctx, "worker-busy-retry")
-		resultCh <- struct {
-			job *ReviewJob
-			err error
-		}{job: job, err: err}
-	}()
-
-	select {
-	case err := <-retried:
+	retried := false
+	env.db.claimRetryNotify = func(err error, _ time.Duration) {
+		if retried {
+			return
+		}
+		retried = true
 		require.True(t, IsSQLiteBusy(err), "the first attempt times out while the lock is held: %v", err)
-	case result := <-resultCh:
-		require.FailNow(t, "the claim ended while the lock was held", "%+v", result)
+		var status string
+		require.NoError(t, env.db.QueryRowContext(t.Context(),
+			`SELECT status FROM review_jobs WHERE id = ?`, env.job.ID,
+		).Scan(&status))
+		assert.Equal(t, string(JobStatusQueued), status)
+		_, err = lockConn.ExecContext(t.Context(), "COMMIT")
+		require.NoError(t, err)
 	}
-	var status string
-	require.NoError(t, env.db.QueryRowContext(t.Context(),
-		`SELECT status FROM review_jobs WHERE id = ?`, env.job.ID,
-	).Scan(&status))
-	assert.Equal(t, string(JobStatusQueued), status)
-	_, err = lockConn.ExecContext(t.Context(), "COMMIT")
-	require.NoError(t, err)
-	close(released)
-	result := <-resultCh
 
-	require.NoError(t, result.err)
-	require.NotNil(t, result.job)
-	assert.Equal(t, env.job.ID, result.job.ID)
+	job, err := env.db.ClaimJobContext(ctx, "worker-busy-retry")
+	require.True(t, retried, "the claim ended while the lock was held: %v", err)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	assert.Equal(t, env.job.ID, job.ID)
 }
 
 func TestClaimJobWithEmptyQueueSkipsWriteLock(t *testing.T) {
