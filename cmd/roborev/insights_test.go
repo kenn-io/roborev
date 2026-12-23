@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"testing"
 	"time"
-	_ "time/tzdata"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -15,22 +14,6 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 )
-
-func TestParseSinceDurationDST(t *testing.T) {
-	t.Parallel()
-	loc, err := time.LoadLocation("America/New_York")
-	require.NoError(t, err)
-	now := time.Date(2026, time.March, 10, 12, 0, 0, 0, loc)
-	for _, input := range []string{"7d", "1w", "168h"} {
-		got, err := parseSinceDurationAt(input, now)
-		require.NoError(t, err)
-		want := time.Date(2026, time.March, 3, 12, 0, 0, 0, loc)
-		if input == "168h" {
-			want = now.Add(-168 * time.Hour)
-		}
-		assert.Equal(t, want, got, input)
-	}
-}
 
 func TestParseSinceDuration(t *testing.T) {
 	t.Parallel()

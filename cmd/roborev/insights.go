@@ -213,13 +213,9 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 
 // parseSinceDuration parses a duration string like "7d", "30d", "90d" into a time.Time.
 func parseSinceDuration(s string) (time.Time, error) {
-	return parseSinceDurationAt(s, time.Now())
-}
-
-func parseSinceDurationAt(s string, now time.Time) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return now.AddDate(0, 0, -30), nil
+		return time.Now().AddDate(0, 0, -30), nil
 	}
 
 	// Try standard Go duration first (e.g., "720h")
@@ -228,12 +224,24 @@ func parseSinceDurationAt(s string, now time.Time) (time.Time, error) {
 			return time.Time{},
 				fmt.Errorf("duration must be positive, got %s", s)
 		}
-		return now.Add(-d), nil
+		return time.Now().Add(-d), nil
 	}
 
-	d, err := daemon.ParseReportDuration(s)
-	if err != nil {
-		return time.Time{}, err
+	// Parse day-based durations (e.g., "7d", "30d")
+	if strings.HasSuffix(s, "d") {
+		var days int
+		if _, err := fmt.Sscanf(s, "%dd", &days); err == nil && days > 0 {
+			return time.Now().AddDate(0, 0, -days), nil
+		}
 	}
-	return now.AddDate(0, 0, -int(d/(24*time.Hour))), nil
+
+	// Parse week-based durations (e.g., "2w", "4w")
+	if strings.HasSuffix(s, "w") {
+		var weeks int
+		if _, err := fmt.Sscanf(s, "%dw", &weeks); err == nil && weeks > 0 {
+			return time.Now().AddDate(0, 0, -weeks*7), nil
+		}
+	}
+
+	return time.Time{}, fmt.Errorf("expected format like 7d, 4w, or 720h")
 }

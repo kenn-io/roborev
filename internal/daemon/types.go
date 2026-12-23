@@ -226,8 +226,12 @@ func (i *ExportReviewsInput) Resolve(ctx huma.Context) []error {
 			}
 		}
 	}
-	i.schemaVersionPresent = count > 0
-	i.schemaVersionMultiple = count > 1
+	if count > 0 {
+		i.schemaVersionPresent = true
+	}
+	if count > 1 {
+		i.schemaVersionMultiple = true
+	}
 	return validateExportFilters(ctx, "since", "until", "updated_since", "repo", "project")
 }
 

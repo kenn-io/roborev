@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	neturl "net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
@@ -296,4 +298,21 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 	dirty := testutil.CreateCompletedReview(t, db, local.ID, "dirty", "test", "this checkout")
 	m, _ = updateModel(t, m, m.fetchRepos()())
 	check(m, shared.ID, clone.ID, dirty.ID)
+
+	// A checkout on its own row counts what selecting that row shows.
+	require.NoError(t, os.WriteFile(filepath.Join(fresh.Root, ".roborev.toml"), []byte(`display_name = "mine"`), 0o600))
+	m.currentView = viewFilter
+	m, _ = updateModel(t, m, m.fetchRepos()())
+	assert.Contains(t, m.renderFilterView(), "mine (3)")
+	assert.Contains(t, m.renderFilterView(), "All (6)")
+	m, _ = pressSpecial(m, tea.KeyEnter)
+	check(m, shared.ID, clone.ID, dirty.ID)
+
+	next := fresh.CommitFile("next.txt", "text", "next")
+	for _, ref := range []string{sha, sha + ".." + next} {
+		synced := *shared
+		synced.GitRef, synced.RepoPath = ref, "https://example.com/team/widgets.git"
+		msg := m.fetchCommitMsg(&synced)().(commitMsgMsg)
+		require.NoError(t, msg.err, ref)
+	}
 }

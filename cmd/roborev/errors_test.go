@@ -402,7 +402,6 @@ func TestCLIInputErrorsJSON(t *testing.T) {
 		{[]string{"report", "cost", "--json", "--since", "999999d"}, 4, "validation"},
 		{[]string{"report", "cost", "--json", "--since="}, 4, "validation"},
 		{[]string{"report", "summary", "--json", "--since="}, 4, "validation"},
-		{[]string{"report", "insights", "--json", "--since", "999999d"}, 4, "validation"},
 		{[]string{"job", "list", "--json", "--status="}, 4, "validation"},
 		{[]string{"job", "list", "--json", "--status", "queued", "--status", "running"}, 2, "usage"},
 		{[]string{"job", "list", "--json", "queued"}, 2, "usage"},

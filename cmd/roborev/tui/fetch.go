@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -570,6 +571,21 @@ func (m model) fetchRepos() tea.Cmd {
 		repos := make([]repoFilterItem, len(displayNameOrder))
 		for i, name := range displayNameOrder {
 			repos[i] = *displayNameMap[name]
+			if !m.sharedCheckout(repos[i].rootPaths) {
+				continue
+			}
+			history, err := m.loadBranchList(repos[i].rootPaths)
+			if err != nil {
+				return errMsg(fmt.Errorf("fetch repos: %w", err))
+			}
+			repos[i].historyCount = history.TotalCount
+			if filtered {
+				for _, b := range history.Branches {
+					if b.Name == activeBranchFilter {
+						repos[i].historyCount = b.Count
+					}
+				}
+			}
 		}
 		return reposMsg{repos: repos, checkoutPath: m.checkoutRepoPath(reposResult), branchFiltered: filtered}
 	}
@@ -1410,10 +1426,19 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 			}
 		}
 
+		// A review synced before this clone existed records a path that is
+		// not here, but the checkout has its commits.
+		repoPath := job.RepoPath
+		if m.sharedCheckout(m.activeRepoFilter) {
+			if _, err := os.Stat(repoPath); errors.Is(err, fs.ErrNotExist) {
+				repoPath = m.cwdRepoRoot
+			}
+		}
+
 		// Check if this is a range (contains "..")
 		if strings.Contains(job.GitRef, "..") {
 			// Fetch all commits in range
-			commits, err := git.GetRangeCommits(job.RepoPath, job.GitRef)
+			commits, err := git.GetRangeCommits(repoPath, job.GitRef)
 			if err != nil {
 				return commitMsgMsg{jobID: jobID, err: err}
 			}
@@ -1429,7 +1454,7 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 			fmt.Fprintf(&content, "Commits in %s (%d commits):\n\n", job.GitRef, len(commits))
 
 			for i, sha := range commits {
-				info, err := git.GetCommitInfo(job.RepoPath, sha)
+				info, err := git.GetCommitInfo(repoPath, sha)
 				if err != nil {
 					fmt.Fprintf(&content, "%d. %s: (error: %v)\n\n", i+1, gitrepo.ShortSHA(sha), err)
 					continue
@@ -1452,7 +1477,7 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 		}
 
 		// Single commit
-		info, err := git.GetCommitInfo(job.RepoPath, job.GitRef)
+		info, err := git.GetCommitInfo(repoPath, job.GitRef)
 		if err != nil {
 			return commitMsgMsg{jobID: jobID, err: err}
 		}

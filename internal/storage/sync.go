@@ -677,7 +677,7 @@ type JobSyncMark struct {
 	TokenUsage      string // token_usage from the pushed snapshot ("" when NULL)
 	Status          string // status from the pushed snapshot (always terminal)
 	SessionID       string // session_id from the pushed snapshot ("" when NULL)
-	AgentInvoked    bool
+	AgentInvoked    bool   // agent_invoked from the pushed snapshot
 	AttemptDropped  bool
 	Agent           string // agent from the pushed snapshot
 	Model           string // model from the pushed snapshot ("" when NULL)
@@ -700,13 +700,14 @@ func NewJobSyncMark(j SyncableJob) JobSyncMark {
 		TokenUsage:      j.TokenUsage,
 		Status:          j.Status,
 		SessionID:       j.SessionID,
-		AgentInvoked:    j.AgentInvoked, AttemptDropped: j.AttemptDropped,
-		Agent:         j.Agent,
-		Model:         j.Model,
-		Provider:      j.Provider,
-		Error:         j.Error,
-		StartedAtRaw:  j.StartedAtRaw,
-		FinishedAtRaw: j.FinishedAtRaw,
+		AgentInvoked:    j.AgentInvoked,
+		AttemptDropped:  j.AttemptDropped,
+		Agent:           j.Agent,
+		Model:           j.Model,
+		Provider:        j.Provider,
+		Error:           j.Error,
+		StartedAtRaw:    j.StartedAtRaw,
+		FinishedAtRaw:   j.FinishedAtRaw,
 	}
 }
 
@@ -763,8 +764,12 @@ func (db *DB) MarkJobsSynced(marks []JobSyncMark) error {
 	defer stmt.Close()
 
 	for _, m := range marks {
+		invoked := 0
+		if m.AgentInvoked {
+			invoked = 1
+		}
 		if _, err := stmt.Exec(
-			now, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, m.AgentInvoked, m.AttemptDropped,
+			now, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, invoked, m.AttemptDropped,
 			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID, m.RubricSHA256,
 		); err != nil {
 			return fmt.Errorf("mark job %d synced: %w", m.ID, err)
