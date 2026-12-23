@@ -59,6 +59,7 @@ type repoListResult struct {
 	Repos []struct {
 		Name     string `json:"name"`
 		RootPath string `json:"root_path"`
+		Identity string `json:"identity"`
 		Count    int    `json:"count"`
 	} `json:"repos"`
 	TotalCount int `json:"total_count"`
@@ -116,14 +117,11 @@ func (m model) loadRepoList(branchFilter string) (*repoListResult, bool, error) 
 }
 
 func (m model) loadBranchList(rootPaths []string) (*branchListResult, error) {
-	var query daemonclient.ListBranchesQuery
-	if len(rootPaths) > 0 {
-		query.Repo = append([]string(nil), rootPaths...)
+	query := daemonclient.ListBranchesQuery{Repo: rootPaths}
+	if m.sharedCheckout(rootPaths) {
+		query.SharedHistory = new(true)
 	}
-	resp, err := m.api.ListBranchesWithResponse(
-		m.apiContext(),
-		&daemonclient.ListBranchesRequestOptions{Query: &query},
-	)
+	resp, err := m.api.ListBranchesWithResponse(m.apiContext(), &daemonclient.ListBranchesRequestOptions{Query: &query})
 	if err != nil && resp == nil {
 		return nil, err
 	}
@@ -511,6 +509,26 @@ func (m model) fetchRepoNames() tea.Cmd {
 	}
 }
 
+func (m model) checkoutPaths(result *repoListResult) map[string]bool {
+	if !m.sharedCheckout(m.activeRepoFilter) {
+		return nil
+	}
+	identity, source := config.ResolveRepoIdentitySource(m.cwdRepoRoot, func(root, name string) string {
+		return git.GetRemoteURLCtx(m.apiContext(), root, name)
+	})
+	var remote string
+	if source == "remote" {
+		remote = config.HistoryRemoteIdentity(identity)
+	}
+	paths := map[string]bool{m.cwdRepoRoot: true}
+	for _, repo := range result.Repos {
+		if repo.Identity == identity || remote != "" && config.HistoryRemoteIdentity(repo.Identity) == remote {
+			paths[repo.RootPath] = true
+		}
+	}
+	return paths
+}
+
 func (m model) fetchRepos() tea.Cmd {
 	activeBranchFilter := m.activeBranchFilter // Constrain repos by active branch filter
 
@@ -520,7 +538,7 @@ func (m model) fetchRepos() tea.Cmd {
 			return errMsg(fmt.Errorf("fetch repos: %w", err))
 		}
 
-		// Aggregate repos by display name
+		checkout := m.checkoutPaths(reposResult)
 		displayNameMap := make(map[string]*repoFilterItem)
 		var displayNameOrder []string // Preserve order for stable display
 		for _, r := range reposResult.Repos {
@@ -529,17 +547,15 @@ func (m model) fetchRepos() tea.Cmd {
 				displayName = r.Name
 			}
 
-			if item, ok := displayNameMap[displayName]; ok {
-				item.rootPaths = append(item.rootPaths, r.RootPath)
-				item.count += r.Count
-			} else {
-				displayNameMap[displayName] = &repoFilterItem{
-					name:      displayName,
-					rootPaths: []string{r.RootPath},
-					count:     r.Count,
-				}
+			item := displayNameMap[displayName]
+			if item == nil {
+				item = &repoFilterItem{name: displayName}
+				displayNameMap[displayName] = item
 				displayNameOrder = append(displayNameOrder, displayName)
 			}
+			item.rootPaths = append(item.rootPaths, r.RootPath)
+			item.count += r.Count
+			item.checkout = item.checkout || checkout[r.RootPath]
 		}
 		repos := make([]repoFilterItem, len(displayNameOrder))
 		for i, name := range displayNameOrder {

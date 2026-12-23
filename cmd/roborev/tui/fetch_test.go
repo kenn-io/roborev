@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -267,6 +268,18 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 		assert.Equal(t, len(want), cost.cost.JobsTotal)
 	}
 	check(shared.ID)
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = 'synced' WHERE id = ?", shared.ID)
+	require.NoError(t, err)
+	unrelated, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/aaa.git", "remote")
+	require.NoError(t, err)
+	testutil.CreateCompletedReview(t, db, unrelated.ID, sha, "test", "unrelated")
+	picker := m
+	picker.currentView, picker.filterBranchMode = viewFilter, true
+	picker, load := updateModel(t, picker, picker.fetchRepos()())
+	picker, _ = updateModel(t, picker, load())
+	picker, _ = pressSpecial(picker, tea.KeyEnter)
+	assert.Equal(t, "synced", picker.activeBranchFilter)
+	assert.Equal(t, []string{fresh.Root}, picker.activeRepoFilter)
 	local, err := db.GetOrCreateRepo(fresh.Root, origin, "remote")
 	require.NoError(t, err)
 	dirty := testutil.CreateCompletedReview(t, db, local.ID, "dirty", "test", "this checkout")

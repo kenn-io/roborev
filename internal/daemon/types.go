@@ -598,7 +598,8 @@ type AgentHookResetOutput struct {
 
 // ListBranchesInput holds query parameters for listing branches.
 type ListBranchesInput struct {
-	Repo []string `query:"repo,explode" doc:"Filter to branches in these repo paths"`
+	SharedHistory bool     `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
+	Repo          []string `query:"repo,explode" doc:"Filter to branches in these repo paths"`
 }
 
 // ListBranchesOutput is the response for GET /api/branches.

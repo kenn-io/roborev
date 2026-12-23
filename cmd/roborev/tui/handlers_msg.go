@@ -489,11 +489,10 @@ func (m model) handleReposMsg(
 	// Build filterTree from repos (all collapsed, no children)
 	m.filterTree = make([]treeFilterNode, len(msg.repos))
 	for i, r := range msg.repos {
-		m.filterTree[i] = treeFilterNode{
-			name:      r.name,
-			rootPaths: r.rootPaths,
-			count:     r.count,
+		if r.checkout {
+			r.rootPaths = []string{m.cwdRepoRoot}
 		}
+		m.filterTree[i] = treeFilterNode{name: r.name, rootPaths: r.rootPaths, count: r.count}
 	}
 	// Move cwd repo to first position for quick access
 	if m.cwdRepoRoot != "" && len(m.filterTree) > 1 {

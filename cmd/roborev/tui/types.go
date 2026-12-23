@@ -44,6 +44,7 @@ type repoFilterItem struct {
 	name      string   // Display name. Empty string means "All repos"
 	rootPaths []string // Repo paths that share this display name. Empty for "All repos"
 	count     int
+	checkout  bool
 }
 
 // branchFilterItem represents a branch in the filter modal
