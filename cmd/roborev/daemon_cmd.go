@@ -505,11 +505,9 @@ func daemonRunCmd() *cobra.Command {
 				}
 			}
 
-			// Start CI poller if enabled
-			var ciPoller *daemon.CIPoller
+			ciPoller := daemon.NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+			server.SetCIPoller(ciPoller)
 			if cfg.CI.Enabled {
-				ciPoller = daemon.NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
-				server.SetCIPoller(ciPoller) // wire callbacks before Start to avoid race
 				if err := ciPoller.Start(); err != nil {
 					log.Printf("Warning: failed to start CI poller: %v", err)
 				} else {

@@ -452,20 +452,17 @@ func TestListJobsWithSearch(t *testing.T) {
 	// A panel run for PR 42 and a pre-panel CI review for PR 7.
 	members := []EnqueueOpts{{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test", PanelMemberIndex: 0}}
 	synthesis := EnqueueOpts{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test"}
-	created, _, synth, err := db.CreateCIPanelRun("o/r", 42, "cafe000", members, synthesis)
+	created, panelMembers, synth, err := db.CreateCIPanelRun("o/r", 42, "cafe000", members, synthesis)
 	require.NoError(t, err)
 	require.True(t, created)
+	require.Len(t, panelMembers, 1)
 	require.NoError(t, db.RecordCIReview("o/r", 7, "abd5678", ids["abd5678"]))
 
-	search := func(t *testing.T, query string) []int64 {
+	search := func(t *testing.T, query string, opts ...ListJobsOption) []int64 {
 		t.Helper()
-		jobs, err := db.ListJobs("", "", 50, 0, WithSearch(query), WithExcludePanelRole(PanelRoleMember))
+		jobs, err := db.ListJobs("", "", 50, 0, append(opts, WithSearch(query))...)
 		require.NoError(t, err)
-		got := make([]int64, 0, len(jobs))
-		for _, job := range jobs {
-			got = append(got, job.ID)
-		}
-		return got
+		return jobIDs(jobs)
 	}
 
 	tests := []struct {
@@ -487,7 +484,7 @@ func TestListJobsWithSearch(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, search(t, tc.query))
+			assert.Equal(t, tc.want, search(t, tc.query, WithExcludePanelRole(PanelRoleMember)))
 		})
 	}
 
@@ -495,6 +492,10 @@ func TestListJobsWithSearch(t *testing.T) {
 		stats, err := db.CountJobStats("", "", WithSearch("#42"), WithExcludePanelRole(PanelRoleMember))
 		require.NoError(t, err)
 		assert.Equal(t, 1, stats.Queued)
+	})
+
+	t.Run("panel PR includes panel members", func(t *testing.T) {
+		assert.ElementsMatch(t, []int64{panelMembers[0].ID, synth.ID}, search(t, "#42"))
 	})
 }
 

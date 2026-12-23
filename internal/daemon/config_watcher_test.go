@@ -269,6 +269,39 @@ dims = 768
 	assert.Equal(t, 1024, h.Watcher.Config().Search.Embeddings.Dims)
 }
 
+func TestConfigWatcher_StopDrainsReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	writeTestFile(t, path, "[ci]\nenabled = true\n")
+	cw := NewConfigWatcher(path, config.DefaultConfig(), NewBroadcaster(), nil)
+	started := make(chan struct{})
+	finished := make(chan struct{})
+	calls := 0
+	cw.OnReload(func(*config.Config) {
+		calls++
+		if calls == 1 {
+			close(started)
+			<-cw.stopCh
+			close(finished)
+		}
+	})
+	done := make(chan error, 1)
+	go func() { done <- cw.reloadConfig() }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("reload returned before callback: %v", err)
+	}
+	cw.Stop()
+	select {
+	case <-finished:
+	default:
+		t.Error("Stop returned while a reload callback was running")
+	}
+	require.NoError(t, <-done)
+	_ = cw.reloadConfig()
+	assert.Equal(t, 1, calls)
+}
+
 func TestConfigWatcher_DoubleStopSafe(t *testing.T) {
 	cw := setupUnstartedWatcher(t, "")
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -32,10 +33,10 @@ func withAgentCallTimeout(ctx context.Context) (context.Context, context.CancelF
 // planFix validates and stores a read-only plan before any foreground edits.
 // When opts.classify reports a quota or session limit, the error is an
 // *agentLimitError.
-func planFix(ctx context.Context, cmd *cobra.Command, repoPath string, a agent.Agent, planningPrompt, implementationPrompt string, jobIDs []int64, opts fixOptions, cfg *config.Config) (string, error) {
-	planned, err := planFixAtRevision(ctx, cmd, repoPath, "HEAD", a, planningPrompt, implementationPrompt, jobIDs, opts, cfg)
+func planFix(ctx context.Context, cmd *cobra.Command, repoPath string, tracker *fixSessionTracker, planningPrompt, implementationPrompt string, jobIDs []int64, opts fixOptions, cfg *config.Config) (string, error) {
+	planned, err := planFixAtRevision(ctx, cmd, repoPath, "HEAD", tracker.base, planningPrompt, implementationPrompt, jobIDs, opts, cfg, func() agent.Agent { return tracker.failover(ctx, opts, cmd.ErrOrStderr()) })
 	if err != nil && opts.classify != nil {
-		cls := opts.classify(agent.CanonicalName(a.Name()), err.Error())
+		cls := opts.classify(agent.CanonicalName(tracker.base.Name()), err.Error())
 		if cls.Kind == agent.LimitKindQuota || cls.Kind == agent.LimitKindSession {
 			return "", &agentLimitError{Classification: cls}
 		}
@@ -43,7 +44,7 @@ func planFix(ctx context.Context, cmd *cobra.Command, repoPath string, a agent.A
 	return planned, err
 }
 
-func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref string, a agent.Agent, planningPrompt, implementationPrompt string, jobIDs []int64, opts fixOptions, cfg *config.Config) (string, error) {
+func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref string, a agent.Agent, planningPrompt, implementationPrompt string, jobIDs []int64, opts fixOptions, cfg *config.Config, failover func() agent.Agent) (string, error) {
 	head, err := gitrepo.Resolve(ctx, repoPath, "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("resolve planning revision: %w", err)
@@ -80,6 +81,14 @@ func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref st
 	}
 	if dirty || after != head || gitrepo.CurrentBranch(ctx, repoPath) != branch {
 		return "", &planningStateError{reason: "working tree or HEAD changed during planning; refusing to implement"}
+	}
+	if errors.Is(planErr, agent.ErrPlanningAgent) && failover != nil {
+		if backup := failover(); backup != nil {
+			if !opts.quiet {
+				reportAgentSwitch(cmd.OutOrStdout(), a.Name(), planErr, backup.Name())
+			}
+			return planFixAtRevision(ctx, cmd, repoPath, planningHead, backup, planningPrompt, implementationPrompt, jobIDs, opts, cfg, nil)
+		}
 	}
 	if planErr != nil {
 		return "", planErr

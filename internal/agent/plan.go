@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -22,6 +23,9 @@ func planningReadOnly(ctx context.Context) bool {
 func effectiveAgentic(ctx context.Context, agentic bool) bool {
 	return !planningReadOnly(ctx) && (agentic || AllowUnsafeAgents())
 }
+
+// ErrPlanningAgent marks a failed invocation, distinct from an invalid plan.
+var ErrPlanningAgent = errors.New("planning agent")
 
 // RunPlan invokes an agent in a disposable worktree with read-only permissions.
 // Planning never resumes an implementation session or promotes file changes.
@@ -56,7 +60,7 @@ func RunPlan(ctx context.Context, a Agent, repoPath, ref, planningPrompt string,
 	}
 	result, err := a.Review(ctx, wt.Dir, sha, planningPrompt, output)
 	if err != nil {
-		return "", fmt.Errorf("planning agent: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrPlanningAgent, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err

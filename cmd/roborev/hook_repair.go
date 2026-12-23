@@ -86,6 +86,9 @@ func repairHooks(ctx context.Context, opts repairHookOptions) error {
 		}
 		if found {
 			reconciled++
+			if warning := githook.IgnoredHooksWarning(ctx, root); warning != "" {
+				fmt.Fprintf(out, "%s: %s\n", root, warning)
+			}
 		}
 	}
 

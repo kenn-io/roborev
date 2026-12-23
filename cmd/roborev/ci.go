@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -288,30 +289,13 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	agent.SetAnthropicAPIKey(
 		resolveCIAnthropicAPIKey(cfgAnthropicKey))
 
-	// Resolve agents
-	agents := config.ResolveCIAgents(
-		opts.agents, repoCfg, globalCfg)
-	if len(agents) == 0 {
-		return fmt.Errorf("no agents configured " +
-			"(check --agent flag or config)")
-	}
-	if slices.Contains(agents, "kiro") {
-		return fmt.Errorf(
-			"kiro cannot run in CI reviews because CI agents do not receive GitHub publishing credentials")
-	}
-
-	// Resolve review types
-	reviewTypes := config.ResolveCIReviewTypes(
-		opts.reviewTypes, repoCfg, globalCfg)
-	if len(reviewTypes) == 0 {
-		return fmt.Errorf("no review types configured " +
-			"(check --review-types flag or config)")
-	}
-	reviewTypes, err = config.ValidateReviewTypesFromConfig(
-		reviewTypes, repoCfg, globalCfg,
-	)
+	matrix, err := ciReviewMatrix(opts, repoCfg, repoConfig.Raw, globalCfg)
 	if err != nil {
 		return err
+	}
+	if len(matrix) == 0 {
+		fmt.Println("roborev: skipped: [ci.reviews] lists no reviews")
+		return nil
 	}
 
 	// Resolve reasoning
@@ -337,15 +321,22 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// Resolve synthesis agent
 	synthAgent := config.ResolveCISynthesisAgent(
 		opts.synthesisAgent, repoCfg, globalCfg)
+	var backupAgent string
+	if globalCfg != nil {
+		backupAgent = strings.TrimSpace(globalCfg.CI.SynthesisBackupAgent)
+		if backupAgent == "kiro" {
+			backupAgent = ""
+		}
+	}
 	if synthAgent == "kiro" {
 		return fmt.Errorf(
 			"kiro cannot run in CI reviews because CI agents do not receive GitHub publishing credentials")
 	}
 
 	log.Printf(
-		"ci review: ref=%s agents=%v types=%v "+
+		"ci review: ref=%s reviews=%v "+
 			"reasoning=%s ci_min_severity=%s review_min_severity=%s",
-		gitRef, agents, reviewTypes,
+		gitRef, matrix,
 		reasoningLevel, ciMinSev, reviewMinSev)
 
 	// Run batch with review-level severity for prompt injection.
@@ -361,8 +352,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	batchCfg := review.BatchConfig{
 		RepoPath:      root,
 		GitRef:        gitRef,
-		Agents:        agents,
-		ReviewTypes:   reviewTypes,
+		Matrix:        matrix,
 		Reasoning:     opts.reasoning,
 		GlobalConfig:  globalCfg,
 		RepoConfig:    repoCfg,
@@ -386,6 +376,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	synthesis, synthErr := review.Synthesize(
 		ctx, results, review.SynthesizeOpts{
 			Agent:        synthAgent,
+			BackupAgent:  backupAgent,
 			Model:        config.ResolveCISynthesisModel(opts.synthesisModel, globalCfg),
 			Reasoning:    globalCfg.ProjectSynthesisReasoning(),
 			MinSeverity:  ciMinSev,
@@ -559,6 +550,53 @@ func resolveCIAnthropicAPIKey(configKey string) string {
 		return key
 	}
 	return strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
+}
+
+func ciReviewMatrix(opts ciReviewOpts, repo *config.RepoConfig, raw map[string]any, global *config.Config) ([]config.AgentReviewType, error) {
+	matrix := config.ResolveCIReviewMatrix(repo, raw, cmp.Or(global, &config.Config{}))
+	agents := config.ResolveCIAgents(opts.agents, repo, global)
+	if opts.agents != "" && len(agents) == 0 {
+		return nil, fmt.Errorf("no agents configured (check --agent flag or config)")
+	}
+	if opts.reviewTypes != "" {
+		types := splitTrimmed(opts.reviewTypes)
+		if len(types) == 0 {
+			return nil, fmt.Errorf("no review types configured (check --review-types flag or config)")
+		}
+		matrix = config.ResolveCIReviewMatrix(nil, nil, &config.Config{CI: config.CIConfig{Agents: agents, ReviewTypes: types}})
+	} else if opts.agents != "" {
+		var allTypes []string
+		byAgent := make(map[string][]string)
+		for _, pair := range matrix {
+			name := agent.CanonicalName(pair.Agent)
+			byAgent[name] = append(byAgent[name], pair.ReviewType)
+			if !slices.Contains(allTypes, pair.ReviewType) {
+				allTypes = append(allTypes, pair.ReviewType)
+			}
+		}
+		matrix = nil
+		for _, name := range agents {
+			selected := byAgent[agent.CanonicalName(name)]
+			if len(selected) == 0 {
+				selected = allTypes
+			}
+			for _, rt := range selected {
+				matrix = append(matrix, config.AgentReviewType{Agent: name, ReviewType: rt})
+			}
+		}
+		matrix = config.CanonicalizeMatrix(matrix)
+	}
+	selected := make([]string, 0, len(matrix))
+	for _, pair := range matrix {
+		if pair.Agent == "kiro" {
+			return nil, fmt.Errorf("kiro cannot run in CI reviews because CI agents do not receive GitHub publishing credentials")
+		}
+		selected = append(selected, pair.ReviewType)
+	}
+	if _, err := config.ValidateReviewTypesFromConfig(selected, repo, global); err != nil {
+		return nil, err
+	}
+	return matrix, nil
 }
 
 func splitTrimmed(s string) []string {

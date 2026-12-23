@@ -3285,3 +3285,66 @@ func TestUserConfigRunnerCredentialHelper(t *testing.T) {
 	assert.Contains(t, string(stdout), "username=synthetic-user")
 	assert.Contains(t, string(stdout), "password=synthetic-password")
 }
+
+func TestSnapshotDirtyFilesDirtySubmodule(t *testing.T) {
+	source := NewTestRepo(t)
+	source.CommitFile("file.txt", "original\n", "initial")
+	repo := NewTestRepoWithCommit(t)
+	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "sub")
+	repo.Run("commit", "-m", "add submodule")
+
+	repo.WriteFile("sub/file.txt", "first edit\n")
+	before, err := SnapshotDirtyFiles(t.Context(), repo.Dir)
+	require.NoError(t, err)
+	repo.WriteFile("sub/file.txt", "second edit\n")
+	after, err := SnapshotDirtyFiles(t.Context(), repo.Dir)
+	require.NoError(t, err)
+	require.NotEqual(t, before, after)
+}
+
+func TestDiskFingerprint(t *testing.T) {
+	t.Run("replaced directory", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		got, err := diskFingerprint(t.Context(), filepath.Join(path, "child"))
+		require.NoError(t, err)
+		assert.Equal(t, "missing", got)
+	})
+	t.Run("unborn HEAD", func(t *testing.T) {
+		repo := NewTestRepo(t)
+		plain, err := diskFingerprint(t.Context(), t.TempDir())
+		require.NoError(t, err)
+		got, err := diskFingerprint(t.Context(), repo.Dir)
+		require.NoError(t, err)
+		assert.Equal(t, plain, got)
+	})
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix file permissions")
+	}
+	t.Run("owner execute bit", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		fingerprint := func(mode fs.FileMode) string {
+			require.NoError(t, os.Chmod(path, mode))
+			got, err := diskFingerprint(t.Context(), path)
+			require.NoError(t, err)
+			return got
+		}
+		base := fingerprint(0o600)
+		assert.Equal(t, base, fingerprint(0o655))
+		assert.NotEqual(t, base, fingerprint(0o700))
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can read mode 000")
+		}
+		path := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(path, nil, 0))
+		got, err := diskFingerprint(t.Context(), path)
+		require.NoError(t, err)
+		require.NoError(t, os.Chmod(path, 0o100))
+		executable, err := diskFingerprint(t.Context(), path)
+		require.NoError(t, err)
+		assert.NotEqual(t, got, executable)
+	})
+}

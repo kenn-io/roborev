@@ -363,7 +363,7 @@ func TestSearchLexicalReturnsEveryGroupMemberPastTheWindow(t *testing.T) {
 	require.Len(t, groups[0].Members, 2)
 	assert.Equal(t, docs[0].DocKey, groups[0].Members[0].DocKey)
 	assert.Equal(t, docs[1].DocKey, groups[0].Members[1].DocKey)
-	assert.Contains(t, groups[0].Members[1].Excerpt, "\ue000needle\ue001")
+	assert.Contains(t, groups[0].Members[1].Excerpt, "weak needle filler")
 }
 
 func TestSearchLexicalWidensWhenOnePanelFillsTheWindow(t *testing.T) {
@@ -450,5 +450,5 @@ func TestSearchLexicalReturnsProseAfterIdentifierGroupsWhenLimitAllows(t *testin
 	assert.Equal(t, docs[1].Content, groups[1].Members[0].Excerpt)
 	assert.Equal(t, docs[2].DocKey, groups[1].Members[1].DocKey)
 	assert.True(t, groups[1].Members[1].Lexical)
-	assert.Contains(t, groups[1].Members[1].Excerpt, "\ue000main\ue001")
+	assert.Contains(t, groups[1].Members[1].Excerpt, "main in prose")
 }

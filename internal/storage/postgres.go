@@ -1041,66 +1041,105 @@ func (p *PgPool) UpsertExperimentDefinition(ctx context.Context, definition Sync
 	return nil
 }
 
-func (p *PgPool) UpsertExperimentAssignment(ctx context.Context, assignment SyncableExperimentAssignment) error {
-	if err := validateExperimentAssignment(
-		assignment.ReviewUnitKind, assignment.ReviewUnitUUID,
-		assignment.ExperimentID, assignment.Arm, assignment.SubjectHash,
-		assignment.EffectiveConfigHash, assignment.EffectiveConfigJSON,
-	); err != nil {
-		return fmt.Errorf("%w: %w", errSyncRowRejected, err)
+// UpsertExperimentAssignments stores assignments in one transaction. If that
+// fails, it stores them one at a time and stops at the first failure. It returns
+// how many leading assignments PostgreSQL now holds. Repeating a call is safe.
+func (p *PgPool) UpsertExperimentAssignments(ctx context.Context, assignments []SyncableExperimentAssignment) (int, error) {
+	if len(assignments) == 0 {
+		return 0, nil
+	}
+	err := p.upsertExperimentAssignmentsTx(ctx, assignments)
+	if err == nil {
+		return len(assignments), nil
+	}
+	if len(assignments) == 1 {
+		return 0, err
+	}
+	for i := range assignments {
+		if err := p.upsertExperimentAssignmentsTx(ctx, assignments[i:i+1]); err != nil {
+			return i, err
+		}
+	}
+	return len(assignments), nil
+}
+
+// pgLockReviewUnitsSQL takes locks in key order so that two overlapping pushes
+// cannot deadlock.
+const pgLockReviewUnitsSQL = `
+	SELECT pg_advisory_xact_lock(key)
+	FROM (
+		SELECT DISTINCT hashtextextended(kind || ':' || unit_uuid::text, 0) AS key
+		FROM unnest($1::text[], $2::uuid[]) AS unit(kind, unit_uuid)
+		ORDER BY key
+	) ordered`
+
+const pgInsertExperimentAssignmentsSQL = `
+	INSERT INTO experiment_assignments (
+		review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
+		effective_config_hash, effective_config_json, assigned_at, source_machine_id
+	)
+	SELECT kind, unit_uuid::text, experiment_id, arm, subject_hash,
+	       config_hash, config_json, assigned_at, machine_id
+	FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::text[],
+	            $6::text[], $7::text[], $8::timestamptz[], $9::uuid[])
+	  AS pushed(kind, unit_uuid, experiment_id, arm, subject_hash,
+	            config_hash, config_json, assigned_at, machine_id)
+	ON CONFLICT(review_unit_kind, review_unit_uuid, experiment_id) DO NOTHING`
+
+const pgConflictingExperimentAssignmentSQL = `
+	SELECT stored.review_unit_kind || '/' || stored.review_unit_uuid
+	FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::text[],
+	            $6::text[], $7::text[])
+	  AS pushed(kind, unit_uuid, experiment_id, arm, subject_hash, config_hash, config_json)
+	JOIN experiment_assignments stored
+	  ON stored.review_unit_kind = pushed.kind
+	 AND stored.review_unit_uuid = pushed.unit_uuid::text
+	WHERE (stored.experiment_id, stored.arm, stored.subject_hash,
+	       stored.effective_config_hash, stored.effective_config_json)
+	   <> (pushed.experiment_id, pushed.arm, pushed.subject_hash,
+	       pushed.config_hash, pushed.config_json)
+	LIMIT 1`
+
+func (p *PgPool) upsertExperimentAssignmentsTx(ctx context.Context, assignments []SyncableExperimentAssignment) error {
+	n := len(assignments)
+	kinds, units := make([]string, n), make([]uuid.UUID, n)
+	experimentIDs, arms, subjects := make([]string, n), make([]string, n), make([]string, n)
+	configHashes, configs := make([]string, n), make([]string, n)
+	assignedAt, machines := make([]time.Time, n), make([]uuid.UUID, n)
+	for i, a := range assignments {
+		if err := validateExperimentAssignment(
+			a.ReviewUnitKind, a.ReviewUnitUUID, a.ExperimentID, a.Arm,
+			a.SubjectHash, a.EffectiveConfigHash, a.EffectiveConfigJSON,
+		); err != nil {
+			return fmt.Errorf("%w: %w", errSyncRowRejected, err)
+		}
+		kinds[i], units[i] = a.ReviewUnitKind, a.ReviewUnitUUID
+		experimentIDs[i], arms[i], subjects[i] = a.ExperimentID, a.Arm, a.SubjectHash
+		configHashes[i], configs[i] = a.EffectiveConfigHash, a.EffectiveConfigJSON
+		assignedAt[i], machines[i] = a.AssignedAt, a.SourceMachineID
 	}
 	return p.Tx(ctx, func(tx pgx.Tx) error {
 		// The schema deliberately permits multiple experiment IDs per review
 		// unit for a future active/passive design. Serialize today's
 		// one-experiment policy in application code so concurrent sync workers
-		// cannot both pass the read-before-insert validation.
-		lockKey := fmt.Sprintf("%s:%s", assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
-		if _, err := tx.Exec(ctx,
-			`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey,
-		); err != nil {
-			return fmt.Errorf("lock experiment assignment: %w", err)
-		}
-
-		rows, err := tx.Query(ctx, `
-			SELECT experiment_id, arm, subject_hash, effective_config_hash,
-			       effective_config_json
-			FROM experiment_assignments
-			WHERE review_unit_kind = $1 AND review_unit_uuid = $2`,
-			assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var experimentID, arm, subjectHash, effectiveConfigHash, effectiveConfigJSON string
-			if err := rows.Scan(&experimentID, &arm, &subjectHash,
-				&effectiveConfigHash, &effectiveConfigJSON); err != nil {
+		// cannot both miss each other's insert.
+		batch := &pgx.Batch{}
+		batch.Queue(pgLockReviewUnitsSQL, kinds, units)
+		batch.Queue(pgInsertExperimentAssignmentsSQL, kinds, units, experimentIDs, arms, subjects,
+			configHashes, configs, assignedAt, machines)
+		var conflict string
+		batch.Queue(pgConflictingExperimentAssignmentSQL, kinds, units, experimentIDs, arms, subjects,
+			configHashes, configs).QueryRow(func(row pgx.Row) error {
+			if err := row.Scan(&conflict); !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			if experimentID != assignment.ExperimentID || arm != assignment.Arm ||
-				subjectHash != assignment.SubjectHash ||
-				effectiveConfigHash != assignment.EffectiveConfigHash ||
-				effectiveConfigJSON != assignment.EffectiveConfigJSON {
-				return fmt.Errorf("%w: conflicting experiment assignment for %s/%s",
-					errSyncRowRejected, assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
-			}
+			return nil
+		})
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			return fmt.Errorf("store experiment assignments: %w", err)
 		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		rows.Close()
-
-		if _, err := tx.Exec(ctx, `
-		INSERT INTO experiment_assignments (
-			review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
-			effective_config_hash, effective_config_json, assigned_at, source_machine_id
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		ON CONFLICT(review_unit_kind, review_unit_uuid, experiment_id) DO NOTHING`,
-			assignment.ReviewUnitKind, assignment.ReviewUnitUUID, assignment.ExperimentID,
-			assignment.Arm, assignment.SubjectHash, assignment.EffectiveConfigHash,
-			assignment.EffectiveConfigJSON, assignment.AssignedAt,
-			assignment.SourceMachineID); err != nil {
-			return err
+		if conflict != "" {
+			return fmt.Errorf("%w: conflicting experiment assignment for %s", errSyncRowRejected, conflict)
 		}
 		return nil
 	})

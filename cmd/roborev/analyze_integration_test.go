@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -121,17 +120,34 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	setupFastPolling(t)
-	for _, outcome := range []string{"no change", "commit", "quiet commit"} {
+	for _, outcome := range []string{"no change", "quiet no change", "unborn no change", "restaged", "first commit", "retry", "snapshot error", "restored", "commit", "quiet commit"} {
 		t.Run(outcome, func(t *testing.T) {
-			committed := outcome != "no change"
-			quiet := outcome == "quiet commit"
+			unborn := outcome == "unborn no change" || outcome == "first commit"
+			committed := outcome == "first commit" || outcome == "commit" || outcome == "quiet commit"
+			noChange := outcome == "unborn no change" || outcome == "no change" || outcome == "quiet no change" || outcome == "restaged"
+			quiet := outcome == "quiet commit" || outcome == "quiet no change"
 			resetCLIUse(t)
 			cliOutputIsTerminal = func(w io.Writer) bool {
 				return w == os.Stderr
 			}
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
-			before := repo.HeadSHA()
+			repo := newTestGitRepo(t)
+			var before string
+			if !unborn {
+				before = repo.CommitFile("main.go", "package main\n", "initial")
+			}
+			if outcome == "restored" {
+				repo.WriteFile("main.go", "edited")
+			}
+			if noChange || outcome == "retry" {
+				repo.WriteFile("private-notes.py", "notes")
+			}
+			if outcome == "restaged" {
+				repo.WriteFile("main.go", "staged")
+				repo.Run("add", "main.go")
+				repo.Run("restore", "--source=HEAD", "main.go")
+			}
+			calls := 0
 			ts, state := newMockServer(t, MockServerOpts{
 				JobIDStart:     99,
 				ReviewOutput:   "## CODE SMELLS\n- Found duplicated code in main.go",
@@ -152,7 +168,25 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			ep := mustParseEndpoint(t, ts.URL)
 			cliUseEndpoint.Store(&ep)
 			name := "analyze-fix-commit-test"
-			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				calls++
+				if outcome == "restaged" {
+					repo.Run("add", "main.go")
+				}
+				if outcome == "retry" {
+					if calls == 1 {
+						repo.WriteFile("main.go", "package main\n// fixed\n")
+					} else {
+						assert.Contains(t, prompt, `- "main.go"`)
+						assert.NotContains(t, prompt, "private-notes.py")
+					}
+				}
+				if outcome == "restored" {
+					repo.Run("restore", "main.go")
+				}
+				if outcome == "snapshot error" {
+					repo.WriteFile(".git/index", "invalid")
+				}
 				if committed {
 					repo.CommitFile("main.go", "package main\n// fixed\n", "Fix duplicate code")
 				}
@@ -164,21 +198,50 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			output, confirmation := captureStdoutStderr(t, func() {
 				err = runAnalyzeAndFix(cmd, mustParseEndpoint(t, ts.URL), repo.Dir, 99, analyze.GetType("refactor"), opts)
 			})
+			if outcome == "retry" {
+				require.ErrorContains(t, err, "no fix commit was created")
+				require.Equal(t, 2, calls)
+				assert.Zero(t, state.Closes())
+				return
+			}
 			require.NoError(t, err)
-			if committed {
+			require.Equal(t, 1, calls)
+			if outcome == "restored" {
+				assert.Contains(t, confirmation, "working tree is clean")
+				assert.NotContains(t, confirmation, "not committed")
+				assert.NotContains(t, confirmation, "No changes")
+			}
+			if outcome == "snapshot error" {
+				assert.Contains(t, confirmation, "snapshot after fix:")
+			}
+			if !committed {
+				assert.Equal(t, before, repo.Run("log", "-1", "--format=%H", "--all"))
+			} else {
 				assert.NotEqual(t, before, repo.HeadSHA())
 			}
 			assert.GreaterOrEqual(t, atomic.LoadInt32(&state.JobsCount), int32(2))
 			assert.NotZero(t, atomic.LoadInt32(&state.ReviewCount))
-			assert.Equal(t, int32(1), atomic.LoadInt32(&state.CloseCount))
+			if noChange || outcome == "snapshot error" {
+				assert.Zero(t, atomic.LoadInt32(&state.CloseCount))
+			} else {
+				assert.Equal(t, int32(1), atomic.LoadInt32(&state.CloseCount))
+			}
 			if quiet {
 				assert.Empty(t, output)
 				assert.Empty(t, confirmation)
 			} else {
 				assert.Contains(t, confirmation, "CODE SMELLS")
-				assert.Regexp(t, regexp.MustCompile(`Analysis job \d+ closed`), confirmation)
+				if noChange {
+					assert.NotContains(t, confirmation, "Changes committed successfully.")
+					assert.Contains(t, confirmation, "No changes were made by the fix agent.\nAnalysis job 99 left open")
+				} else if outcome == "snapshot error" {
+					assert.Contains(t, confirmation, "Analysis job 99 left open")
+					assert.NotContains(t, confirmation, "No changes")
+				} else {
+					assert.Contains(t, confirmation, "Analysis job 99 closed")
+				}
 			}
-			if outcome == "commit" {
+			if committed && !quiet {
 				// The action report crosses the mock daemon socket.
 				require.Eventually(t, func() bool { return len(bodies) == 1 }, 5*time.Second, 10*time.Millisecond)
 				require.Len(t, bodies, 1)
@@ -269,7 +332,7 @@ func TestAnalyzeFixQueuedBranch(t *testing.T) {
 }
 
 func TestAnalyzeFixUncommitted(t *testing.T) {
-	for _, mode := range []string{"single", "quiet per-file", "unborn HEAD", "status failure", "hidden untracked file"} {
+	for _, mode := range []string{"quiet per-file", "unborn HEAD", "status failure", "hidden untracked file"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})

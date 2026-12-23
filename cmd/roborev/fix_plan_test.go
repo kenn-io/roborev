@@ -95,7 +95,7 @@ func TestFixPlanSingleJob(t *testing.T) {
 			} else {
 				require.Len(t, prompts, 2)
 				assert.Contains(t, prompts[1], "## Plan\n\nCheck cancellation before claiming work")
-				assert.EqualValues(t, 1, state.Closes())
+				assert.Zero(t, state.Closes())
 				assert.EqualValues(t, 2, state.Comments())
 			}
 			assert.Zero(t, state.Enqueues())
@@ -413,7 +413,7 @@ func TestFixPlanFailureStopsImplementation(t *testing.T) {
 			cfg.DefaultMaxPromptSize = 1000
 			planning, implementation := "Analyze cancellation", "## Review Findings\n\nMissing cancellation check"
 			cmd, _ := newTestCmd(t)
-			_, err := planFix(t.Context(), cmd, repo.Dir, a, planning, implementation, []int64{7}, fixOptions{plan: true}, cfg)
+			_, err := planFix(t.Context(), cmd, repo.Dir, &fixSessionTracker{base: a}, planning, implementation, []int64{7}, fixOptions{plan: true}, cfg)
 			require.Error(t, err)
 			assert.Equal(t, 1, calls)
 			assert.Zero(t, state.Closes())

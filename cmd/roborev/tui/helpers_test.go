@@ -21,6 +21,53 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+func TestRenderMarkdownLinesPreservesAngleBrackets(t *testing.T) {
+	t.Parallel()
+	const input = `Expected <input value="**literal**">`
+	text := "Expected Array<User>, got Promise<User>. Close <div> before `</main>`.\n\nvector<std::string>\n\n" +
+		input + "\n\n<file::memory:?cache=shared> <example::path/to/resource>\n\n" +
+		"<section>Details</section>\n\n```\nList<Item>\n```\n\n<https://example.org/types>"
+	lines := renderMarkdownLines(text, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
+	got := strings.Join(lines, "\n")
+	for _, want := range []string{"Array<User>", "Promise<User>", "vector<std::string>", "<div>", "</main>", "<section>Details</section>", "List<Item>", "https://example.org/types"} {
+		assert.Contains(t, got, want)
+	}
+	assert.Contains(t, got, input)
+	assert.NotContains(t, got, "<https://")
+	assert.Contains(t, got, "file::memory:?cache=shared")
+	assert.NotContains(t, got, "<file::")
+	assert.NotContains(t, got, "<example::")
+}
+
+func TestRenderMarkdownLinesLiteralHTML(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{
+		"<pre>\n# build step\n</pre>",
+		`Expected <input value="&lt;admin&gt;">`,
+		`Expected <input value="a\*b">`,
+	} {
+		lines := renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
+		for i := range lines {
+			lines[i] = strings.TrimSpace(lines[i])
+		}
+		assert.Contains(t, strings.Join(lines, "\n"), input)
+	}
+}
+
+func TestRenderMarkdownLinesRendersMarkdownAfterLeadingTag(t *testing.T) {
+	t.Parallel()
+	const input = "- <p> is **never** closed; call `Close`\n\n<User>\nis **required**\n\n<div> is **open**"
+	got := strings.Join(renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii), "\n")
+	for _, want := range []string{"• <p> is ", "<User>", "<div> is "} {
+		assert.Contains(t, got, want)
+	}
+	for _, raw := range []string{"`Close`", "- <p>"} {
+		assert.NotContains(t, got, raw)
+	}
+	colored := strings.Join(renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.TrueColor), "\n")
+	assert.NotContains(t, colored, "**")
+}
+
 func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
 	t.Parallel()
 	// Verify that single newlines in plain text are preserved (not collapsed into one paragraph)

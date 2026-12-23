@@ -143,6 +143,11 @@ roborev enqueue --quiet 2>/dev/null
 
 If the file is missing, run `roborev hook install` to create it.
 
+If that command warns that reviews may not run, a global or system
+`core.hooksPath` points Git to another directory. See
+[Git Hook Maintenance](/docs/guides/repository-management/#git-hook-maintenance)
+for when to ignore the warning and how to fix it.
+
 ### Check the daemon is running
 
 The hook enqueues commits, but the daemon must be running to process the queue.
