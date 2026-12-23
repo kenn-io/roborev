@@ -50,6 +50,7 @@ func streamCmdWithWait(wait func(context.Context, time.Duration) error) *cobra.C
 		Long: `Stream review events from the daemon in real-time.
 
 Events are printed as JSONL (one JSON object per line).
+If the local daemon stops or restarts, the command exits with code 1.
 
 Examples:
   roborev stream              # Stream all events
@@ -116,11 +117,11 @@ Examples:
 					return fmt.Errorf("write stream: %w", err)
 				}
 				if !ep.IsRemote() {
-					const message = "the daemon closed the event stream; run 'roborev job stream' again (events in between are missed)"
+					const retry = "run 'roborev job stream' again (you will miss events sent before it reconnects)"
 					if err != nil {
-						return fmt.Errorf(message+": %w", err)
+						return fmt.Errorf("the daemon closed the event stream: %w; "+retry, err)
 					}
-					return fmt.Errorf(message)
+					return fmt.Errorf("the daemon closed the event stream; " + retry)
 				}
 				if err != nil {
 					return fmt.Errorf("read stream: %w", err)

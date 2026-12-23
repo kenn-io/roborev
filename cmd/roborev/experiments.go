@@ -55,7 +55,7 @@ func checkStoredExperiments(ctx context.Context, global *config.Config, repo *co
 			}
 			report, err := decodeDaemonResponse[storage.ExperimentReport](resp, "read experiment definition")
 			if err == nil && report.DefinitionHash != "" && report.DefinitionHash != arm.DefinitionHash {
-				return fmt.Errorf("experiment definition conflict for %q: use a new experiment ID", id)
+				return fmt.Errorf("experiment definition conflict for %q: its settings changed after it was first used; restore them or use a new experiment ID", id)
 			}
 		}
 	}

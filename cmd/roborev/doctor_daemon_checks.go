@@ -21,7 +21,7 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 		} else if daemon.IsDaemonAccessError(env.pingErr) {
 			c.Summary = "cannot reach the daemon: access denied"
 			if errors.Is(env.pingErr, daemon.ErrDaemonAccessDenied) {
-				c.Summary = "the daemon refused the key: it is missing or wrong"
+				c.Summary = "the daemon refused the key because it is missing or wrong"
 			}
 			live, _ := env.daemon.(liveDoctorDaemon)
 			c.Fix = live.ep.AuthKeyHint()

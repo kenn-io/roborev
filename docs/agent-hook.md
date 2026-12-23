@@ -360,7 +360,8 @@ repeat without `--dry-run` to refresh the registration and bundled skills.
 uses a shim does not change the version selected by that shim.
 
 A daemon restart is a separate operation. Agents must follow local approval
-rules before restarting an existing daemon. `roborev daemon status` never starts or restarts the daemon.
+rules before restarting an existing daemon. `roborev daemon status` never starts,
+restarts, or upgrades the daemon.
 
 ### ZCode
 

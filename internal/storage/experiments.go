@@ -119,7 +119,7 @@ func insertExperimentAssignmentTx(
 		return fmt.Errorf("read experiment definition: %w", err)
 	}
 	if storedHash != assignment.DefinitionHash {
-		return fmt.Errorf("experiment definition conflict for %q: use a new experiment ID", assignment.ExperimentID)
+		return fmt.Errorf("experiment definition conflict for %q: its settings changed after it was first used; restore them or use a new experiment ID", assignment.ExperimentID)
 	}
 
 	var existingID, existingArm, existingSubject, existingConfig, existingConfigJSON string

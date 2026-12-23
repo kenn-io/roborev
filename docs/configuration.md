@@ -1074,12 +1074,14 @@ Database, sync, credential, hook, browser, and comment-posting settings are also
 rejected.
 
 An experiment ID is immutable. To change its ratio, workflows, overlay, or
-success bar, create a new versioned ID. When the local daemon is reachable,
-`roborev doctor` and `roborev config validate` compare enabled experiments with
-their stored definitions. The `--global` and `--local` flags check files only.
+success bar, create a new versioned ID. If you change an experiment after its first
+use and keep the ID, the daemon refuses every review it applies to. While the
+local daemon is running, `roborev doctor` and `roborev config validate` report
+the change as an error. With `--global` or `--local`, `config validate` checks
+only the config file.
 
-A repository can enable or disable a
-definition from global config by overriding only `enabled`:
+A repository can enable or disable a definition from global config by overriding
+only `enabled`:
 
 ```toml
 # .roborev.toml

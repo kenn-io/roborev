@@ -174,7 +174,7 @@ func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
 	assert.Contains(t, output, "sandbox")
 	assert.Contains(t, output, "loopback or Unix socket")
 	assert.NotContains(t, output, "Daemon: not running")
-	assert.NotContains(t, output, "Start with: roborev daemon start")
+	assert.NotContains(t, output, "roborev daemon start")
 }
 
 func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {

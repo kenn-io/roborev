@@ -116,7 +116,7 @@ func statusCmd() *cobra.Command {
 				fmt.Println("Daemon: not running")
 				fmt.Println()
 				_, advice := daemonStartAdvice()
-				fmt.Println(advice)
+				fmt.Printf("hint: %s\n", advice)
 				return nil
 			}
 			webStatus = discoverWebUI(statusDiscover)

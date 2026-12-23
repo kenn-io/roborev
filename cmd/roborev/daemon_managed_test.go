@@ -191,7 +191,7 @@ func TestManagedRecoveryOfUnownedDaemonDoesNotStartDetached(t *testing.T) {
 
 func TestDaemonStartAdvice(t *testing.T) {
 	for _, tc := range []struct{ name, unit, want string }{
-		{"managed", "", "start it through its service manager"},
+		{"managed", "", "start the daemon through its service manager"},
 		{"unit", "example.service", "example.service"},
 		{"unmanaged", "", "roborev daemon start"},
 		{"server", "", "--server"},

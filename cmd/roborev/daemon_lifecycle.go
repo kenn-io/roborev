@@ -518,7 +518,7 @@ func managedDaemon() (service string, managed bool) {
 
 func daemonStartAdvice() (command, advice string) {
 	if serverAddr != "" {
-		return "", "check the --server address or omit --server"
+		return "", "check the --server address, or omit --server to use the local daemon"
 	}
 	service, managed := managedDaemon()
 	if !managed {
@@ -529,7 +529,7 @@ func daemonStartAdvice() (command, advice string) {
 
 func managedStartAdvice(unit string) (string, string) {
 	if unit == "" {
-		return "", "start it through its service manager"
+		return "", "start the daemon through its service manager"
 	}
 	command := serviceStartCommand + " " + unit
 	return command, "run " + command
