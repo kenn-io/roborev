@@ -75,7 +75,7 @@ func HasRealErrors(err error) bool {
 // Bump these when the hook template changes to trigger
 // upgrade warnings and auto-upgrades.
 const (
-	PostCommitVersionMarker  = "post-commit hook v6"
+	PostCommitVersionMarker  = "post-commit hook v7"
 	PostRewriteVersionMarker = "post-rewrite hook v3"
 	PrePushVersionMarker     = "pre-push hook v4"
 	roborevHookEndMarker     = "# roborev hook end"
@@ -421,13 +421,21 @@ type hookTemplate struct {
 	endMarker      string
 }
 
+// Mirror git.IsRebaseInProgress before starting roborev for each replayed commit.
+const postCommitBody = `if _roborev_git_dir=$(git rev-parse --git-dir 2>/dev/null) &&
+    { [ -d "$_roborev_git_dir/rebase-merge" ] || [ -d "$_roborev_git_dir/rebase-apply" ]; }; then
+    %s 0
+fi
+"$ROBOREV" post-commit`
+
 var hookTemplates = map[string]hookTemplate{
 	"post-commit": {
 		marker:         PostCommitVersionMarker,
 		comment:        "auto-reviews every commit",
 		funcName:       "_roborev_hook",
-		standaloneBody: `"$ROBOREV" post-commit`,
-		embeddableBody: `"$ROBOREV" post-commit`,
+		standaloneBody: fmt.Sprintf(postCommitBody, "exit") + "\n" + roborevHookEndMarker,
+		embeddableBody: fmt.Sprintf(postCommitBody, "return"),
+		endMarker:      roborevHookEndMarker + "\n",
 	},
 	"post-rewrite": {
 		marker:         PostRewriteVersionMarker,
