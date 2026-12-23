@@ -813,7 +813,7 @@ func TestMergedConfigWithOriginInheritance(t *testing.T) {
 	}
 	want := map[string]expectedOrigin{
 		"review_model_high": {"project", "project"}, "ci.synthesis_model": {"synthesis", "project"},
-		"review_reasoning": {"high", "local"}, "review_context_count": {"0", "local"},
+		"review_reasoning": {" HIGH ", "local"}, "review_context_count": {"0", "local"},
 		"schedule.enabled": {"false", "local"}, "exclude_patterns": {"global", "global"},
 		"auto_design_review.classifier_timeout_seconds": {"12", "global"},
 		"session_context.mode":                          {"on", "global"}, "ci.review_default_branch": {"true", "global"},

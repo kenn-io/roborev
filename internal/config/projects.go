@@ -87,8 +87,3 @@ func projectRemoteIdentity(remote string) string {
 	}
 	return strings.ToLower(host) + "/" + repo
 }
-
-// HasProjectReviewModel reports whether the matched project sets a review model.
-func (c *Config) HasProjectReviewModel() bool {
-	return strings.TrimSpace(c.project.ReviewModel) != ""
-}

@@ -1165,6 +1165,8 @@ func TestMergedConfigReads(t *testing.T) {
 	env := setupConfigEnv(t, `review_model = "base-model"
 review_reasoning = "low"
 exclude_patterns = ["file.txt"]
+[ci.reviews]
+codex = ["default"]
 [projects."example.invalid/team/repo"]
 review_model = "project-model"
 synthesis_model = "project-synthesis"
@@ -1196,8 +1198,10 @@ display_name = "Example"
 	assert.Equal(t, "base-model", got)
 	repo.WriteFile(".roborev.toml", `review_model = "local-model"
 review_reasoning = ""
-exclude_patterns = ["other.txt"]`)
+exclude_patterns = ["other.txt"]
+[ci.reviews]`)
 	check("review_model", "local-model", "local")
+	check("ci.reviews", "", "local")
 	check("review_reasoning", "high", "project")
 	check("exclude_patterns", "other.txt,file.txt", "local+global")
 	got, err = getValueForScope(t.Context(), env.Resolver, "review_reasoning", scopeLocal)
@@ -1222,23 +1226,4 @@ filter_branch = false`), 0o644))
 	repo.WriteFile(".roborev.toml", `review_guidelines = "Only these"
 review_guidelines_supersede_global = true`)
 	check("review_guidelines", "Only these", "local")
-}
-
-func TestMergedConfigModelPairing(t *testing.T) {
-	env := setupConfigEnv(t, "", `agent = "codex"
-model = "codex-model"
-review_agent = "claude-code"
-review_model_high = "claude-model"`)
-	for key, want := range map[string]string{"review_model": "", "review_model_high": "claude-model"} {
-		got, err := getValueForScope(t.Context(), env.Resolver, key, scopeMerged)
-		require.NoError(t, err)
-		assert.Equal(t, want, got, key)
-	}
-	rows, _, err := loadMergedConfig(t.Context(), env.Resolver, "")
-	require.NoError(t, err)
-	for _, row := range rows {
-		if row.Key == "review_model" {
-			assert.Empty(t, row.Value)
-		}
-	}
 }

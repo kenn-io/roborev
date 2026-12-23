@@ -1960,7 +1960,7 @@ roborev config validate --local      # Validate repo config only
 | `--local` | Use repo config (`.roborev.toml`) |
 | `--show-origin` | Show where each value comes from (`local`, `project`, `global`, `default`, or `local+global`) in list output |
 
-See: [The `config` command](/docs/configuration/#the-config-command)
+See: [Configuration](/docs/configuration/)
 
 ## Repository Management
 

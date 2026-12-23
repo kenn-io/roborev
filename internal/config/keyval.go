@@ -303,6 +303,8 @@ func determineOrigin(key, value, defaultValue string, rawGlobal map[string]any) 
 // Some settings use an explicit empty value to clear a global choice.
 func overridesGlobal(repo *RepoConfig, key, value string) bool {
 	switch key {
+	case "ci.reviews":
+		return true
 	case "post_commit_quiet_period", "post_commit_batch_size", "reuse_review_session_lookback",
 		"fix_commit_author", "fix_commit_co_authored_by", "schedule.types", "schedule.paths",
 		"auto_design_review.trigger_paths", "auto_design_review.skip_paths",
@@ -462,16 +464,11 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 		case (key == "tui.filter_repo" || key == "tui.filter_branch") && value == "":
 			value, origin = "true", "default"
 		case key == "review_reasoning" && strings.TrimSpace(value) == "":
-			origin = "default"
+			value, origin = "thorough", "default"
 		case (key == "fix_reasoning" || key == "refine_reasoning") && strings.TrimSpace(value) == "":
 			value, origin = "standard", "default"
 		case !show:
 			continue
-		}
-		if key == "review_reasoning" {
-			if resolved, err := ResolveReviewReasoningFromConfig("", repo, global); err == nil {
-				value = resolved
-			}
 		}
 		result = append(result, KeyValueOrigin{Key: key, Value: value, Origin: origin})
 	}
