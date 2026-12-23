@@ -1735,15 +1735,11 @@ func createRefineWorktreeAtRef(ctx context.Context, repoPath, ref string) (*gitw
 }
 
 func snapshotRefineSubmodules(ctx context.Context, repoPath string) (refineSubmoduleSnapshot, error) {
-	gitlinks, err := refineSubmoduleGitlinks(ctx, repoPath)
+	gitlinks, gitmodulesIndex, err := readRefineSubmoduleIndex(ctx, repoPath)
 	if err != nil {
 		return refineSubmoduleSnapshot{}, err
 	}
 	gitmodulesExists, gitmodulesContent, err := readRefineGitmodules(repoPath)
-	if err != nil {
-		return refineSubmoduleSnapshot{}, err
-	}
-	gitmodulesIndex, err := readRefineGitmodulesIndex(ctx, repoPath)
 	if err != nil {
 		return refineSubmoduleSnapshot{}, err
 	}
@@ -1858,32 +1854,41 @@ func refineGitCmd(ctx context.Context, args ...string) *exec.Cmd {
 	return procutil.CommandContext(ctx, "git", args...)
 }
 
-func refineSubmoduleGitlinks(ctx context.Context, repoPath string) (map[string]string, error) {
+// readRefineSubmoduleIndex returns the gitlink of every submodule and the blob
+// of .gitmodules (empty when untracked) from one read of the index.
+func readRefineSubmoduleIndex(ctx context.Context, repoPath string) (gitlinks map[string]string, gitmodules string, err error) {
 	cmd := refineGitCmd(ctx, "-C", repoPath, "ls-files", "--stage", "-z")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf(
+		return nil, "", fmt.Errorf(
 			"git ls-files for submodules: %w: %s",
 			err,
 			strings.TrimSpace(string(out)),
 		)
 	}
 
-	gitlinks := make(map[string]string)
+	gitlinks = make(map[string]string)
 	for record := range strings.SplitSeq(string(out), "\x00") {
 		if record == "" {
 			continue
 		}
 		metadata, path, ok := strings.Cut(record, "\t")
 		if !ok {
-			return nil, fmt.Errorf("git ls-files returned malformed output: %s", record)
+			return nil, "", fmt.Errorf("git ls-files returned malformed output: %s", record)
 		}
 		fields := strings.Fields(metadata)
-		if len(fields) >= 2 && fields[0] == "160000" {
+		if len(fields) < 2 {
+			return nil, "", fmt.Errorf("git ls-files returned malformed metadata: %s", metadata)
+		}
+		if fields[0] == "160000" {
 			gitlinks[path] = fields[1]
 		}
+		// An unmerged file has one record per stage; keep the first.
+		if path == refineGitmodulesPath && gitmodules == "" {
+			gitmodules = fields[1]
+		}
 	}
-	return gitlinks, nil
+	return gitlinks, gitmodules, nil
 }
 
 func isInitializedRefineSubmodule(ctx context.Context, repoPath, path string) (bool, error) {
@@ -1952,31 +1957,6 @@ func readRefineGitmodules(repoPath string) (bool, string, error) {
 		return false, "", nil
 	}
 	return false, "", fmt.Errorf("read .gitmodules: %w", err)
-}
-
-func readRefineGitmodulesIndex(ctx context.Context, repoPath string) (string, error) {
-	cmd := refineGitCmd(ctx, "-C", repoPath, "ls-files", "--stage", "-z", "--", refineGitmodulesPath)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf(
-			"git ls-files for .gitmodules: %w: %s",
-			err,
-			strings.TrimSpace(string(out)),
-		)
-	}
-	record := strings.TrimRight(string(out), "\x00")
-	if record == "" {
-		return "", nil
-	}
-	metadata, _, ok := strings.Cut(record, "\t")
-	if !ok {
-		return "", fmt.Errorf("git ls-files returned malformed .gitmodules output: %s", record)
-	}
-	fields := strings.Fields(metadata)
-	if len(fields) < 2 {
-		return "", fmt.Errorf("git ls-files returned malformed .gitmodules metadata: %s", metadata)
-	}
-	return fields[1], nil
 }
 
 func sameRefinePath(a, b string) bool {
