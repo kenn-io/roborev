@@ -564,7 +564,7 @@ func (m model) fetchRepos() tea.Cmd {
 			// Shared counts are optional; keep the repo list if the lookup fails.
 			if history, err := m.loadBranchList(paths); err == nil {
 				count := history.TotalCount
-				if filtered {
+				if activeBranchFilter != "" {
 					count = 0
 					for _, b := range history.Branches {
 						if b.Name == activeBranchFilter {

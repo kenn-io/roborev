@@ -293,6 +293,11 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 	picker.currentView = viewFilter
 	picker, _ = updateModel(t, picker, picker.fetchRepos()())
 	assert.Contains(t, picker.renderFilterView(), other.Name+" (current checkout)")
+	none := picker
+	none.lockedBranchFilter = true
+	none.activeBranchFilter = branchNone
+	none, _ = updateModel(t, none, none.fetchRepos()())
+	assert.NotContains(t, none.renderFilterView(), other.Name+" (current checkout)")
 	for _, paths := range picker.repoNames {
 		assert.NotContains(t, paths, fresh.Root)
 	}
