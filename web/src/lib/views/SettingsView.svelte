@@ -37,6 +37,7 @@
   } from "../api/generated/web-ui/web-ui";
   import { getReviewStores } from "../stores/context";
   import { comparableAgent } from "../utils/roborev-agent";
+  import { withCurrent } from "../utils/with-current";
   import RepositoriesSettings from "./settings/RepositoriesSettings.svelte";
 
   interface Props {
@@ -276,16 +277,6 @@
       });
     }
     return options;
-  }
-
-  // Keep a value already in the file selectable even when the list lacks it,
-  // so the dropdown never shows a different choice than what will be saved.
-  function withCurrent(
-    options: SelectDropdownOption[],
-    current: string,
-  ): SelectDropdownOption[] {
-    if (options.some((option) => option.value === current)) return options;
-    return [...options, { value: current, label: current }];
   }
 
   function modelAgentFor(workflow: WorkflowKey, value: Draft): string {

@@ -328,6 +328,13 @@ describe("ReviewDrawer", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
+  it("takes no comments until the job is known to exist", () => {
+    state.visibleJobId = 7;
+    render(ReviewDrawer);
+
+    expect(document.querySelector(".responses-section")).toBeNull();
+  });
+
   it("keeps the review tab for a running job with no review yet", () => {
     state.jobStatus = "running";
     state.reviewNotFound = true;

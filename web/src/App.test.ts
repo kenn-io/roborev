@@ -1127,6 +1127,18 @@ describe("App", () => {
     await vi.waitFor(() => expect(actions).toEqual(["cancel 17", "rerun 18"]));
   });
 
+  test("cancels the row Tab focused, not the row j last moved to", async () => {
+    const { actions, row } = await showQueue(queue);
+
+    await press("j");
+    expect(row(17)).toHaveFocus();
+    row(19).focus();
+    await tick();
+    await press("x");
+
+    await vi.waitFor(() => expect(actions).toEqual(["cancel 19"]));
+  });
+
   test("cancels the open review rather than the highlighted row", async () => {
     const { actions, row } = await showQueue(queue);
 

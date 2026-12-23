@@ -21,6 +21,7 @@
     selected: boolean;
     highlighted: boolean;
     onclick: () => void;
+    onfocus?: (() => void) | undefined;
     members?: ReviewJob[] | undefined;
     member?: boolean;
     expandable?: boolean;
@@ -32,6 +33,7 @@
     selected,
     highlighted,
     onclick,
+    onfocus,
     members,
     member = false,
     expandable = false,
@@ -103,6 +105,7 @@
   role="button"
   tabindex="0"
   {onclick}
+  {onfocus}
   onkeydown={(e) => {
     if (e.key === "Enter" || e.key === " ") onclick();
   }}

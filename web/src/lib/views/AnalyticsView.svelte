@@ -42,6 +42,7 @@
     type LatencyPercentile,
     type SeriesGroup,
   } from "../utils/analytics-series";
+  import { withCurrent } from "../utils/with-current";
 
   interface Props {
     store?: AnalyticsStore;
@@ -249,11 +250,12 @@
     values: string[],
     selected: string,
   ): SelectDropdownOption[] {
-    const options = values.filter(Boolean);
-    if (selected && !options.includes(selected)) options.push(selected);
+    const options = values
+      .filter(Boolean)
+      .map((value) => ({ value, label: value }));
     return [
       { value: "", label: allLabel },
-      ...options.map((value) => ({ value, label: value })),
+      ...(selected ? withCurrent(options, selected) : options),
     ];
   }
 

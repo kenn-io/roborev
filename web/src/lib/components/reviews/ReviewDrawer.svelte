@@ -301,9 +301,11 @@
       <div class="skip-reason">Skipped: {selectedJob.skip_reason}</div>
     {/if}
     <ReviewContent bind:visibleJobId />
-    <div class="responses-section">
-      <ResponseList />
-    </div>
+    {#if selectedJob}
+      <div class="responses-section">
+        <ResponseList />
+      </div>
+    {/if}
   {:else if activeTab === "log"}
     {#if selectedJob}
       <LogViewer jobId={selectedJob.id} jobStatus={selectedJob.status} />

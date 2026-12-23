@@ -61,6 +61,17 @@
     document.querySelector<HTMLElement>(".job-row.highlighted")?.focus();
   }
 
+  // The job `x` and `r` act on: the open review, else the highlighted row.
+  function actionTarget() {
+    const jobsStore = stores.roborevJobs;
+    const id =
+      jobsStore?.getSelectedJobId() ?? jobsStore?.getHighlightedJobId();
+    const job = getSelectedJob(stores, id);
+    return jobsStore && id !== undefined && job
+      ? { jobsStore, id, job }
+      : undefined;
+  }
+
   function handleKeydown(e: KeyboardEvent): void {
     if (!(e.target instanceof HTMLElement)) return;
     const tag = e.target.tagName;
@@ -139,36 +150,23 @@
         }
         break;
       case "x": {
-        const jobsStore = stores.roborevJobs;
-        const xId =
-          jobsStore?.getSelectedJobId() ?? jobsStore?.getHighlightedJobId();
-        const selected = getSelectedJob(stores, xId);
-        if (
-          jobsStore &&
-          xId !== undefined &&
-          selected &&
-          canCancelJob(selected, stores.getCapabilities())
-        ) {
+        const target = actionTarget();
+        if (target && canCancelJob(target.job, stores.getCapabilities())) {
           e.preventDefault();
-          jobsStore.cancelJob(xId);
+          target.jobsStore.cancelJob(target.id);
         }
         break;
       }
       case "r": {
-        const jobsStore = stores.roborevJobs;
-        const rId =
-          jobsStore?.getSelectedJobId() ?? jobsStore?.getHighlightedJobId();
-        const selected = getSelectedJob(stores, rId);
+        const target = actionTarget();
         if (
-          jobsStore &&
-          rId !== undefined &&
-          selected &&
+          target &&
           stores.getCapabilities().rerunJob &&
-          canRerunJob(selected) &&
-          !jobsStore.isRerunning(rId)
+          canRerunJob(target.job) &&
+          !target.jobsStore.isRerunning(target.id)
         ) {
           e.preventDefault();
-          jobsStore.rerunJob(rId);
+          target.jobsStore.rerunJob(target.id);
         }
         break;
       }
