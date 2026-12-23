@@ -6,8 +6,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/roborev/internal/daemon"
-	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -18,11 +18,16 @@ func resolveKnownRepo(cmd *cobra.Command, ep daemon.DaemonEndpoint, path string)
 	if err != nil {
 		return "", err
 	}
-	if repo != nil && (repo.RootPath == path || filepath.IsAbs(path)) {
+	checkout, rootErr := gitrepo.Root(ctx, path)
+	// Keep exact stored directories unless the directory is itself a checkout.
+	if repo != nil && repo.RootPath == filepath.ToSlash(path) && (rootErr != nil || filepath.ToSlash(checkout) != repo.RootPath) {
 		return repo.RootPath, nil
 	}
 	// Resolve relative paths in the CLI's working directory, not the daemon's.
-	root, rootErr := git.MainCheckoutRoot(ctx, path)
+	root := checkout
+	if rootErr == nil {
+		root, rootErr = gitrepo.MainRoot(ctx, checkout)
+	}
 	if rootErr != nil {
 		// Registered history remains available after a checkout is removed.
 		root = path

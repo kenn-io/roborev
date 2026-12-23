@@ -56,6 +56,12 @@ Examples:
 					return fmt.Errorf("not in a git repo; use --all for all repos or --repo to specify one")
 				}
 				repoPath = root
+			} else if repoPath != "" {
+				root, err := resolveKnownRepo(cmd, ep, repoPath)
+				if err != nil {
+					return err
+				}
+				repoPath = root
 			}
 
 			params := generated.GetCostQuery{}
@@ -70,29 +76,13 @@ Examples:
 			}
 
 			client := ep.APIClient(10 * time.Second)
-			fetch := func() (storage.CostAggregate, error) {
-				resp, err := client.GetCostRaw(cmd.Context(), &generated.GetCostRequestOptions{Query: &params})
-				if err != nil {
-					return storage.CostAggregate{}, fmt.Errorf("failed to connect to daemon: %w", err)
-				}
-				return decodeDaemonResponse[storage.CostAggregate](resp, "fetch cost")
+			resp, err := client.GetCostRaw(cmd.Context(), &generated.GetCostRequestOptions{Query: &params})
+			if err != nil {
+				return fmt.Errorf("failed to connect to daemon: %w", err)
 			}
-			cost, err := fetch()
+			cost, err := decodeDaemonResponse[storage.CostAggregate](resp, "fetch cost")
 			if err != nil {
 				return err
-			}
-			if cmd.Flags().Changed("repo") && cost.JobsTotal == 0 {
-				root, err := resolveKnownRepo(cmd, ep, repoPath)
-				if err != nil {
-					return err
-				}
-				if root != repoPath {
-					params.Repo = []string{root}
-					cost, err = fetch()
-					if err != nil {
-						return err
-					}
-				}
 			}
 
 			if jsonOutput {

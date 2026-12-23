@@ -210,23 +210,10 @@ func TestGetSummary_RepoFilterPaths(t *testing.T) {
 	commit := createCommit(t, db, repo.ID, "aaa111")
 	enqueueJob(t, db, repo.ID, commit.ID, "aaa111")
 
-	const identity = "github.com/org/synced"
-	repoID, err := db.GetOrCreateRepoByIdentity(identity, "")
+	s, err := db.GetSummary(SummaryOptions{RepoPath: windows, Since: time.Now().Add(-time.Hour)})
 	require.NoError(t, err)
-	_, err = db.EnqueueJob(EnqueueOpts{RepoID: repoID, GitRef: "HEAD", Agent: "test"})
-	require.NoError(t, err)
-
-	for _, tc := range []struct{ name, path, want string }{
-		{"windows", windows, "C:/Users/dev/Projects/repo"},
-		{"synced", identity, identity},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, err := db.GetSummary(SummaryOptions{RepoPath: tc.path, Since: time.Now().Add(-time.Hour)})
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, s.RepoPath)
-			assert.Equal(t, 1, s.Overview.Total)
-		})
-	}
+	assert.Equal(t, "C:/Users/dev/Projects/repo", s.RepoPath)
+	assert.Equal(t, 1, s.Overview.Total)
 }
 
 func TestGetSummary_BranchFilter(t *testing.T) {

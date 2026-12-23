@@ -91,6 +91,12 @@ Examples:
 				if root, err := gitrepo.MainRoot(ctx, "."); err == nil {
 					repoPath = root
 				}
+			} else if repoPath != "" {
+				root, err := resolveKnownRepo(cmd, ep, repoPath)
+				if err != nil {
+					return err
+				}
+				repoPath = root
 			}
 			// Auto-resolve branch from the target repo when not specified.
 			if branch == "" && !allBranches && localRepoPath != "" {
@@ -147,29 +153,13 @@ Examples:
 				Jobs    []storage.ReviewJob `json:"jobs"`
 				HasMore bool                `json:"has_more"`
 			}
-			fetch := func() (jobsPage, error) {
-				resp, err := client.ListJobsRaw(cmd.Context(), &generated.ListJobsRequestOptions{Query: &params})
-				if err != nil {
-					return jobsPage{}, fmt.Errorf("failed to connect to daemon (is it running?)")
-				}
-				return decodeDaemonResponse[jobsPage](resp, "list jobs")
+			resp, err := client.ListJobsRaw(cmd.Context(), &generated.ListJobsRequestOptions{Query: &params})
+			if err != nil {
+				return fmt.Errorf("failed to connect to daemon (is it running?)")
 			}
-			jobsResp, err := fetch()
+			jobsResp, err := decodeDaemonResponse[jobsPage](resp, "list jobs")
 			if err != nil {
 				return err
-			}
-			if cmd.Flags().Changed("repo") && len(jobsResp.Jobs) == 0 {
-				root, err := resolveKnownRepo(cmd, ep, repoPath)
-				if err != nil {
-					return err
-				}
-				if root != repoPath {
-					params.Repo = []string{root}
-					jobsResp, err = fetch()
-					if err != nil {
-						return err
-					}
-				}
 			}
 
 			if jsonOutput {

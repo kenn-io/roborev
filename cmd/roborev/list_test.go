@@ -603,6 +603,11 @@ func TestExplicitRepoFilters(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.MarkJobAgentInvoked(job.ID, "worker", "test"))
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "review"))
+	linkedRepo, err := db.GetOrCreateRepo(wt)
+	require.NoError(t, err)
+	require.NotEqual(t, mainRepo.ID, linkedRepo.ID)
+	_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: linkedRepo.ID, GitRef: "HEAD", Agent: "test"})
+	require.NoError(t, err)
 	unknown := testutil.NewGitRepo(t)
 	for _, cmd := range [][]string{{"report", "cost"}, {"report", "summary"}, {"job", "list"}} {
 		for _, tc := range []struct {
