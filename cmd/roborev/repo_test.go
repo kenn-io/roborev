@@ -776,7 +776,9 @@ func TestRepoCommandsBareSubdirUsesNameNotEnclosingRepo(t *testing.T) {
 }
 
 func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
-	parent := t.TempDir()
+	// The daemon tracks real paths. The macOS temp directory is a link.
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	localRepoDir := filepath.Join(parent, "web")
 	require.NoError(t, os.Mkdir(localRepoDir, 0o755))
 	localRepo := testutil.InitTestGitRepo(t, localRepoDir).Path()
