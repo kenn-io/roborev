@@ -309,7 +309,7 @@ Examples:
 			if resp.StatusCode == http.StatusNotFound {
 				var job *storage.ReviewJob
 				if jobIDForPromptFallback < 0 {
-					if !showPrompt && query.Has("repo") {
+					if query.Has("repo") {
 						job, err = findJobForCommitMatching(ctx, query.Get("repo"), query.Get("sha"), isCommitReviewLookupJob)
 					}
 				} else {

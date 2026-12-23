@@ -795,6 +795,7 @@ func TestShowSkippedCommit(t *testing.T) {
 		want    string
 		wantErr string
 	}{
+		{name: "queued prompt", args: []string{"--prompt"}, jobs: []storage.ReviewJob{{ID: 1, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued, Prompt: "Inspect changes"}}, want: "Inspect changes"},
 		{name: "head by default", jobs: []storage.ReviewJob{skippedReview}, want: "Job 1 was skipped: " + reason},
 		{name: "head ref", args: []string{"HEAD"}, jobs: []storage.ReviewJob{skippedReview}, want: "Job 1 was skipped: " + reason},
 		{name: "full sha", args: []string{"<sha>"}, jobs: []storage.ReviewJob{skippedReview}, want: "Job 1 was skipped: " + reason},
@@ -853,6 +854,9 @@ func TestShowSkippedCommit(t *testing.T) {
 			}
 
 			assert.Contains(t, runShowCmd(t, args...), tc.want)
+			if slices.Contains(args, "--prompt") {
+				return
+			}
 			var review storage.Review
 			require.NoError(t, json.Unmarshal([]byte(runShowCmd(t, append(args, "--json")...)), &review))
 			require.NotNil(t, review.Job)
