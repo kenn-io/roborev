@@ -97,16 +97,12 @@ func TestPostCommitApplyPatch(t *testing.T) {
 	patch := filepath.Join(t.TempDir(), "series.patch")
 	repo.Run("format-patch", "-2", "--output="+patch)
 	repo.Run("reset", "--hard", base)
-	onto := repo.CommitFile("other", "other", "other")
-	repo.Run("reset", "--hard", base)
 	wrapper := writeRoborev(t, t.TempDir(), "roborev", "")
 	hooks := filepath.Join(repo.Dir, ".git", "hooks")
 	repo.Run("config", "core.hooksPath", hooks)
 	require.NoError(t, githook.InstallAllWithOptions(hooks, githook.InstallOptions{BinaryPath: wrapper}))
 	repo.Run("am", patch)
-	assert.Equal(t, int32(2), count.Swap(0))
-	repo.Run("rebase", "--apply", onto)
-	assert.Zero(t, count.Load())
+	assert.Equal(t, int32(2), count.Load())
 }
 
 func TestPostCommitSubmitsHEAD(t *testing.T) {

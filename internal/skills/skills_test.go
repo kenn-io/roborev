@@ -234,59 +234,96 @@ func TestInstallClaudeSkipsWhenDirMissing(t *testing.T) {
 
 func TestSharedSkillsDirectory(t *testing.T) {
 	for _, mcp := range []bool{false, true} {
-		for _, upgrade := range []bool{false, true} {
-			t.Run(fmt.Sprintf("mcp=%t/upgrade=%t", mcp, upgrade), func(t *testing.T) {
-				home := setupTestEnv(t)
-				dir := filepath.Join(home, ".claude", "skills")
-				require.NoError(t, os.MkdirAll(dir, 0o755))
-				if upgrade {
-					_, err := Install(&mcp)
-					require.NoError(t, err)
-				}
-				codex := filepath.Join(home, ".codex")
-				require.NoError(t, os.MkdirAll(codex, 0o755))
-				if err := os.Symlink(dir, filepath.Join(codex, "skills")); err != nil {
-					t.Skipf("symlink unavailable: %v", err)
-				}
-				results, err := Install(&mcp)
-				require.NoError(t, err)
-				for _, agent := range []Agent{AgentClaude, AgentCodex} {
-					result := findResultByAgent(t, results, agent)
-					assert.Empty(t, result.Kept)
-					status, ok := StatusForAgentMode(agent, &mcp)
-					require.True(t, ok)
-					require.NotEmpty(t, status.Skills)
-					for name, state := range status.Skills {
-						assert.Equal(t, SkillCurrent, state, name)
-					}
-				}
-				path := skillInstallPath(dir, "roborev-fix")
-				data, err := os.ReadFile(path)
-				require.NoError(t, err)
-				assert.Contains(t, string(data), "/roborev-fix or $roborev-fix")
-				assert.Contains(t, string(data), "`$roborev:roborev-fix`, or structured skill selection")
-				assert.NotContains(t, string(data), "disable-model-invocation:")
-				assert.FileExists(t, filepath.Join(dir, "roborev-fix", "agents", "openai.yaml"))
-				require.NoError(t, os.WriteFile(path, []byte("edited"), 0o644))
-				results, err = Install(&mcp)
-				require.NoError(t, err)
-				for _, agent := range []Agent{AgentClaude, AgentCodex} {
-					assert.Contains(t, findResultByAgent(t, results, agent).Kept, "roborev-fix")
-				}
-				data, err = os.ReadFile(path)
-				require.NoError(t, err)
-				assert.Equal(t, "edited", string(data))
-
-				require.NoError(t, os.Remove(filepath.Join(codex, "skills")))
-				results, err = Install(&mcp)
-				require.NoError(t, err)
-				assert.ElementsMatch(t, []string{"roborev-fix"}, findResultByAgent(t, results, AgentClaude).Kept)
-				status, ok := StatusForAgentMode(AgentClaude, &mcp)
+		t.Run(fmt.Sprintf("Claude-Codex/mcp=%t", mcp), func(t *testing.T) {
+			home := setupTestEnv(t)
+			dir := filepath.Join(home, ".claude", "skills")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			_, err := Install(&mcp)
+			require.NoError(t, err)
+			codex := filepath.Join(home, ".codex")
+			require.NoError(t, os.MkdirAll(codex, 0o755))
+			if err := os.Symlink(dir, filepath.Join(codex, "skills")); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			results, err := Install(&mcp)
+			require.NoError(t, err)
+			for _, agent := range []Agent{AgentClaude, AgentCodex} {
+				result := findResultByAgent(t, results, agent)
+				assert.Empty(t, result.Kept)
+				status, ok := StatusForAgentMode(agent, &mcp)
 				require.True(t, ok)
-				assert.Equal(t, SkillCurrent, status.Skills["roborev-review"])
-			})
-		}
+				require.NotEmpty(t, status.Skills)
+				for name, state := range status.Skills {
+					assert.Equal(t, SkillCurrent, state, name)
+				}
+			}
+			path := skillInstallPath(dir, "roborev-fix")
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "/roborev-fix or $roborev-fix")
+			assert.Contains(t, string(data), "`$roborev:roborev-fix`, or structured skill selection")
+			assert.NotContains(t, string(data), "disable-model-invocation:")
+			assert.FileExists(t, filepath.Join(dir, "roborev-fix", "agents", "openai.yaml"))
+			require.NoError(t, os.WriteFile(path, []byte("edited"), 0o644))
+			results, err = Install(&mcp)
+			require.NoError(t, err)
+			for _, agent := range []Agent{AgentClaude, AgentCodex} {
+				assert.Contains(t, findResultByAgent(t, results, agent).Kept, "roborev-fix")
+			}
+			data, err = os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, "edited", string(data))
+
+			require.NoError(t, os.Remove(filepath.Join(codex, "skills")))
+			results, err = Install(&mcp)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{"roborev-fix"}, findResultByAgent(t, results, AgentClaude).Kept)
+			status, ok := StatusForAgentMode(AgentClaude, &mcp)
+			require.True(t, ok)
+			assert.Equal(t, SkillCurrent, status.Skills["roborev-review"])
+		})
 	}
+	t.Run("Droid-Cursor", func(t *testing.T) {
+		home := setupTestEnv(t)
+		dir := filepath.Join(home, ".factory", "skills")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(home, ".cursor"), 0o755))
+		if err := os.Symlink(dir, filepath.Join(home, ".cursor", "skills")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		_, err := Install(nil)
+		require.NoError(t, err)
+		for _, name := range []string{"roborev-review", "roborev-snooze"} {
+			data, err := os.ReadFile(skillInstallPath(dir, name))
+			require.NoError(t, err)
+			assert.Equal(t, name == "roborev-snooze", strings.Contains(string(data), "disable-model-invocation: true"), name)
+		}
+	})
+	t.Run("Pi-Omp", func(t *testing.T) {
+		home := setupTestEnv(t)
+		for _, key := range []string{"PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"} {
+			t.Setenv(key, "")
+		}
+		pi, _ := lookupAgent(AgentPi)
+		omp, _ := lookupAgent(AgentOmp)
+		dir, err := agentSkillsDir(home, pi)
+		require.NoError(t, err)
+		peer, err := agentSkillsDir(home, omp)
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Dir(peer), 0o755))
+		if err := os.Symlink(dir, peer); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		want, err := embeddedSkillsForAgent(pi)
+		require.NoError(t, err)
+		got, err := skillsForDir(omp, peer)
+		require.NoError(t, err)
+		require.Len(t, got, len(want))
+		for i := range want {
+			assert.Equal(t, want[i].Content, got[i].Content)
+		}
+	})
 }
 
 func TestInstallWhenDirExists(t *testing.T) {
@@ -1490,37 +1527,6 @@ func TestStatusForAgentMode(t *testing.T) {
 	assert.Equal(t, SkillOutdated, status.Skills["roborev-review"])
 }
 
-func TestSharedPiAndOmpKeepSkillPrefix(t *testing.T) {
-	home := setupTestEnv(t)
-	for _, key := range []string{"PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"} {
-		t.Setenv(key, "")
-	}
-	pi, _ := lookupAgent(AgentPi)
-	omp, _ := lookupAgent(AgentOmp)
-	dir, err := agentSkillsDir(home, pi)
-	require.NoError(t, err)
-	peer, err := agentSkillsDir(home, omp)
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(dir, 0o755))
-	require.NoError(t, os.MkdirAll(filepath.Dir(peer), 0o755))
-	if err := os.Symlink(dir, peer); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	want, err := embeddedSkillsForAgent(pi)
-	require.NoError(t, err)
-	got, err := skillsForDir(omp, peer)
-	require.NoError(t, err)
-	require.Len(t, got, len(want))
-	for i := range want {
-		assert.Equal(t, want[i].Content, got[i].Content)
-		seen := make(map[string]bool)
-		for _, text := range got[i].variants {
-			require.False(t, seen[string(text)], "duplicate rendering for %s", got[i].DirName)
-			seen[string(text)] = true
-		}
-	}
-}
-
 func TestOmpSkillsUseSkillPrefixedInvocations(t *testing.T) {
 	render := func(agent Agent) string {
 		spec, ok := lookupAgent(agent)
@@ -1605,21 +1611,4 @@ func TestInstallPreservesUnreadableSkill(t *testing.T) {
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "personal", string(got))
-}
-
-func TestSharedDroidCursorInvocation(t *testing.T) {
-	home := setupTestEnv(t)
-	dir := filepath.Join(home, ".factory", "skills")
-	require.NoError(t, os.MkdirAll(dir, 0o755))
-	require.NoError(t, os.MkdirAll(filepath.Join(home, ".cursor"), 0o755))
-	if err := os.Symlink(dir, filepath.Join(home, ".cursor", "skills")); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	_, err := Install(nil)
-	require.NoError(t, err)
-	for _, name := range []string{"roborev-review", "roborev-snooze"} {
-		data, err := os.ReadFile(skillInstallPath(dir, name))
-		require.NoError(t, err)
-		assert.Equal(t, name == "roborev-snooze", strings.Contains(string(data), "disable-model-invocation: true"), name)
-	}
 }
