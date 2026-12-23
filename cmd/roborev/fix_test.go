@@ -24,10 +24,12 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -316,7 +318,7 @@ func TestBuildGenericCommitPromptWithCommitMetadata(t *testing.T) {
 		CoAuthors: []string{"Reviewer One <one@example.com>"},
 	}
 
-	prompt := buildGenericCommitPromptWithMetadata(metadata, "")
+	prompt := buildGenericCommitPromptWithMetadata(metadata, "", "")
 
 	assert.Contains(t, prompt, "## Commit Metadata")
 	assert.Contains(t, prompt, "Use this commit author: `Fix Author <fix-author@example.com>`")
@@ -835,7 +837,6 @@ func TestFixSingleJob(t *testing.T) {
 	// Verify output contains expected content
 	outputStr := output.String()
 	assert.Contains(t, outputStr, "Issues")
-	assert.Contains(t, outputStr, "closed")
 }
 
 // If the direct command path forgets to thread global policy into its builder,
@@ -912,152 +913,181 @@ func TestProcessFixBatchPassesGlobalFixGuidelinesToAgent(t *testing.T) {
 	assert.Contains(t, calls[0].Prompt, "Batch policy sentinel")
 }
 
-// If a policy-aware no-change outcome is still labeled as an applied fix,
-// users lose the agent's reason for intentionally skipping the finding.
-func TestFixSingleJobRecordsSkippedOutcomeBeforeClosing(t *testing.T) {
-	dataDir := t.TempDir()
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
-	failed := "F"
-	var operations []string
-	var commentBody []byte
-	_ = newMockDaemonBuilder(t).
-		WithJobs([]storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed}}).
-		WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict("Finding"), JobID: 99, Output: "Finding",
-			})
-		}).
-		WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"responses": []storage.Response{}})
-		}).
-		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
-			operations = append(operations, "comment")
-			commentBody, _ = io.ReadAll(r.Body)
-			w.WriteHeader(http.StatusCreated)
-		}).
-		WithHandler("/api/review/close", func(w http.ResponseWriter, _ *http.Request) {
-			operations = append(operations, "close")
-			w.WriteHeader(http.StatusOK)
-		}).
-		Build()
-	t.Setenv("ROBOREV_DATA_DIR", dataDir)
-	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(`fix_guidelines = "Verify before editing"`), 0o600))
+func TestFixReviewOutcome(t *testing.T) {
+	patchFixDaemonRetryForTest(t, nil)
+	for _, tc := range []struct {
+		name, report, minSeverity        string
+		batch, guidelines, closed, close bool
+		enqueueStatus                    int
+		quiet, commentFails, hook        bool
+	}{
+		{name: "enqueue rejected", enqueueStatus: http.StatusBadRequest},
+		{name: "enqueue rejected with hook", hook: true, enqueueStatus: http.StatusBadRequest},
+		{name: "batch enqueue rejected", batch: true, quiet: true, enqueueStatus: http.StatusBadRequest},
+		{name: "enqueue and comment rejected", guidelines: true, commentFails: true, enqueueStatus: http.StatusBadRequest},
+		{name: "review skipped", enqueueStatus: http.StatusOK, close: true},
+		{name: "single", report: "Could not find the code."},
+		{name: "closed review", closed: true, report: "Could not find the code."},
+		{name: "batch declined", batch: true, guidelines: true, report: "Skipped job 99."},
+		{name: "low threshold", minSeverity: "low", report: config.SeverityThresholdMarker},
+		{name: "below threshold", minSeverity: "high", report: config.SeverityThresholdMarker, close: true},
+		{name: "batch below threshold", batch: true, minSeverity: "high", report: config.SeverityThresholdMarker, close: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			failed := "F"
+			var operations []string
+			var commentBody []byte
+			_ = newMockDaemonBuilder(t).
+				WithReview(99, "Finding").
+				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Has("git_ref") {
+						writeJobs(w, nil)
+						return
+					}
+					writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed, Closed: &tc.closed}})
+				}).
+				WithHandler("/api/enqueue", func(w http.ResponseWriter, _ *http.Request) {
+					operations = append(operations, "enqueue")
+					w.WriteHeader(tc.enqueueStatus)
+				}).
+				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
+					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+				}).
+				WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
+					operations = append(operations, "comment")
+					commentBody, _ = io.ReadAll(r.Body)
+					if tc.commentFails {
+						http.Error(w, "comment unavailable", http.StatusInternalServerError)
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+				}).
+				WithHandler("/api/review/close", func(w http.ResponseWriter, _ *http.Request) {
+					operations = append(operations, "close")
+					w.WriteHeader(http.StatusOK)
+				}).
+				Build()
+			t.Setenv("ROBOREV_DATA_DIR", dataDir)
+			if tc.guidelines {
+				require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(`fix_guidelines = "Verify before editing"`), 0o600))
+			}
 
-	fixAgent := &agent.FakeAgent{
-		NameStr: "test",
-		ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
-			return "Skipped job 99 because the finding conflicts with project policy.", nil
-		},
-	}
-	cmd, _ := newTestCmd(t)
-	err := fixSingleJob(
-		cmd, repo.Dir, 99, fixOptions{agentName: "test", quiet: true},
-		&fixSessionTracker{base: fixAgent, out: io.Discard},
-	)
-	require.NoError(t, err)
+			fixAgent := &agent.FakeAgent{
+				NameStr: "test",
+				ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
+					if tc.enqueueStatus != 0 {
+						repo.Run("commit", "--allow-empty", "-m", "fix")
+						if tc.hook {
+							repo.WriteHook(githook.GeneratePostCommit())
+						}
+					}
+					return tc.report, nil
+				},
+			}
+			cmd, output := newTestCmd(t)
+			opts := fixOptions{agentName: "test", minSeverity: tc.minSeverity, quiet: tc.quiet}
+			tracker := &fixSessionTracker{base: fixAgent, out: io.Discard}
+			var err error
+			if tc.batch {
+				roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
+				err = processFixBatch(t.Context(), cmd, roots, []int64{99}, 0, opts, tracker)
+			} else {
+				err = fixSingleJob(cmd, repo.Dir, 99, opts, tracker)
+			}
+			require.NoError(t, err)
 
-	var request struct {
-		Comment string `json:"comment"`
+			var request struct {
+				Comment string `json:"comment"`
+			}
+			require.NoError(t, json.Unmarshal(commentBody, &request))
+			assert := assert.New(t)
+			if tc.enqueueStatus != 0 {
+				require.NotEmpty(t, operations)
+				assert.Equal("enqueue", operations[0])
+				operations = operations[1:]
+			}
+			if tc.close {
+				assert.Equal([]string{"comment", "close"}, operations)
+			} else if tc.closed {
+				assert.Equal([]string{"comment"}, operations)
+				assert.Contains(output.String(), "Job 99 left closed")
+				assert.NotContains(output.String(), "left open")
+			} else {
+				assert.Equal([]string{"comment"}, operations)
+				assert.Contains(output.String(), "Job 99 left open")
+			}
+			if tc.enqueueStatus != 0 {
+				fixSHA := gitrepo.ShortSHA(repo.Run("rev-parse", "HEAD"))
+				assert.Contains(request.Comment, fixSHA)
+				if !tc.close {
+					assert.Contains(output.String(), "could not enqueue review for fix commit "+fixSHA)
+				}
+				return
+			}
+			assert.Contains(request.Comment, "No changes applied")
+			assert.Contains(request.Comment, tc.report)
+			assert.NotContains(request.Comment, "Fix applied")
+		})
 	}
-	require.NoError(t, json.Unmarshal(commentBody, &request))
-	assert := assert.New(t)
-	assert.Equal([]string{"comment", "close"}, operations)
-	assert.Contains(request.Comment, "No changes applied")
-	assert.Contains(request.Comment, "Skipped job 99 because the finding conflicts with project policy.")
-	assert.NotContains(request.Comment, "Fix applied")
 }
 
-// If the outcome comment cannot be persisted but batch processing still
-// closes the job, the review loses its only fixed/skipped disposition.
-func TestProcessFixBatchKeepsJobOpenWhenOutcomeCommentFails(t *testing.T) {
-	dataDir := t.TempDir()
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
-	failed := "F"
-	var commentCalls atomic.Int32
-	var closeCalls atomic.Int32
-	_ = newMockDaemonBuilder(t).
-		WithJobs([]storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed}}).
-		WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict("Finding"), JobID: 99, Output: "Finding",
-			})
-		}).
-		WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"responses": []storage.Response{}})
-		}).
-		WithHandler("/api/comment", func(w http.ResponseWriter, _ *http.Request) {
-			commentCalls.Add(1)
-			http.Error(w, "comment unavailable", http.StatusInternalServerError)
-		}).
-		WithHandler("/api/review/close", func(w http.ResponseWriter, _ *http.Request) {
-			closeCalls.Add(1)
-			w.WriteHeader(http.StatusOK)
-		}).
-		Build()
-	t.Setenv("ROBOREV_DATA_DIR", dataDir)
-	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(`fix_guidelines = "Verify before editing"`), 0o600))
+func TestProcessFixBatchCommentFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		guidelines bool
+		wantClose  int32
+	}{
+		{name: "with guidelines", guidelines: true},
+		{name: "without guidelines", wantClose: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			failed := "F"
+			var commentCalls atomic.Int32
+			var closeCalls atomic.Int32
+			_ = newMockDaemonBuilder(t).
+				WithJobs([]storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed}}).
+				WithReview(99, "Finding").
+				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
+					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+				}).
+				WithHandler("/api/comment", func(w http.ResponseWriter, _ *http.Request) {
+					commentCalls.Add(1)
+					http.Error(w, "comment unavailable", http.StatusInternalServerError)
+				}).
+				WithHandler("/api/review/close", func(w http.ResponseWriter, _ *http.Request) {
+					closeCalls.Add(1)
+					w.WriteHeader(http.StatusOK)
+				}).
+				Build()
+			t.Setenv("ROBOREV_DATA_DIR", dataDir)
+			if tc.guidelines {
+				require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(`fix_guidelines = "Verify before editing"`), 0o600))
+			}
 
-	fixAgent := &agent.FakeAgent{
-		NameStr: "test",
-		ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
-			return "Job 99 skipped because no change is warranted.", nil
-		},
+			fixAgent := &agent.FakeAgent{
+				NameStr: "test",
+				ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
+					repo.CommitFile("fix.txt", "fixed", "Fix finding")
+					return "fix complete", nil
+				},
+			}
+			cmd, _ := newTestCmd(t)
+			roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
+			err := processFixBatch(
+				t.Context(), cmd, roots, []int64{99}, 0,
+				fixOptions{agentName: "test", quiet: true},
+				&fixSessionTracker{base: fixAgent, out: io.Discard},
+			)
+			require.NoError(t, err)
+
+			assert.EqualValues(t, 1, commentCalls.Load())
+			assert.Equal(t, tc.wantClose, closeCalls.Load())
+		})
 	}
-	cmd, _ := newTestCmd(t)
-	roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
-	err := processFixBatch(
-		t.Context(), cmd, roots, []int64{99}, 0,
-		fixOptions{agentName: "test", quiet: true},
-		&fixSessionTracker{base: fixAgent, out: io.Discard},
-	)
-	require.NoError(t, err)
-
-	assert.EqualValues(t, 1, commentCalls.Load())
-	assert.EqualValues(t, 0, closeCalls.Load())
-}
-
-// If an empty-policy fix stops closing jobs after a comment failure, enabling
-// outcome recording changes the legacy automatic-fix behavior by default.
-func TestProcessFixBatchPreservesLegacyCloseWhenCommentFailsWithoutGuidelines(t *testing.T) {
-	dataDir := t.TempDir()
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
-	failed := "F"
-	var closeCalls atomic.Int32
-	_ = newMockDaemonBuilder(t).
-		WithJobs([]storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed}}).
-		WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict("Finding"), JobID: 99, Output: "Finding",
-			})
-		}).
-		WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"responses": []storage.Response{}})
-		}).
-		WithHandler("/api/comment", func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "comment unavailable", http.StatusInternalServerError)
-		}).
-		WithHandler("/api/review/close", func(w http.ResponseWriter, _ *http.Request) {
-			closeCalls.Add(1)
-			w.WriteHeader(http.StatusOK)
-		}).
-		Build()
-	t.Setenv("ROBOREV_DATA_DIR", dataDir)
-
-	fixAgent := &agent.FakeAgent{
-		NameStr: "test",
-		ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
-			return "fix complete", nil
-		},
-	}
-	cmd, _ := newTestCmd(t)
-	roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
-	err := processFixBatch(
-		t.Context(), cmd, roots, []int64{99}, 0,
-		fixOptions{agentName: "test", quiet: true},
-		&fixSessionTracker{base: fixAgent, out: io.Discard},
-	)
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, closeCalls.Load())
 }
 
 // If a mixed policy-aware batch labels every job from the aggregate commit
@@ -1461,7 +1491,7 @@ func TestRunFixOpen(t *testing.T) {
 	})
 
 	t.Run("finds and processes open jobs", func(t *testing.T) {
-		var reviewCalls, closeCalls atomic.Int32
+		var reviewCalls atomic.Int32
 		passVerdict := "P"
 		jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
 			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
@@ -1475,17 +1505,12 @@ func TestRunFixOpen(t *testing.T) {
 				reviewCalls.Add(1)
 				writeJSON(w, findingsReview)
 			}).
-			WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
-				closeCalls.Add(1)
-				w.WriteHeader(http.StatusOK)
-			}).
 			Build()
 
 		out, err := runFixOpenIn(t, repo.Dir, "", false, false, false, fixOptions{agentName: "test", reasoning: "fast"})
 		require.NoError(t, err, "runFixOpen")
 		assert.Contains(t, out, "Found 2 open job(s)")
 		assert.EqualValues(t, int64(2), reviewCalls.Load())
-		assert.EqualValues(t, int64(2), closeCalls.Load())
 		assert.NotContains(t, jobs.fetchedIDs(), int64(30), "passed review should not be fetched for fixing")
 	})
 
@@ -1746,8 +1771,8 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, findingsReview)
 		}).
-		WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
+		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusCreated)
 			// Simulate daemon death: remove runtime file so
 			// getDaemonEndpoint falls back to serverAddr, then
 			// point serverAddr at a dead address.
@@ -1802,33 +1827,202 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 	})
 
 	t.Run("agent makes no changes on unborn head", func(t *testing.T) {
-		dir := newTestGitRepo(t).Dir
+		repo := newTestGitRepo(t)
+		repo.WriteFile("file.txt", "existing")
+		calls := 0
 
 		ag := &agent.FakeAgent{
 			NameStr: "test",
 			ReviewFn: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
+				calls++
 				return "nothing to do", nil
 			},
 		}
 
 		result, err := fixJobDirect(t.Context(), fixJobParams{
-			RepoRoot: dir,
+			RepoRoot: repo.Dir,
 			Agent:    ag,
 		}, "fix things")
 		require.NoError(t, err, "fixJobDirect: %v")
 
+		assert.Equal(t, 1, calls)
 		assert.False(t, result.CommitCreated)
 		assert.True(t, result.NoChanges)
 	})
+}
+
+func TestFixJobDirectExistingEdits(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		editPath  string
+		wantCalls int
+	}{
+		{"existing edit", "", 1},
+		{"changed content", "file.txt", 2},
+		{"submodule edit", "sub/file.txt", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			repo.CommitFile("file.txt", "original", "base")
+			if tc.editPath == "sub/file.txt" {
+				sub := newTestGitRepo(t)
+				sub.CommitFile("file.txt", "original", "base")
+				repo.Run("-c", "protocol.file.allow=always", "submodule", "add", sub.Dir, "sub")
+				repo.Run("commit", "-m", "add submodule")
+			}
+			repo.WriteFile("file.txt", "existing")
+			calls := 0
+			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
+				calls++
+				if tc.editPath != "" {
+					repo.WriteFile(tc.editPath, "updated")
+					return "edited", nil
+				}
+				return "skipped", nil
+			}}
+			result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
+			require.NoError(t, err)
+			assert.Equal(t, tc.editPath == "", result.NoChanges)
+			assert.Equal(t, tc.wantCalls, calls)
+		})
+	}
+}
+
+func TestRunFixStep_UncommittedChanges(t *testing.T) {
+	for _, outcome := range []string{"restored", "restaged", "snapshot error", "other edits remain", "hidden untracked"} {
+		t.Run(outcome, func(t *testing.T) {
+			repo := createTestRepo(t, map[string]string{"file": "base"})
+			hidden := outcome == "hidden untracked"
+			if hidden {
+				repo.Run("config", "status.showUntrackedFiles", "no")
+			} else {
+				repo.WriteFile("file", "mine")
+			}
+			if outcome == "restaged" {
+				repo.Run("add", "file")
+				repo.Run("restore", "--source=HEAD", "file")
+			}
+			if outcome == "other edits remain" {
+				repo.WriteFile("notes", "mine")
+			}
+			calls := 0
+			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				calls++
+				if calls == 1 {
+					if outcome == "snapshot error" {
+						repo.WriteFile(".git/index", "invalid")
+					} else if outcome == "restaged" {
+						repo.Run("add", "file")
+					} else if hidden {
+						repo.WriteFile("new.txt", "fix")
+					} else {
+						repo.Run("restore", "file")
+					}
+				}
+				return "", nil
+			}}
+			ts, _ := newMockServer(t, MockServerOpts{})
+			patchServerAddr(t, ts.URL)
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&out)
+			tracker := &fixSessionTracker{base: ag, out: io.Discard}
+			result, err := runFixStep(t.Context(), cmd, tracker, fixOptions{}, ts.URL, false, fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
+			if outcome == "snapshot error" {
+				require.ErrorContains(t, err, "snapshot after fix:")
+				assert.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			assert := assert.New(t)
+			assert.Equal(outcome == "restaged", result.NoChanges)
+			assert.False(result.CommitCreated)
+			assert.Equal(outcome != "restored" && outcome != "restaged", strings.Contains(out.String(), "Changes were made but not committed"))
+			if hidden {
+				assert.Equal(2, calls)
+			} else {
+				assert.Equal(1, calls)
+				if outcome == "restored" {
+					assert.NotContains(buildFixOutcomeResponse(result, "fix", "guidelines"), "left uncommitted")
+				}
+			}
+		})
+	}
+}
+
+func TestFixJobDirect_CommitScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, path      string
+		existing, retry bool
+	}{
+		{"new file", "new.txt", false, true},
+		{"shared file", "file", true, true},
+		{"submodule edit", "sub", true, true},
+		{"stage only", "file", true, false},
+		{"stage nested repo", "nested", true, false},
+		{"submodule", "sub", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := createTestRepo(t, map[string]string{"file": "base"})
+			repo.WriteFile("private-notes.py", "notes")
+			if tc.name == "stage nested repo" {
+				sub := createTestRepo(t, map[string]string{"a": "base"})
+				repo.Run("clone", sub.Dir, tc.path)
+			} else if tc.path == "sub" {
+				sub := createTestRepo(t, map[string]string{"a": "base"})
+				sub.CommitFile("b", "more", "second")
+				repo.Run("-c", "protocol.file.allow=always", "submodule", "add", sub.Dir, "sub")
+				repo.Run("commit", "-m", "add submodule")
+				repo.WriteFile("sub/notes", "notes")
+			} else if tc.existing {
+				repo.WriteFile(tc.path, "mine")
+			}
+			var prompts []string
+			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				prompts = append(prompts, prompt)
+				if len(prompts) == 1 {
+					switch tc.name {
+					case "submodule":
+						repo.Run("-C", "sub", "checkout", "HEAD^")
+					case "stage only", "stage nested repo":
+						repo.Run("add", tc.path)
+					case "submodule edit":
+						repo.WriteFile("sub/notes", "edited")
+					default:
+						repo.WriteFile(tc.path, "fix")
+					}
+				}
+				return "", nil
+			}}
+			result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
+			require.NoError(t, err)
+			assert.Equal(t, !tc.retry, result.NoChanges)
+			if !tc.retry {
+				require.Len(t, prompts, 1)
+				return
+			}
+			require.Len(t, prompts, 2)
+			assert.Contains(t, prompts[1], fmt.Sprintf("%q", tc.path))
+			assert.NotContains(t, prompts[1], "private-notes.py")
+			assert.Equal(t, tc.existing, strings.Contains(prompts[1], "leave the earlier ones uncommitted"))
+		})
+	}
+}
+
+type editingTestAgent struct{ *agent.TestAgent }
+
+func (a editingTestAgent) Review(ctx context.Context, root, sha, prompt string, out io.Writer) (string, error) {
+	if err := os.WriteFile(filepath.Join(root, "dirty.txt"), []byte("uncommitted"), 0o644); err != nil {
+		return "", err
+	}
+	return a.TestAgent.Review(ctx, root, sha, prompt, out)
 }
 
 func TestFixJobDirect_RetryThreadsCapturedSessionID(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.Run("commit", "--allow-empty", "-m", "base")
 	dir := repo.Dir
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("uncommitted"), 0o644))
-
-	tester := agent.NewTestAgent()
+	tester := editingTestAgent{agent.NewTestAgent()}
 	capture := agent.NewSessionCaptureWriter(io.Discard, nil, nil)
 
 	_, err := fixJobDirect(t.Context(), fixJobParams{
@@ -1846,6 +2040,44 @@ func TestFixJobDirect_RetryThreadsCapturedSessionID(t *testing.T) {
 		"retry must resume the first call's session so the tracker captures the latest context")
 	assert.Contains(t, calls[1].Prompt, "Verify before committing.")
 	assert.Contains(t, calls[1].Prompt, "Check the pending changes against the autofix guidelines")
+}
+
+func TestFixJobDirect_SnapshotFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		retry, handoff bool
+	}{
+		{name: "after fix"},
+		{name: "after commit retry", retry: true},
+		{name: "after backup inherits a commit", handoff: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			var committed, queued string
+			calls := 0
+			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
+				calls++
+				if calls == 1 && tc.retry {
+					return "", os.WriteFile(filepath.Join(repo.Dir, "fix.txt"), []byte("pending"), 0o644)
+				}
+				if calls == 1 && tc.handoff {
+					repo.Run("commit", "--allow-empty", "-m", "partial fix")
+					committed = repo.Run("rev-parse", "HEAD")
+					return "", errors.New("agent unavailable")
+				}
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git", "index"), []byte("invalid index"), 0o600))
+				return "done", nil
+			}}
+			params := fixJobParams{RepoRoot: repo.Dir, Agent: ag, Enqueue: func(sha string) { queued = sha }}
+			if tc.handoff {
+				params.Failover = func(error) (agent.Agent, io.Writer) { return ag, io.Discard }
+			}
+			result, err := fixJobDirect(t.Context(), params, "fix things")
+			require.ErrorContains(t, err, "snapshot after fix")
+			assert.Nil(t, result)
+			assert.Equal(t, committed, queued)
+		})
+	}
 }
 
 // If a commit retry replaces the initial fix report, the persisted outcome can
@@ -2533,6 +2765,89 @@ func TestRunFixList(t *testing.T) {
 		// Check usage hints
 		assert.Contains(t, out, "roborev fix <job_id>")
 		assert.Contains(t, out, "roborev fix\n")
+	})
+
+	t.Run("names the type and files of analysis jobs", func(t *testing.T) {
+		// Older jobs have no saved analysis type or files.
+		prefix := analyze.BuildOutputPrefix("refactor", []string{"a.go", "pkg/b.go"})
+		_ = newMockDaemonBuilder(t).
+			WithJobs([]storage.ReviewJob{{
+				ID:           43,
+				GitRef:       "refactor",
+				Agent:        "test",
+				Status:       storage.JobStatusDone,
+				JobType:      storage.JobTypeTask,
+				OutputPrefix: prefix,
+			}}).
+			WithReview(43, prefix+"**CODE SMELLS:**\n\n- **Severity**:\n\n**Unchecked error in save() loses data**\n\nReturn it.").
+			Build()
+
+		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			return runFixList(cmd, "", true, false, false)
+		})
+		require.NoError(t, err)
+
+		assert.Contains(t, out, "Analysis: refactor\n")
+		assert.Contains(t, out, "Files:    a.go, pkg/b.go\n")
+		assert.Contains(t, out, "Summary:  **Unchecked error in save() loses data**\n")
+		assert.NotContains(t, out, "Git Ref:")
+	})
+
+	t.Run("summarizes compact jobs from their header", func(t *testing.T) {
+		verdict := "F"
+		prefix := buildCompactOutputPrefix(2, "", []int64{1, 2})
+		_ = newMockDaemonBuilder(t).
+			WithJobs([]storage.ReviewJob{{
+				ID:           44,
+				GitRef:       "compact",
+				Agent:        "test",
+				Status:       storage.JobStatusDone,
+				JobType:      storage.JobTypeCompact,
+				OutputPrefix: prefix,
+				Verdict:      &verdict,
+			}}).
+			WithReview(44, prefix+"Remaining finding.").
+			Build()
+
+		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			return runFixList(cmd, "", true, false, false)
+		})
+		require.NoError(t, err)
+
+		assert.Contains(t, out, "Summary:  Verified and consolidated 2 open reviews\n")
+	})
+
+	t.Run("prints analyzed file names exactly", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, file, sent, want string
+		}{
+			{"newline", "a\nb.go", "a\nb.go", "a\nb.go"},
+			// The daemon's JSON replaces invalid bytes; the header quotes them.
+			{"invalid UTF-8", "a\xff.go", "a\ufffd.go", `"a\xff.go"`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prefix := analyze.BuildOutputPrefix("refactor", []string{tc.file})
+				_ = newMockDaemonBuilder(t).
+					WithJobs([]storage.ReviewJob{{
+						ID:            45,
+						GitRef:        "refactor",
+						Agent:         "test",
+						Status:        storage.JobStatusDone,
+						JobType:       storage.JobTypeTask,
+						AnalysisFiles: []string{tc.sent},
+						OutputPrefix:  prefix,
+					}}).
+					WithReview(45, prefix+"Finding.").
+					Build()
+
+				out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+					return runFixList(cmd, "", true, false, false)
+				})
+				require.NoError(t, err)
+
+				assert.Contains(t, out, "Files:    "+tc.want+"\n")
+			})
+		}
 	})
 
 	t.Run("no open jobs", func(t *testing.T) {
@@ -4077,6 +4392,193 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 			}
 			assert.Equal(t, want, stderr.String())
 			assert.Equal(t, wantCalls, calls.Load())
+		})
+	}
+}
+
+func registerTestBackup(t *testing.T, a agent.Agent) {
+	t.Helper()
+	original, err := agent.Get("test")
+	require.NoError(t, err)
+	agent.Register(a)
+	t.Cleanup(func() { agent.Register(original) })
+}
+
+type modelRecordingBackup struct {
+	*agent.FakeAgent
+	model string
+}
+
+func (a *modelRecordingBackup) WithReasoning(agent.ReasoningLevel) agent.Agent { return a }
+func (a *modelRecordingBackup) WithModel(model string) agent.Agent {
+	a.model = model
+	return a
+}
+
+type resumableFixPrimary struct {
+	*agent.FakeAgent
+	session string
+}
+
+func (a *resumableFixPrimary) WithAgentic(bool) agent.Agent                   { return a }
+func (a *resumableFixPrimary) WithReasoning(agent.ReasoningLevel) agent.Agent { return a }
+func (a *resumableFixPrimary) WithSessionID(id string) agent.Agent {
+	a.session = id
+	return a
+}
+
+func TestFixBackupAgent(t *testing.T) {
+	for _, mode := range []string{"missing backup", "rewrite config", "primary committed", "batch", "commit retry fails", "partial retry", "partial commit", "both commit", "both fail", "resume session", "cancel", "plan", "dirty plan"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			var queued []string
+			ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "High: missing cancellation", OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+				var req daemon.EnqueueRequest
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				queued = append(queued, req.GitRef)
+				w.WriteHeader(http.StatusCreated)
+			}, OnJobs: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("git_ref") != "" {
+					writeJobs(w, nil)
+					return
+				}
+				writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}, {ID: 8, Status: storage.JobStatusDone, Agent: "test"}})
+			}})
+			patchServerAddr(t, ts.URL)
+			cfg := `fix_backup_agent = "test"`
+			if mode == "missing backup" {
+				cfg = "fix_backup_agent = \"codex\"\ncodex_cmd = \"missing-backup\""
+			}
+			setupConfigEnv(t, cfg, "")
+			cmd, out := newTestCmd(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cmd.SetContext(ctx)
+			cmd.SetErr(out)
+			if mode == "primary committed" || mode == "partial retry" {
+				repo.WriteFiles(map[string]string{"notes.txt": "personal notes"})
+			}
+			var primary, backup []string
+			var partial string
+			a := &agent.FakeAgent{NameStr: "fix-primary", ReviewFn: func(_ context.Context, path, _, prompt string, _ io.Writer) (string, error) {
+				primary = append(primary, prompt)
+				switch mode {
+				case "rewrite config":
+					repo.WriteFiles(map[string]string{".roborev.toml": `fix_backup_agent = "missing-backup"`})
+				case "primary committed":
+					repo.Run("commit", "--allow-empty", "-m", "Completed fix")
+				case "partial commit", "both commit":
+					repo.Run("commit", "--allow-empty", "-m", "Partial fix")
+					partial = repo.HeadSHA()
+					repo.WriteFiles(map[string]string{"unfinished": "primary edit"})
+				case "commit retry fails", "partial retry":
+					if len(primary) == 1 {
+						repo.WriteFiles(map[string]string{"pending": "edit"})
+						return "edited", nil
+					}
+					if mode == "partial retry" {
+						repo.Run("add", "pending")
+						repo.Run("commit", "-m", "Partial fix")
+						partial = repo.HeadSHA()
+					}
+				case "cancel":
+					cancel()
+				case "dirty plan":
+					require.NoError(t, os.WriteFile(filepath.Join(path, "unexpected"), []byte("edit"), 0o600))
+					return "invalid plan", nil
+				}
+				return "", errors.New("quota exceeded")
+			}}
+			resumed := &resumableFixPrimary{FakeAgent: a}
+			if mode == "resume session" {
+				agent.RegisterForTest(t, resumed)
+			} else {
+				agent.RegisterForTest(t, a)
+			}
+			b := &modelRecordingBackup{FakeAgent: &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				backup = append(backup, prompt)
+				if mode == "both fail" {
+					return "", errors.New("backup unavailable")
+				}
+				if mode == "plan" && len(backup) == 1 {
+					return "Check cancellation", nil
+				}
+				if mode == "primary committed" {
+					return "already fixed", nil
+				}
+				if mode == "partial retry" || mode == "partial commit" && len(backup) == 1 {
+					repo.WriteFiles(map[string]string{"pending": "backup edit"})
+					return "edited", nil
+				}
+				repo.Run("add", "-A")
+				repo.Run("commit", "--allow-empty", "-m", "Fix cancellation")
+				return "fixed", nil
+			}}}
+			registerTestBackup(t, b)
+			tracker := &fixSessionTracker{last: "primary-session"}
+			opts := fixOptions{agentName: a.Name(), plan: mode == "plan" || mode == "dirty plan"}
+			if mode == "rewrite config" {
+				opts.model = "primary-only"
+			}
+			if mode == "resume session" {
+				opts.resumeSession = "primary-session"
+				tracker.enabled, tracker.initial = true, true
+				tracker.last = opts.resumeSession
+			}
+			before := repo.HeadSHA()
+			if mode == "batch" {
+				roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
+				require.NoError(t, processFixBatch(ctx, cmd, roots, []int64{7, 8}, 1, opts, tracker))
+				assert.Len(t, primary, 1)
+				assert.Len(t, backup, 2)
+				return
+			}
+			err := fixSingleJob(cmd, repo.Dir, 7, opts, tracker)
+			switch mode {
+			case "missing backup":
+				require.ErrorContains(t, err, "quota exceeded")
+				assert.Contains(t, out.String(), "backup agent codex unavailable")
+			case "both fail":
+				require.ErrorContains(t, err, "backup unavailable")
+				assert.Contains(t, out.String(), "from test")
+			case "resume session":
+				require.ErrorContains(t, err, "quota exceeded")
+				assert.Equal(t, opts.resumeSession, resumed.session)
+				assert.Empty(t, backup)
+			case "cancel", "dirty plan":
+				require.Error(t, err)
+				assert.Empty(t, backup)
+			default:
+				require.NoError(t, err)
+				require.NotEmpty(t, backup)
+				assert.Equal(t, primary[len(primary)-1], backup[0])
+				assert.NotEqual(t, before, repo.HeadSHA())
+				assert.EqualValues(t, 1, state.Closes())
+				assert.Empty(t, tracker.last)
+				assert.Contains(t, out.String(), "switching to backup agent test")
+				if mode == "rewrite config" {
+					assert.Empty(t, b.model)
+				}
+				if mode == "primary committed" {
+					require.Len(t, backup, 1)
+					assert.Equal(t, "?? notes.txt", repo.Run("status", "--porcelain"))
+				}
+				if mode == "partial retry" {
+					assert.Equal(t, []string{partial}, queued)
+					assert.Contains(t, out.String(), "Changes were made but not committed")
+					assert.Contains(t, repo.Run("status", "--porcelain"), "?? notes.txt")
+				}
+				if mode == "partial commit" || mode == "both commit" {
+					assert.Empty(t, repo.Run("status", "--porcelain"))
+					assert.Equal(t, []string{partial, repo.HeadSHA()}, queued)
+				}
+				if mode == "partial commit" || mode == "plan" {
+					require.Len(t, backup, 2)
+				}
+				if mode == "plan" {
+					assert.Contains(t, backup[1], "## Plan\n\nCheck cancellation")
+				}
+			}
 		})
 	}
 }

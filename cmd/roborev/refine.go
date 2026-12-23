@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -470,6 +471,13 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		opts.model, repoPath, cfg, "refine", resolvedReasoning,
 	)
 	fmt.Printf("Using agent: %s\n", addressAgent.Name())
+	failover := func() agent.Agent {
+		backup := foregroundBackup(ctx, os.Stderr, resolution, addressAgent.Name())
+		if backup != nil {
+			addressAgent = backup
+		}
+		return backup
+	}
 
 	// Resolve minimum severity filter
 	minSev, err := config.ResolveRefineMinSeverity(
@@ -820,7 +828,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			planCmd := &cobra.Command{}
 			planCmd.SetContext(ctx)
 			planCmd.SetOut(os.Stdout)
-			addressPrompt, planErr = planFixAtRevision(ctx, planCmd, repoPath, headBefore, addressAgent, planningPrompt, addressPrompt, []int64{currentFailedReview.JobID}, fixOptions{quiet: opts.quiet}, cfg)
+			addressPrompt, planErr = planFixAtRevision(ctx, planCmd, repoPath, headBefore, addressAgent, planningPrompt, addressPrompt, []int64{currentFailedReview.JobID}, fixOptions{quiet: opts.quiet}, cfg, failover)
 			if planErr != nil {
 				fmt.Printf("Planning error: %v\n", planErr)
 				if _, stateChanged := errors.AsType[*planningStateError](planErr); stateChanged {
@@ -838,6 +846,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		}
 		addressPrompt = appendRefineFixGuidelines(addressPrompt, cfg.FixGuidelines)
 
+	retryImplementation:
 		// Create temp worktree to isolate agent from user's working tree
 		wt, err := createRefineWorktreeAtRef(ctx, repoPath, headBefore)
 		if err != nil {
@@ -858,12 +867,19 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			return dirtyRefineSubmodulesError(dirtySubmodules)
 		}
 
+		// Save exclusions before the agent can create or move branches.
+		runner := git.UserConfigRunner()
+		exclusions, _, err := runner.Run(ctx, worktreePath, nil, "rev-parse", "--not", headBefore, "--all")
+		if err != nil {
+			_ = wt.Close(ctx)
+			return fmt.Errorf("snapshot worktree refs: %w", err)
+		}
+
 		prepared, prepareErr := builder.Prepare(addressPrompt, prompt.SnapshotTarget{RepoPath: worktreePath, ConfigRepoPath: repoPath})
 		if prepareErr != nil {
 			_ = wt.Close(ctx)
 			return prepareErr
 		}
-		addressPrompt = prepared.Prompt
 
 		// Determine output writer
 		var agentOutput io.Writer
@@ -885,7 +901,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			timer.startLive(fmt.Sprintf("Addressing review (job %d)...", currentFailedReview.JobID))
 		}
 		fixCtx, fixCancel := withAgentCallTimeout(ctx)
-		output, agentErr := addressAgent.Review(fixCtx, worktreePath, "HEAD", addressPrompt, agentOutput)
+		output, agentErr := addressAgent.Review(fixCtx, worktreePath, "HEAD", prepared.Prompt, agentOutput)
 		fixCancel()
 		if prepared.Cleanup != nil {
 			prepared.Cleanup()
@@ -934,6 +950,11 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 
 		if agentErr != nil {
 			_ = wt.Close(ctx)
+			failed := addressAgent.Name()
+			if backup := failover(); backup != nil {
+				reportAgentSwitch(os.Stdout, failed, agentErr, backup.Name())
+				goto retryImplementation
+			}
 			if opts.plan {
 				if saveErr := client.AddComment(ctx, currentFailedReview.JobID, "roborev-refine", fmt.Sprintf("Implementation failed: %v\n\n%s", agentErr, output)); saveErr != nil {
 					return saveErr
@@ -956,10 +977,26 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			return refineSubmoduleChangesError(changedSubmodules)
 		}
 
-		// Check if agent made changes in worktree
-		if git.IsWorkingTreeClean(worktreePath) {
+		// A clean checkout only counts if HEAD includes a new commit.
+		capture := !git.IsWorkingTreeClean(worktreePath)
+		if !capture {
+			commits, _, err := runner.Run(ctx, worktreePath, bytes.NewReader(exclusions), "rev-list", "-1", "HEAD", "--stdin")
+			if err != nil {
+				_ = wt.Close(ctx)
+				return fmt.Errorf("check for new worktree commits: %w", err)
+			}
+			capture = len(commits) > 0
+		}
+		var patch string
+		if capture {
+			patch, err = wt.CapturePatch(ctx)
+		}
+		_ = wt.Close(ctx)
+		if err != nil {
+			return fmt.Errorf("capture worktree patch: %w", err)
+		}
+		if patch == "" {
 			stall.reset()
-			_ = wt.Close(ctx)
 
 			// When severity filtering is active and the agent
 			// signals all findings are below threshold, treat as
@@ -993,20 +1030,13 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			continue
 		}
 
-		// Capture patch from worktree and apply to main repo
-		patch, err := wt.CapturePatch(ctx)
-		if err != nil {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("capture worktree patch: %w", err)
-		}
-		if err := git.ApplyPatch(ctx, repoPath, patch); err != nil {
-			_ = wt.Close(ctx)
+		// Stage the patch so new ignore rules can't hide files the agent committed.
+		if _, _, err := git.UserConfigRunner().Run(ctx, repoPath, strings.NewReader(patch), "apply", "--index", "--binary", "-"); err != nil {
 			return fmt.Errorf("apply worktree patch: %w", err)
 		}
-		_ = wt.Close(ctx)
 
 		commitMsg := fmt.Sprintf("Address review findings (job %d)\n\n%s", currentFailedReview.JobID, summarizeAgentOutput(output))
-		newCommit, err := commitWithHookRetry(ctx, repoPath, commitMsg, addressAgent, opts.quiet, commitOpts)
+		newCommit, err := commitWithHookRetry(ctx, repoPath, commitMsg, addressAgent, opts.quiet, commitOpts, failover)
 		if err != nil {
 			return fmt.Errorf("failed to commit changes: %w", err)
 		}
@@ -1558,6 +1588,7 @@ func commitWithHookRetry(
 	fixAgent agent.Agent,
 	quiet bool,
 	commitOpts git.CommitOptions,
+	failover func() agent.Agent,
 ) (string, error) {
 	const maxAttempts = 3
 
@@ -1671,13 +1702,23 @@ func commitWithHookRetry(
 			agentOutput = os.Stdout
 		}
 
-		fixCtx, cancel := context.WithTimeout(
-			ctx, 5*time.Minute,
-		)
-		_, agentErr := fixAgent.Review(
-			fixCtx, repoPath, "HEAD", fixPrompt, agentOutput,
-		)
-		cancel()
+		repair := func() error {
+			fixCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			defer cancel()
+			_, err := fixAgent.Review(fixCtx, repoPath, "HEAD", fixPrompt, agentOutput)
+			return err
+		}
+		agentErr := repair()
+		if agentErr != nil && failover != nil {
+			if backup := failover(); backup != nil {
+				if err := verifyRepoState(ctx, repoPath, expectedHead, expectedBranch); err != nil {
+					return "", fmt.Errorf("aborting hook retry: %w", err)
+				}
+				reportAgentSwitch(agentOutput, fixAgent.Name(), agentErr, backup.Name())
+				fixAgent = backup
+				agentErr = repair()
+			}
+		}
 
 		if agentErr != nil {
 			return "", fmt.Errorf(

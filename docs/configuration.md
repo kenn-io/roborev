@@ -408,9 +408,11 @@ agents addressing findings. Fix and refine planning also receive it with
 `--plan` or `--plan-only`. It appears at the end of triggered reminders for
 every Agent Hook profile. Missing or empty guidance preserves the existing
 automatic behavior. With guidance configured, direct `roborev fix` runs record
-whether changes were applied and preserve the agent's final explanation before
-closing each review. Batch runs record a neutral batch outcome, while the agent
-report gives every job ID a fixed or skipped disposition.
+whether changes were applied and preserve the agent's final explanation. Batch
+runs that make changes record a neutral batch outcome, while the agent report
+gives every job ID a fixed or skipped disposition. Runs that change nothing
+record "No changes applied" and the agent's report with or without guidance. See
+[Fixing Reviews](/docs/commands/#fixing-reviews) for when a review stays open.
 
 This key is not accepted in `.roborev.toml` and has no CLI or environment
 override. Agent Hook's `--config` option still controls profile thresholds and
@@ -1152,6 +1154,13 @@ the daemon) or fails during execution (rate limits, network errors, crashes),
 roborev can use a configured backup agent. This is useful when your primary
 agent has usage caps. For example, Codex plans often hit rate limits during
 heavy review sessions, so falling back to Claude Code keeps reviews flowing.
+
+If the primary agent fails while planning or making changes, `fix` and `refine`
+retry the step with the backup and use it for the rest of the run. With `fix`,
+the backup continues from any edits the primary left in your checkout. `refine`
+retries implementation in a clean worktree and repairs failed hooks in your
+checkout. `fix --resume-session` and `fix --goal` don't switch agents mid-run.
+After a switch, `--model` doesn't apply to the backup.
 
 An explicit Codex permission refusal uses the backup immediately, without
 retrying the denied request.
