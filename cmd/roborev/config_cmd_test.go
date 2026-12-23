@@ -128,7 +128,7 @@ func setupConfigEnv(t *testing.T, globalTOML, localTOML string) configEnv {
 		require.NoError(t, os.WriteFile(globalPath, []byte(globalTOML), 0o644), "write global config")
 	}
 
-	repoDir := createFakeGitRepo(t)
+	repoDir := testutil.NewGitRepo(t).Root
 	if localTOML != "" {
 		localPath := filepath.Join(repoDir, ".roborev.toml")
 		require.NoError(t, os.WriteFile(localPath, []byte(localTOML), 0o644), "write local config")
