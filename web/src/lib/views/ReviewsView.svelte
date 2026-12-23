@@ -55,11 +55,21 @@
   });
 
   // Keeps Enter on the highlighted row, not the row last clicked, and scrolls
-  // it into view. Called from the key handler only, so reloads never take focus.
+  // it into view.
   async function focusHighlightedRow(): Promise<void> {
     await tick();
     document.querySelector<HTMLElement>(".job-row.highlighted")?.focus();
   }
+
+  // A reload that moves the focused row, as after `r`, drops its focus. Only a
+  // row that already has focus gets it back, so reloads never take focus. This
+  // watches the rows because the daemon's event can reload them after the rerun
+  // call returns.
+  $effect.pre(() => {
+    stores.roborevJobs?.getJobs();
+    if (document.activeElement?.matches(".job-row.highlighted"))
+      void focusHighlightedRow();
+  });
 
   // The job `x` and `r` act on: the open review, else the highlighted row.
   // None while a filter dropdown is open, so a key pressed there changes no job.

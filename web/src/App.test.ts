@@ -1145,6 +1145,34 @@ describe("App", () => {
     );
   });
 
+  test("keeps focus on a row the reload moves, and takes it from nothing else", async () => {
+    const jobs = queue.map((each) =>
+      each.id === 21 ? { ...each, status: "done" } : each,
+    );
+    const { row } = await showQueue(jobs);
+    const expectFirst = (id: number) =>
+      vi.waitFor(() =>
+        expect(document.querySelector(".job-row")).toBe(row(id)),
+      );
+
+    for (let i = 0; i < jobs.length; i++) await press("j");
+    // The daemon lists a rerun job first.
+    jobs.unshift(jobs.pop()!);
+    await press("r");
+    await expectFirst(21);
+    await vi.waitFor(() => expect(row(21)).toHaveFocus());
+
+    const sort = within(screen.getAllByRole("columnheader")[0]).getByRole(
+      "button",
+    );
+    sort.focus();
+    jobs.reverse();
+    await fireEvent.click(sort);
+    await expectFirst(20);
+    await tick();
+    expect(sort).toHaveFocus();
+  });
+
   test.each([
     ["status", "Filter reviews by status", ".kit-filter-dropdown__panel"],
     ["repository", "Filter by repository", ".repo-picker .dropdown"],
