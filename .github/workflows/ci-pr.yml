@@ -38,9 +38,13 @@ jobs:
             [
               "go-changes",
               if $changes.changed == "true" then
-                "api", "api-breaking", "test", "coverage", "integration",
-                if $queue then empty else "test-platforms", "daemon-race" end
+                "api", "api-breaking", if $queue then empty else "test-fast" end
               else empty end,
+              if $changes.full == "true" then
+                "test", "coverage", if $queue then empty else "daemon-race" end
+              else empty end,
+              if $changes.platforms == "true" and ($queue | not) then "test-platforms" else empty end,
+              if $changes.postgres == "true" then "integration" else empty end,
               if $changes.lint == "true" then "lint" else empty end,
               if $changes.web == "true" then "web" else empty end,
               if $queue then empty else

@@ -26,8 +26,10 @@ env:
   # every package, and checkptr stays on outside modernc.org.
   RACE_FLAGS: -race -gcflags=modernc.org/...=-d=checkptr=0
 
-# The merge queue runs a reduced set of jobs to catch PRs that pass alone but break
-# together. Jobs with `github.event_name != 'merge_group'` run on PRs and main only.
+# Pull requests run test-fast, lint, and the API checks, and add another suite only
+# when they change files it covers, such as Windows code. The merge queue adds the
+# jobs that catch PRs that pass alone but break together. Main runs everything, so
+# race, platform, and real daemon failures can first show up there.
 # When adding or removing a job, update the expected jobs in ci-pr.yml's gate.
 jobs:
   go-changes:
@@ -41,7 +43,11 @@ jobs:
       lint: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.lint == 'true' }}
       web: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.web == 'true' }}
       release-commands: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.release-commands == 'true' }}
-      image: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.image == 'true' }}
+      image: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs[github.event_name == 'pull_request' && 'image-build' || 'image'] == 'true' }}
+      full: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && steps.filter.outputs.go == 'true') }}
+      platforms: ${{ github.event_name == 'workflow_dispatch' || (steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.platforms == 'true')) }}
+      integration: ${{ steps.filter.outputs.integration == 'true' }}
+      postgres: ${{ github.event_name == 'workflow_dispatch' || (steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.postgres == 'true')) }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -65,8 +71,24 @@ jobs:
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
               - 'docs/screenshots/prepare-demo-db.sh'
+              - 'scripts/ci-test-fast.sh'
               - '.custom-gcl.yml'
               - '.golangci.yml'
+            platforms:
+              - '**/*_{windows,darwin,nonlinux,other}.go'
+              - '**/*_{windows,darwin}_*.go'
+              - 'internal/procutil/loginpath_unix*.go'
+            # Files with the integration build tag. internal/storage uses the
+            # postgres tag for files with the same naming.
+            integration:
+              - 'cmd/**/*integration*.go'
+              - 'internal/{agent,daemon,git,goalreview,sandbox,testutil}/*integration*.go'
+              - 'cmd/roborev/list_test.go'
+              - 'internal/agent/{kilo,opencode}_test.go'
+              - 'internal/daemon/worker_snapshot_test.go'
+            postgres:
+              - 'internal/storage/**'
+              - 'internal/daemon/*{sync,postgres}*.go'
             lint:
               - '*.go'
               - '**/*.go'
@@ -105,6 +127,10 @@ jobs:
               - '.github/workflows/release-commands.yml'
               - '.github/workflows/ci.yml'
               - '.github/workflows/actions.lock'
+            image-build:
+              - '.dockerignore'
+              - 'docker-bake.hcl'
+              - 'docker/release/**'
             image:
               - '.dockerignore'
               - 'docker-bake.hcl'
@@ -344,9 +370,49 @@ jobs:
           rr repo list | grep -F fixture
           docker exec "$container" test -s /data/reviews.db
 
+  # Runs on main too, only to save the small cache that pull requests restore.
+  test-fast:
+    needs: go-changes
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.changed == 'true'
+    name: test (fast)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          group: fast-Linux
+
+      # prepare-demo-db.sh tests run the uv pinned in mise.lock.
+      - uses: jdx/mise-action@v5.2.5
+
+      - name: Test
+        env:
+          TEST_TAGS: ${{ needs.go-changes.outputs.integration == 'true' && 'integration' || '' }}
+        run: ./scripts/ci-test-fast.sh gotestsum
+
+      - name: Upload test JSON
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fast-test-json
+          path: gotestsum/*.json
+          if-no-files-found: ignore
+
+      - name: Save Go caches
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/go-cache-save
+
   test:
     needs: go-changes
-    if: github.event_name == 'workflow_dispatch' || needs.go-changes.outputs.changed == 'true'
+    if: needs.go-changes.outputs.full == 'true'
     name: test (${{ matrix.shard || matrix.os }})
     strategy:
       fail-fast: false
@@ -523,7 +589,7 @@ jobs:
 
   test-platforms:
     needs: go-changes
-    if: github.event_name == 'workflow_dispatch' || (github.event_name != 'merge_group' && needs.go-changes.outputs.changed == 'true')
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.platforms == 'true'
     name: test (${{ matrix.shard || matrix.os }})
     strategy:
       fail-fast: false
@@ -565,7 +631,7 @@ jobs:
 
   daemon-race:
     needs: go-changes
-    if: github.event_name != 'merge_group' && needs.go-changes.outputs.changed == 'true'
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.full == 'true'
     name: daemon race (${{ matrix.shard.name }})
     strategy:
       fail-fast: false
@@ -624,7 +690,7 @@ jobs:
   # internal/daemon test, which the Linux test job leaves to daemon-race.
   coverage:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
+    if: needs.go-changes.outputs.full == 'true'
     runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
@@ -679,7 +745,7 @@ jobs:
 
   integration:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
+    if: needs.go-changes.outputs.postgres == 'true'
     runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 14
     steps:
