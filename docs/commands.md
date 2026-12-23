@@ -1899,9 +1899,9 @@ See: [GitHub Integration](/docs/integrations/github/)
 
 ```bash
 roborev analyze duplication ./...                   # Find duplication
-roborev analyze refactor --fix *.go                # Suggest and apply refactors
-roborev analyze complexity --per-file src/*.go      # One job per file
-roborev analyze test-fixtures internal/*_test.go   # Find test helper opportunities
+roborev analyze refactor --fix "*.go"              # Suggest and apply refactors
+roborev analyze complexity --per-file "src/*.go"    # One job per file
+roborev analyze test-fixtures "internal/*_test.go" # Find test helper opportunities
 roborev analyze refactor --branch                  # Analyze changed files on branch
 roborev analyze refactor --branch=feature-xyz      # Analyze a specific branch
 roborev analyze security ./...                     # Security-focused analysis

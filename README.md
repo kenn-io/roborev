@@ -179,9 +179,9 @@ Run targeted analysis across your codebase and optionally auto-fix:
 
 ```bash
 roborev analyze duplication ./...           # Find duplication
-roborev analyze refactor --fix *.go         # Suggest and apply refactors
+roborev analyze refactor --fix "*.go"       # Suggest and apply refactors
 roborev analyze complexity --wait main.go   # Analyze and show results
-roborev analyze test-fixtures *_test.go     # Find test helper opportunities
+roborev analyze test-fixtures "*_test.go"   # Find test helper opportunities
 roborev analyze security ./...              # Find security risks in existing code
 ```
 
