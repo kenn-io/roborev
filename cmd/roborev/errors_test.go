@@ -543,3 +543,52 @@ func isolateCLIErrorGlobals(t *testing.T) {
 		verbose, fromSkill = oldVerbose, oldFromSkill
 	})
 }
+
+func TestJSONLaunchFlags(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	repo := createTestRepo(t, map[string]string{"example.go": "package example\n"})
+	t.Chdir(repo.Dir)
+	h := mockServerHandler{state: &MockServerState{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/enqueue", h.handleEnqueue)
+	daemonFromHandler(t, mux)
+
+	for _, args := range [][]string{
+		{"analyze", "refactor", "example.go", "--json", "--wait"},
+		{"analyze", "refactor", "example.go", "--json", "--fix"},
+		{"analyze", "refactor", "example.go", "--json", "--per-file", "--wait"},
+		{"analyze", "refactor", "example.go", "--json", "--per-file", "--fix"},
+		{"insights", "--json", "--wait"},
+		{"report", "insights", "--json", "--wait"},
+		{"insights", "--json"},
+		{"report", "insights", "--wait=false", "--json"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out, stderr strings.Builder
+			root := newRootCmd()
+			root.SetOut(&out)
+			root.SetErr(&stderr)
+			before := h.state.Enqueues()
+			code := executeCLI(root, args)
+			flag := args[len(args)-1]
+			if flag == "--json" {
+				require.Equal(t, 0, code, stderr.String())
+				assert.Equal(t, before+1, h.state.Enqueues())
+				assert.Contains(t, out.String(), fmt.Sprintf(`"job_id":%d`, before+1))
+				return
+			}
+			assert.Equal(t, before, h.state.Enqueues())
+			assert.Equal(t, 2, code)
+			assert.Empty(t, out.String())
+			var envelope struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stderr.String()), &envelope))
+			assert.Equal(t, "usage", envelope.Error.Code)
+			assert.Equal(t, "--json cannot be combined with "+flag, envelope.Error.Message)
+		})
+	}
+}

@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 )
 
@@ -49,11 +50,11 @@ func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref st
 		return "", fmt.Errorf("resolve planning revision: %w", err)
 	}
 	branch := gitrepo.CurrentBranch(ctx, repoPath)
-	dirty, err := gitrepo.HasUncommittedChanges(ctx, repoPath)
+	dirty, err := git.GetDirtyFilesChangedCtx(ctx, repoPath)
 	if err != nil {
 		return "", err
 	}
-	if dirty {
+	if len(dirty) > 0 {
 		return "", &planningStateError{reason: "planned fixes require a clean working tree; commit or stash changes first"}
 	}
 	if !opts.quiet {
@@ -74,11 +75,11 @@ func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref st
 	if err != nil {
 		return "", err
 	}
-	dirty, err = gitrepo.HasUncommittedChanges(ctx, repoPath)
+	dirty, err = git.GetDirtyFilesChangedCtx(ctx, repoPath)
 	if err != nil {
 		return "", err
 	}
-	if dirty || after != head || gitrepo.CurrentBranch(ctx, repoPath) != branch {
+	if len(dirty) > 0 || after != head || gitrepo.CurrentBranch(ctx, repoPath) != branch {
 		return "", &planningStateError{reason: "working tree or HEAD changed during planning; refusing to implement"}
 	}
 	if errors.Is(planErr, agent.ErrPlanningAgent) && failover != nil {
