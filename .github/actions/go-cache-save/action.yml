@@ -5,6 +5,19 @@ description: >-
 runs:
   using: composite
   steps:
+    # Each day starts from the previous day's cache, so without this the cache
+    # keeps every old build. Go refreshes an entry's modification time when it
+    # uses one older than an hour, so older entries went unused in this job.
+    - name: Drop unused build cache entries
+      if: >-
+        github.event_name == 'push' && env.GO_CACHE_HIT != 'true'
+      shell: bash
+      run: |
+        cache="$(go env GOCACHE)"
+        du -sh "$cache"
+        find "$cache" -type f -mmin +120 -delete
+        du -sh "$cache"
+
     - name: Save caches
       if: >-
         github.event_name == 'push' && env.GO_CACHE_HIT != 'true'
