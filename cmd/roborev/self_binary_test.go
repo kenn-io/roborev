@@ -28,6 +28,9 @@ func runAsRoborev() bool {
 	if err != nil {
 		return false
 	}
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "-test.") {
+		return false // a test that runs one of its own tests in another process
+	}
 	name := strings.TrimSuffix(filepath.Base(exe), ".exe")
 	if !strings.HasPrefix(name, "roborev") || strings.HasSuffix(name, ".test") {
 		return false

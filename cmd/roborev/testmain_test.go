@@ -22,7 +22,11 @@ import (
 // kit PostHog telemetry except in the dedicated telemetry test process.
 func TestMain(m *testing.M) {
 	if path := os.Getenv("ROBOREV_FAKE_ARGS"); path != "" {
-		if err := os.WriteFile(path, []byte(strings.Join(os.Args[1:], "\n")), 0o644); err != nil {
+		exe, err := os.Executable()
+		if err == nil {
+			err = os.WriteFile(path, []byte(strings.Join(append([]string{exe}, os.Args[1:]...), "\n")), 0o644)
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

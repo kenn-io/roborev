@@ -426,6 +426,8 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			script := writeSlowUpdateAgent(t, dataDir)
 			release := filepath.Join(dataDir, "release")
 			holdUpdateAgent(t, script, release)
+			// The agent outlives a killed daemon, so end its wait if the test fails.
+			t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
 			configPath := filepath.Join(dataDir, "config.toml")
 			configBody := fmt.Sprintf("max_workers = 1\ncodex_cmd = %s\n", strconv.Quote(script))
 			require.NoError(t, os.WriteFile(configPath, []byte(configBody), 0o600))

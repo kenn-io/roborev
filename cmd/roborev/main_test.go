@@ -539,7 +539,9 @@ func TestRepairHooksAfterUpdateUsesNewBinary(t *testing.T) {
 	argsPath := filepath.Join(tmpDir, "args.txt")
 	newBinary := updatedRoborevBinary(binDir)
 	writeRoborev(t, binDir, filepath.Base(newBinary), "")
-	// TestMain writes the arguments to this file instead of running roborev.
+	newBinary, err := filepath.EvalSymlinks(newBinary)
+	require.NoError(t, err)
+	// TestMain writes its path and arguments to this file instead of running roborev.
 	t.Setenv("ROBOREV_FAKE_ARGS", argsPath)
 
 	require.NoError(t, repairHooksAfterUpdateResult(t.Context(), binDir, nil))
@@ -547,6 +549,7 @@ func TestRepairHooksAfterUpdateUsesNewBinary(t *testing.T) {
 	gotBytes, err := os.ReadFile(argsPath)
 	require.NoError(t, err)
 	assert.Equal(t, strings.Join([]string{
+		newBinary,
 		"install-hook",
 		"repair",
 		"--registered",
