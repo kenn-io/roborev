@@ -405,8 +405,11 @@ Check the rows that apply to your installation:
     # Linux, units from the DEB or RPM package
     systemctl --user disable --now roborev.service roborev.socket
 
+    # Linux, unit from the configuration guide
+    systemctl --user disable --now roborev.service
+
     # macOS, LaunchAgent from the configuration guide
-    launchctl unload -w ~/Library/LaunchAgents/com.roborev.daemon.plist
+    launchctl unload ~/Library/LaunchAgents/com.roborev.daemon.plist
     ```
 
 1. Remove the program the way you installed it:
@@ -424,7 +427,8 @@ Check the rows that apply to your installation:
 These steps leave:
 
 - Reviews, settings, and logs in `~/.roborev` (or `$ROBOREV_DATA_DIR`). Delete
-    the folder to erase them.
+    the folder to erase them. If you ran the daemon with `--db`, also delete the
+    database at that path.
 - `roborev-*` skill folders in each agent's
     [skills directory](/docs/guides/agent-skills/), and `roborev` entries in
     agent [MCP settings](/docs/integrations/mcp/#install-for-coding-agents).
