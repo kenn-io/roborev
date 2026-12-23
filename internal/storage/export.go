@@ -401,7 +401,7 @@ func (db *DB) queryExportReviewRows(opts ExportReviewsOptions, cursor *exportCur
 		remote := config.HistoryRemoteIdentity(opts.Repo)
 		for _, repo := range repos {
 			name := repo.exportName()
-			if name == opts.Repo || remote != "" && name == remote {
+			if name == opts.Repo || name == remote {
 				ids = append(ids, repo.ID)
 			}
 		}
@@ -440,7 +440,6 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor, ids 
 	}
 	if opts.Repo != "" {
 		clause, values := repoIDFilter(ids)
-		// Let SQLite page by completion time instead of sorting jobs by repo.
 		conditions = append(conditions, "+"+clause)
 		args = append(args, values...)
 	}

@@ -567,7 +567,7 @@ Both profiles include these fields on each top-level review:
 |-------|------|---------|
 | `source_machine_id` | UUID | Machine that ran the review. Omitted when unknown. It differs from `exported_by_machine_id` when sync pulled the review from another machine |
 | `exported_by_machine_id` | UUID | Machine running the export |
-| `repo` | string | Repository the review belongs to. HTTPS, `ssh://`, and `git@host:org/repo` remotes export as `host/org/repo`, so clones of one repository share a value. A `.roborev-id` value or any other remote address exports unchanged. A repository with neither exports `local://` plus its path |
+| `repo` | string | Repository the review belongs to. HTTPS, `ssh://`, and `git@host:org/repo` remotes export as `host/org/repo`, so clones of one repository share a value. A `.roborev-id` value or any other remote address exports unchanged. A repository without a remote exports `local://` plus its path, while older records with no identity export the directory name |
 
 A daemon that predates the machine ID fields omits both.
 
