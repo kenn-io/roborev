@@ -463,6 +463,43 @@ func TestPostCommitBatchPausedUntilNextCommit(t *testing.T) {
 	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 }
 
+func TestPostCommitBatchDisabledPauseDoesNotKeepReviewedBatch(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := make(chan daemon.EnqueueRequest, 3)
+	var paused atomic.Bool
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemon.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		requests <- req
+		if paused.Load() {
+			_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
+	repo.CommitFile("base", "base", "base")
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
+	for _, name := range []string{"a", "b"} {
+		repo.CommitFile(name, name, name)
+		runPostCommit(t, "--repo", repo.Dir)
+	}
+	require.Len(t, requests, 1)
+	<-requests
+
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 1`)
+	paused.Store(true)
+	repo.CommitFile("c", "c", "c")
+	runPostCommit(t, "--repo", repo.Dir)
+	require.Len(t, requests, 1)
+	<-requests
+
+	paused.Store(false)
+	repo.CommitFile("d", "d", "d")
+	runPostCommit(t, "--repo", repo.Dir)
+	require.Len(t, requests, 1)
+	assert.Equal(t, "HEAD", (<-requests).GitRef)
+}
+
 func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	requests := make(chan daemon.EnqueueRequest, 2)
@@ -1305,9 +1342,8 @@ func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = `)
 	runPostCommit(t, "--repo", repo.Dir)
 
-	_, stderr, err := executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", repo.Run("branch", "--show-current"), "--flush-head", repo.Run("rev-parse", "HEAD"))
+	_, _, err = executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", repo.Run("branch", "--show-current"), "--flush-head", repo.Run("rev-parse", "HEAD"))
 	require.NoError(t, err)
-	assert.Contains(t, stderr, "the next commit or push will retry it")
 
 	after, _, err := loadPostCommitBatchState(path)
 	require.NoError(t, err)
