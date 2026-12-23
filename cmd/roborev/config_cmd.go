@@ -619,11 +619,6 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 	if err := config.SetConfigValue(repoCfg, key, value); err != nil {
 		return err
 	}
-	if !strings.Contains(key, ".") {
-		if _, err := os.Stat(path); err == nil {
-			return config.UpdateRepoField(path, repoCfg, key)
-		}
-	}
 	return config.SaveRepoConfigToWithExplicitKeys(path, repoCfg, key)
 }
 

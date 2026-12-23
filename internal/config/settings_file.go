@@ -3,11 +3,9 @@ package config
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -20,22 +18,6 @@ import (
 
 // UpdateGlobalFields edits settings while retaining the rest of the file.
 func UpdateGlobalFields(path string, values map[string]any) error {
-	return updateFields(path, values, atomicfile.WithPrivate(), atomicfile.WithFollowLink())
-}
-
-// UpdateRepoField edits a top-level setting in an existing repo file.
-func UpdateRepoField(path string, cfg *RepoConfig, key string) error {
-	if err := cfg.Validate(); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	field, err := FindFieldByTOMLKey(reflect.ValueOf(cfg).Elem(), key)
-	if err != nil {
-		return err
-	}
-	return updateFields(path, map[string]any{key: field.Interface()}, atomicfile.WithPreserveMode())
-}
-
-func updateFields(path string, values map[string]any, opts ...atomicfile.Option) error {
 	if len(values) == 0 {
 		return nil
 	}
@@ -109,7 +91,7 @@ func updateFields(path string, values map[string]any, opts ...atomicfile.Option)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return atomicfile.WriteFile(path, data, opts...)
+	return atomicfile.WriteFile(path, data, atomicfile.WithPrivate(), atomicfile.WithFollowLink())
 }
 
 func settingsValue(parser *unstable.Parser, value *unstable.Node, encoded []byte) []byte {
