@@ -1200,7 +1200,7 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 	// ignored to prevent prompt injection from untrusted PR authors.
 	if onDefault := config.LoadDefaultBranchConfig(ctx, repoPath); onDefault.Ref != "" {
 		defaultBranch, cfg, err := onDefault.Ref, onDefault.Config, onDefault.Err
-		readReviewMD = func() string { return reviewMDFromRef(repoPath, defaultBranch) }
+		readReviewMD = func() string { return reviewMDFromRef(repoPath, onDefault.FilesRef()) }
 		if err != nil {
 			if config.IsConfigParseError(err) {
 				// A broken config suppresses every fallback, REVIEW.md

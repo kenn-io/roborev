@@ -3904,7 +3904,7 @@ func loadCIRepoConfigContext(ctx context.Context, repoPath string) (ciRepoConfig
 		return ciRepoConfigSource{}, err // a canceled lookup does not mean there is no default branch
 	}
 	if onDefault.Err != nil || onDefault.Config != nil {
-		return ciRepoConfigSource{Config: onDefault.Config, Raw: onDefault.Raw, Ref: onDefault.Ref}, onDefault.Err
+		return ciRepoConfigSource{Config: onDefault.Config, Raw: onDefault.Raw, Ref: onDefault.FilesRef()}, onDefault.Err
 	}
 	// No default branch (no origin, bare repo, etc.), or it has no
 	// configuration: fall back to the filesystem.
