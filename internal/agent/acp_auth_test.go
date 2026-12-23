@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/coder/acp-go-sdk"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -109,7 +108,7 @@ func TestACPAuthPermissionModes(t *testing.T) {
 		client := setupTestClient("plan", t.TempDir())
 		client.agent.AutoApproveMode = "plan"
 		_, err := client.WriteTextFile(t.Context(), acp.WriteTextFileRequest{Path: "review.txt", Content: "edit"})
-		assert.ErrorContains(t, err, "write operation not permitted")
+		require.ErrorContains(t, err, "write operation not permitted")
 		assertPermissionOutcome(t, client, toolKindPtr("edit"), authRejectAlwaysOptionID)
 		client.agent = client.agent.WithAgentic(true).(*ACPAgent)
 		assertPermissionOutcome(t, client, toolKindPtr("edit"), authAllowAlwaysOptionID)
