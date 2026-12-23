@@ -258,7 +258,11 @@ roborev refine --since v1.0.0
 
 Use `--all-branches` to discover every branch with open failed reviews and
 refine them in sequence. Refine checks out each branch, runs the loop, then
-restores the original branch when finished:
+restores the original branch when finished. If the working tree is not clean, a
+rebase is in progress, or HEAD or the checked-out branch changes while
+`--all-branches` is running, refine stops instead of resetting the working tree
+or switching branches, leaving any uncommitted files (yours or an uncommitted
+fix) in place:
 
 ```bash
 roborev refine --all-branches

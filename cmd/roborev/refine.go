@@ -809,13 +809,16 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			return fmt.Errorf("build address prompt: %w", err)
 		}
 
-		// Record pre-agent state for safety checks
-		wasCleanBefore := git.IsWorkingTreeClean(repoPath)
+		// Verify main repo state before planning or starting an agent.
+		// Allow clean commits made on the same branch between iterations by
+		// re-reading headBefore for this attempt.
+		if err := verifyRefineCheckoutState(ctx, repoPath, "", currentBranch); err != nil {
+			return err
+		}
 		headBefore, err := gitrepo.Resolve(ctx, repoPath, "HEAD")
 		if err != nil {
 			return fmt.Errorf("cannot determine HEAD: %w", err)
 		}
-		branchBefore := gitrepo.CurrentBranch(ctx, repoPath)
 		submodulesBeforeMain, err := snapshotRefineSubmodules(ctx, repoPath)
 		if err != nil {
 			return fmt.Errorf("snapshot submodule state: %w", err)
@@ -857,17 +860,19 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			return fmt.Errorf("create worktree: %w", err)
 		}
 		worktreePath := wt.Dir
-		// NOTE: not using defer here because we're inside a loop;
-		// defer wouldn't run until runRefine returns, leaking worktrees.
-		// Instead, wt.Close() is called explicitly before every exit point.
+		// Detach cancellation so worktree removal still succeeds after ctx
+		// cancellation. Not deferred because we are inside a loop.
+		closeWorktree := func() {
+			_ = wt.Close(context.WithoutCancel(ctx))
+		}
 
 		submodulesBeforeAgent, err := snapshotRefineSubmodules(ctx, worktreePath)
 		if err != nil {
-			_ = wt.Close(ctx)
+			closeWorktree()
 			return fmt.Errorf("snapshot submodule state: %w", err)
 		}
 		if dirtySubmodules := dirtyRefineSubmodules(submodulesBeforeAgent); len(dirtySubmodules) > 0 {
-			_ = wt.Close(ctx)
+			closeWorktree()
 			return dirtyRefineSubmodulesError(dirtySubmodules)
 		}
 
@@ -875,13 +880,13 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		runner := git.UserConfigRunner()
 		exclusions, _, err := runner.Run(ctx, worktreePath, nil, "rev-parse", "--not", headBefore, "--all")
 		if err != nil {
-			_ = wt.Close(ctx)
+			closeWorktree()
 			return fmt.Errorf("snapshot worktree refs: %w", err)
 		}
 
 		prepared, prepareErr := builder.Prepare(addressPrompt, prompt.SnapshotTarget{RepoPath: worktreePath, ConfigRepoPath: repoPath})
 		if prepareErr != nil {
-			_ = wt.Close(ctx)
+			closeWorktree()
 			return prepareErr
 		}
 
@@ -923,37 +928,30 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			fmt.Printf("Agent completed %s\n", timer.elapsed())
 		}
 
-		// Safety checks on main repo (before applying any changes)
-		if wasCleanBefore && !git.IsWorkingTreeClean(repoPath) {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("working tree changed during refine - aborting to prevent data loss")
-		}
-		headAfterAgent, resolveErr := gitrepo.Resolve(ctx, repoPath, "HEAD")
-		if resolveErr != nil {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("cannot determine HEAD after agent run: %w", resolveErr)
-		}
-		branchAfterAgent := gitrepo.CurrentBranch(ctx, repoPath)
-		if headAfterAgent != headBefore || branchAfterAgent != branchBefore {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("HEAD changed during refine (was %s on %s, now %s on %s) - aborting to prevent applying patch to wrong commit",
-				gitrepo.ShortSHA(headBefore), branchBefore, gitrepo.ShortSHA(headAfterAgent), branchAfterAgent)
+		// Safety checks on main repo (before applying any changes).
+		// Detach cancellation so a canceled agent run still detects caller edits
+		// and cleans up its temporary worktree.
+		if stateErr := verifyRefineCheckoutState(
+			context.WithoutCancel(ctx), repoPath, headBefore, currentBranch,
+		); stateErr != nil {
+			closeWorktree()
+			return stateErr
 		}
 
 		changedMainSubmodules, err := changedRefineSubmodules(
 			ctx, repoPath, submodulesBeforeMain,
 		)
 		if err != nil {
-			_ = wt.Close(ctx)
+			closeWorktree()
 			return fmt.Errorf("check submodule changes: %w", err)
 		}
 		if len(changedMainSubmodules) > 0 {
-			_ = wt.Close(ctx)
+			closeWorktree()
 			return refineSubmoduleChangesError(changedMainSubmodules)
 		}
 
 		if agentErr != nil {
-			_ = wt.Close(ctx)
+			closeWorktree()
 			failed := addressAgent.Name()
 			if backup := failover(); backup != nil {
 				reportAgentSwitch(os.Stdout, failed, agentErr, backup.Name())
@@ -973,11 +971,11 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			ctx, worktreePath, submodulesBeforeAgent,
 		)
 		if err != nil {
-			_ = wt.Close(ctx)
+			closeWorktree()
 			return fmt.Errorf("check submodule changes: %w", err)
 		}
 		if len(changedSubmodules) > 0 {
-			_ = wt.Close(ctx)
+			closeWorktree()
 			return refineSubmoduleChangesError(changedSubmodules)
 		}
 
@@ -986,7 +984,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		if !capture {
 			commits, _, err := runner.Run(ctx, worktreePath, bytes.NewReader(exclusions), "rev-list", "-1", "HEAD", "--stdin")
 			if err != nil {
-				_ = wt.Close(ctx)
+				closeWorktree()
 				return fmt.Errorf("check for new worktree commits: %w", err)
 			}
 			capture = len(commits) > 0
@@ -995,7 +993,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		if capture {
 			patch, err = wt.CapturePatch(ctx)
 		}
-		_ = wt.Close(ctx)
+		closeWorktree()
 		if err != nil {
 			return fmt.Errorf("capture worktree patch: %w", err)
 		}
@@ -1034,6 +1032,11 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			continue
 		}
 
+		if stateErr := verifyRefineCheckoutState(
+			context.WithoutCancel(ctx), repoPath, headBefore, currentBranch,
+		); stateErr != nil {
+			return stateErr
+		}
 		// Stage the patch so new ignore rules can't hide files the agent committed.
 		if _, _, err := git.UserConfigRunner().Run(ctx, repoPath, strings.NewReader(patch), "apply", "--index", "--binary", "-"); err != nil {
 			return fmt.Errorf("apply worktree patch: %w", err)
@@ -1353,11 +1356,25 @@ func runRefineAllBranches(
 
 	var failedBranches []string
 	var waitErr error
+	currentBranch := originalBranch
+	currentHEAD := originalHEAD
+	allowSubmoduleDrift := false
+
+	if stateErr := verifyAllBranchesCheckoutState(
+		ctx, repoPath, currentBranch, currentHEAD, false,
+	); stateErr != nil {
+		return stateErr
+	}
 
 	for _, b := range branches {
 		fmt.Printf("\n=== Refining branch %q ===\n", b)
 
 		if err := git.CheckoutBranch(repoPath, b); err != nil {
+			if stateErr := verifyAllBranchesCheckoutState(
+				ctx, repoPath, currentBranch, currentHEAD, allowSubmoduleDrift,
+			); stateErr != nil {
+				return fmt.Errorf("%w (checkout %q failed: %w)", stateErr, b, err)
+			}
 			fmt.Printf(
 				"Warning: cannot checkout %q: %v (skipping)\n",
 				b, err,
@@ -1365,18 +1382,49 @@ func runRefineAllBranches(
 			failedBranches = append(failedBranches, b)
 			continue
 		}
+		currentBranch = b
+		currentHEAD = ""
+		allowSubmoduleDrift = false
+		if !git.IsWorkingTreeClean(repoPath) {
+			if driftedSubmodules, ok := onlySubmodulePointerDrift(ctx, repoPath); ok {
+				fmt.Printf(
+					"Warning: skipping %q: branch has a different submodule commit (%s)\n",
+					b, strings.Join(driftedSubmodules, ", "),
+				)
+				failedBranches = append(failedBranches, b)
+				allowSubmoduleDrift = true
+				continue
+			}
+			return &refineCheckoutStateError{
+				reason: fmt.Sprintf(
+					"checking out branch %q left the working tree dirty - stopping refine --all-branches without resetting files",
+					b,
+				),
+			}
+		}
 
 		branchOpts := opts
 		branchOpts.branch = b
 		branchOpts.allBranches = false
 
-		if err := runRefine(ctx, RunContext{
+		err := runRefine(ctx, RunContext{
 			WorkingDir: repoPath,
-		}, branchOpts); err != nil {
-			if _, changed := errors.AsType[*planningStateError](err); changed {
-				// Preserve caller changes, including their current branch.
-				return err
+		}, branchOpts)
+		if err != nil && isRefineCheckoutStateError(err) {
+			// Preserve caller changes, including their current branch.
+			return err
+		}
+		if stateErr := verifyAllBranchesCheckoutState(
+			ctx, repoPath, currentBranch, currentHEAD, false,
+		); stateErr != nil {
+			// Stop the run without resetting files or switching branches so
+			// uncommitted changes (user edits or an uncommitted fix) stay intact.
+			if err != nil {
+				return fmt.Errorf("%w (branch %q: %w)", stateErr, b, err)
 			}
+			return stateErr
+		}
+		if err != nil {
 			if waitAbandoned(ctx, err) {
 				waitErr = err
 				break
@@ -1385,15 +1433,6 @@ func runRefineAllBranches(
 				"Warning: refine on %q: %v\n", b, err,
 			)
 			failedBranches = append(failedBranches, b)
-			// Reset dirty tree so the next checkout can succeed
-			if !git.IsWorkingTreeClean(repoPath) {
-				if resetErr := git.ResetWorkingTree(repoPath); resetErr != nil {
-					fmt.Printf(
-						"Warning: reset working tree: %v\n",
-						resetErr,
-					)
-				}
-			}
 		}
 	}
 
@@ -2167,6 +2206,156 @@ func dirtyRefineSubmodulesError(paths []string) error {
 			"running refine from the parent repo",
 		strings.Join(paths, ", "),
 	)
+}
+
+type refineCheckoutStateError struct {
+	reason string
+}
+
+func (e *refineCheckoutStateError) Error() string { return e.reason }
+
+func isRefineCheckoutStateError(err error) bool {
+	if _, ok := errors.AsType[*planningStateError](err); ok {
+		return true
+	}
+	_, ok := errors.AsType[*refineCheckoutStateError](err)
+	return ok
+}
+
+func verifyRefineCheckoutState(
+	ctx context.Context, repoPath, expectedHead, expectedBranch string,
+) error {
+	if git.IsRebaseInProgress(repoPath) {
+		return &refineCheckoutStateError{
+			reason: "rebase started during refine - aborting to prevent data loss",
+		}
+	}
+	if !git.IsWorkingTreeClean(repoPath) {
+		return &refineCheckoutStateError{
+			reason: "working tree changed during refine - aborting to prevent data loss",
+		}
+	}
+	currentBranch := gitrepo.CurrentBranch(ctx, repoPath)
+	if expectedHead == "" {
+		if currentBranch != expectedBranch {
+			return &refineCheckoutStateError{
+				reason: fmt.Sprintf(
+					"checked-out branch changed during refine (was %q, now %q) - aborting to prevent data loss",
+					expectedBranch, currentBranch,
+				),
+			}
+		}
+		return nil
+	}
+	currentHead, err := gitrepo.Resolve(ctx, repoPath, "HEAD")
+	if err != nil {
+		return fmt.Errorf("cannot determine HEAD: %w", err)
+	}
+	if currentHead != expectedHead || currentBranch != expectedBranch {
+		return &refineCheckoutStateError{
+			reason: fmt.Sprintf(
+				"HEAD changed during refine (was %s on %s, now %s on %s) - aborting to prevent applying patch to wrong commit",
+				gitrepo.ShortSHA(expectedHead), expectedBranch,
+				gitrepo.ShortSHA(currentHead), currentBranch,
+			),
+		}
+	}
+	return nil
+}
+
+// onlySubmodulePointerDrift reports whether the checkout is clean except for
+// initialized submodules whose checked-out HEAD differs from the branch's
+// gitlink (which happens after git checkout without --recurse-submodules).
+func onlySubmodulePointerDrift(ctx context.Context, repoPath string) ([]string, bool) {
+	cmd := refineGitCmd(ctx, "-C", repoPath, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all")
+	out, err := cmd.Output()
+	if err != nil || len(strings.TrimSpace(string(out))) != 0 {
+		return nil, false
+	}
+	snapshot, err := snapshotRefineSubmodules(ctx, repoPath)
+	if err != nil {
+		return nil, false
+	}
+	var drifted []string
+	for path, state := range snapshot.submodules {
+		if !state.initialized {
+			if state.artifacts {
+				return nil, false
+			}
+			continue
+		}
+		if state.status != "" {
+			return nil, false
+		}
+		if state.head != "" && state.gitlink != "" && state.head != state.gitlink {
+			drifted = append(drifted, path)
+		}
+	}
+	if len(drifted) == 0 {
+		return nil, false
+	}
+	sort.Strings(drifted)
+	return drifted, true
+}
+
+// verifyAllBranchesCheckoutState ensures the checkout is still clean, not
+// rebasing, and on the expected branch or detached commit before switching
+// branches or restoring the original checkout.
+func verifyAllBranchesCheckoutState(
+	ctx context.Context, repoPath, expectedBranch, expectedHEAD string,
+	allowSubmoduleDrift bool,
+) error {
+	// Detach cancellation so post-cancel inspection still reads git state.
+	checkCtx := context.WithoutCancel(ctx)
+	if git.IsRebaseInProgress(repoPath) {
+		return &refineCheckoutStateError{
+			reason: "rebase in progress - stopping refine --all-branches without modifying checkout",
+		}
+	}
+	if !git.IsWorkingTreeClean(repoPath) {
+		if !allowSubmoduleDrift {
+			return &refineCheckoutStateError{
+				reason: "working tree is not clean - stopping refine --all-branches without resetting files",
+			}
+		}
+		if _, ok := onlySubmodulePointerDrift(checkCtx, repoPath); !ok {
+			return &refineCheckoutStateError{
+				reason: "working tree is not clean - stopping refine --all-branches without resetting files",
+			}
+		}
+	}
+	curBranch := gitrepo.CurrentBranch(checkCtx, repoPath)
+	if expectedBranch != "" {
+		if curBranch != expectedBranch {
+			return &refineCheckoutStateError{
+				reason: fmt.Sprintf(
+					"checked-out branch changed (expected %q, now %q) - stopping refine --all-branches to preserve checkout state",
+					expectedBranch, curBranch,
+				),
+			}
+		}
+		return nil
+	}
+	if expectedHEAD != "" {
+		curHEAD, err := gitrepo.Resolve(checkCtx, repoPath, "HEAD")
+		if err != nil {
+			return &refineCheckoutStateError{
+				reason: fmt.Sprintf(
+					"cannot verify detached HEAD %s: %v - stopping refine --all-branches to preserve checkout state",
+					gitrepo.ShortSHA(expectedHEAD), err,
+				),
+			}
+		}
+		if curBranch != "" || curHEAD != expectedHEAD {
+			return &refineCheckoutStateError{
+				reason: fmt.Sprintf(
+					"checkout changed from detached HEAD %s (now %s on %q) - stopping refine --all-branches to preserve checkout state",
+					gitrepo.ShortSHA(expectedHEAD), gitrepo.ShortSHA(curHEAD), curBranch,
+				),
+			}
+		}
+	}
+	return nil
 }
 
 // verifyRepoState checks that HEAD and current branch match expected

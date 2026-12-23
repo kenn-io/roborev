@@ -1017,6 +1017,11 @@ Refine waits for re-reviews the same way as [`job wait`](#waiting-for-reviews).
 If the daemon stays unreachable for 10 minutes, refine stops, including with
 `--all-branches`, and restores the original branch.
 
+If the working tree is not clean, a rebase is in progress, or HEAD or the
+checked-out branch changes while `refine --all-branches` is running, refine
+stops the run instead of resetting the working tree or switching branches,
+leaving any uncommitted files (yours or an uncommitted fix) in place.
+
 `refine` creates its own fix commits, so `fix_commit_author` and
 `fix_commit_co_authored_by` are applied directly with Git's `--author` and
 `--trailer` options. See
