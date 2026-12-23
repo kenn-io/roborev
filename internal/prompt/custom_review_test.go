@@ -35,15 +35,20 @@ func TestCustomReviewTemplateRendersNamedIncludes(t *testing.T) {
 		},
 	}}
 
-	got, err := NewBuilder(nil).
+	builder := NewBuilder(nil).
 		ForRepo(repoPath, 0).
-		WithRepoConfig(repoCfg, "").
-		BuildDirty("diff --git a/a.go b/a.go", 0, "codex", "thermonuclear", "high")
+		WithRepoConfig(repoCfg, "")
+	got, err := builder.BuildDirty("diff --git a/a.go b/a.go", 0, "codex", "thermonuclear", "high")
 	require.NoError(t, err)
 	assert.Contains(t, got, "Review type: thermonuclear")
 	assert.Contains(t, got, "Find dangerous abstractions.")
 	assert.Contains(t, got, "Return exactly one JSON object")
 	assert.NotContains(t, got, "SEVERITY_THRESHOLD_MET")
+
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "review.tmpl"), []byte(`{{ index .Includes "rubrc" }}`), 0o644))
+	require.ErrorContains(t, CheckCustomReviewTypes(repoPath, repoCfg, nil), "rubrc")
+	_, err = builder.BuildDirty("diff", 0, "codex", "thermonuclear", "high")
+	assert.ErrorContains(t, err, "rubrc")
 }
 
 func TestCustomReviewReadsAbsoluteRepoConfiguredPath(t *testing.T) {
@@ -342,4 +347,17 @@ func TestReviewResultRubricCommitAndRange(t *testing.T) {
 			assert.Equal(t, []byte("Inspect safety\n"), result.Rubric)
 		})
 	}
+}
+
+func TestCustomReviewIndexPreservesStringAccess(t *testing.T) {
+	got, err := renderReviewTemplate("example", `{{ index .ReviewType 0 }} {{ index .Includes "rule" 1 }} {{ index .Includes "empty" }}`, map[string]string{"rule": "ab", "empty": ""}, true)
+	require.NoError(t, err)
+	assert.Equal(t, "101 98 ", got)
+
+	got, err = renderReviewTemplate("example", `{{ index .Includes }}`, map[string]string{"rule": "ab"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, "map[rule:ab]", got)
+
+	_, err = renderReviewTemplate("example", `{{ index nil }}`, nil, true)
+	require.ErrorContains(t, err, "index of untyped nil")
 }

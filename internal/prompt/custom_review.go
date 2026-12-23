@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"text/template"
 
@@ -175,11 +176,51 @@ func (b *Builder) renderCustomReview(repoCfg *config.RepoConfig, resolved config
 	return trimmed + structuredReviewOutputInstruction, true, []byte(trimmed + "\n"), nil
 }
 
+// Go's built-in index ignores missingkey=error. Keep string indexing
+// available both directly and after looking up an include.
+func reviewTemplateIndex(value any, keys ...any) (any, error) {
+	if value == nil {
+		return nil, fmt.Errorf("index of untyped nil")
+	}
+	for _, key := range keys {
+		switch v := value.(type) {
+		case map[string]string:
+			name, ok := key.(string)
+			if !ok {
+				return nil, fmt.Errorf("include name must be a string")
+			}
+			value, ok = v[name]
+			if !ok {
+				return nil, fmt.Errorf("map has no entry for key %q", name)
+			}
+		case string:
+			i := reflect.ValueOf(key)
+			var offset uint64
+			switch {
+			case i.CanInt():
+				offset = uint64(i.Int())
+			case i.CanUint():
+				offset = i.Uint()
+			default:
+				return nil, fmt.Errorf("string index must be an integer")
+			}
+			if offset >= uint64(len(v)) {
+				return nil, fmt.Errorf("string index out of range: %v", key)
+			}
+			value = v[offset]
+		default:
+			return nil, fmt.Errorf("cannot index %T", value)
+		}
+	}
+	return value, nil
+}
+
 // renderReviewTemplate parses the template and, if execute is set, renders it.
 // Validation can't execute one whose files are out of scope.
 func renderReviewTemplate(reviewType, text string, includes map[string]string, execute bool) (string, error) {
 	tmpl, err := template.New(reviewType).
 		Option("missingkey=error").
+		Funcs(template.FuncMap{"index": reviewTemplateIndex}).
 		Parse(text)
 	if err != nil {
 		return "", fmt.Errorf(
