@@ -1073,3 +1073,13 @@ func TestReviewDirtyExcludedLocalKataFile(t *testing.T) {
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
 	require.ErrorContains(t, err, "the only changed file is excluded")
 }
+
+func TestReviewDirtyStagedTrackedKataFile(t *testing.T) {
+	repo, _ := setupTestEnvironment(t)
+	repo.CommitFile(".kata.local.toml", "[project]\n", "track local override")
+	repo.WriteFile(".kata.local.toml", "[server]\n")
+	repo.RunGit("add", ".kata.local.toml")
+	repo.WriteFile(".kata.local.toml", "[project]\n")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.ErrorContains(t, err, "no changes to review (diff is empty)")
+}

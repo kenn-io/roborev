@@ -352,12 +352,11 @@ Examples:
 				}
 
 				if diffContent == "" && !prompt.HasDependencyMetadataFiles(dirtyFiles) {
-					pathspec := append(git.ReviewPathspecArgs(excludes...), git.ExcludeLocalKataPathspec)
-					included, err := git.GetDirtyFilesChanged(root, pathspec...)
+					included, err := git.HasReviewableDirtyChanges(root, excludes...)
 					if err != nil {
 						return fmt.Errorf("list uncommitted files left after exclusions: %w", err)
 					}
-					if len(included) == 0 {
+					if !included {
 						return &prompt.NoReviewableChangesError{Ref: "the working tree", Excluded: len(dirtyFiles)}
 					}
 					return fmt.Errorf("no changes to review (diff is empty)")
