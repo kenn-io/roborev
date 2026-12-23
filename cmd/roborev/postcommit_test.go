@@ -1764,6 +1764,14 @@ func TestPostCommitAmendPendingDuringPause(t *testing.T) {
 }
 
 func TestPostCommitPauseAfterDisablingBatching(t *testing.T) {
+	for _, scenario := range []string{"rename", "amend"} {
+		t.Run(scenario, func(t *testing.T) {
+			testPauseAfterDisablingBatching(t, scenario)
+		})
+	}
+}
+
+func testPauseAfterDisablingBatching(t *testing.T, scenario string) {
 	repo, mux := setupTestEnvironment(t)
 	var paused atomic.Bool
 	reviews := make(chan string, 4)
@@ -1791,10 +1799,17 @@ func TestPostCommitPauseAfterDisablingBatching(t *testing.T) {
 	require.Len(t, reviews, 1)
 	require.Equal(t, base+".."+last, <-reviews)
 
-	repo.Run("branch", "-m", "renamed")
+	if scenario == "rename" {
+		repo.Run("branch", "-m", "renamed")
+	}
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 0`)
 	paused.Store(true)
-	commit("four")
+	if scenario == "amend" {
+		repo.Run("commit", "--amend", "-m", "amended")
+		runPostCommit(t, "--repo", repo.Dir)
+	} else {
+		commit("four")
+	}
 	commit("five")
 	paused.Store(false)
 	commit("six")

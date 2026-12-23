@@ -358,9 +358,11 @@ func resolvePostCommitCheckpoint(
 	state *postCommitBatchState,
 	orphans map[string]postCommitBatchEntry,
 ) (checkpoint string, hasCheckpoint, stateChanged, hadPending bool) {
+	// Rewinding a reviewed tip after an amend can make a finished batch look pending.
+	before := state.Branches[branch]
+	hadPending = before.Checkpoint != before.Tip
 	changed := propagateEscapedPostCommitRange(ctx, root, branch, head, state)
 	own, hasOwn := state.Branches[branch]
-	hadPending = own.Checkpoint != own.Tip
 	if len(orphans) == 0 {
 		return own.Checkpoint, hasOwn, changed, hadPending
 	}

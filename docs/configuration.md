@@ -1505,7 +1505,7 @@ Timers are per repository and branch, shared across linked worktrees. If timer
 registration fails, the hook attempts to enqueue the accumulated range
 immediately. Timers are canceled when the daemon stops; pending checkpoints
 remain on disk and the next commit or push retries them. In a bare repository,
-keep a linked worktree until its quiet-period review has finished.
+keep the worktree you committed in until its quiet-period review has finished.
 
 Batch checkpoints are stored per branch in shared Git metadata, so linked
 worktrees use the same pending range. The pre-push hook attempts to queue a
