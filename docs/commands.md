@@ -222,8 +222,8 @@ roborev doctor                   # Diagnose setup and configuration problems
 
 If `.roborev.toml` already exists, `roborev init --agent codex` doesn't change
 it. To set this repo's default agent, set `agent = 'codex'` in `.roborev.toml`,
-above any `[section]`. Workflow settings in `.roborev.toml`, like `review_agent`,
-override that default.
+above any `[section]`. Workflow settings in `.roborev.toml`, like
+`review_agent`, override that default.
 
 When the binary was built without the production web assets, the human-readable
 `roborev version` output appends
