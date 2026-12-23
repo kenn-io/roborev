@@ -140,7 +140,8 @@
         break;
       case "x": {
         const jobsStore = stores.roborevJobs;
-        const xId = jobsStore?.getSelectedJobId();
+        const xId =
+          jobsStore?.getSelectedJobId() ?? jobsStore?.getHighlightedJobId();
         const selected = getSelectedJob(stores, xId);
         if (
           jobsStore &&
@@ -155,7 +156,8 @@
       }
       case "r": {
         const jobsStore = stores.roborevJobs;
-        const rId = jobsStore?.getSelectedJobId();
+        const rId =
+          jobsStore?.getSelectedJobId() ?? jobsStore?.getHighlightedJobId();
         const selected = getSelectedJob(stores, rId);
         if (
           jobsStore &&

@@ -1102,4 +1102,40 @@ describe("App", () => {
 
     expect(location.pathname).toBe("/reviews/19");
   });
+
+  const queue = [
+    job,
+    { ...job, id: 18, status: "done" },
+    { ...job, id: 19 },
+    { ...job, id: 20 },
+  ];
+
+  async function press(key: string): Promise<void> {
+    await fireEvent.keyDown(document.activeElement!, { key });
+    await tick();
+  }
+
+  test("cancels and reruns the highlighted row with no review open", async () => {
+    const { actions } = await showQueue(queue);
+
+    await press("j");
+    await press("x");
+    await vi.waitFor(() => expect(actions).toEqual(["cancel 17"]));
+    await press("j");
+    await press("r");
+
+    await vi.waitFor(() => expect(actions).toEqual(["cancel 17", "rerun 18"]));
+  });
+
+  test("cancels the open review rather than the highlighted row", async () => {
+    const { actions, row } = await showQueue(queue);
+
+    row(19).focus();
+    await fireEvent.click(row(19));
+    await press("j");
+    expect(row(20)).toHaveFocus();
+    await press("x");
+
+    await vi.waitFor(() => expect(actions).toEqual(["cancel 19"]));
+  });
 });
