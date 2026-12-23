@@ -121,7 +121,7 @@ Examples:
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "count open reviews without fetching or compacting them")
 	cmd.Flags().IntVar(&limit, "limit", 20, "maximum number of reviews with usable findings to compact, across all compact jobs")
 	cmd.Flags().BoolVar(&wait, "wait", false, "wait for every enqueued compact job to complete, even after one fails, and show each result")
-	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "timeout per job for --wait mode (e.g., 15m, 1h); 0 or negative values use the 10m default")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "how long --wait waits for each job (e.g., 15m, 1h); a job that takes longer keeps running in the background; 0 or negative values use the 10m default")
 
 	return cmd
 }
