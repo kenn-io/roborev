@@ -615,8 +615,20 @@ func validateAgentReferences(cfg any) error {
 	})
 }
 
+func isAgentKey(tag string) bool {
+	if tag == "agent" || strings.HasSuffix(tag, "_agent") {
+		return true
+	}
+	_, level, ok := strings.Cut(tag, "_agent_")
+	if !ok || level == "" {
+		return false
+	}
+	_, err := NormalizeReasoning(level)
+	return err == nil
+}
+
 // walkAgentReferences calls visit for every agent name a config struct sets:
-// string fields tagged "agent" or "*_agent", "agents" slices, and the keys of
+// agent settings (including reasoning overrides), "agents" slices, and the keys of
 // "reviews" maps. The path is the dotted TOML key that holds the name.
 func walkAgentReferences(value reflect.Value, path string, visit func(path, name string) error) error {
 	if !value.IsValid() {
@@ -645,8 +657,7 @@ func walkAgentReferences(value reflect.Value, path string, visit func(path, name
 		}
 		field := value.Field(i)
 
-		if field.Kind() == reflect.String &&
-			(tag == "agent" || strings.HasSuffix(tag, "_agent")) {
+		if field.Kind() == reflect.String && isAgentKey(tag) {
 			if err := visit(fieldPath, field.String()); err != nil {
 				return err
 			}
