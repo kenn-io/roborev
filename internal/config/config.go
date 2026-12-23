@@ -2815,7 +2815,7 @@ func writeGlobalFile(path string, data []byte, validate bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	f, err := atomicfile.Create(path, atomicfile.WithPrivate(), atomicfile.WithFollowLink())
+	f, err := atomicfile.Create(path, atomicfile.WithPerm(0o600), atomicfile.WithFollowLink())
 	if err != nil {
 		return err
 	}

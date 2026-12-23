@@ -96,9 +96,12 @@ func (cw *ConfigWatcher) Start(ctx context.Context) error {
 	// Watch the directory containing the config file, not the file itself.
 	// This handles editors that do atomic writes (delete + create).
 	configDir := filepath.Dir(cw.configPath)
-	configFile := filepath.Base(cw.configPath)
-
-	if err := watcher.Add(configDir); err != nil {
+	target, _ := filepath.EvalSymlinks(cw.configPath)
+	err = watcher.Add(configDir)
+	if err == nil && target != "" && filepath.Dir(target) != configDir {
+		err = watcher.Add(filepath.Dir(target))
+	}
+	if err != nil {
 		watcher.Close()
 		cw.cfgMu.Lock()
 		cw.watcher = nil
@@ -106,7 +109,7 @@ func (cw *ConfigWatcher) Start(ctx context.Context) error {
 		return err
 	}
 
-	go cw.watchLoop(ctx, configFile)
+	go cw.watchLoop(ctx, target)
 	return nil
 }
 
@@ -170,7 +173,7 @@ func (cw *ConfigWatcher) ReloadCounter() uint64 {
 	return cw.reloadCounter
 }
 
-func (cw *ConfigWatcher) watchLoop(ctx context.Context, configFile string) {
+func (cw *ConfigWatcher) watchLoop(ctx context.Context, target string) {
 	// Debounce timer to handle rapid file changes
 	var debounceTimer *time.Timer
 	debounceDelay := 200 * time.Millisecond
@@ -187,7 +190,7 @@ func (cw *ConfigWatcher) watchLoop(ctx context.Context, configFile string) {
 			}
 
 			// Only react to changes to our config file
-			if filepath.Base(event.Name) != configFile {
+			if event.Name != filepath.Clean(cw.configPath) && event.Name != target {
 				continue
 			}
 

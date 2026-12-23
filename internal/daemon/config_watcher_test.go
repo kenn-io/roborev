@@ -356,6 +356,22 @@ func TestConfigWatcher_ReloadCounter(t *testing.T) {
 	assert.Equal(t, uint64(2), h.Watcher.ReloadCounter(), "After second reload, ReloadCounter = %d, want 2", h.Watcher.ReloadCounter())
 }
 
+func TestConfigWatcher_ReloadsSymlinkTarget(t *testing.T) {
+	t.Parallel()
+	target := filepath.Join(t.TempDir(), "shared.toml")
+	writeTestFile(t, target, `default_agent = "test"`)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.Symlink(target, path))
+	cw := setupUnstartedWatcher(t, path)
+	require.NoError(t, cw.Start(t.Context()))
+	t.Cleanup(cw.Stop)
+
+	require.NoError(t, config.UpdateGlobalField(path, &config.Config{DefaultAgent: "gemini"}, "default_agent"))
+	require.Eventually(t, func() bool {
+		return cw.Config().DefaultAgent == "gemini"
+	}, reloadTimeout, 10*time.Millisecond)
+}
+
 func TestConfigWatcher_AtomicSaveViaRename(t *testing.T) {
 	t.Parallel()
 	h := newConfigWatcherHarness(t, `default_agent = "codex"`)
