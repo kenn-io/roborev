@@ -24,7 +24,6 @@ import (
 	"github.com/BurntSushi/toml"
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/atomicfile"
-	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agentname"
@@ -2356,16 +2355,12 @@ func ResolveExcludePatternsLocal(
 // .roborev.toml not yet committed). This mirrors loadGuidelines
 // to prevent untrusted branches from controlling review scope.
 func loadRepoExcludePatterns(ctx context.Context, repoPath string) []string {
-	if defaultBranch, err := gitrepo.DefaultBranch(ctx, repoPath); err == nil {
-		cfg, err := LoadRepoConfigFromRef(repoPath, defaultBranch)
-		if err != nil {
-			if IsConfigParseError(err) {
-				return nil
-			}
-			// Fall through to filesystem
-		} else if cfg != nil {
-			return cfg.ExcludePatterns
-		}
+	onDefault := LoadDefaultBranchConfig(ctx, repoPath)
+	if onDefault.Err != nil && IsConfigParseError(onDefault.Err) {
+		return nil
+	}
+	if onDefault.Config != nil {
+		return onDefault.Config.ExcludePatterns
 	}
 	if fsCfg, err := LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
 		return fsCfg.ExcludePatterns

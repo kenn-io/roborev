@@ -1188,9 +1188,9 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 	// Load review guidelines from the default branch (origin/main,
 	// origin/master, etc.). Branch-specific guidelines are intentionally
 	// ignored to prevent prompt injection from untrusted PR authors.
-	if defaultBranch, err := gitrepo.DefaultBranch(ctx, repoPath); err == nil {
+	if onDefault := config.LoadDefaultBranchConfig(ctx, repoPath); onDefault.Branch != "" {
+		defaultBranch, cfg, err := onDefault.Branch, onDefault.Config, onDefault.Err
 		readReviewMD = func() string { return reviewMDFromRef(repoPath, defaultBranch) }
-		cfg, err := config.LoadRepoConfigFromRef(repoPath, defaultBranch)
 		if err != nil {
 			if config.IsConfigParseError(err) {
 				// A broken config suppresses every fallback, REVIEW.md
