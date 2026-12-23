@@ -175,13 +175,42 @@ func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
 
 func TestExpandAndReadFilesLeftoverGitFile(t *testing.T) {
 	repo := newTestGitRepo(t)
-	repo.WriteFile("old/.git", "gitdir: ../missing\n")
+	repo.CommitFile("sub/app.go", "sub", "add sub")
+	repo.Run("rm", "-r", "--cached", "sub")
+	repo.Run("update-index", "--add", "--cacheinfo", "160000,"+repo.HeadSHA()+",sub")
+	repo.WriteFile(".gitignore", "secret.go\nprivate/\n")
+	for _, dir := range []string{"old", "private", "sub"} {
+		repo.WriteFile(dir+"/.git", "gitdir: ../missing\n")
+	}
 	repo.WriteFile("old/app.go", "app")
-	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"./..."})
-	require.NoError(t, err)
-	assert.Equal(t, map[string]string{filepath.Join("old", "app.go"): "app"}, files)
+	repo.WriteFile("old/secret.go", "secret")
+	repo.WriteFile("old/pkg/lib.go", "lib")
+	repo.WriteFile("private/app.go", "private")
 
-	_, err = expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"*/*"})
+	app := filepath.Join("old", "app.go")
+	all := map[string]string{app: "app", filepath.Join("old", "pkg", "lib.go"): "lib"}
+	for pattern, want := range map[string]map[string]string{
+		"./...":    all,
+		"old":      all,
+		"*/*.go":   {app: "app"},
+		"old/pkg":  {filepath.Join("old", "pkg", "lib.go"): "lib"},
+		"private":  {},
+		"sub":      {},
+		"sub/*.go": {},
+	} {
+		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
+		require.NoError(t, err, pattern)
+		assert.Equal(t, want, files, pattern)
+	}
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"*"})
+	require.NoError(t, err)
+	assert.Subset(t, files, all)
+	assert.NotContains(t, files, filepath.Join("old", "secret.go"))
+	assert.NotContains(t, files, filepath.Join("private", "app.go"))
+	assert.NotContains(t, files, filepath.Join("sub", "app.go"))
+
+	repo.WriteFile("old/.git", "junk\n")
+	_, err = expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"old"})
 	require.Error(t, err)
 }
 
