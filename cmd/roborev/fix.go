@@ -1243,7 +1243,7 @@ func runFixList(
 				cmd.Printf("  Files:    %s\n", strings.Join(files, ", "))
 			}
 		} else {
-			cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
+			cmd.Printf("  Git Ref:  %s\n", shortRef(job.GitRef))
 		}
 		if job.Branch != "" {
 			cmd.Printf("  Branch:   %s\n", job.Branch)

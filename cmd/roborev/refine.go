@@ -1307,7 +1307,7 @@ func runRefineList(
 		}
 
 		cmd.Printf("Job #%d\n", job.ID)
-		cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
+		cmd.Printf("  Git Ref:  %s\n", shortRef(job.GitRef))
 		if job.Branch != "" {
 			cmd.Printf("  Branch:   %s\n", job.Branch)
 		}

@@ -4779,3 +4779,26 @@ func TestFixPanelCommitComment(t *testing.T) {
 	require.NoError(t, fixSingleJob(cmd, repo.Dir, 99, fixOptions{agentName: "test"}, &fixSessionTracker{base: fixAgent, out: io.Discard}))
 	assert.Contains(t, prompt, "Keep the helper intact")
 }
+
+func TestListReviewRange(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	ref := "e5a4145" + strings.Repeat("a", 33) + ".." + repo.HeadSHA()
+	newMockDaemonBuilder(t).
+		WithJobs([]storage.ReviewJob{{
+			ID: 42, RepoPath: repo.Dir, GitRef: ref, Status: storage.JobStatusDone,
+			JobType: storage.JobTypeReview, Verdict: new("F"),
+		}}).
+		WithReview(42, "Missing error handling").
+		Build()
+
+	for name, list := range map[string]func(*cobra.Command) error{
+		"fix":    func(cmd *cobra.Command) error { return runFixList(cmd, "", true, false, false, false) },
+		"refine": func(cmd *cobra.Command) error { return runRefineList(cmd, refineOptions{allBranches: true}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := runWithOutput(t, repo.Dir, list)
+			require.NoError(t, err)
+			assert.Contains(t, out, "Git Ref:  e5a4145.."+repo.HeadSHA()[:7])
+		})
+	}
+}
