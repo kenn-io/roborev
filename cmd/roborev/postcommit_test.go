@@ -130,15 +130,19 @@ func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"skipped":true,"reason":"reviews are paused"}`))
+		_, _ = w.Write([]byte(`{"skipped":true,"reason":"reviews are paused for this repository"}`))
 	})
 	logFile := patchHookLog(t)
+	repo.CommitFile("base.txt", "base", "base")
 	repo.CommitFile("file.txt", "content", "initial")
 	runPostCommit(t, "--repo", repo.Dir)
 	data, err := os.ReadFile(logFile)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"outcome":"skip"`)
 	assert.Contains(t, string(data), "reviews are paused")
+	path, err := postCommitBatchStatePath(repo.Dir)
+	require.NoError(t, err)
+	assert.NoFileExists(t, path)
 }
 
 func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
@@ -429,6 +433,33 @@ post_commit_review = "branch"
 			assert.Equal(t, base+".."+head, req.GitRef)
 		})
 	}
+}
+
+func TestPostCommitBatchPausedUntilNextCommit(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := make(chan daemon.EnqueueRequest, 4)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemon.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		requests <- req
+		if len(requests) == 1 {
+			_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
+	base := repo.CommitFile("base.txt", "base", "base")
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 3`)
+	for _, name := range []string{"a", "b", "c"} {
+		repo.CommitFile(name, name, name)
+		runPostCommit(t, "--repo", repo.Dir)
+	}
+	require.Len(t, requests, 1)
+	head := repo.CommitFile("d", "d", "d")
+	runPostCommit(t, "--repo", repo.Dir)
+	require.Len(t, requests, 2)
+	<-requests
+	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 }
 
 func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {

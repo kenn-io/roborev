@@ -173,7 +173,7 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	third := repo.CommitFile("a.txt", "c\n", "third")
 	response = postCommitEnqueue(t, server, repo, third)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Contains(response.Body.String(), "paused")
+	assert.Contains(response.Body.String(), "removed")
 	response = postCommitEnqueue(t, server, other, otherSHA)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 	enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: third})

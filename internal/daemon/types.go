@@ -76,6 +76,8 @@ type ErrorResponse struct {
 	Error string `json:"error"`
 }
 
+const ReviewsPausedReason = "reviews are paused for this repository"
+
 type EnqueueSkippedResponse struct {
 	Skipped bool   `json:"skipped"`
 	Reason  string `json:"reason"`

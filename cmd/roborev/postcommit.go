@@ -316,9 +316,14 @@ func postCommitCmd() *cobra.Command {
 				), daemonErrorMessage(resp.StatusCode, body), singleCommit)
 			}
 
-			checkpointErr := advancePostCommitBatch(ctx, root, batch)
 			var skipped daemon.EnqueueSkippedResponse
 			_ = json.Unmarshal(body, &skipped)
+			var checkpointErr error
+			if skipped.Skipped && skipped.Reason == daemon.ReviewsPausedReason {
+				keepPending(false)
+			} else {
+				checkpointErr = advancePostCommitBatch(ctx, root, batch)
+			}
 			message := fmt.Sprintf(
 				"enqueued ref=%s branch=%s", gitRef, branchName,
 			)

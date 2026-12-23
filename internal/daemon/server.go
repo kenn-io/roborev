@@ -3508,9 +3508,13 @@ func (s *Server) humaEnqueue(
 			return errorJSON(http.StatusInternalServerError, err.Error()), nil
 		}
 		if state != "" {
+			reason := ReviewsPausedReason
+			if state == storage.RepoReviewsRemoved {
+				reason = "this repository was removed from roborev"
+			}
 			return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 				Skipped: true,
-				Reason:  "reviews are paused for this repository",
+				Reason:  reason,
 			})
 		}
 	}
