@@ -1731,3 +1731,41 @@ func TestPostCommitLogsInvalidUTF8Branch(t *testing.T) {
 	assert.Contains(t, string(data), `"outcome":"fail"`)
 	assert.Contains(t, string(data), "encode enqueue request")
 }
+
+func TestPostCommitPauseAfterDisablingBatching(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	var paused atomic.Bool
+	reviews := make(chan string, 4)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		if paused.Load() {
+			_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
+			return
+		}
+		var req daemon.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		reviews <- req.GitRef
+		w.WriteHeader(http.StatusCreated)
+	})
+
+	commit := func(name string) string {
+		head := repo.CommitFile(name, name, name)
+		runPostCommit(t, "--repo", repo.Dir)
+		return head
+	}
+	base := repo.CommitFile("base", "base", "base")
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 3`)
+	commit("one")
+	commit("two")
+	last := commit("three")
+	require.Len(t, reviews, 1)
+	require.Equal(t, base+".."+last, <-reviews)
+
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 0`)
+	paused.Store(true)
+	commit("four")
+	commit("five")
+	paused.Store(false)
+	commit("six")
+	require.Len(t, reviews, 1)
+	assert.Equal(t, "HEAD", <-reviews)
+}

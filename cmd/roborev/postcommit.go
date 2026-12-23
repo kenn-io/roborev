@@ -319,7 +319,8 @@ func postCommitCmd() *cobra.Command {
 			var skipped daemon.EnqueueSkippedResponse
 			_ = json.Unmarshal(body, &skipped)
 			var checkpointErr error
-			if skipped.Skipped && skipped.Reason == daemon.ReviewsPausedReason {
+			paused := skipped.Skipped && skipped.Reason == daemon.ReviewsPausedReason
+			if paused && !(batch.ClearCheckpoint && batch.Pending <= 1) {
 				keepPending(false)
 			} else {
 				checkpointErr = advancePostCommitBatch(ctx, root, batch)

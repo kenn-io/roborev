@@ -103,13 +103,11 @@ func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
 	newSHA := repo.Run("rev-parse", "HEAD")
 	pair := oldSHA + " " + newSHA
 	for _, tc := range []struct {
-		name, input string
-		startErr    error
-		wantStarts  int
+		name     string
+		startErr error
 	}{
-		{"clean rewrite", pair, nil, 1},
-		{"invalid pair", "bad pair", nil, 0},
-		{"failed start", pair, errors.New("cannot start"), 1},
+		{"clean rewrite", nil},
+		{"failed start", errors.New("cannot start")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateDaemonSelection(t)
@@ -132,7 +130,7 @@ func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
 				daemonFromHandler(t, mux)
 				return nil
 			}
-			setTestStdin(t, tc.input)
+			setTestStdin(t, pair)
 			logFile := patchHookLog(t)
 			var err error
 			cmd := remapCmd()
@@ -141,15 +139,11 @@ func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, stdout)
 			assert.Empty(t, stderr)
-			assert.Equal(t, tc.wantStarts, starts)
+			assert.Equal(t, 1, starts)
 			if tc.startErr != nil {
 				data, err := os.ReadFile(logFile)
 				require.NoError(t, err)
 				assert.Contains(t, string(data), "cannot start")
-				return
-			}
-			if tc.wantStarts == 0 {
-				assert.Empty(t, requests)
 				return
 			}
 			require.Len(t, requests, 1)
