@@ -16,14 +16,6 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-const CleanPanelSummary = "All reviews passed."
-
-// IsCleanPanelSummary also recognizes summaries saved by older versions.
-func IsCleanPanelSummary(summary string) bool {
-	summary = strings.TrimSpace(summary)
-	return strings.EqualFold(summary, CleanPanelSummary) || strings.EqualFold(summary, "No issues found.")
-}
-
 // ErrAllFailed is returned by Synthesize when every review job
 // in the batch failed (excluding all-quota-skipped batches).
 var ErrAllFailed = errors.New(
@@ -217,7 +209,7 @@ func runSynthesis(
 		switch summary := strings.TrimSpace(doc.Summary); {
 		case len(doc.Findings) > 0:
 			output = failedReviewerVerdict + "\n\n" + output
-		case summary == "" || IsCleanPanelSummary(summary):
+		case summary == "" || summary == "No issues found.":
 			output = failedReviewerVerdict + "\n"
 		default:
 			output = failedReviewerVerdict + "\n\n## Summary\n\n" + summary + "\n"

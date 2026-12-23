@@ -930,7 +930,7 @@ func TestSynthesisAllPassingSkipsAgent(t *testing.T) {
 	tc.assertJobStatus(t, synth.ID, storage.JobStatusDone)
 	review, err := tc.DB.GetReviewByJobID(synth.ID)
 	require.NoError(t, err)
-	assert.Equal("All reviews passed.", review.StructuredOutput["summary"])
+	assert.Equal("No issues found.", review.StructuredOutput["summary"])
 	assert.Equal(1, strings.Count(review.Output, "No issues found."))
 	assert.Equal(storage.VerdictPass, storage.ParseVerdict(review.Output))
 	assert.False(synthCalled, "clean panels must not invoke an extra synthesis agent")

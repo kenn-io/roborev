@@ -109,7 +109,7 @@ func (wp *WorkerPool) processSynthesisJob(
 	default:
 		if allMembersPassed(results, succeeded) && !anyRetainedFindings(succeeded) {
 			doc := structuredreview.Document{
-				SchemaVersion: structuredreview.SchemaVersion, Summary: reviewpkg.CleanPanelSummary,
+				SchemaVersion: structuredreview.SchemaVersion, Summary: "No issues found.",
 				Verdict: structuredreview.VerdictPass, Findings: []structuredreview.Finding{},
 			}
 			// Member statistics credit a clean panel from its members alone,
@@ -322,7 +322,7 @@ func filterSucceeded(results []reviewpkg.ReviewResult) []reviewpkg.ReviewResult 
 
 // anyRetainedFindings reports whether a passing member still carries findings
 // below the panel threshold. Those must reach the synthesized output, so the
-// clean-panel shortcut is not allowed to replace them with a clean summary.
+// clean-panel shortcut is not allowed to replace them with "No issues found."
 func anyRetainedFindings(succeeded []reviewpkg.ReviewResult) bool {
 	for _, r := range succeeded {
 		if r.Structured != nil {
@@ -349,7 +349,7 @@ func annotateLocalPanelOutcome(job *storage.ReviewJob, doc *structuredreview.Doc
 	if line == "" {
 		return
 	}
-	if outcome.blocked && len(doc.Findings) == 0 && !doc.UnableToReview() && reviewpkg.IsCleanPanelSummary(doc.Summary) {
+	if outcome.blocked && len(doc.Findings) == 0 && !doc.UnableToReview() && strings.EqualFold(strings.TrimSpace(doc.Summary), "No issues found.") {
 		doc.Summary = ""
 	}
 	summary := strings.TrimSpace(doc.Summary)
