@@ -161,6 +161,13 @@ enablement overrides against their global experiment definitions. All complete
 experiment definitions are checked, including disabled experiments, so a new
 definition can be validated before it is enabled.
 
+Validation also catches values that roborev would otherwise replace with a
+default, such as an `agent_quota_cooldown` of `"5 minutes"`. Unknown keys print
+a warning on stderr and don't fail validation.
+
+It loads the template and include files of custom review types and reports
+missing files and template errors. `--global` skips repository-relative files.
+
 ## Project Defaults by Git Remote
 
 To use a different review model or reasoning level for selected projects without
@@ -914,6 +921,12 @@ Custom domain-specific review types are configured under
 optional agent, model, and reasoning overrides. See
 [Custom Review Types](/docs/advanced/custom-review-types/) for path rules,
 template values, structured output, and examples.
+
+A review type in your global configuration can use a template or include that
+only some of your repositories have. It can't run in a repository without that
+file, so `roborev config validate` names the review type and the missing file in
+a warning there, but still succeeds. With `--global` or outside a repository, it
+doesn't look for repository-relative files.
 
 ### Strict Review Tool Policies
 
@@ -3181,8 +3194,9 @@ List fields replace defaults wholesale. Setting an empty list (e.g.
 `trigger_paths = []`) disables that family of heuristics for the repo. Unset
 list fields inherit the next layer's value.
 
-Invalid globs and uncompilable regexes fail validation at startup so config
-typos surface loudly instead of silently suppressing every dispatch.
+If automatic design reviews are enabled in the global config, the daemon won't
+start while that file has an invalid glob or regex. To check a repository's
+patterns too, run `roborev config validate` inside it.
 
 ### Classifier
 

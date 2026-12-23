@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -167,6 +168,10 @@ func hasGitDirMetadata(gitPath string) (bool, error) {
 	return !headInfo.IsDir(), nil
 }
 
+func globalConfigLoadError(err error) error {
+	return withHint(fmt.Errorf("load global config: %w", err), "fix "+config.GlobalConfigPath()+" and try again")
+}
+
 // getValueForScope retrieves a single config key value from the appropriate scope.
 func getValueForScope(ctx context.Context, resolver RepoResolver, key string, scope configScope) (string, error) {
 	switch scope {
@@ -260,7 +265,7 @@ func configValidateCmd() *cobra.Command {
 				return usageErr(cmd, err)
 			}
 			if err := validateConfigForScope(
-				defaultRepoResolver{ctx: cmd.Context()}, scope,
+				defaultRepoResolver{ctx: cmd.Context()}, scope, cmd.ErrOrStderr(),
 			); err != nil {
 				return err
 			}
@@ -274,12 +279,12 @@ func configValidateCmd() *cobra.Command {
 	return cmd
 }
 
-func validateConfigForScope(resolver RepoResolver, scope configScope) error {
+func validateConfigForScope(resolver RepoResolver, scope configScope, warnings io.Writer) error {
 	switch scope {
 	case scopeGlobal:
 		globalCfg, err := config.LoadGlobalFrom(config.GlobalConfigPath())
 		if err != nil {
-			return fmt.Errorf("load global config: %w", err)
+			return globalConfigLoadError(err)
 		}
 		if err := globalCfg.Validate(); err != nil {
 			return fmt.Errorf("validate global config: %w", err)
@@ -288,11 +293,11 @@ func validateConfigForScope(resolver RepoResolver, scope configScope) error {
 			return fmt.Errorf("validate global config: %w", err)
 		}
 		if err := config.ValidateExperimentConfigs(
-			globalCfg, nil, nil, structuredReviewExperimentCheck(globalCfg),
+			globalCfg, nil, nil, experimentReviewCheck("", globalCfg),
 		); err != nil {
 			return fmt.Errorf("validate global config: %w", err)
 		}
-		return nil
+		return checkSettings(warnings, "", nil, globalCfg)
 
 	case scopeLocal:
 		repoPath, err := requireRepoRoot(resolver)
@@ -316,16 +321,16 @@ func validateConfigForScope(resolver RepoResolver, scope configScope) error {
 			return fmt.Errorf("validate local config: %w", err)
 		}
 		if err := config.ValidateRepoExperimentConfigs(
-			repoCfg, rawRepo, structuredReviewExperimentCheck(nil),
+			repoCfg, rawRepo, experimentReviewCheck(repoPath, nil),
 		); err != nil {
 			return fmt.Errorf("validate local config: %w", err)
 		}
-		return nil
+		return checkSettings(warnings, repoPath, repoCfg, nil)
 
 	default:
 		globalCfg, err := config.LoadGlobalFrom(config.GlobalConfigPath())
 		if err != nil {
-			return fmt.Errorf("load global config: %w", err)
+			return globalConfigLoadError(err)
 		}
 		repoPath, err := repoRoot(resolver)
 		if err != nil {
@@ -352,12 +357,60 @@ func validateConfigForScope(resolver RepoResolver, scope configScope) error {
 			return fmt.Errorf("validate merged config: %w", err)
 		}
 		if err := config.ValidateExperimentConfigs(
-			globalCfg, repoCfg, rawRepo, structuredReviewExperimentCheck(globalCfg),
+			globalCfg, repoCfg, rawRepo, experimentReviewCheck(repoPath, globalCfg),
 		); err != nil {
 			return fmt.Errorf("validate merged config: %w", err)
 		}
+		return checkSettings(warnings, repoPath, repoCfg, globalCfg)
+	}
+}
+
+func checkSettings(warnings io.Writer, repoPath string, repo *config.RepoConfig, global *config.Config) error {
+	warn := func(path string, keys []string) {
+		if len(keys) > 0 {
+			fmt.Fprintf(warnings, "Warning: %s: %s\n", unknownKeysCheck("", path, keys).Summary, strings.Join(keys, ", "))
+		}
+	}
+	if global != nil {
+		path := config.GlobalConfigPath()
+		warn(path, ignoredGlobalKeys(path, global))
+		if err := checkGlobalValues(global); err != nil {
+			return err
+		}
+	}
+	if repo != nil {
+		keys, _ := config.UnknownRepoKeys(repoPath)
+		warn(config.RepoConfigPath(repoPath), keys)
+		if err := config.CheckRepoSettings(repo); err != nil {
+			return fmt.Errorf("validate local config: %w", err)
+		}
+	}
+	if err := checkRepoSnapshotDir(repoPath); err != nil {
+		return err
+	}
+	if global != nil && repoPath != "" {
+		var local config.ScheduleConfig
+		if repo != nil {
+			local = repo.Schedule
+		}
+		if _, err := config.ResolveSchedule(global.Schedule, local); err != nil {
+			return err
+		}
+	}
+	return prompt.CheckCustomReviewTypes(repoPath, repo, global, warnings)
+}
+
+// checkRepoSnapshotDir applies even without a .roborev.toml, since reviews
+// then use the default snapshot directory. repoPath is empty outside a repo.
+func checkRepoSnapshotDir(repoPath string) error {
+	if repoPath == "" {
 		return nil
 	}
+	dir, err := config.ResolveSnapshotDir(repoPath)
+	if err != nil {
+		return err
+	}
+	return prompt.ValidateSnapshotRoot(repoPath, dir)
 }
 
 func checkGlobalValues(global *config.Config) error {
@@ -372,12 +425,12 @@ func checkGlobalValues(global *config.Config) error {
 	return nil
 }
 
-// structuredReviewExperimentCheck applies the custom review type agent check
-// to each experiment's config, since an experiment can move a review type or
-// panel member onto an agent that cannot run it.
-func structuredReviewExperimentCheck(globalCfg *config.Config) config.ExperimentConfigCheck {
+func experimentReviewCheck(repoPath string, global *config.Config) config.ExperimentConfigCheck {
 	return func(effective *config.RepoConfig, raw map[string]any) error {
-		return agent.ValidateStructuredReviewConfig(effective, globalCfg, raw)
+		if err := agent.ValidateStructuredReviewConfig(effective, global, raw); err != nil {
+			return err
+		}
+		return prompt.CheckCustomReviewTypes(repoPath, effective, global, io.Discard)
 	}
 }
 
@@ -490,7 +543,7 @@ func listGlobalConfig() error {
 	}
 	raw, err := config.LoadRawGlobal()
 	if err != nil {
-		return fmt.Errorf("load global config: %w", err)
+		return globalConfigLoadError(err)
 	}
 	printKeyValues(config.ListExplicitKeys(cfg, raw))
 	return nil
@@ -616,7 +669,7 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 	if isGlobal {
 		cfg, err := config.LoadGlobalClientFrom(path)
 		if err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
+			return withHint(fmt.Errorf("parse %s: %w", path, err), "fix "+path+" and try again")
 		}
 		if err := config.SetConfigValue(cfg, key, value); err != nil {
 			return err
