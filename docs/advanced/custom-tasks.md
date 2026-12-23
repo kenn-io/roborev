@@ -184,14 +184,9 @@ roborev daemon restart
 
 ### Agent-Specific Flags
 
-| Agent | Review Mode | Agentic Mode |
-|-------|-------------|--------------|
-| Codex | `--sandbox-cmd-allowlist ""` | `--dangerously-bypass-approvals-and-sandbox` |
-| Claude Code | Default behavior | `--dangerously-skip-permissions` |
-| Gemini | Default behavior | `--yolo --allowed-tools` |
-| Copilot | Default behavior | Manual approval required |
-| Cursor | Default behavior | `--yolo` |
-| OpenCode | Default behavior | Auto-approves in non-interactive mode |
+How strictly each mode is enforced depends on the agent. See
+[Agentic Support](/docs/agents/#agentic-support) for the flags and tool limits
+roborev uses with each one.
 
 ### Security Considerations
 
