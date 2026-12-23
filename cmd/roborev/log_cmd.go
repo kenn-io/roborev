@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -72,10 +70,10 @@ Examples:
 			}
 			defer resp.Body.Close()
 			if rawOutput && resp.StatusCode == http.StatusNotFound {
-				return missingJobLog(jobID)
+				return fmt.Errorf("no log file stored for job %d; it may not have been written yet, or 'roborev job log clean' or job_log_retention_days may have removed it", jobID)
 			}
 			if resp.StatusCode != http.StatusOK {
-				return fmt.Errorf("fetch log for job %d: daemon returned %s", jobID, resp.Status)
+				return fmt.Errorf("no log for job %d; daemon returned %s (use --raw for an orphaned log)", jobID, resp.Status)
 			}
 			out := cmd.OutOrStdout()
 			if showPath {
@@ -102,38 +100,14 @@ Examples:
 	return cmd
 }
 
-func missingJobLog(jobID int64) error {
-	return fmt.Errorf("no log file stored for job %d; it may not have been written yet, or 'roborev job log clean' or job_log_retention_days may have removed it", jobID)
-}
-
 func renderJobLog(ctx context.Context, jobID int64, out io.Writer, isTTY bool, api *roborevclient.Client) error {
 	resp, err := api.GetJobLogRaw(ctx, &generated.GetJobLogRequestOptions{Query: &generated.GetJobLogQuery{JobID: new(strconv.FormatInt(jobID, 10))}})
 	if err != nil {
 		return fmt.Errorf("fetch job log: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		// A formatted lookup also returns 404 when only the metadata is missing.
-		raw, err := api.GetJobLogRaw(ctx, &generated.GetJobLogRequestOptions{Query: &generated.GetJobLogQuery{JobID: new(strconv.FormatInt(jobID, 10)), Raw: new(true)}})
-		if err != nil {
-			return fmt.Errorf("fetch job log: %w", err)
-		}
-		defer raw.Body.Close()
-		switch raw.StatusCode {
-		case http.StatusOK:
-			return fmt.Errorf("job %d is not in the database; use --raw to read its log", jobID)
-		case http.StatusNotFound:
-			var detail daemon.ErrorResponse
-			if json.NewDecoder(resp.Body).Decode(&detail) == nil && detail.Error == "job not found" {
-				return fmt.Errorf("job %d not found", jobID)
-			}
-			return missingJobLog(jobID)
-		default:
-			return fmt.Errorf("fetch log for job %d: daemon returned %s", jobID, raw.Status)
-		}
-	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fetch log for job %d: daemon returned %s", jobID, resp.Status)
+		return fmt.Errorf("no log for job %d; load metadata for formatted log (use --raw for an orphaned log): daemon returned %s", jobID, resp.Status)
 	}
 	return renderLogResponse(resp, out, isTTY)
 }
