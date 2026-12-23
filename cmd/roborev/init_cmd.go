@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -165,7 +164,7 @@ func initCmd() *cobra.Command {
 					}
 				}
 			} else {
-				printReady(ctx, root)
+				fmt.Println("Ready! Every commit will now be automatically reviewed.")
 			}
 			fmt.Println()
 			fmt.Println("Commands:")
@@ -186,17 +185,6 @@ func initCmd() *cobra.Command {
 	cmd.AddCommand(ghActionCmd())
 
 	return cmd
-}
-
-// printReady prints init's success line. git am runs post-applypatch rather than
-// post-commit, so only promise every commit when both hooks run roborev.
-func printReady(ctx context.Context, root string) {
-	if githook.HookActive(ctx, root, "post-applypatch") {
-		fmt.Println("Ready! Every commit will now be automatically reviewed.")
-		return
-	}
-	fmt.Println("Ready, but commits made by 'git am' won't be reviewed.")
-	fmt.Println("Make your post-applypatch hook run 'roborev post-commit'.")
 }
 
 func ensureSnapshotDirIgnored(root string) error {

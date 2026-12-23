@@ -527,7 +527,6 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 		}
 	}
 	add(skills)
-	withPolicy := spec.agent == AgentCodex
 	for _, other := range supportedAgents {
 		if other.agent == spec.agent {
 			continue
@@ -548,7 +547,6 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 			return nil, err
 		}
 		add(set)
-		withPolicy = withPolicy || other.agent == AgentCodex
 	}
 
 	if !different {
@@ -562,9 +560,6 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 	for i := range shared {
 		skill := &shared[i]
 		skill.Content = sharedSkill(skill.DirName, skill.Content, disable[skill.DirName])
-		if !withPolicy {
-			skill.OpenAIYAML = nil
-		}
 	}
 	return shared, nil
 }
