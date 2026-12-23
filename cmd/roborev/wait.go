@@ -119,7 +119,11 @@ Examples:
 			// Validate git ref before contacting daemon
 			var sha string
 			if ref != "" {
-				repoRoot, _ := gitrepo.Root(ctx, ".")
+				repoRoot, err := gitrepo.Root(ctx, ".")
+				if err != nil {
+					return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev wait 42)")),
+						"change into a git repository, or use a job ID: roborev wait --job 42")
+				}
 				resolved, err := gitrepo.Resolve(ctx, repoRoot, ref)
 				if err != nil {
 					return withHint(invalidValue(fmt.Errorf("invalid git ref: %s", ref)), "check the ref and commit first if the repository has no commits, or pass a job ID: roborev wait --job 42")

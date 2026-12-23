@@ -621,3 +621,10 @@ func TestWaitFoldedFindings(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitOutsideRepository(t *testing.T) {
+	chdir(t, t.TempDir())
+	cmd := waitCmd()
+	cmd.SetArgs([]string{})
+	require.ErrorContains(t, cmd.Execute(), "not in a git repository; use a job ID instead")
+}
