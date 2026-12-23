@@ -599,6 +599,21 @@ func stateBeforeFix(ctx context.Context, repoRoot string) (string, map[string]st
 	return head, files, nil
 }
 
+// stateBeforeBranchFix is stateBeforeFix for a --branch analysis. It refuses
+// when the checkout has left the branch the job analyzed.
+func stateBeforeBranchFix(ctx context.Context, ep daemon.DaemonEndpoint, jobID int64, repoRoot, branchFlag string) (string, map[string]string, error) {
+	if branchFlag != "" {
+		job, err := newDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(30*time.Second)).getJob(ctx, jobID)
+		if err != nil {
+			return "", nil, fmt.Errorf("check analyzed branch: %w", err)
+		}
+		if current := gitrepo.CurrentBranch(ctx, repoRoot); current != job.Branch {
+			return "", nil, fmt.Errorf("analyzed branch %q but now on %q (analysis job %d stays open)", job.Branch, current, jobID)
+		}
+	}
+	return stateBeforeFix(ctx, repoRoot)
+}
+
 // runAnalyzeAndFix waits for the analysis and runs the fix agent locally.
 func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot string, jobID int64, analysisType *analyze.AnalysisType, opts analyzeOptions) error {
 	ctx := cmd.Context()
@@ -651,7 +666,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", fixAgentName)
 	}
 
-	headBefore, before, err := stateBeforeFix(ctx, repoRoot)
+	headBefore, before, err := stateBeforeBranchFix(ctx, ep, jobID, repoRoot, opts.branch)
 	if err != nil {
 		return err
 	}
