@@ -191,6 +191,11 @@ type CIConfig struct {
 	// timeout are canceled. Default: "15m". Set to "0" to disable.
 	BatchTimeout string `toml:"batch_timeout"`
 
+	// CompleteMergedReviews allows in-flight CI panel runs and due review
+	// attempts to finish and post their review comment even after the PR
+	// merges. Closed unmerged PRs are still canceled. Default: false.
+	CompleteMergedReviews bool `toml:"complete_merged_reviews"`
+
 	// GitHub App authentication (optional — comments appear as bot instead of personal account)
 	GitHubAppConfig
 }

@@ -2103,8 +2103,8 @@ func (p *CIPoller) guardPanelPostTarget(ctx context.Context, row *storage.CIPane
 		p.releasePanelClaim(row.ID)
 		return false
 	}
-	if !target.Open && !target.Merged {
-		log.Printf("CI poller: PR %s#%d is closed unmerged, abandoning panel %d",
+	if !target.Open && !(target.Merged && p.completeMergedReviews()) {
+		log.Printf("CI poller: PR %s#%d is closed/merged, abandoning panel %d",
 			row.GithubRepo, row.PRNumber, row.ID)
 		p.deletePanelAndAttempt(row, "closed-PR")
 		return false
@@ -2830,7 +2830,7 @@ func (p *CIPoller) retryAttemptPR(
 			ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), err)
 		return ghPR{}, false
 	}
-	if !target.Open && !target.Merged {
+	if !target.Open && !(target.Merged && p.completeMergedReviews()) {
 		p.deleteClosedPRAttempts(ghRepo, attempt.PRNumber)
 		return ghPR{}, false
 	}
@@ -2880,9 +2880,17 @@ func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 	}
 }
 
-// shouldKeepPanelPR keeps in-flight panels alive while the PR is still open
-// or has merged (early-merging PRs finish and post their review). Only PRs
-// confirmed closed-unmerged are canceled. Errors fail open.
+func (p *CIPoller) completeMergedReviews() bool {
+	if p.cfgGetter == nil {
+		return false
+	}
+	cfg := p.cfgGetter.Config()
+	return cfg != nil && cfg.CI.CompleteMergedReviews
+}
+
+// shouldKeepPanelPR keeps in-flight panels alive while the PR is still open,
+// or after merge when [ci] complete_merged_reviews is enabled. Closed unmerged
+// PRs are always canceled. Errors fail open.
 func (p *CIPoller) shouldKeepPanelPR(ctx context.Context, ghRepo string, prNumber int) bool {
 	if p.prPostTargetFn == nil && p.isPROpenFn != nil {
 		return p.isPROpenFn(ghRepo, prNumber)
@@ -2891,7 +2899,7 @@ func (p *CIPoller) shouldKeepPanelPR(ctx context.Context, ghRepo string, prNumbe
 	if err != nil {
 		return true
 	}
-	return target.Open || target.Merged
+	return target.Open || (target.Merged && p.completeMergedReviews())
 }
 
 // closedPRCleanupCandidates returns the deduplicated PR numbers to open-check for
