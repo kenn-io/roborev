@@ -1057,3 +1057,12 @@ func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
 	assert.Contains(t, received, "+final finding line\n")
 	assert.Greater(t, len(received), 200*1024)
 }
+
+func TestReviewDirtyExcludedFiles(t *testing.T) {
+	repo, _ := setupTestEnvironment(t)
+	repo.CommitFile(".roborev.toml", "exclude_patterns = [\"gen/\"]\n", "exclude generated files")
+	repo.CommitFile("gen/a.py", "initial\n", "initial")
+	repo.WriteFile("gen/a.py", "changed\n")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.ErrorContains(t, err, "the only changed file is excluded from review by exclude_patterns")
+}

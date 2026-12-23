@@ -288,6 +288,8 @@ roborev review --branch --panel branch_final  # Run a named review panel
 roborev review --branch --panel none          # Force single-agent review
 ```
 
+When exclusions remove every changed file, `--dirty` reports how many files were excluded.
+
 | Flag | Description |
 |------|-------------|
 | `--all` | Show low-severity and unlikely findings with `--wait` (local reviews always show all findings) |
