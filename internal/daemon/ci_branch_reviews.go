@@ -41,7 +41,7 @@ func (p *CIPoller) pollDefaultBranch(ctx context.Context, ghRepo string, cfg *co
 		return fmt.Errorf("find local repo for %s: %w", ghRepo, err)
 	}
 	fetchErr := p.callGitFetch(ctx, ghRepo, repo.RootPath)
-	branch, err := p.remoteDefaultBranch(ctx, ghRepo, repo.RootPath)
+	branch, err := p.defaultBranchFn(ctx, ghRepo, repo.RootPath)
 	switch {
 	case fetchErr != nil && err != nil:
 		return fmt.Errorf("git fetch: %w", fetchErr)
