@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -205,11 +206,13 @@ func runSynthesis(
 	}
 	output := doc.Markdown(opts.MinSeverity)
 	if failed > 0 && !doc.UnableToReview() && doc.Passed(opts.MinSeverity) {
-		// The document renders "No issues found.", which reads as a pass.
-		if len(doc.Findings) == 0 {
-			output = failedReviewerVerdict + "\n"
-		} else {
+		switch summary := strings.TrimSpace(doc.Summary); {
+		case len(doc.Findings) > 0:
 			output = failedReviewerVerdict + "\n\n" + output
+		case summary == "" || summary == "No issues found.":
+			output = failedReviewerVerdict + "\n"
+		default:
+			output = failedReviewerVerdict + "\n\n## Summary\n\n" + summary + "\n"
 		}
 	}
 	return SynthesisResult{

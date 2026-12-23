@@ -687,6 +687,19 @@ func TestSynthesizedCommentKeepsFoldClosedAtTransportLimit(t *testing.T) {
 	assert.Contains(t, result.GitHubComment, "Synthesized from 2 reviews")
 }
 
+func TestSynthesizeFailedReviewerPreservesSummary(t *testing.T) {
+	doc := StructuredReview{Summary: "The parser now accepts quoted paths.", Verdict: "pass"}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	a := &structuredBatchAgent{name: "summary-synthesis", result: raw}
+	agent.RegisterForTest(t, a)
+	results := []ReviewResult{{Status: ResultDone, Structured: &doc}, {Status: ResultFailed}}
+	result, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: a.Name()})
+	require.NoError(t, err)
+	assert.Contains(t, result.Output, "## Summary\n\n"+doc.Summary)
+	assert.NotContains(t, result.Output, "No issues found.")
+}
+
 func TestSynthesizeIncompleteReviewers(t *testing.T) {
 	doc := StructuredReview{Summary: "No issues found.", Verdict: "pass"}
 	raw, err := json.Marshal(doc)
