@@ -23,8 +23,9 @@ type defaultBranchConfigs struct {
 
 // RememberDefaultBranchConfigs returns a context under which
 // LoadDefaultBranchConfig reads each repository once. A review job uses it: its
-// steps each need this configuration, every read starts several Git processes,
-// and all steps should follow the same settings.
+// steps each need this configuration, and every read starts several Git
+// processes. It covers only the committed .roborev.toml. REVIEW.md and an
+// uncommitted .roborev.toml are still read each time.
 func RememberDefaultBranchConfigs(ctx context.Context) context.Context {
 	return context.WithValue(ctx, defaultBranchConfigsKey{},
 		&defaultBranchConfigs{byRepo: map[string]DefaultBranchConfig{}})
