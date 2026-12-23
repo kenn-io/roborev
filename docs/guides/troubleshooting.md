@@ -147,8 +147,10 @@ fi
 "$ROBOREV" post-commit
 ```
 
-If you already had a post-commit hook, roborev adds the same call to it inside a
-`_roborev_hook` function.
+If you already had a post-commit hook written as a shell script, roborev adds
+the same call to it inside a `_roborev_hook` function. roborev doesn't edit
+hooks in other languages, such as Python or Node.js; make those run
+`roborev post-commit` themselves.
 
 If the file is missing, run `roborev hook install` to create it.
 

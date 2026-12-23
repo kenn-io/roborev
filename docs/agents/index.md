@@ -367,7 +367,7 @@ both modes:
 | Droid | `--auto low`, which permits file edits | `--auto medium` |
 | Kilo | No permission flags | `--auto` |
 | Kiro | No permission flags | `--trust-all-tools` |
-| Pi | `--tools read,grep,find,ls` | No tool limits |
+| Pi | `--tools read,grep,find,ls`, plus `json_output` for structured reviews; see [Pi](#pi) | No tool limits |
 | Grok Build | Layered read-only limits; see [Grok Build](#review-vs-agentic-launch-lines) | `--always-approve` |
 | Muse Code | Allows only `read_file` and `search` | `--yolo` |
 | omp | Allows only `read`, `grep`, and `glob` | `--approval-mode yolo` |
@@ -375,6 +375,10 @@ both modes:
 With `disable_codex_sandbox = true`, Codex reviews also run with
 `--dangerously-bypass-approvals-and-sandbox`. Copilot versions without
 `--allow-all-tools` get no permission flags in either mode.
+
+ACP agents aren't in the table because their permissions come from the modes in
+their own `[acp.<name>]` configuration; see
+[ACP modes](/docs/advanced/acp/#modes).
 
 See [Custom Tasks & Agentic Mode](/docs/advanced/custom-tasks/) for details on
 review vs agentic modes.
