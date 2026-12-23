@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -384,7 +383,7 @@ type fixJobParams struct {
 	// Classify is the rate-limit classifier used for the commit-retry
 	// path. nil defaults to agent.ClassifyLimit. Tests inject a stub.
 	Classify agent.LimitClassifier
-	// Enqueue queues a review of a commit that the commit retry builds on.
+	// Enqueue queues each fix commit for review.
 	// Required with Failover.
 	Enqueue func(sha string)
 }
@@ -487,9 +486,9 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		out = io.Discard
 	}
 
-	before, err := git.SnapshotDirtyFiles(ctx, params.RepoRoot)
+	headBefore, before, err := stateBeforeFix(ctx, params.RepoRoot)
 	if err != nil {
-		return nil, fmt.Errorf("snapshot before fix: %w", err)
+		return nil, err
 	}
 
 	var switchHead string
@@ -498,16 +497,14 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		if err != nil && params.Failover != nil {
 			if backup, writer := params.Failover(err); backup != nil {
 				params.Agent, out, params.Failover = backup, writer, nil
-				switchHead, _ = gitrepo.Resolve(ctx, params.RepoRoot, "HEAD")
+				switchHead, _ = detectNewCommit(ctx, params.RepoRoot, headBefore)
+				if switchHead != "" {
+					params.Enqueue(switchHead)
+				}
 				return params.runAgent(ctx, backup, objective, prompt, out)
 			}
 		}
 		return result, err
-	}
-
-	headBefore, err := gitrepo.Resolve(ctx, params.RepoRoot, "HEAD")
-	if err != nil && !gitrepo.IsUnbornHead(ctx, params.RepoRoot) {
-		return nil, fmt.Errorf("resolve HEAD: %w", err)
 	}
 
 	agentOutput, agentErr := run(params.Agent, fixGoalObjective, fixPrompt)
@@ -518,19 +515,17 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	snapshotAfter := func() (map[string]string, string, error) {
 		sha, committed := detectNewCommit(ctx, params.RepoRoot, headBefore)
 		if committed && sha != switchHead {
+			if params.Enqueue != nil {
+				params.Enqueue(sha)
+			}
 			return nil, sha, nil
 		}
 		after, err := git.SnapshotDirtyFiles(ctx, params.RepoRoot)
 		if err != nil {
-			if committed {
-				params.Enqueue(sha)
-			}
 			return nil, "", fmt.Errorf("snapshot after fix: %w", err)
 		}
-		// Queue the failed agent's partial commit, but handle the backup's
-		// remaining edits as uncommitted on either attempt.
+		// The primary's commit is already queued. Retry only the remaining edits.
 		if committed && len(agentChangedFiles(before, after)) > 0 {
-			params.Enqueue(sha)
 			headBefore = sha
 			sha = ""
 		}
@@ -544,9 +539,16 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 
+	uncommittedResult := func() (*fixJobResult, error) {
+		unchanged, err := git.DirtyFilesUnchanged(ctx, params.RepoRoot, before, after)
+		if err != nil {
+			return nil, fmt.Errorf("snapshot after fix: %w", err)
+		}
+		return &fixJobResult{AgentOutput: agentOutput, NoChanges: unchanged}, nil
+	}
 	changed := agentChangedFiles(before, after)
 	if headBefore == "" || len(changed) == 0 {
-		return &fixJobResult{AgentOutput: agentOutput, NoChanges: maps.Equal(before, after)}, nil
+		return uncommittedResult()
 	}
 
 	fmt.Fprint(out, "\nNo commit was created. Re-running agent with commit instructions...\n\n")
@@ -598,7 +600,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	if sha != "" {
 		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
-	return &fixJobResult{AgentOutput: agentOutput, NoChanges: maps.Equal(before, after)}, nil
+	return uncommittedResult()
 }
 
 // resolveFixModel determines the model for a fix operation, skipping
@@ -1492,11 +1494,8 @@ func runFixStep(
 		}
 	}
 
-	if result.CommitCreated {
-		if !opts.quiet {
-			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
-		}
-		p.Enqueue(result.NewCommitSHA)
+	if result.CommitCreated && !opts.quiet {
+		reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 	}
 	result.EnqueueFailed = enqueueFailed
 	return result, nil

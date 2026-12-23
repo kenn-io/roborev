@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -564,10 +563,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 func stateBeforeFix(ctx context.Context, repoRoot string) (string, map[string]string, error) {
 	head, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 	if err != nil && !gitrepo.IsUnbornHead(ctx, repoRoot) {
-		// Retry once: an empty HEAD here would count any later read as a new commit.
-		if head, err = gitrepo.Resolve(ctx, repoRoot, "HEAD"); err != nil {
-			return "", nil, fmt.Errorf("resolve HEAD: %w", err)
-		}
+		return "", nil, fmt.Errorf("resolve HEAD: %w", err)
 	}
 	files, err := git.SnapshotDirtyFiles(ctx, repoRoot)
 	if err != nil {
@@ -667,7 +663,11 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		}
 	}
 
-	if !commitCreated && (snapshotErr != nil || maps.Equal(before, after)) {
+	var unchanged bool
+	if !commitCreated && snapshotErr == nil {
+		unchanged, snapshotErr = git.DirtyFilesUnchanged(ctx, repoRoot, before, after)
+	}
+	if snapshotErr != nil || unchanged {
 		if !opts.quiet {
 			if snapshotErr != nil {
 				cmd.Printf("\nWarning: snapshot after fix: %v\n", snapshotErr)

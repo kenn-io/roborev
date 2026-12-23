@@ -1889,7 +1889,7 @@ func TestFixJobDirectExistingEdits(t *testing.T) {
 }
 
 func TestRunFixStep_UncommittedChanges(t *testing.T) {
-	for _, outcome := range []string{"restored", "snapshot error", "other edits remain", "hidden untracked"} {
+	for _, outcome := range []string{"restored", "restaged", "snapshot error", "other edits remain", "hidden untracked"} {
 		t.Run(outcome, func(t *testing.T) {
 			repo := createTestRepo(t, map[string]string{"file": "base"})
 			hidden := outcome == "hidden untracked"
@@ -1897,6 +1897,10 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 				repo.Run("config", "status.showUntrackedFiles", "no")
 			} else {
 				repo.WriteFile("file", "mine")
+			}
+			if outcome == "restaged" {
+				repo.Run("add", "file")
+				repo.Run("restore", "--source=HEAD", "file")
 			}
 			if outcome == "other edits remain" {
 				repo.WriteFile("notes", "mine")
@@ -1907,6 +1911,8 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 				if calls == 1 {
 					if outcome == "snapshot error" {
 						repo.WriteFile(".git/index", "invalid")
+					} else if outcome == "restaged" {
+						repo.Run("add", "file")
 					} else if hidden {
 						repo.WriteFile("new.txt", "fix")
 					} else {
@@ -1929,9 +1935,9 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert := assert.New(t)
-			assert.False(result.NoChanges)
+			assert.Equal(outcome == "restaged", result.NoChanges)
 			assert.False(result.CommitCreated)
-			assert.Equal(outcome != "restored", strings.Contains(out.String(), "Changes were made but not committed"))
+			assert.Equal(outcome != "restored" && outcome != "restaged", strings.Contains(out.String(), "Changes were made but not committed"))
 			if hidden {
 				assert.Equal(2, calls)
 			} else {
@@ -4422,7 +4428,7 @@ func (a *resumableFixPrimary) WithSessionID(id string) agent.Agent {
 }
 
 func TestFixBackupAgent(t *testing.T) {
-	for _, mode := range []string{"missing backup", "rewrite config", "primary committed", "batch", "commit retry fails", "partial retry", "partial commit", "both fail", "resume session", "cancel", "plan", "dirty plan"} {
+	for _, mode := range []string{"missing backup", "rewrite config", "primary committed", "batch", "commit retry fails", "partial retry", "partial commit", "both commit", "both fail", "resume session", "cancel", "plan", "dirty plan"} {
 		t.Run(mode, func(t *testing.T) {
 			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			var queued []string
@@ -4461,7 +4467,7 @@ func TestFixBackupAgent(t *testing.T) {
 					repo.WriteFiles(map[string]string{".roborev.toml": `fix_backup_agent = "missing-backup"`})
 				case "primary committed":
 					repo.Run("commit", "--allow-empty", "-m", "Completed fix")
-				case "partial commit":
+				case "partial commit", "both commit":
 					repo.Run("commit", "--allow-empty", "-m", "Partial fix")
 					partial = repo.HeadSHA()
 					repo.WriteFiles(map[string]string{"unfinished": "primary edit"})
@@ -4562,7 +4568,7 @@ func TestFixBackupAgent(t *testing.T) {
 					assert.Contains(t, out.String(), "Changes were made but not committed")
 					assert.Contains(t, repo.Run("status", "--porcelain"), "?? notes.txt")
 				}
-				if mode == "partial commit" {
+				if mode == "partial commit" || mode == "both commit" {
 					assert.Empty(t, repo.Run("status", "--porcelain"))
 					assert.Equal(t, []string{partial, repo.HeadSHA()}, queued)
 				}
