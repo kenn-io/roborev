@@ -35,7 +35,7 @@ function Invoke-WebRequest {
 func TestInstallWhileRunning(t *testing.T) {
 	dir := installDir(t)
 	backup := filepath.Join(dir, ".roborev-install-manual.exe.old")
-	require.NoError(t, os.WriteFile(backup, []byte("keep"), 0600))
+	require.NoError(t, os.WriteFile(backup, []byte("keep"), 0o600))
 
 	cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", mockDownload+`
 $ErrorActionPreference = 'Stop'
@@ -63,7 +63,7 @@ try {
 func TestInstallRestoresPreviousBinary(t *testing.T) {
 	dir := installDir(t)
 	exe := filepath.Join(dir, "roborev.exe")
-	require.NoError(t, os.WriteFile(exe, []byte("old binary"), 0600))
+	require.NoError(t, os.WriteFile(exe, []byte("old binary"), 0o600))
 
 	cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", mockDownload+`
 $ErrorActionPreference = 'Stop'
