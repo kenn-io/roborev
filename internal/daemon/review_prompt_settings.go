@@ -110,8 +110,13 @@ func resolveSuppliedReviewExecution(in singleAgentInputs) (resolvedSingleAgent, 
 	}
 	settings := in.req.ReviewSettings
 	resolution.BackupAgent = ""
+	backupAgent := settings.BackupAgent
+	if agent.CanonicalName(resolution.PreferredAgent) == "codex" && strings.TrimSpace(in.req.Provider) != "" {
+		// The provider selection belongs to Codex, even if the backup also accepts a provider.
+		backupAgent = ""
+	}
 	// No repository/default backup can fill an explicitly empty supplied backup.
-	selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(nil, resolution.PreferredAgent, in.cfg, settings.BackupAgent)
+	selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(nil, resolution.PreferredAgent, in.cfg, backupAgent)
 	if err != nil {
 		return resolvedSingleAgent{}, err
 	}

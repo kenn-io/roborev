@@ -322,3 +322,44 @@ func TestSuppliedReviewRerunPersistsOverrides(t *testing.T) {
 	assert.Equal(t, model, updated.Model)
 	assert.Equal(t, reasoning, updated.Reasoning)
 }
+
+func TestSuppliedCodexProviderDoesNotUsePiBackup(t *testing.T) {
+	server, db, tmpDir := newTestServer(t)
+	cfg := server.configWatcher.Config()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	cfg.CodexCmd, cfg.PiCmd = filepath.Join(tmpDir, "missing-codex"), executable
+	repo := testutil.NewGitRepo(t)
+	head := repo.CommitFile("file.txt", "target", "target")
+	settings := SuppliedReviewSettings{BackupAgent: "pi", BackupModel: "backup-model"}
+	req := EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: head, Agent: "codex", Provider: "openrouter", Model: "fixture-model",
+		ReviewPrompt: "Review.", ReviewSettings: &settings,
+	}
+	w := enqueueRaw(t, server, req)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "codex")
+
+	for _, synthesis := range []bool{false, true} {
+		var in EnqueueSuppliedPanelInput
+		in.Body.RepoPath, in.Body.GitRef = repo.Path(), head
+		in.Body.Members = []SuppliedPanelMember{{Name: "reviewer", ReviewPrompt: "Review.", SuppliedPanelExecution: SuppliedPanelExecution{Agent: "test"}}}
+		in.Body.Synthesis.Agent = "test"
+		execution := SuppliedPanelExecution{Agent: req.Agent, Provider: req.Provider, Model: req.Model}
+		if synthesis {
+			in.Body.Synthesis.SuppliedPanelExecution, in.Body.Synthesis.BackupAgent = execution, settings.BackupAgent
+		} else {
+			in.Body.Members[0].SuppliedPanelExecution, in.Body.Members[0].ReviewSettings = execution, settings
+		}
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/panel/enqueue", in.Body))
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	}
+	jobs, err := db.ListJobs("", "", 10, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
+
+	req.Provider = ""
+	job := enqueueViaHTTP(t, server, req)
+	assert.Equal(t, "pi", job.Agent)
+	assert.Equal(t, settings.BackupModel, job.Model)
+}
