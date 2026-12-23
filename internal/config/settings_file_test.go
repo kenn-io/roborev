@@ -266,3 +266,27 @@ func TestUpdateGlobalFieldClearInlineCost(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateFieldFollowsSymlink(t *testing.T) {
+	for _, name := range []string{"config.toml", ".roborev.toml"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, name)
+			target := filepath.Join(dir, "shared.toml")
+			require.NoError(t, os.WriteFile(target, []byte("# shared\nreview_agent = 'codex'\n"), 0o600))
+			require.NoError(t, os.Symlink("shared.toml", path))
+			if name == "config.toml" {
+				require.NoError(t, UpdateGlobalField(path, &Config{ReviewAgent: "gemini"}, "review_agent"))
+			} else {
+				require.NoError(t, UpdateRepoField(path, &RepoConfig{ReviewAgent: "gemini"}, "review_agent"))
+			}
+			link, err := os.Readlink(path)
+			require.NoError(t, err)
+			assert.Equal(t, "shared.toml", link)
+			data, err := os.ReadFile(target)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "gemini")
+			assert.Contains(t, string(data), "# shared")
+		})
+	}
+}

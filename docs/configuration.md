@@ -83,6 +83,8 @@ masked.
 
 ### Set a value
 
+If the global or repository config is a symlink, `config set` updates its target and keeps the link.
+
 ```bash
 roborev config set default_agent codex --global
 roborev config set max_workers 8 --global

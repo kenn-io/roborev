@@ -2820,23 +2820,15 @@ func writeGlobalFile(path string, data []byte, validate bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-config-*.toml")
+	f, err := atomicfile.Create(path, atomicfile.WithPrivate(), atomicfile.WithFollowLink())
 	if err != nil {
 		return err
 	}
-	tmpPath := f.Name()
-	defer os.Remove(tmpPath)
-
+	defer f.Abort()
 	if _, err := f.Write(data); err != nil {
-		f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		return err
-	}
+	tmpPath := f.TempName()
 	if validate {
 		if _, err := LoadGlobalFrom(tmpPath); err != nil {
 			if strings.Contains(err.Error(), tmpPath) {
@@ -2845,7 +2837,7 @@ func writeGlobalFile(path string, data []byte, validate bool) error {
 			return err
 		}
 	}
-	return atomicfile.Replace(tmpPath, path)
+	return f.Commit()
 }
 
 func preserveLegacyEmbeddingAPIKeyEnvTOML(data []byte, cfg *Config) ([]byte, error) {
@@ -2988,28 +2980,7 @@ func SaveRepoConfigTo(path string, cfg *RepoConfig) error {
 }
 
 func writeRepoFile(path string, data []byte) error {
-	mode := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		mode = info.Mode()
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-repo-config-*.toml")
-	if err != nil {
-		return err
-	}
-	tmpPath := f.Name()
-	defer os.Remove(tmpPath)
-
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpPath, mode); err != nil {
-		return err
-	}
-	return atomicfile.Replace(tmpPath, path)
+	return atomicfile.WriteFile(path, data, atomicfile.WithPerm(0o644), atomicfile.WithPreserveMode(), atomicfile.WithFollowLink())
 }
 
 func filterUnintendedZeroRepoConfigKeys(
