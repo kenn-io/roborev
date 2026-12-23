@@ -361,6 +361,12 @@
     flex-basis: 0;
   }
 
+  /* It also runs into the cell's right padding, which keeps a short
+     branch whole on a phone without widening the column. */
+  .ref-line--range {
+    margin-right: calc(-1 * var(--space-4));
+  }
+
   .panel-status {
     flex-shrink: 0;
     color: var(--text-muted);

@@ -179,6 +179,41 @@ test.describe.serial("native review workspace", () => {
       .toBeLessThanOrEqual(0);
   });
 
+  test.describe("on a touch phone", () => {
+    // A touch device gets larger text, which leaves a range less room.
+    test.use({ hasTouch: true, isMobile: true });
+
+    test("keeps a short branch whole beside a commit range", async ({
+      page,
+    }) => {
+      await page.route("**/api/jobs?**", async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        for (const job of body.jobs) {
+          // A range review has no commit subject.
+          Object.assign(job, {
+            repo_name: "widgets",
+            branch: "main",
+            commit_subject: "",
+          });
+        }
+        await route.fulfill({ response, json: body });
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openReviews(page);
+
+      const branch = page
+        .locator(".job-row", {
+          has: page.locator(".git-ref", { hasText: ".." }),
+        })
+        .first()
+        .locator(".branch-name");
+      expect(
+        await branch.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(0);
+    });
+  });
+
   test("retries an older page that failed to load", async ({ page }) => {
     let failPages = true;
     await page.route("**/api/jobs?**", async (route) => {
