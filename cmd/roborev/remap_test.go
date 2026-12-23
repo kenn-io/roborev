@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/daemon"
 )
 
 func TestRemapStdinParsing(t *testing.T) {
@@ -85,6 +90,74 @@ func TestGitSHAValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := gitSHAPattern.MatchString(tt.input)
 			assert.Equal(t, got, tt.valid)
+		})
+	}
+}
+
+func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
+	repo := newTestGitRepo(t)
+	t.Chdir(repo.Dir)
+	repo.CommitFile("base", "base", "base")
+	oldSHA := repo.CommitFile("file", "change", "original")
+	repo.Run("commit", "--amend", "-m", "rewritten")
+	newSHA := repo.Run("rev-parse", "HEAD")
+	pair := oldSHA + " " + newSHA
+	for _, tc := range []struct {
+		name, input string
+		startErr    error
+		wantStarts  int
+	}{
+		{"clean rewrite", pair, nil, 1},
+		{"invalid pair", "bad pair", nil, 0},
+		{"failed start", pair, errors.New("cannot start"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateDaemonSelection(t)
+			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+			cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+			requests := make(chan daemon.RemapRequest, 1)
+			starts := 0
+			startDaemonForEnsure = func() error {
+				starts++
+				if tc.startErr != nil {
+					return tc.startErr
+				}
+				mux := http.NewServeMux()
+				mux.HandleFunc("/api/remap", func(w http.ResponseWriter, r *http.Request) {
+					var req daemon.RemapRequest
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					requests <- req
+					_, _ = io.WriteString(w, `{"remapped":1}`)
+				})
+				daemonFromHandler(t, mux)
+				return nil
+			}
+			input, err := os.CreateTemp(t.TempDir(), "pairs")
+			require.NoError(t, err)
+			defer input.Close()
+			_, err = input.WriteString(tc.input)
+			require.NoError(t, err)
+			_, err = input.Seek(0, io.SeekStart)
+			require.NoError(t, err)
+			original := os.Stdin
+			os.Stdin = input
+			t.Cleanup(func() { os.Stdin = original })
+			cmd := remapCmd()
+			cmd.SetArgs([]string{"--quiet"})
+			stdout, stderr := captureStdoutStderr(t, func() { err = cmd.Execute() })
+			require.NoError(t, err)
+			assert.Empty(t, stdout)
+			assert.Empty(t, stderr)
+			assert.Equal(t, tc.wantStarts, starts)
+			if tc.startErr != nil || tc.wantStarts == 0 {
+				assert.Empty(t, requests)
+				return
+			}
+			require.Len(t, requests, 1)
+			req := <-requests
+			require.Len(t, req.Mappings, 1)
+			assert.Equal(t, oldSHA, req.Mappings[0].OldSHA)
+			assert.Equal(t, newSHA, req.Mappings[0].NewSHA)
 		})
 	}
 }

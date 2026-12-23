@@ -107,6 +107,12 @@ new commits. Called automatically by the post-rewrite hook.`,
 				return nil
 			}
 
+			if err := ensureDaemonForHook(); err != nil {
+				if !quiet {
+					fmt.Fprintf(os.Stderr, "remap failed: %v\n", err)
+				}
+				return nil
+			}
 			ep := getDaemonEndpoint()
 			client := daemon.NewHTTPClient(ep)
 
