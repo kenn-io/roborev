@@ -1648,7 +1648,7 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `hook_timeout_seconds` | int | `3` (`30` on Windows) | Post-commit hook request timeout, in seconds. Raise it on Windows or large repos where the daemon's enqueue git calls are slow. Zero or negative values are ignored and fall back to the platform default | Yes |
 | `post_commit_batch_size` | int | `1` | Number of commits to accumulate before an automatic post-commit review. Values below `2` disable the count threshold. A repo `.roborev.toml` value overrides it. See [Post-commit review batching](#post-commit-review-batching) | Yes |
 | `post_commit_quiet_period` | string | - | Time without a new commit before reviewing a pending batch, as a Go duration such as `5m`. Empty or `0` disables the timer. A repo `.roborev.toml` value overrides it. See [Post-commit review batching](#post-commit-review-batching) | Yes |
-| `prompt_retention_days` | int | `0` | Delete the stored prompts of review and range jobs this many days after they finish. Zero or negative keeps prompts forever. See [Stored prompts and retention](#stored-prompts-and-retention) | Yes |
+| `prompt_retention_days` | int | `0` | Delete the stored prompts of review and range jobs this many days after they finish, except prompts supplied through the API. Zero or negative keeps prompts forever. See [Stored prompts and retention](#stored-prompts-and-retention) | Yes |
 | `job_log_retention_days` | int | `0` | Delete job log files older than this many days. Zero or negative keeps logs forever. See [Stored prompts and retention](#stored-prompts-and-retention) | Yes |
 | `agent_quota_cooldown` | string | `30m0s` | Maximum daemon-wide cooldown after an agent quota or session-limit error, as a Go duration such as `10m`, `30m`, or `1h` | Yes |
 | `allow_unsafe_agents` | bool | false | Enable agentic mode globally | Yes |
@@ -2043,6 +2043,9 @@ job_log_retention_days = 30  # remove job log files older than 30 days
     compact, synthesis, insights, and goal-review jobs, are kept. A rerun
     rebuilds review and range prompts from git whether or not the old prompt was
     removed, so removal only empties the prompt view of old jobs.
+- Review prompts you supply through the API are also kept, because roborev
+    cannot rebuild them. See
+    [Supplying a review prompt](/docs/automation/supplied-review-prompts/).
 - Removed prompts free space inside `reviews.db` that new jobs reuse. The file
     itself does not shrink.
 - While PostgreSQL sync is enabled, or was enabled when the daemon started, a
