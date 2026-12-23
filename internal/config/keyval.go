@@ -376,6 +376,25 @@ func localValue(global *Config, repo *RepoConfig, key, value string) (string, st
 	return value, "local"
 }
 
+// mergedAnalyzeValue overlays the repository's analysis settings on the global
+// ones. The origin is "local" when the global settings add nothing.
+func mergedAnalyzeValue(global, repo map[string]AnalyzeConfig, repoValue string) (string, string) {
+	merged := maps.Clone(global)
+	for name, local := range repo {
+		base := merged[name]
+		merged[name] = AnalyzeConfig{
+			Agent:     cmp.Or(strings.TrimSpace(local.Agent), base.Agent),
+			Model:     cmp.Or(strings.TrimSpace(local.Model), base.Model),
+			Reasoning: cmp.Or(strings.TrimSpace(local.Reasoning), base.Reasoning),
+		}
+	}
+	value := formatValue(reflect.ValueOf(merged))
+	if value == repoValue {
+		return value, "local"
+	}
+	return value, "local+global"
+}
+
 // MergedConfigWithOrigin returns merged settings with their origins.
 // Set requested to the key being read, or leave it empty to list all settings.
 // global is the loaded global config (already has defaults applied by LoadGlobal).
@@ -412,16 +431,7 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 				origin = "local+global"
 			}
 		case key == "analyze" && repo != nil && len(repo.Analyze) > 0 && len(global.Analyze) > 0:
-			merged := maps.Clone(global.Analyze)
-			for name, local := range repo.Analyze {
-				base := merged[name]
-				merged[name] = AnalyzeConfig{
-					Agent:     cmp.Or(strings.TrimSpace(local.Agent), base.Agent),
-					Model:     cmp.Or(strings.TrimSpace(local.Model), base.Model),
-					Reasoning: cmp.Or(strings.TrimSpace(local.Reasoning), base.Reasoning),
-				}
-			}
-			value, origin = formatValue(reflect.ValueOf(merged)), "local+global"
+			value, origin = mergedAnalyzeValue(global.Analyze, repo.Analyze, repoValMap[key])
 		case key == "exclude_patterns":
 			var local []string
 			if repo != nil {

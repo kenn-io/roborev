@@ -810,6 +810,14 @@ func TestMergedConfigWithOriginInheritance(t *testing.T) {
 	})
 }
 
+func TestMergedConfigWithOriginAnalyzeOverride(t *testing.T) {
+	global := DefaultConfig()
+	global.Analyze = map[string]AnalyzeConfig{"lookahead": {Agent: "codex"}}
+	repo := &RepoConfig{Analyze: map[string]AnalyzeConfig{"lookahead": {Agent: "claude"}}}
+	rows := toOriginMap(mergedRows(t, global, repo, nil, map[string]any{"analyze": true}))
+	assert.Equal(t, "local", rows["analyze"].Origin)
+}
+
 func TestMergedConfigWithOriginAdditive(t *testing.T) {
 	global := DefaultConfig()
 	repo := &RepoConfig{}
