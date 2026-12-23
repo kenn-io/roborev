@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"strings"
 
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -60,4 +61,37 @@ func applyJobFindingCounts(job *ReviewJob, structuredOutput sql.NullString) {
 		structured = &structuredOutput.String
 	}
 	job.FindingCounts = ReviewFindingCounts(structured)
+}
+
+// FindingCountsFromStructured derives severity counts from the stored
+// structured review document when the job projection did not carry them.
+func FindingCountsFromStructured(structured StructuredOutput) *FindingCounts {
+	if len(structured) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(structured)
+	if err != nil {
+		return nil
+	}
+	text := string(raw)
+	return ReviewFindingCounts(&text)
+}
+
+// IncompletePanelOutput removes the clean footer and older stored clean summaries.
+func IncompletePanelOutput(output string) string {
+	return strings.Replace(strings.TrimSuffix(output, "\nNo issues found.\n"), "## Summary\n\nNo issues found.\n\n**Reviewers:**", "## Summary\n\n**Reviewers:**", 1)
+}
+
+// IncompletePanel reports a failed synthesis with no findings to fix.
+func (j ReviewJob) IncompletePanel() bool {
+	return j.IsSynthesisJob() && j.Verdict != nil && *j.Verdict == "F" && j.FindingCounts != nil && *j.FindingCounts == (FindingCounts{})
+}
+
+// IncompletePanel uses the full review because its embedded job may lack counts.
+func (r Review) IncompletePanel() bool {
+	if r.Job == nil || !r.Job.IsSynthesisJob() || r.Verdict() != VerdictFail {
+		return false
+	}
+	counts := FindingCountsFromStructured(r.StructuredOutput)
+	return counts != nil && *counts == (FindingCounts{})
 }

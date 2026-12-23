@@ -165,7 +165,6 @@ To add an agent:
     `internal/ghaction/ghaction.go`, and to the `AgentInstallCmd` switch (and
     `AgentEnvVar` if it needs an API key) in the same file. Leaving an agent
     out of `allowedAgents` is deliberate for agents that cannot run in Actions.
-    Update the `--agent` help in `cmd/roborev/ghaction.go` to match.
 1. Add the agent to the `--agent` help strings in `cmd/roborev/init_cmd.go` and
     `cmd/roborev/review.go`.
 1. Add the agent to `expectedAgents` in

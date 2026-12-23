@@ -10,6 +10,15 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+func TestUnreadNoticeMixedCoverage(t *testing.T) {
+	notice := UnreadNotice([]ReviewResult{
+		{Status: ResultFailed, Error: TooLargeErrorPrefix + "limit", UnreadFiles: []string{"parser.go"}},
+		{Status: ResultFailed, Error: TooLargeErrorPrefix + "limit"},
+	})
+	assert.Contains(t, notice.Files, "`parser.go`")
+	assert.Contains(t, notice.Warning, "part of this change was too large for a reviewer to read.")
+}
+
 func TestTrimPartialRune(t *testing.T) {
 	assert := assert.New(t)
 

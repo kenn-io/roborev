@@ -2572,7 +2572,7 @@ func cleanShellToken(token string) string {
 // resolve, and reminding about them sent agents building whatever the design
 // review asked for.
 func countsAsFailedReview(job storage.ReviewJob) bool {
-	if job.ReviewType == config.ReviewTypeDesign {
+	if job.ReviewType == config.ReviewTypeDesign || job.IncompletePanel() {
 		return false
 	}
 	switch job.JobType {

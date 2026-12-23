@@ -559,7 +559,7 @@ func TestOutsideRepoHintListsCompletedFixJobs(t *testing.T) {
 		out, err := runWithOutput(t, outside, func(cmd *cobra.Command) error {
 			cmd.SetErr(&stderr)
 			if mode == "fix" {
-				return runFixList(cmd, "", true, false, false)
+				return runFixList(cmd, "", true, false, false, false)
 			}
 			return runCompact(cmd, compactOptions{allBranches: true})
 		})

@@ -670,7 +670,7 @@ func TestFormatPanelPRComment_TruncationUTF8Safe(t *testing.T) {
 		},
 	}
 
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "", review.UnreadCoverage{})
 
 	require.True(t, utf8.ValidString(comment), "truncated panel comment is not valid UTF-8")
 	assert.Contains(t, comment, "...(truncated)", "expected truncation suffix")
@@ -687,7 +687,7 @@ func TestFormatPanelPRComment_DoesNotTruncateWhenCommentFits(t *testing.T) {
 		},
 	}
 
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "", review.UnreadCoverage{})
 
 	assert.LessOrEqual(t, len(comment), review.MaxCommentLen)
 	assert.NotContains(t, comment, "...(truncated)")

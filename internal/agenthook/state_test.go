@@ -3673,3 +3673,10 @@ func TestPromptAndPostToolUseUseRepoFirstFailedReviewThreshold(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, resp.FailedReviewThreshold)
 }
+
+func TestIncompletePanelDoesNotTriggerReminder(t *testing.T) {
+	job := storage.ReviewJob{JobType: storage.JobTypeSynthesis, Verdict: new("F"), FindingCounts: &storage.FindingCounts{}}
+	assert.False(t, countsAsFailedReview(job))
+	job.FindingCounts.Low++
+	assert.True(t, countsAsFailedReview(job))
+}
