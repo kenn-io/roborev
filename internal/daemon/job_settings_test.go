@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,7 +16,7 @@ import (
 func TestCIReviewJobKeepsItsSettingsWhenTheDefaultBranchMoves(t *testing.T) {
 	assert := assert.New(t)
 	repo := testutil.NewGitRepo(t)
-	old := repo.CommitFile(".roborev.toml", "exclude_patterns = [\"old\"]\n[review]\nbinary_evidence = true\n", "old")
+	repo.CommitFile(".roborev.toml", "exclude_patterns = [\"old\"]\n[review]\nbinary_evidence = true\n", "old")
 	job := &storage.ReviewJob{JobType: storage.JobTypeRange, Source: storage.JobSourceCI, CIBaseBranch: "main"}
 	cfg := config.DefaultConfig()
 
@@ -36,6 +37,41 @@ func TestCIReviewJobKeepsItsSettingsWhenTheDefaultBranchMoves(t *testing.T) {
 	assert.False(next.BinaryEvidence, "the next job uses the new settings")
 	assert.NotContains(prompt.LoadGuidelines(ctx, repo.Path()), "New guidelines")
 	assert.Contains(prompt.LoadGuidelines(t.Context(), repo.Path()), "New guidelines")
-	assert.Equal(old, first.Ref, "templates are read from the commit that the settings came from")
 	assert.Equal([]string{"old"}, config.ResolveExcludePatterns(ctx, repo.Path(), nil, ""))
+}
+
+func TestCIReviewJobUsesTheTemplateThatBelongsToItsSettings(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	repo := tc.GitRepo
+	setRubric := func(file, text string) {
+		repo.CommitFiles(map[string]string{
+			file:            text,
+			".roborev.toml": "[review.types.custom]\ntemplate = \"" + file + "\"\n",
+		}, text)
+	}
+	setRubric("old.md", "Old rubric.")
+	branch := repo.Run("branch", "--show-current")
+	job := &storage.ReviewJob{
+		RepoID: tc.Repo.ID, JobType: storage.JobTypeReview, Source: storage.JobSourceCI,
+		CIBaseBranch: branch, ReviewType: "custom", GitRef: repo.HeadSHA(),
+	}
+	cfg := config.DefaultConfig()
+	build := func(ctx context.Context) string {
+		builder, err := tc.Pool.promptBuilderForJob(ctx, preparedJobCheckout{promptRepoPath: tc.TmpDir}, job, cfg)
+		require.NoError(t, err)
+		built, err := builder.BuildResultWithAdditionalContext(job.GitRef, 0, "test", job.ReviewType, "", "")
+		require.NoError(t, err)
+		return built.Prompt
+	}
+
+	ctx := config.RememberDefaultBranchConfigs(t.Context())
+	_, err := reviewJobSettings(ctx, job, tc.TmpDir, cfg)
+	require.NoError(t, err)
+	repo.Run("rm", "-q", "old.md")
+	setRubric("new.md", "New rubric.")
+
+	running := build(ctx)
+	assert.Contains(t, running, "Old rubric.")
+	assert.NotContains(t, running, "New rubric.")
+	assert.Contains(t, build(t.Context()), "New rubric.", "the next job uses the new template")
 }
