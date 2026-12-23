@@ -245,7 +245,9 @@ func TestRepoConfigLoadersRejectGlobalOnlyFixGuidelines(t *testing.T) {
 		"fix_guidelines":     `fix_guidelines = "Repo policy"`,
 		"ci.check_log_dir":   "[ci]\ncheck_log_dir = \"/logs\"\n",
 		"ci.check_model":     "[ci]\ncheck_model = \"high\"\n",
+		"ci.label_model":     "[ci]\nlabel_model = \"high\"\n",
 		"ci.check_reasoning": "[ci]\ncheck_reasoning = \"high\"\n",
+		"ci.label_reasoning": "[ci]\nlabel_reasoning = \"high\"\n",
 	} {
 		t.Run(key, func(t *testing.T) {
 			dir := newCommittedRepo(t, ".roborev.toml", contents)
@@ -2297,6 +2299,7 @@ func TestConfigValidateRejectsInvalidReasoningAndSeverity(t *testing.T) {
 		{name: "refine severity", key: "refine_min_severity", set: func(cfg *Config) { cfg.RefineMinSeverity = "urgent" }},
 		{name: "fix severity", key: "fix_min_severity", set: func(cfg *Config) { cfg.FixMinSeverity = "urgent" }},
 		{name: "ci check reasoning", key: "ci.check_reasoning", set: func(cfg *Config) { cfg.CI.CheckReasoning = "invalid" }},
+		{name: "ci label reasoning", key: "ci.label_reasoning", set: func(cfg *Config) { cfg.CI.LabelReasoning = "invalid" }},
 		{name: "ci severity", key: "ci.min_severity", set: func(cfg *Config) { cfg.CI.MinSeverity = "urgent" }},
 	}
 
