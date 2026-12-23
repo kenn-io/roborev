@@ -96,7 +96,7 @@ func (m model) renderFilterView() string {
 		}
 
 		if i == m.filterSelectedIdx {
-			b.WriteString(selectedStyle.Render(line))
+			b.WriteString(selectedStyle.Render("> " + line[2:]))
 		} else {
 			b.WriteString(line)
 		}
