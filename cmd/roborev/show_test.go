@@ -886,17 +886,19 @@ func TestShowNoComments(t *testing.T) {
 
 func TestShowNumericRefFallback(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		args       []string
-		refStatus  int
-		jobStatus  int
-		wantOutput string
-		wantError  string
-		wantNote   bool
-		wantCalls  []string
+		name          string
+		args          []string
+		refStatus     int
+		metadataError bool
+		jobStatus     int
+		wantOutput    string
+		wantError     string
+		wantNote      bool
+		wantCalls     []string
 	}{
 		{name: "commit review takes precedence", args: []string{"12345"}, refStatus: http.StatusOK, wantOutput: "commit review", wantCalls: []string{"sha"}},
 		{name: "missing commit review retries job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusOK, wantOutput: "job review", wantNote: true, wantCalls: []string{"sha", "metadata", "job"}},
+		{name: "metadata error still retries job", args: []string{"12345"}, refStatus: http.StatusNotFound, metadataError: true, jobStatus: http.StatusOK, wantOutput: "job review", wantNote: true, wantCalls: []string{"sha", "metadata", "job"}},
 		{name: "missing both reports job state", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantError: "job 12345 has no review: it failed", wantNote: true, wantCalls: []string{"sha", "metadata", "job"}},
 		{name: "server error does not retry", args: []string{"12345"}, refStatus: http.StatusInternalServerError, wantError: "500", wantCalls: []string{"sha"}},
 		{name: "prompt falls back to stored job", args: []string{"--prompt", "12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantOutput: "stored prompt", wantNote: true, wantCalls: []string{"sha", "metadata", "job"}},
@@ -943,6 +945,10 @@ func TestShowNumericRefFallback(t *testing.T) {
 					}
 				case "/api/jobs":
 					record("metadata")
+					if tc.metadataError {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
 					assert.Equal(t, "12345", r.URL.Query().Get("id"))
 					writeJobs(w, []storage.ReviewJob{{ID: 12345, Status: storage.JobStatusFailed, Prompt: "stored prompt"}})
 				}

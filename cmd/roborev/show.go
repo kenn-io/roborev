@@ -287,26 +287,22 @@ Examples:
 				job, err = newDaemonReviewAPI(addr, client).getJob(ctx, numericRefJobID)
 				if errors.Is(err, ErrJobNotFound) {
 					err = nil
-				} else if err != nil {
+				} else {
 					resp.Body.Close()
-					return fmt.Errorf("job lookup failed: %w", err)
-				}
-			}
-			if job != nil {
-				resp.Body.Close()
-				// Say which lookup missed, so a reader of the job review (or of
-				// the job error below) knows the commit was tried first.
-				// Under --json the note is held back, so a failure leaves the
-				// JSON error alone on stderr.
-				fmt.Fprintf(cliWarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
-				query.Del("sha")
-				query.Del("repo")
-				query.Set("job_id", numericRefArg)
-				displayRef = "job " + numericRefArg
-				jobIDForPromptFallback = numericRefJobID
-				resp, err = newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
-				if err != nil {
-					return fmt.Errorf("failed to connect to daemon while looking up %s", displayRef)
+					// Say which lookup missed, so a reader of the job review (or of
+					// the job error below) knows the commit was tried first.
+					// Under --json the note is held back, so a failure leaves the
+					// JSON error alone on stderr.
+					fmt.Fprintf(cliWarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
+					query.Del("sha")
+					query.Del("repo")
+					query.Set("job_id", numericRefArg)
+					displayRef = "job " + numericRefArg
+					jobIDForPromptFallback = numericRefJobID
+					resp, err = newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
+					if err != nil {
+						return fmt.Errorf("failed to connect to daemon while looking up %s", displayRef)
+					}
 				}
 			}
 			defer resp.Body.Close()
