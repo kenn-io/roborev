@@ -3893,19 +3893,22 @@ func isPermanentCommentRefusal(err error) bool {
 }
 
 func loadCIRepoConfig(repoPath string) (ciRepoConfigSource, error) {
-	defaultBranch, err := gitpkg.GetDefaultBranch(repoPath)
-	if err != nil {
-		// Can't determine default branch (no origin, bare repo, etc.)
-		// — fall back to filesystem.
-		return config.LoadRepoConfigWithFallback(repoPath, "")
+	return loadCIRepoConfigContext(context.Background(), repoPath)
+}
+
+// loadCIRepoConfigContext is loadCIRepoConfig for a review job, whose context
+// remembers the default branch's configuration.
+func loadCIRepoConfigContext(ctx context.Context, repoPath string) (ciRepoConfigSource, error) {
+	onDefault := config.LoadDefaultBranchConfig(ctx, repoPath)
+	if err := ctx.Err(); err != nil && onDefault.Ref == "" {
+		return ciRepoConfigSource{}, err // a canceled lookup does not mean there is no default branch
 	}
-	// GetDefaultBranch names the fetched branch origin/<branch>, which Git
-	// resolves to a local branch of that name first. The full name keeps
-	// such a branch from supplying the configuration.
-	if strings.HasPrefix(defaultBranch, "origin/") {
-		defaultBranch = "refs/remotes/" + defaultBranch
+	if onDefault.Err != nil || onDefault.Config != nil {
+		return ciRepoConfigSource{Config: onDefault.Config, Raw: onDefault.Raw, Ref: onDefault.FilesRef()}, onDefault.Err
 	}
-	return config.LoadRepoConfigWithFallback(repoPath, defaultBranch)
+	// No default branch (no origin, bare repo, etc.), or it has no
+	// configuration: fall back to the filesystem.
+	return config.LoadRepoConfigWithFallback(repoPath, "")
 }
 
 // resolveCISynthesisMinSeverity resolves synthesis severity from the already
