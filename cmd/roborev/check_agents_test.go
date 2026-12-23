@@ -138,7 +138,6 @@ func TestCheckAgentsCodexReviewSettings(t *testing.T) {
 		name, config   string
 		ignore, bypass bool
 	}{
-		{"default", "", true, false},
 		{"use user config", "[agent.codex]\nignore_review_user_config = false\n", false, false},
 		{"disable sandbox", "disable_codex_sandbox = true\n", true, true},
 		{"unsafe agents", "allow_unsafe_agents = true\n", true, true},

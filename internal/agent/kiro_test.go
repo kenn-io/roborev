@@ -118,14 +118,11 @@ func TestKiroBuildArgs(t *testing.T) {
 }
 
 func TestKiroCommandLine(t *testing.T) {
-	cl := NewKiroAgent("kiro-cli").CommandLine()
+	a := NewKiroAgent("kiro-cli")
+	cl := a.CommandLine()
 	assert.Contains(t, cl, "-- <prompt>")
 	assert.Contains(t, cl, "--no-interactive")
-}
-
-func TestKiroWithModel(t *testing.T) {
-	a := NewKiroAgent("kiro-cli")
-	assert.NotContains(t, a.CommandLine(), "--model")
+	assert.NotContains(t, cl, "--model")
 	assert.Contains(t, a.WithModel("some-model").CommandLine(), "--model some-model -- <prompt>")
 }
 

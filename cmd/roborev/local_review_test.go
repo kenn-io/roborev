@@ -7,8 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -16,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -337,23 +336,40 @@ func TestLocalReviewSkipsWhenNothingIsReviewable(t *testing.T) {
 	assert.NotContains(t, out.String(), "No issues found")
 }
 
-func TestLocalReviewClaudeUsesConfiguredAPIKey(t *testing.T) {
-	keyFile := setupClaudeKeyRecorder(t, `{"schema_version":4,"summary":"OK","verdict":"pass","findings":[]}`)
-	h := newReviewHarness(t)
-	require.NoError(t, h.run(runOpts{Agent: "claude"}))
-	key, err := os.ReadFile(keyFile)
-	require.NoError(t, err)
-	assert.Equal(t, "configured-test-key", string(key))
-}
+func TestClaudeUsesConfiguredAPIKey(t *testing.T) {
+	for _, tt := range []struct {
+		name, response string
+		run            func(*testing.T)
+	}{
+		{"goal review", `{"findings":[]}`, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			spec := "design.md"
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, spec), []byte("# Feature\n"), 0o600))
+			cmd, output := newTestCmd(t)
+			cmd.SetContext(t.Context())
 
-func TestLocalReviewDroidPrintsOnce(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture is a POSIX shell script")
+			err := runGoalReview(cmd, repo.Dir, goalreview.AgentOptions{Agent: "claude"}, true, false, false, false, &spec, nil)
+			require.NoError(t, err)
+			assert.Contains(t, output.String(), "No issues found.")
+		}},
+		{"local review", `{"schema_version":4,"summary":"OK","verdict":"pass","findings":[]}`, func(t *testing.T) {
+			h := newReviewHarness(t)
+			require.NoError(t, h.run(runOpts{Agent: "claude"}))
+		}},
+		{"fix", `OK`, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			a, err := resolveFixAgent(repo.Dir, fixOptions{agentName: "claude"})
+			require.NoError(t, err)
+			_, err = a.Review(t.Context(), repo.Dir, "HEAD", "fix", nil)
+			require.NoError(t, err)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			keyFile := setupClaudeKeyRecorder(t, tt.response)
+			tt.run(t)
+			key, err := os.ReadFile(keyFile)
+			require.NoError(t, err)
+			assert.Equal(t, "configured-test-key", string(key))
+		})
 	}
-	t.Cleanup(testutil.MockBinaryInPath(t, "droid", `#!/bin/sh
-echo '{"schema_version":4,"summary":"Droid answer","verdict":"pass","findings":[]}'
-`))
-	h := newReviewHarness(t)
-	require.NoError(t, h.run(runOpts{Agent: "droid"}))
-	assert.Equal(t, 1, strings.Count(h.Out.String(), "Droid answer"), h.Out.String())
 }

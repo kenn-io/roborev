@@ -193,22 +193,6 @@ printf '{"type":"result","result":%s}\n' "$CLAUDE_RESULT"
 	return keyFile
 }
 
-func TestGoalReviewLocalClaudeUsesConfiguredAPIKey(t *testing.T) {
-	keyFile := setupClaudeKeyRecorder(t, `{"findings":[]}`)
-	repo := newTestGitRepo(t)
-	spec := "design.md"
-	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, spec), []byte("# Feature\n"), 0o600))
-	cmd, output := newTestCmd(t)
-	cmd.SetContext(t.Context())
-
-	err := runGoalReview(cmd, repo.Dir, goalreview.AgentOptions{Agent: "claude"}, true, false, false, false, &spec, nil)
-	require.NoError(t, err)
-	key, err := os.ReadFile(keyFile)
-	require.NoError(t, err)
-	assert.Equal(t, "configured-test-key", string(key))
-	assert.Contains(t, output.String(), "No issues found.")
-}
-
 func TestGoalReviewCLIAcceptsPromptAboveInlineBudget(t *testing.T) {
 	registerGoalReviewPi(t)
 	repo := newTestGitRepo(t)

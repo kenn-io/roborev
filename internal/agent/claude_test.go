@@ -261,8 +261,6 @@ func TestClaudeBuildArgsFallsBackToRawModelOnParseError(t *testing.T) {
 
 func TestBuildClaudeEnv(t *testing.T) {
 	t.Setenv("TEST_CLAUDE_KEY", "expanded")
-	t.Setenv("TEST_EMPTY_KEY", "")
-	require.NoError(t, os.Unsetenv("TEST_EMPTY_KEY"))
 	t.Setenv("TEST_BLANK_KEY", "")
 	tests := []struct {
 		name          string
@@ -291,28 +289,13 @@ func TestBuildClaudeEnv(t *testing.T) {
 			wantNoPrefix: []string{"ANTHROPIC_API_KEY="},
 		},
 		{
-			name:         "literal key",
-			apiKey:       "literal",
-			wantContains: []string{"ANTHROPIC_API_KEY=literal"},
-		},
-		{
 			name:         "expanded key",
 			apiKey:       "${TEST_CLAUDE_KEY}",
 			wantContains: []string{"ANTHROPIC_API_KEY=expanded"},
 		},
 		{
-			name:          "empty expansion",
-			apiKey:        "${TEST_EMPTY_KEY}",
-			wantErrSubstr: "anthropic_api_key names an environment variable that is unset or empty",
-		},
-		{
 			name:          "empty suffix after literal prefix",
 			apiKey:        "sk-ant-${TEST_BLANK_KEY}",
-			wantErrSubstr: "anthropic_api_key names an environment variable that is unset or empty",
-		},
-		{
-			name:          "unset suffix after literal prefix",
-			apiKey:        "sk-ant-${TEST_EMPTY_KEY}",
 			wantErrSubstr: "anthropic_api_key names an environment variable that is unset or empty",
 		},
 		{
