@@ -25,6 +25,7 @@ type OpenPullRequest struct {
 type PullRequestInfo struct {
 	Number      int
 	State       string
+	Merged      bool
 	HeadRefOID  string
 	HeadRefName string
 	BaseRefName string
@@ -90,6 +91,7 @@ func (c *Client) GetPullRequest(ctx context.Context, ghRepo string, prNumber int
 	return PullRequestInfo{
 		Number:      pr.GetNumber(),
 		State:       pr.GetState(),
+		Merged:      pr.GetMerged(),
 		HeadRefOID:  pr.GetHead().GetSHA(),
 		HeadRefName: pr.GetHead().GetRef(),
 		BaseRefName: pr.GetBase().GetRef(),

@@ -69,6 +69,7 @@ type ghPR struct {
 
 type panelPostTarget struct {
 	Open        bool
+	Merged      bool
 	HeadSHA     string
 	HeadRefName string
 	BaseRefName string
@@ -2102,8 +2103,8 @@ func (p *CIPoller) guardPanelPostTarget(ctx context.Context, row *storage.CIPane
 		p.releasePanelClaim(row.ID)
 		return false
 	}
-	if !target.Open {
-		log.Printf("CI poller: PR %s#%d is closed/merged, abandoning panel %d",
+	if !target.Open && !target.Merged {
+		log.Printf("CI poller: PR %s#%d is closed unmerged, abandoning panel %d",
 			row.GithubRepo, row.PRNumber, row.ID)
 		p.deletePanelAndAttempt(row, "closed-PR")
 		return false
@@ -2829,7 +2830,7 @@ func (p *CIPoller) retryAttemptPR(
 			ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), err)
 		return ghPR{}, false
 	}
-	if !target.Open {
+	if !target.Open && !target.Merged {
 		p.deleteClosedPRAttempts(ghRepo, attempt.PRNumber)
 		return ghPR{}, false
 	}
@@ -2871,12 +2872,26 @@ func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 		return
 	}
 	for _, prNumber := range prNumbers {
-		if openPRs[prNumber] || p.callIsPROpen(ctx, ghRepo, prNumber) {
+		if openPRs[prNumber] || p.shouldKeepPanelPR(ctx, ghRepo, prNumber) {
 			continue
 		}
 		p.cancelClosedPRPanelRuns(ghRepo, prNumber)
 		p.deleteClosedPRAttempts(ghRepo, prNumber)
 	}
+}
+
+// shouldKeepPanelPR keeps in-flight panels alive while the PR is still open
+// or has merged (early-merging PRs finish and post their review). Only PRs
+// confirmed closed-unmerged are canceled. Errors fail open.
+func (p *CIPoller) shouldKeepPanelPR(ctx context.Context, ghRepo string, prNumber int) bool {
+	if p.prPostTargetFn == nil && p.isPROpenFn != nil {
+		return p.isPROpenFn(ghRepo, prNumber)
+	}
+	target, err := p.callPanelPostTarget(ctx, ghRepo, prNumber)
+	if err != nil {
+		return true
+	}
+	return target.Open || target.Merged
 }
 
 // closedPRCleanupCandidates returns the deduplicated PR numbers to open-check for
@@ -3287,6 +3302,7 @@ func (p *CIPoller) panelPostTarget(
 	}
 	return panelPostTarget{
 		Open:        strings.EqualFold(pr.State, "open"),
+		Merged:      pr.Merged,
 		HeadSHA:     pr.HeadRefOID,
 		HeadRefName: pr.HeadRefName,
 		BaseRefName: pr.BaseRefName,
