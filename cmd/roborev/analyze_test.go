@@ -310,6 +310,20 @@ func TestExpandAndReadFilesUnrelatedPaths(t *testing.T) {
 	}
 }
 
+func TestExpandAndReadFilesInaccessibleLiteral(t *testing.T) {
+	const path = "pages/[id]/index.tsx"
+	dir := writeTestFiles(t, map[string]string{path: "literal", "pages/i/index.tsx": "other"})
+	locked := filepath.Join(dir, "pages/[id]")
+	require.NoError(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(locked, 0o700)) })
+	if _, err := os.Stat(filepath.Join(dir, path)); err == nil {
+		t.Skip("directory permissions don't prevent access")
+	}
+
+	_, err := expandAndReadFiles(t.Context(), dir, dir, []string{path})
+	require.ErrorIs(t, err, os.ErrPermission)
+}
+
 func TestExpandAndReadFiles(t *testing.T) {
 	tmpDir := writeTestFiles(t, map[string]string{
 		"pages/[id]/index.tsx": "literal",
