@@ -2864,6 +2864,23 @@ numbers and booleans stay bare, and arrays stay arrays. roborev's own review
 controls (skill suppression, sandbox mode, reasoning effort) are applied after
 your overrides, so they take precedence if a key collides.
 
+For a job-specific provider, the daemon recognizes `openai` and `openrouter`.
+OpenRouter uses `OPENROUTER_API_KEY` from the daemon environment. Set an
+optional catalog path or define another trusted profile in the daemon config:
+
+```toml
+[agent.codex.providers.openrouter]
+model_provider = "openrouter"
+base_url = "https://openrouter.ai/api/v1"
+wire_api = "responses"
+env_key = "OPENROUTER_API_KEY"
+model_catalog_json = "/path/to/model-catalog.json"
+```
+
+`env_key` names the environment variable containing the credential. Keep the
+credential value out of configuration and job requests. An explicit non-OpenAI
+Codex provider requires a model and does not fall back to another agent.
+
 #### Codex Login Storage
 
 `--ignore-user-config` also drops the settings that tell Codex where your login

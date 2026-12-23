@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -31,6 +33,57 @@ func (c CodexConfig) ConfigOverrideArgs() []string {
 	flattenCodexConfigOverrides("", c.Config, &out)
 	sort.Strings(out)
 	return out
+}
+
+// ProviderProfile resolves a job's provider through daemon-owned profiles.
+func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, error) {
+	profiles := map[string]CodexProviderProfile{
+		"openai": {ModelProvider: "openai"},
+		"openrouter": {
+			ModelProvider: "openrouter", BaseURL: "https://openrouter.ai/api/v1",
+			WireAPI: "responses", EnvKey: "OPENROUTER_API_KEY",
+		},
+	}
+	maps.Copy(profiles, c.Providers)
+	profile, ok := profiles[provider]
+	if !ok || strings.TrimSpace(profile.ModelProvider) == "" {
+		return CodexProviderProfile{}, fmt.Errorf("unknown Codex provider profile %q", provider)
+	}
+	if provider == "openai" && profile.ModelCatalog == "" {
+		profile.ModelCatalog = strings.TrimSpace(os.Getenv("ROBOREV_CODEX_OPENAI_CATALOG"))
+	}
+	if provider == "openrouter" && profile.ModelCatalog == "" {
+		profile.ModelCatalog = strings.TrimSpace(os.Getenv("ROBOREV_CODEX_OPENROUTER_CATALOG"))
+	}
+	if profile.BaseURL != "" || profile.WireAPI != "" || profile.EnvKey != "" {
+		if profile.BaseURL == "" || profile.WireAPI == "" || profile.EnvKey == "" {
+			return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires base_url, wire_api, and env_key", provider)
+		}
+		endpoint, err := url.Parse(profile.BaseURL)
+		if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Host == "" ||
+			endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+			return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q has an invalid base_url", provider)
+		}
+	}
+	return profile, nil
+}
+
+// ProviderOverrideArgs generates Codex overrides without exposing credentials.
+func (c CodexConfig) ProviderOverrideArgs(provider string) ([]string, error) {
+	profile, err := c.ProviderProfile(provider)
+	if err != nil {
+		return nil, err
+	}
+	values := map[string]any{"model_provider": profile.ModelProvider}
+	if profile.ModelCatalog != "" {
+		values["model_catalog_json"] = profile.ModelCatalog
+	}
+	if profile.BaseURL != "" {
+		values["model_providers"] = map[string]any{profile.ModelProvider: map[string]any{
+			"name": profile.ModelProvider, "base_url": profile.BaseURL, "wire_api": profile.WireAPI, "env_key": profile.EnvKey,
+		}}
+	}
+	return (CodexConfig{Config: values}).ConfigOverrideArgs(), nil
 }
 
 // codexUserAuthKeys are the Codex user-config keys that describe how this

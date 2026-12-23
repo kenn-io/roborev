@@ -42,7 +42,12 @@ func ResolveAgent(root string, cfg *config.Config, options AgentOptions) (agent.
 	if err != nil {
 		return nil, "", err
 	}
-	a, err := agent.GetPreferredOrBackupWithConfig(root, resolution.PreferredAgent, cfg, resolution.BackupAgent)
+	var a agent.Agent
+	if options.Provider != "" && agent.CanonicalName(resolution.PreferredAgent) == "codex" {
+		a, err = agent.GetAvailableExactWithConfig(root, resolution.PreferredAgent, cfg)
+	} else {
+		a, err = agent.GetPreferredOrBackupWithConfig(root, resolution.PreferredAgent, cfg, resolution.BackupAgent)
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -52,8 +57,19 @@ func ResolveAgent(root string, cfg *config.Config, options AgentOptions) (agent.
 	model := resolution.ModelForSelectedAgent(a.Name(), options.Model)
 	a = a.WithModel(model).WithReasoning(agent.ParseReasoningLevel(reasoning))
 	if options.Provider != "" {
-		if pi, ok := a.(*agent.PiAgent); ok {
-			a = pi.WithProvider(options.Provider)
+		switch selected := a.(type) {
+		case *agent.PiAgent:
+			a = selected.WithProvider(options.Provider)
+		case *agent.CodexAgent:
+			if options.Provider != "openai" && strings.TrimSpace(options.Model) == "" {
+				return nil, "", fmt.Errorf("a model is required for the selected Codex provider")
+			}
+			a, err = selected.WithProvider(options.Provider, cfg.Agent.Codex)
+			if err != nil {
+				return nil, "", err
+			}
+		default:
+			return nil, "", fmt.Errorf("agent %q does not support provider selection", a.Name())
 		}
 	}
 	return a, reasoning, ValidateAgent(a)

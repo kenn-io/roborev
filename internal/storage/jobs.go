@@ -90,6 +90,7 @@ type EnqueueOpts struct {
 	Model               string // Effective model for this run
 	Provider            string // Effective provider for this run (e.g. "anthropic", "openai")
 	RequestedModel      string // Explicitly requested model; empty means reevaluate on rerun
+	RequestedReasoning  string
 	RequestedProvider   string // Explicitly requested provider; empty means reevaluate on rerun
 	Reasoning           string
 	RubricSHA256        *string // Digest of an immutable prebuilt CI rubric
@@ -341,15 +342,15 @@ func (db *DB) insertJobTx(ctx context.Context, exec execer, opts EnqueueOpts, ui
 	}
 
 	result, err := exec.ExecContext(ctx, `
-		INSERT INTO review_jobs (repo_id, commit_id, git_ref, branch, ci_base_branch, session_id, session_cli, session_resumed, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning,
+		INSERT INTO review_jobs (repo_id, commit_id, git_ref, branch, ci_base_branch, session_id, session_cli, session_resumed, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, requested_reasoning, reasoning,
 			status, job_type, review_type, patch_id, dirty_files, agentic, prompt_prebuilt, output_prefix,
 			parent_job_id, uuid, source_machine_id, updated_at, worktree_path, min_severity, backup_agent, backup_model,
 			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting, claim_blocked, source,
 			analysis_type, analysis_files, analysis_commit_sha, check_log_label, rubric_sha256)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		opts.RepoID, commitIDParam, gitRef, nullString(opts.Branch), nullString(opts.CIBaseBranch), nullString(opts.SessionID), nullString(opts.SessionCLI),
 		sessionResumedInt, opts.ResumeSourceJobUUID,
-		opts.Agent, nullString(opts.Model), nullString(opts.Provider), nullString(opts.RequestedModel), nullString(opts.RequestedProvider), reasoning,
+		opts.Agent, nullString(opts.Model), nullString(opts.Provider), nullString(opts.RequestedModel), nullString(opts.RequestedProvider), nullString(opts.RequestedReasoning), reasoning,
 		jobType, opts.ReviewType, nullString(opts.PatchID),
 		nullString(dirtyFilesJSON), agenticInt, promptPrebuiltInt,
 		nullString(opts.OutputPrefix), parentJobIDParam,
@@ -384,6 +385,7 @@ func (db *DB) insertJobTx(ctx context.Context, exec execer, opts EnqueueOpts, ui
 		Provider:              opts.Provider,
 		RequestedModel:        opts.RequestedModel,
 		RequestedProvider:     opts.RequestedProvider,
+		RequestedReasoning:    opts.RequestedReasoning,
 		Reasoning:             reasoning,
 		JobType:               jobType,
 		ReviewType:            opts.ReviewType,
@@ -859,6 +861,38 @@ func releaseContestedSession(
 // SaveJobPrompt stores the prompt for a running job
 func (db *DB) SaveJobPrompt(jobID int64, prompt string) error {
 	return setJobContent(context.Background(), db, jobID, jobContentPrompt, prompt)
+}
+
+// SetJobProvider records the provider selected for the current attempt.
+func (db *DB) SetJobProvider(jobID int64, workerID, provider string) error {
+	result, err := db.Exec(`UPDATE review_jobs SET provider = ?, updated_at = ?, synced_at = NULL WHERE id = ? AND status = 'running' AND worker_id = ?`, provider, time.Now().UTC().Format(time.RFC3339Nano), jobID, workerID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// SetJobModel records the model observed for the current attempt.
+func (db *DB) SetJobModel(jobID int64, workerID, model string) error {
+	result, err := db.Exec(`UPDATE review_jobs SET model = ?, updated_at = ?, synced_at = NULL WHERE id = ? AND status = 'running' AND worker_id = ? AND COALESCE(model, '') = ''`, model, time.Now().UTC().Format(time.RFC3339Nano), jobID, workerID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 // MarkJobAgentInvoked records that an agent was actually invoked for this
@@ -1775,16 +1809,19 @@ func (db *DB) MarkJobRebased(jobID int64) error {
 }
 
 type ReenqueueOpts struct {
-	Agent         string
-	Model         string
-	Provider      string
-	Reasoning     string
-	ReviewType    string
-	MinSeverity   string
-	BackupAgent   string
-	BackupModel   string
-	RestorePlan   bool
-	ScheduleRetry *AnalysisScheduleEntry
+	Agent             string
+	Model             string
+	Provider          string
+	Reasoning         string
+	ReviewType        string
+	MinSeverity       string
+	BackupAgent       string
+	BackupModel       string
+	RestorePlan       bool
+	ScheduleRetry     *AnalysisScheduleEntry
+	RequestedModel    *string
+	RequestedProvider *string
+	OverrideReasoning *string
 }
 
 // ErrAccountableCompactRerun protects the sole saved compact result after its
@@ -1907,7 +1944,10 @@ func (db *DB) ReenqueueJobWithRequest(
 		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, rubric_sha256 = NULL, synced_at = NULL,
 		    agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_agent ELSE agent END,
 		    model = ?, provider = ?,
-		    reasoning = CASE WHEN ? THEN ? ELSE reasoning END,
+		    requested_model = CASE WHEN ? THEN ? ELSE requested_model END,
+		    requested_provider = CASE WHEN ? THEN ? ELSE requested_provider END,
+		    requested_reasoning = CASE WHEN ? THEN ? ELSE requested_reasoning END,
+		    reasoning = CASE WHEN ? THEN ? WHEN ? THEN ? ELSE reasoning END,
 		    review_type = CASE WHEN ? THEN ? ELSE review_type END,
 		    min_severity = CASE WHEN ? THEN ? ELSE min_severity END,
 		    backup_agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_backup_agent ELSE backup_agent END,
@@ -1924,6 +1964,10 @@ func (db *DB) ReenqueueJobWithRequest(
 	`, enqueuedAt, machineID,
 		opts.RestorePlan || opts.Agent != "", opts.Agent,
 		nullString(opts.Model), nullString(opts.Provider),
+		opts.RequestedModel != nil, opts.RequestedModel,
+		opts.RequestedProvider != nil, opts.RequestedProvider,
+		opts.OverrideReasoning != nil, opts.OverrideReasoning,
+		opts.OverrideReasoning != nil, opts.OverrideReasoning,
 		opts.RestorePlan, opts.Reasoning,
 		opts.RestorePlan, opts.ReviewType,
 		opts.RestorePlan, normalizeMinSeverityForWrite(opts.MinSeverity),

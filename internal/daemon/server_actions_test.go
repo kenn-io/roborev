@@ -638,6 +638,99 @@ func TestHandleRerunJob(t *testing.T) {
 	})
 }
 
+func TestRerunExecutionOverridesAreAtomicAndIdempotent(t *testing.T) {
+	server, db, repoPath := newTestServer(t)
+	repo, err := db.GetOrCreateRepo(repoPath)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "fixture", Agent: "test", Model: "old", RequestedModel: "old"})
+	require.NoError(t, err)
+	require.NoError(t, db.CancelJob(job.ID))
+	model, effort := "new-model", "high"
+	requestID := testUUIDPtr("rerun-execution-overrides")
+	input := &RerunJobInput{Body: RerunJobRequest{JobID: job.ID, RequestID: requestID, Model: &model, Reasoning: &effort}}
+	_, err = server.humaRerunJob(t.Context(), input)
+	require.NoError(t, err)
+	updated, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "new-model", updated.Model)
+	assert.Equal(t, "new-model", updated.RequestedModel)
+	assert.Equal(t, "high", updated.Reasoning)
+	assert.Equal(t, "high", updated.RequestedReasoning)
+	model = "different-model"
+	_, err = server.humaRerunJob(t.Context(), input)
+	require.NoError(t, err)
+	updated, err = db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "new-model", updated.Model)
+	assert.Equal(t, "high", updated.RequestedReasoning)
+	require.NoError(t, db.CancelJob(job.ID))
+	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
+	require.NoError(t, err)
+	updated, err = db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "high", updated.Reasoning)
+	assert.Equal(t, "high", updated.RequestedReasoning)
+}
+
+func TestRerunCodexProviderOverride(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	agent.MarkSignInNeeded("codex", "codex")
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	server, db, repoPath := newTestServer(t)
+	server.configWatcher.Config().CodexCmd = "go"
+	repo, err := db.GetOrCreateRepo(repoPath)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "fixture", Agent: "codex", Model: "old", RequestedModel: "old"})
+	require.NoError(t, err)
+	require.NoError(t, db.CancelJob(job.ID))
+	provider, model, effort := "openrouter", "openai/gpt-5-nano", "low"
+	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{
+		JobID: job.ID, Provider: &provider,
+	}})
+	require.ErrorContains(t, err, "select a model when changing provider")
+	unchanged, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusCanceled, unchanged.Status)
+	assert.Equal(t, "old", unchanged.Model)
+	unknown := "untrusted"
+	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{
+		JobID: job.ID, Provider: &unknown, Model: &model,
+	}})
+	require.ErrorContains(t, err, "unknown Codex provider profile")
+	unchanged, err = db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusCanceled, unchanged.Status)
+	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{
+		JobID: job.ID, Provider: &provider, Model: &model, Reasoning: &effort,
+	}})
+	require.NoError(t, err)
+	updated, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "openrouter", updated.Provider)
+	assert.Equal(t, "openrouter", updated.RequestedProvider)
+	assert.Equal(t, model, updated.Model)
+	assert.Equal(t, model, updated.RequestedModel)
+	assert.Equal(t, "low", updated.Reasoning)
+	assert.Equal(t, "low", updated.RequestedReasoning)
+	assert.True(t, agent.SignInNeeded("codex"))
+}
+
+func TestResolveRerunKeepsEffectiveOpenRouterModel(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = "go"
+	job := &storage.ReviewJob{
+		Agent: "codex", Model: "deepseek/example", Provider: "openrouter",
+		RepoPath: t.TempDir(), Reasoning: "low",
+	}
+	opts, err := resolveRerunOpts(job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Equal(t, "deepseek/example", opts.Model)
+	assert.Equal(t, "openrouter", opts.Provider)
+	job.Model = ""
+	_, err = resolveRerunOpts(job, cfg, nil, "")
+	require.ErrorContains(t, err, "a model is required for Codex provider")
+}
+
 func TestRerunJobBroadcastsOnlyAcceptedRequest(t *testing.T) {
 	server, db, tempDir := newTestServer(t)
 	repo, err := db.GetOrCreateRepo(tempDir)
@@ -1263,6 +1356,23 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	assert.Equal(t, current, updated.Agent)
 	assert.Empty(t, updated.Model)
 	assert.Empty(t, updated.Provider)
+}
+
+func TestRerunSignInFailureKeepsPinnedOpenRouter(t *testing.T) {
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "rerun-backup"})
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent, cfg.CodexCmd = "rerun-backup", "go"
+	job := &storage.ReviewJob{
+		JobType: storage.JobTypeReview, Agent: "codex", RepoPath: t.TempDir(),
+		Provider: "openrouter", RequestedProvider: "openrouter",
+		Model: "openai/gpt-5-nano", RequestedModel: "openai/gpt-5-nano",
+		Error: agent.SignInErrorText("codex", "", "Not logged in"),
+	}
+	opts, err := resolveRerunOpts(job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Empty(t, opts.Agent)
+	assert.Equal(t, "openrouter", opts.Provider)
+	assert.Equal(t, "openai/gpt-5-nano", opts.Model)
 }
 
 func TestResolveRerunAgentAfterFailure(t *testing.T) {

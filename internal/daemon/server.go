@@ -1245,7 +1245,8 @@ func resolveRerunOpts(
 	// An ordinary review that failed sign-in moves to the agent a new review
 	// would use now. If none is available, it keeps its stored agent.
 	if selectedAgent == "" && job.IsReviewJob() && !job.IsGoalReviewJob() &&
-		job.Source != storage.JobSourceReviewPrompt && agent.IsSignInFailure(job.Error) {
+		job.Source != storage.JobSourceReviewPrompt && agent.IsSignInFailure(job.Error) &&
+		(agent.CanonicalName(job.Agent) != "codex" || job.RequestedProvider == "" || job.RequestedProvider == "openai") {
 		picked, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 			resolution.RepoConfig, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
@@ -1318,6 +1319,12 @@ func resolveRerunOpts(
 	if rerunAgent == "" {
 		provider = strings.TrimSpace(job.Provider)
 		model = strings.TrimSpace(job.Model)
+	}
+	if agent.CanonicalName(job.Agent) == "codex" && provider != "" && provider != "openai" {
+		if model == "" {
+			return storage.ReenqueueOpts{}, fmt.Errorf("a model is required for Codex provider %q", provider)
+		}
+		return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 	}
 	if requested != "" {
 		return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
@@ -2854,6 +2861,7 @@ func (s *Server) humaRerunJob(
 		return nil, huma.Error409Conflict("canceled job is still stopping")
 	}
 	selectedAgent := strings.TrimSpace(input.Body.Agent)
+	overrides := input.Body.Model != nil || input.Body.Provider != nil || input.Body.Reasoning != nil
 
 	if job.Source == storage.JobSourceRebuttal {
 		return nil, huma.Error400BadRequest("rebuttal jobs cannot be rerun; submit a new rebuttal on the original review")
@@ -2868,6 +2876,9 @@ func (s *Server) humaRerunJob(
 			return nil, huma.Error400BadRequest(
 				"panel synthesis jobs cannot change agents on rerun",
 			)
+		}
+		if overrides {
+			return nil, huma.Error400BadRequest("panel synthesis jobs cannot change execution settings on rerun")
 		}
 		return s.rerunPanelRun(job, requestID)
 	}
@@ -2887,11 +2898,58 @@ func (s *Server) humaRerunJob(
 			fmt.Sprintf("load experiment assignment: %v", err),
 		)
 	}
+	if overrides && assignment != nil {
+		return nil, huma.Error400BadRequest("frozen experiment jobs cannot change execution settings on rerun")
+	}
+	if overrides && selectedAgent == "" {
+		selectedAgent = job.Agent
+	}
 	rerunOpts, err := resolveRerunOpts(
 		job, s.configWatcher.Config(), assignment, selectedAgent,
 	)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
+	}
+	if overrides {
+		if agent.CanonicalName(selectedAgent) != agent.CanonicalName(job.Agent) {
+			emptyModel, emptyProvider := "", ""
+			rerunOpts.RequestedModel, rerunOpts.RequestedProvider = &emptyModel, &emptyProvider
+		}
+		if input.Body.Provider != nil {
+			provider := strings.TrimSpace(*input.Body.Provider)
+			if provider == "" {
+				return nil, huma.Error400BadRequest("provider must not be blank")
+			}
+			if provider != job.Provider && input.Body.Model == nil {
+				return nil, huma.Error400BadRequest("select a model when changing provider")
+			}
+			rerunOpts.Provider, rerunOpts.RequestedProvider = provider, &provider
+		} else if agent.CanonicalName(selectedAgent) == agent.CanonicalName(job.Agent) {
+			rerunOpts.Provider = job.Provider
+		}
+		if input.Body.Model != nil {
+			model := strings.TrimSpace(*input.Body.Model)
+			if model == "" || strings.ContainsAny(model, "\r\n\x00") {
+				return nil, huma.Error400BadRequest("model must be a valid non-empty identifier")
+			}
+			rerunOpts.Model, rerunOpts.RequestedModel = model, &model
+		} else if agent.CanonicalName(selectedAgent) == agent.CanonicalName(job.Agent) {
+			rerunOpts.Model = job.Model
+		}
+		if input.Body.Reasoning != nil {
+			reasoning, err := config.NormalizeReasoning(*input.Body.Reasoning)
+			if err != nil || reasoning == "" {
+				return nil, huma.Error400BadRequest("invalid reasoning level")
+			}
+			rerunOpts.OverrideReasoning = &reasoning
+		}
+		selected, err := agent.GetAvailableExactWithConfig(job.RepoPath, selectedAgent, s.configWatcher.Config())
+		if err == nil {
+			_, err = applyJobProvider(selected, rerunOpts.Provider, s.configWatcher.Config())
+		}
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 	}
 	if job.Source == storage.JobSourceScheduled && job.AnalysisType != "" {
 		// Keep the scheduler from overwriting the watch added by the rerun.
@@ -3406,6 +3464,9 @@ func (s *Server) humaEnqueue(
 	}
 
 	if panelName != "" {
+		if requestedProvider != "" && (strings.TrimSpace(req.Agent) == "" || agent.CanonicalName(req.Agent) == "codex") {
+			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "Codex provider overrides are not supported for panel reviews"})
+		}
 		return s.enqueuePanelRun(ctx, panelRunInputs{
 			descriptor:     descriptor,
 			req:            req,
@@ -3503,9 +3564,14 @@ func (s *Server) resolveSingleAgent(
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err))
 	}
 	agentName := resolution.PreferredAgent
-	resolved, err := agent.GetPreferredOrBackupWithConfigFromConfig(
-		in.repoCfg, agentName, in.cfg, resolution.BackupAgent,
-	)
+	var resolved agent.Agent
+	if strings.TrimSpace(in.req.Provider) != "" && agent.CanonicalName(agentName) == "codex" {
+		resolved, err = agent.GetAvailableExactWithConfigFromConfig(in.repoCfg, agentName, in.cfg)
+	} else {
+		resolved, err = agent.GetPreferredOrBackupWithConfigFromConfig(
+			in.repoCfg, agentName, in.cfg, resolution.BackupAgent,
+		)
+	}
 	if err != nil {
 		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
 			return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
@@ -3561,11 +3627,26 @@ func (s *Server) enqueueSingleAgent(
 	if early != nil {
 		return early, nil
 	}
+	if provider := strings.TrimSpace(in.req.Provider); provider != "" {
+		selected, err := agent.GetAvailableExactWithConfigFromConfig(in.repoCfg, execution.Agent, in.cfg)
+		if err == nil {
+			_, err = applyJobProvider(selected, provider, in.cfg)
+		}
+		if err != nil {
+			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		}
+		if agent.CanonicalName(execution.Agent) == "codex" && provider != "openai" && in.requestedModel == "" {
+			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "a model is required for the selected Codex provider"})
+		}
+	}
 
 	o := in.descriptor.baseOpts()
 	o.Agent = execution.Agent
 	o.Model = execution.Model
 	o.Provider = in.descriptor.requestedProvider
+	if strings.TrimSpace(in.req.Reasoning) != "" {
+		o.RequestedReasoning = in.reasoning
+	}
 	o.Reasoning = in.reasoning
 	o.ReviewType = in.req.ReviewType
 	o.Receipt = in.req.Receipt

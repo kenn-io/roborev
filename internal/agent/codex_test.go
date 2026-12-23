@@ -316,6 +316,96 @@ func TestCodexCommandArgsUserAuthOverrides(t *testing.T) {
 	})
 }
 
+func TestCodexBuildArgsIncludesConfigOverrides(t *testing.T) {
+	a := NewCodexAgent("codex")
+	a.ConfigOverrides = []string{
+		`model_provider="my-custom"`,
+		`model_providers.my-custom.base_url="https://api.example.com/v1"`,
+	}
+
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
+
+	for _, override := range a.ConfigOverrides {
+		assertContainsArg(t, args, override)
+	}
+}
+
+func TestCodexProviderProfileSurvivesCloningAndPrecedesSafetyFlags(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	base := WithCodexUserConfigIgnored(NewCodexAgent("codex"), true).(*CodexAgent)
+	base.ConfigOverrides = []string{`model_provider="openai"`, `model_catalog_json="old-catalog.json"`, `skills.include_instructions=true`}
+	selected, err := base.WithProvider("openrouter", config.CodexConfig{})
+	require.NoError(t, err)
+	selected = WithCodexSkillsDisabled(selected.WithModel("openai/gpt-5-nano"), true).(*CodexAgent)
+	args := selected.buildArgsWithSchema("/repo", false, true, false, "")
+	assertContainsArg(t, args, `model_provider="openrouter"`)
+	assertContainsArg(t, args, `model_providers.openrouter.env_key="OPENROUTER_API_KEY"`)
+	assertContainsArg(t, args, "openai/gpt-5-nano")
+	assertContainsArg(t, args, codexIgnoreUserConfigFlag)
+	assert.NotContains(t, args, `model_provider="openai"`)
+	assert.NotContains(t, args, `model_catalog_json="old-catalog.json"`)
+	assert.Less(t, slices.Index(args, `skills.include_instructions=true`), slices.Index(args, codexDisableSkillsConfig))
+	assert.NotContains(t, base.ConfigOverrides, `model_provider="openrouter"`)
+	assert.NotContains(t, strings.Join(args, " "), "fixture-secret")
+	_, err = base.WithProvider("unknown", config.CodexConfig{})
+	require.Error(t, err)
+	_, err = base.WithSandbox(&CodexSandbox{}).WithProvider("openrouter", config.CodexConfig{})
+	require.ErrorContains(t, err, "isolated credential route")
+	t.Setenv("OPENROUTER_API_KEY", "")
+	_, err = base.WithProvider("openrouter", config.CodexConfig{})
+	require.ErrorContains(t, err, "OPENROUTER_API_KEY")
+}
+
+func TestCodexProviderProfileRunsWithFakeCodex(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	base, mock := setupMockCodex(t, false, MockCLIOpts{
+		HelpOutput:  "usage --sandbox --ignore-user-config --thread-source",
+		CaptureArgs: true,
+		CaptureEnv:  true,
+		StdoutLines: []string{`{"type":"item.completed","item":{"type":"agent_message","text":"ok fixture-secret"}}`},
+		StderrLines: []string{"diagnostic fixture-secret"},
+	})
+	base = WithCodexUserConfigIgnored(base, true).(*CodexAgent)
+	selected, err := base.WithProvider("openrouter", config.CodexConfig{})
+	require.NoError(t, err)
+	selected = selected.WithModel("openai/gpt-5-nano").(*CodexAgent)
+	var output bytes.Buffer
+	result, err := selected.Review(t.Context(), t.TempDir(), "fixture", "review", &output)
+	require.NoError(t, err)
+	assert.Contains(t, result, "[REDACTED]")
+	assert.NotContains(t, output.String(), "fixture-secret")
+	args := readMockArgs(t, mock.ArgsFile)
+	assertContainsArg(t, args, `model_provider="openrouter"`)
+	assertContainsArg(t, args, "openai/gpt-5-nano")
+	assertContainsArg(t, args, codexIgnoreUserConfigFlag)
+	assert.NotContains(t, strings.Join(args, " "), "fixture-secret")
+	assert.Contains(t, readMockEnv(t, mock.EnvFile), "OPENROUTER_API_KEY=fixture-secret")
+}
+
+func TestCodexBuildArgsConfigOverridesPrecedeSafetyFlags(t *testing.T) {
+	a := WithCodexSkillsDisabled(NewCodexAgent("codex"), true).(*CodexAgent)
+	a.ConfigOverrides = []string{`skills.include_instructions=true`}
+
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
+
+	userIdx := slices.Index(args, `skills.include_instructions=true`)
+	safetyIdx := slices.Index(args, codexDisableSkillsConfig)
+	require.GreaterOrEqual(t, userIdx, 0)
+	require.GreaterOrEqual(t, safetyIdx, 0)
+	assert.Less(t, userIdx, safetyIdx, "roborev safety -c flag must follow user override so roborev wins on conflict")
+}
+
+func TestCodexBuildArgsWithOpaqueSessionResume(t *testing.T) {
+	a := NewCodexAgent("codex").WithSessionID("-bad-session").(*CodexAgent)
+
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
+
+	require.GreaterOrEqual(t, len(args), 2)
+	assert.Equal(t, "exec", args[0])
+	assert.Equal(t, "resume", args[1])
+	assertContainsArg(t, args, "-bad-session")
+}
+
 func TestCodexCommandLineOmitsRuntimeOnlyArgs(t *testing.T) {
 	a := NewCodexAgent("codex").WithSessionID("session-123").WithModel("o4-mini").(*CodexAgent)
 

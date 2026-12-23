@@ -1652,7 +1652,15 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		return nil
 	}
 	// A queued session ID only works with the CLI that created it.
-	if job.SessionID != "" && job.SessionCLI != sessionCLIForAgent(a) {
+	_, isCodex := a.(*agent.CodexAgent)
+	if isCodex && job.Provider == "" {
+		if err := wp.db.SetJobProvider(job.ID, workerID, "openai"); err != nil {
+			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("record provider: %v", err))
+			return
+		}
+		job.Provider = "openai"
+	}
+	if job.SessionID != "" && ((isCodex && job.Provider != "") || job.SessionCLI != sessionCLIForAgent(a)) {
 		if err := clearSession(); err != nil {
 			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("clear incompatible session: %v", err))
 			return
@@ -1664,11 +1672,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 	}
 
-	// Apply provider if set and agent supports it (e.g. pi agent)
-	if job.Provider != "" {
-		if pa, ok := a.(*agent.PiAgent); ok {
-			a = pa.WithProvider(job.Provider)
-		}
+	a, err = applyJobProvider(a, job.Provider, cfg)
+	if err != nil {
+		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, a.Name(), err.Error()) })
+		return
 	}
 
 	// A strict tool policy must never run unrestricted. An agent that cannot
@@ -1979,6 +1986,15 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		if saveErr := wp.db.SaveJobSessionIDWithCLI(job.ID, workerID, sessionID, sessionCLIForAgent(a)); saveErr != nil {
 			log.Printf("[%s] Error persisting session ID for job %d: %v", workerID, job.ID, saveErr)
 		}
+		if isCodex && job.Model == "" {
+			if model := agent.CodexSessionModel(sessionID); model != "" {
+				if saveErr := wp.db.SetJobModel(job.ID, workerID, model); saveErr != nil {
+					log.Printf("[%s] Error persisting model for job %d: %v", workerID, job.ID, saveErr)
+				} else {
+					job.Model = model
+				}
+			}
+		}
 	}
 	if err != nil {
 		// Check if this was a cancellation
@@ -2127,7 +2143,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				return
 			} else {
 				completed = true
-				agent.ClearSignInNeeded(agentName)
+				clearSignInOnSuccess(agentName, job.Provider)
 			}
 		}
 
@@ -2351,9 +2367,31 @@ func applyCodexReviewSettings(a agent.Agent, job *storage.ReviewJob, cfg *config
 	return a
 }
 
-// failOrRetryContext attempts to retry the job, or marks it as failed if max
-// retries reached. This is used for non-agent errors (e.g., prompt build
-// failures) where switching agents won't help.
+func applyJobProvider(a agent.Agent, provider string, cfg *config.Config) (agent.Agent, error) {
+	if provider == "" {
+		return a, nil
+	}
+	switch selected := a.(type) {
+	case *agent.PiAgent:
+		return selected.WithProvider(provider), nil
+	case *agent.CodexAgent:
+		configured, err := selected.WithProvider(provider, cfg.Agent.Codex)
+		if err != nil {
+			return a, err
+		}
+		return configured, nil
+	default:
+		return a, fmt.Errorf("agent %q does not support provider selection", a.Name())
+	}
+}
+
+func clearSignInOnSuccess(agentName, provider string) {
+	if agent.CanonicalName(agentName) != "codex" || provider == "" || provider == "openai" {
+		agent.ClearSignInNeeded(agentName)
+	}
+}
+
+// failOrRetryContext retries a non-agent error or marks the job as failed.
 func (wp *WorkerPool) failOrRetryContext(
 	_ context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
 ) {
@@ -2422,6 +2460,11 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	}
 	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
 		(classification.SignIn || agent.IsSignInError(errorMsg)) {
+		if agent.CanonicalName(agentName) == "codex" && job.Provider != "" && job.Provider != "openai" {
+			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName,
+				fmt.Sprintf("Codex provider %q authentication failed; check the daemon credential", job.Provider))
+			return
+		}
 		// Retrying cannot help until the person signs in.
 		agent.MarkSignInNeeded(agentName, executable)
 		wp.failoverOrFailNonRetryableAgentContext(
@@ -2654,7 +2697,8 @@ func failoverWorkflow(job *storage.ReviewJob) string {
 // experiment plan is authoritative, including an explicit empty backup.
 // Ordinary jobs retain the workflow-config fallback.
 func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
-	if job.Source == storage.JobSourceRebuttal {
+	if job.Source == storage.JobSourceRebuttal ||
+		(agent.CanonicalName(job.Agent) == "codex" && job.RequestedProvider != "" && job.RequestedProvider != "openai") {
 		return ""
 	}
 	// An explicit per-job backup wins, for reliability: the enqueuer (e.g. a CI

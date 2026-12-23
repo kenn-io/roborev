@@ -273,12 +273,163 @@ func TestGetJobsToSync_IncludesMetadataFields(t *testing.T) {
 	assert.Equal(t, JobSourceCI, found.Source)
 }
 
+// TestUpsertPulledJob_TerminalRerunClearsStaleCost guards the priced-to-unpriced
+// rerun across sync. A cleared token_usage binds as NULL, so a plain COALESCE
+// upsert would preserve a prior attempt's cost; since command_line is not synced,
+// the cost fallback in costEligible would then count that stale value. A terminal
+// pull must overwrite token_usage, while a non-terminal (requeued) pull preserves
+// it until the re-attempt completes.
+func TestUpsertPulledJob_TerminalRerunClearsStaleCost(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+	defer db.Close()
+
+	repo, err := db.GetOrCreateRepo("/test/repo-cost-sync")
+	require.NoError(t, err)
+
+	base := time.Now().UTC()
+	jobUUID := testUUID("cost-sync-rerun")
+	priced := PulledJob{
+		UUID:            jobUUID,
+		RepoIdentity:    "/test/repo-cost-sync",
+		GitRef:          "HEAD",
+		Agent:           "codex",
+		Status:          string(JobStatusDone),
+		TokenUsage:      `{"cost_usd":2.50,"has_cost":true}`,
+		SourceMachineID: testUUID("machine-a"),
+		EnqueuedAt:      base,
+		UpdatedAt:       base,
+	}
+	require.NoError(t, db.UpsertPulledJob(priced, repo.ID, nil))
+
+	tokenUsage := func() string {
+		var tu string
+		require.NoError(t, db.QueryRowContext(t.Context(),
+			`SELECT COALESCE(token_usage, '') FROM review_jobs WHERE uuid = ?`, jobUUID).Scan(&tu))
+		return tu
+	}
+	require.Contains(t, tokenUsage(), "2.50", "priced cost stored on first pull")
+
+	// A newer non-terminal (requeued) pull must not wipe a recorded cost: the
+	// re-attempt has not completed, so the prior cost stands until it does.
+	requeued := priced
+	requeued.Status = string(JobStatusQueued)
+	requeued.TokenUsage = ""
+	requeued.UpdatedAt = base.Add(1 * time.Minute)
+	require.NoError(t, db.UpsertPulledJob(requeued, repo.ID, nil))
+	assert.Contains(tokenUsage(), "2.50", "queued rerun pull preserves the prior cost")
+
+	// A newer terminal pull that reports no cost clears the stale value.
+	rerunDone := priced
+	rerunDone.TokenUsage = ""
+	rerunDone.UpdatedAt = base.Add(2 * time.Minute)
+	require.NoError(t, db.UpsertPulledJob(rerunDone, repo.ID, nil))
+	assert.Empty(tokenUsage(), "terminal unpriced rerun pull clears the stale cost")
+}
+
+func TestUpsertPulledJob_PreservesMetadataOnEmptyUpdate(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	defer db.Close()
+
+	repo, err := db.GetOrCreateRepo("/test/repo-meta-sync")
+	require.NoError(t, err)
+
+	jobUUID := testUUID("test-uuid-meta-sync")
+	base := time.Date(2026, time.April, 1, 12, 0, 0, 0, time.UTC)
+	pulledJob := PulledJob{
+		UUID:            jobUUID,
+		RepoIdentity:    "/test/repo-meta-sync",
+		GitRef:          "HEAD",
+		Agent:           "test-agent",
+		Status:          "done",
+		WorktreePath:    "/worktrees/my-branch",
+		Source:          JobSourceCI,
+		SourceMachineID: testUUID("test-machine"),
+		EnqueuedAt:      base,
+		UpdatedAt:       base,
+	}
+	require.NoError(t, db.UpsertPulledJob(pulledJob, repo.ID, nil))
+
+	var wt, source, updatedAt string
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT COALESCE(worktree_path, ''), COALESCE(source, ''), updated_at FROM review_jobs WHERE uuid = ?`, jobUUID,
+	).Scan(&wt, &source, &updatedAt))
+	assert.Equal(t, "/worktrees/my-branch", wt)
+	assert.Equal(t, JobSourceCI, source)
+	assert.True(t, parseSQLiteTime(updatedAt).Equal(base))
+
+	// A newer upsert with empty metadata must apply the update without clearing existing values.
+	newer := base.Add(time.Minute)
+	pulledJob.WorktreePath = ""
+	pulledJob.Source = ""
+	pulledJob.UpdatedAt = newer
+	require.NoError(t, db.UpsertPulledJob(pulledJob, repo.ID, nil))
+
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT COALESCE(worktree_path, ''), COALESCE(source, ''), updated_at FROM review_jobs WHERE uuid = ?`, jobUUID,
+	).Scan(&wt, &source, &updatedAt))
+	assert.Equal(t, "/worktrees/my-branch", wt)
+	assert.Equal(t, JobSourceCI, source)
+	assert.True(t, parseSQLiteTime(updatedAt).Equal(newer), "newer update must be persisted")
+}
+
+func TestUpsertPulledJob_ClearsModelAndProviderFields(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	defer db.Close()
+
+	repo, err := db.GetOrCreateRepo("/test/repo-sync-clear")
+	require.NoError(t, err)
+
+	jobUUID := testUUID("test-uuid-clear-" + time.Now().Format("20060102150405"))
+	pulledJob := PulledJob{
+		UUID:               jobUUID,
+		RepoIdentity:       "/test/repo-sync-clear",
+		GitRef:             "HEAD",
+		Agent:              "test-agent",
+		Model:              "gpt-4",
+		Provider:           "openai",
+		RequestedModel:     "gpt-4",
+		RequestedProvider:  "openai",
+		RequestedReasoning: "high",
+		Status:             "done",
+		SourceMachineID:    testUUID("test-machine"),
+		EnqueuedAt:         time.Now(),
+		UpdatedAt:          time.Now(),
+	}
+	require.NoError(t, db.UpsertPulledJob(pulledJob, repo.ID, nil))
+	var requestedReasoning *string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT requested_reasoning FROM review_jobs WHERE uuid = ?`, jobUUID).Scan(&requestedReasoning))
+	require.NotNil(t, requestedReasoning)
+	assert.Equal(t, "high", *requestedReasoning)
+
+	pulledJob.Model = ""
+	pulledJob.Provider = ""
+	pulledJob.RequestedModel = ""
+	pulledJob.RequestedProvider = ""
+	pulledJob.RequestedReasoning = ""
+	pulledJob.UpdatedAt = time.Now().Add(time.Second)
+	require.NoError(t, db.UpsertPulledJob(pulledJob, repo.ID, nil))
+
+	var model, provider, requestedModel, requestedProvider *string
+	err = db.QueryRowContext(t.Context(), `SELECT model, provider, requested_model, requested_provider FROM review_jobs WHERE uuid = ?`, jobUUID).Scan(&model, &provider, &requestedModel, &requestedProvider)
+	require.NoError(t, err)
+	assert.Nil(t, model)
+	assert.Nil(t, provider)
+	assert.Nil(t, requestedModel)
+	assert.Nil(t, requestedProvider)
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT requested_reasoning FROM review_jobs WHERE uuid = ?`, jobUUID).Scan(&requestedReasoning))
+	assert.Nil(t, requestedReasoning)
+}
+
 func TestGetJobsToSyncRepoIdentitySource(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
 	repo, err := h.db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/project.git", "remote")
 	require.NoError(t, err)
-	job, err := h.db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
+	job, err := h.db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test", RequestedReasoning: "high"})
 	require.NoError(t, err)
 	_, err = h.db.ClaimJob("source-worker")
 	require.NoError(t, err)
@@ -287,4 +438,5 @@ func TestGetJobsToSyncRepoIdentitySource(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, "remote", jobs[0].RepoIdentitySource)
+	assert.Equal(t, "high", jobs[0].RequestedReasoning)
 }

@@ -1290,6 +1290,7 @@ type EnqueueCreatedResponse struct {
 	RepoPath              *string                `json:"repo_path,omitempty"`
 	RequestedModel        *string                `json:"requested_model,omitempty"`
 	RequestedProvider     *string                `json:"requested_provider,omitempty"`
+	RequestedReasoning    *string                `json:"requested_reasoning,omitempty"`
 	ResumeSourceJobUUID   *uuid.UUID             `json:"resume_source_job_uuid,omitempty"`
 	RetryCount            int64                  `json:"retry_count"`
 	ReviewType            *string                `json:"review_type,omitempty"`
@@ -3821,6 +3822,7 @@ type PanelEnqueueResponse struct {
 	RepoPath              *string                `json:"repo_path,omitempty"`
 	RequestedModel        *string                `json:"requested_model,omitempty"`
 	RequestedProvider     *string                `json:"requested_provider,omitempty"`
+	RequestedReasoning    *string                `json:"requested_reasoning,omitempty"`
 	ResumeSourceJobUUID   *uuid.UUID             `json:"resume_source_job_uuid,omitempty"`
 	RetryCount            int64                  `json:"retry_count"`
 	ReviewType            *string                `json:"review_type,omitempty"`
@@ -4373,6 +4375,9 @@ type RerunJobRequest struct {
 	Schema    *string    `json:"$schema,omitempty"`
 	Agent     *string    `json:"agent,omitempty"`
 	JobID     int64      `json:"job_id"`
+	Model     *string    `json:"model,omitempty"`
+	Provider  *string    `json:"provider,omitempty"`
+	Reasoning *string    `json:"reasoning,omitempty"`
 	RequestID *uuid.UUID `json:"request_id,omitempty"`
 }
 
@@ -4675,6 +4680,7 @@ type ReviewJob struct {
 	RepoPath              *string                `json:"repo_path,omitempty"`
 	RequestedModel        *string                `json:"requested_model,omitempty"`
 	RequestedProvider     *string                `json:"requested_provider,omitempty"`
+	RequestedReasoning    *string                `json:"requested_reasoning,omitempty"`
 	ResumeSourceJobUUID   *uuid.UUID             `json:"resume_source_job_uuid,omitempty"`
 	RetryCount            int64                  `json:"retry_count"`
 	ReviewType            *string                `json:"review_type,omitempty"`
