@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -226,4 +227,27 @@ func TestWaitSelectedServerOutage(t *testing.T) {
 	require.ErrorContains(t, run.err, "job 7 may still be running")
 	require.ErrorContains(t, run.err, "503")
 	assert.NotContains(t, run.err.Error(), "roborev job wait")
+}
+
+func TestWaitPausedQueue(t *testing.T) {
+	setupFastPolling(t)
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/jobs":
+			status := storage.JobStatusQueued
+			if polls.Add(1) > 2 {
+				status = storage.JobStatusDone
+			}
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
+		case "/api/status":
+			writeJSON(w, storage.DaemonStatus{QueuePaused: true})
+		case "/api/review":
+			writeJSON(w, storage.Review{JobID: 7, Agent: "test", Output: "No issues found."})
+		}
+	}))
+	defer server.Close()
+	cmd, out := newTestCmd(t)
+	require.NoError(t, waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, false, false))
+	assert.Equal(t, 1, strings.Count(out.String(), "roborev daemon resume"))
 }

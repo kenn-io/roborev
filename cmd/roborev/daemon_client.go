@@ -31,7 +31,7 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	}
 
 	// Keep review waits responsive even after a long run.
-	job, err := pollJobStatus(ctx, cmd, quiet, pollStartInterval, pollStartInterval, func() (*storage.ReviewJob, error) {
+	job, err := pollJobStatus(ctx, cmd, ep, quiet, pollStartInterval, pollStartInterval, func() (*storage.ReviewJob, error) {
 		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.getJob(ctx, jobID) })
 		if err != nil {
 			if _, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {
@@ -76,12 +76,13 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 // Unknown statuses are polled through for forward compatibility (the daemon
 // may be newer than the CLI), up to 10 in a row.
 func pollJobStatus(
-	ctx context.Context, cmd *cobra.Command, quiet bool,
+	ctx context.Context, cmd *cobra.Command, ep daemon.DaemonEndpoint, quiet bool,
 	interval, maxInterval time.Duration,
 	getJob func() (*storage.ReviewJob, error),
 ) (*storage.ReviewJob, error) {
 	const maxUnknownRetries = 10
 	unknownStatusCount := 0
+	pauseReported := false
 	for {
 		job, err := getJob()
 		if err != nil {
@@ -95,6 +96,12 @@ func pollJobStatus(
 			return job, nil
 		case storage.JobStatusQueued, storage.JobStatusRunning:
 			unknownStatusCount = 0
+			if job.Status == storage.JobStatusQueued && !quiet && !pauseReported {
+				if status, err := fetchDaemonStatus(ctx, ep); err == nil && status.QueuePaused {
+					cmd.Println("\nThe queue is paused. Run 'roborev daemon resume' to start it.")
+					pauseReported = true
+				}
+			}
 		default:
 			unknownStatusCount++
 			if unknownStatusCount >= maxUnknownRetries {
