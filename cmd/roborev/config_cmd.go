@@ -660,9 +660,9 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 
 func checkReviewReference(global *config.Config, repo *config.RepoConfig, key, value string) error {
 	switch key {
-	case "ci.review_types", "ci.panel":
+	case "ci.panel":
 		value = strings.TrimSpace(value)
-	case "review.default_panel", "review.hook_review_panel":
+	case "ci.review_types", "review.default_panel", "review.hook_review_panel":
 	default:
 		return nil
 	}

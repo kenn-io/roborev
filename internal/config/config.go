@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -880,7 +881,11 @@ func validateServerAddr(addr string) error {
 }
 
 func validateRemoteServerAddr(addr string) error {
-	if _, err := requestsigning.ValidateBase(addr); err != nil {
+	u, err := requestsigning.ValidateBase(addr)
+	if err != nil {
+		return fmt.Errorf("server_addr: %w", err)
+	}
+	if _, err := kitdaemon.ParseEndpoint(net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), "443")), kitdaemon.ParseEndpointOptions{}); err != nil {
 		return fmt.Errorf("server_addr: %w", err)
 	}
 	return nil

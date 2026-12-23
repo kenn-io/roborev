@@ -809,6 +809,8 @@ members = ["critic"]
 			})
 		}
 	}
+	require.ErrorContains(t, setConfigKey(repoPath, "ci.review_types", "  ", false), "ci.review_types")
+	require.NoError(t, setConfigKey(repoPath, "ci.review_types", "", false))
 	require.NoError(t, setConfigKey(repoPath, "review.default_panel", "shared", false))
 	for _, key := range []string{"review.default_panel", "review.hook_review_panel"} {
 		for _, value := range []string{" shared ", "  "} {
@@ -1552,8 +1554,8 @@ func TestSetConfigKeyRejectsGlobalInlineOverwrite(t *testing.T) {
 
 func TestSetConfigKeyRejectsInvalidServerAddr(t *testing.T) {
 	setupConfigEnv(t, "", "")
-	for _, addr := range []string{"8.8.8.8:80", "https://"} {
-		require.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), "server_addr", addr, true), "server_addr")
+	for _, addr := range []string{"8.8.8.8:80", "https://", "https://:443", "https://example.com:65536"} {
+		assert.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), "server_addr", addr, true), "server_addr", addr)
 	}
 }
 
