@@ -381,3 +381,66 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 		})
 	}
 }
+
+func TestAnalyzeFixBranchSwitchDuringEnqueue(t *testing.T) {
+	setupFastPolling(t)
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	repo := setupBranchTestRepo(t)
+	repo.CommitFile("second.go", "package main\n", "add second file")
+	t.Chdir(repo.Dir)
+	var queued atomic.Int64
+	ts, _ := newMockServer(t, MockServerOpts{
+		DoneAfterPolls: 1,
+		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+			var req daemon.EnqueueRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			id := queued.Add(1)
+			assert.Equal(t, "feature", req.Branch, "analysis job %d", id)
+			if id == 1 {
+				repo.Run("checkout", "-b", "other")
+			}
+			w.WriteHeader(http.StatusCreated)
+			writeJSON(w, storage.ReviewJob{ID: id, Branch: req.Branch, Status: storage.JobStatusQueued})
+		},
+	})
+	daemonFromHandler(t, ts.Config.Handler)
+	cmd := analyzeCmd()
+	cmd.SetArgs([]string{"refactor", "--branch", "--base", "main", "--per-file", "--fix", "--agent", "test", "--quiet"})
+	assert.Error(t, cmd.ExecuteContext(t.Context()))
+	assert.EqualValues(t, 2, queued.Load())
+}
+
+func TestAnalyzeFixBranchSwitchBeforeCommitRetry(t *testing.T) {
+	setupFastPolling(t)
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	repo := setupBranchTestRepo(t)
+	t.Chdir(repo.Dir)
+	before := repo.HeadSHA()
+	ts, state := newMockServer(t, MockServerOpts{DoneAfterPolls: 1})
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/review" {
+			ts.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		writeJSON(w, storage.Review{JobID: 1, Output: "Remove duplicate code", Job: &storage.ReviewJob{ID: 1, Branch: "feature"}})
+	}))
+	calls := 0
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "switch-branch", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		calls++
+		if calls == 1 {
+			repo.CheckoutNewBranch("other")
+			repo.WriteFiles(map[string]string{"new.go": "package main\n// fixed\n"})
+		} else {
+			repo.Run("commit", "-am", "Apply fix")
+		}
+		return "Done", nil
+	}})
+	cmd := analyzeCmd()
+	cmd.SetArgs([]string{"refactor", "--branch=feature", "--base", "main", "--fix", "--agent", "test", "--fix-agent", "switch-branch", "--quiet"})
+	err := cmd.ExecuteContext(t.Context())
+	assert := assert.New(t)
+	assert.Equal(1, calls)
+	assert.Error(err)
+	assert.Zero(state.Closes())
+	assert.Equal(before, repo.HeadSHA())
+}
