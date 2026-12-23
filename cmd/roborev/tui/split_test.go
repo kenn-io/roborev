@@ -63,18 +63,18 @@ func TestRenderSplitMatchesBaselineGrid(t *testing.T) { //nolint:paralleltest //
 		{"detail", focusDetail},
 	}
 	want := map[string]string{
-		"dark/breakpoint/list":      "00650a3fdd365b94c3555375d4dae77ce040fba3b9c369e7a32e7193b0ef46db",
-		"dark/breakpoint/detail":    "62c4d10a74c7be0925f4ac425b5b5c8dce18f21776846d5f8adf5d09e5b55694",
-		"dark/intermediate/list":    "d1498802408547abc42c9962f3d4d507aba649cf6cbfe0a6de7dbf63fe5c003b",
-		"dark/intermediate/detail":  "e9c43b6f536ded0882de5fef81c3760a86e95958556ee9458617fba8ade65da7",
-		"dark/wide/list":            "b33d6cac0be9530eae4e0e53f8e38c8bc7ca6131bcba364f5584246a7bbd3477",
-		"dark/wide/detail":          "61b250e74113faa45411d6690b384e607102016c3d1680f48c14408678d19ff6",
-		"light/breakpoint/list":     "0083f2fc4432f70738b83534ea451484ae56cb5d4f463f98fb4dfd717ec42e6b",
-		"light/breakpoint/detail":   "f445ff52b300f586048998a4cb09b510b95d6fca082d137013de258ae0ff01c8",
-		"light/intermediate/list":   "972c7b0fc45d84d43550f55560a89ee7b8b67da15af04b52e7c43d63a586d78c",
-		"light/intermediate/detail": "91574245e0042379056b1b7a3a02073539998f2ef04dc0ad9837f3132f539b23",
-		"light/wide/list":           "b3b2f986361cee675510f281b1c05297ebc50737f1b25e0c11e56d95f167b0cc",
-		"light/wide/detail":         "f1282d7da8a2f8428ee4ba23833c4b216aca801c183330d8bee31cd6072b7095",
+		"dark/breakpoint/list":      "670ac1c406e97ad656748b8b17baba0d59aa240b5c70538f2d54fcd63c85e96d",
+		"dark/breakpoint/detail":    "ddb8dc535a80d75f2889b8df67e29dff8ff3828f9f1801a275e51a7e311cb4ae",
+		"dark/intermediate/list":    "e988f739248fa929602d0ec1d7cb4ca19e60e33ffe1cc7acc47eebfbc3181724",
+		"dark/intermediate/detail":  "020d8d92ed165ccb937de274875d5a96a73c706bcdbd3ec9a86a735006c31eca",
+		"dark/wide/list":            "85ea36d3e9f1e521be64c0232e8f949c0daca2b4e000efd15c62288604298878",
+		"dark/wide/detail":          "124c6947fd7cb456f98b9e81dbc10557c95e040c6d34416db9e030348e8a6bb1",
+		"light/breakpoint/list":     "fc45a40045d6e7d5397b86b4dcc74393d21f8f4aa48f72d74eabb9c38c23bc68",
+		"light/breakpoint/detail":   "74b52ebc717176d2b0f9901e54daee8419ed65f3eee87e00d626ebeb8fee3dce",
+		"light/intermediate/list":   "790f0f53fdc06e228fa48203d1d4dd8b6c2cf474fcfccf59498856fe11a0455d",
+		"light/intermediate/detail": "e64c975ae68075491602da3c501742f51c5f8e295cca2d4562e2a895ba8adae2",
+		"light/wide/list":           "6cf9b7365ff4b327355b8ad97c6b4822bc5bba08bd9001f1779cea56822f7ea4",
+		"light/wide/detail":         "52686ccf4f3bfaa933d30dc58b668b40a246281114bf0ff239ab451c3f82e81a",
 	}
 	for _, colorMode := range []string{"dark", "light"} {
 		for _, fixture := range fixtures {
@@ -1169,6 +1169,203 @@ func TestQueuePaneColumnsDropOrder(t *testing.T) {
 	assert.Contains(narrow, colRef)
 	assert.Contains(narrow, colBranch)
 	assert.Contains(narrow, colRepo)
+}
+
+// Issue 2506: the automatic split view must show which reviews failed.
+func TestSplitQueueShowsVerdictColumns(t *testing.T) {
+	t.Parallel()
+	for _, size := range []tea.WindowSizeMsg{{Width: 140, Height: 36}, {Width: 300, Height: 60}} {
+		t.Run(fmt.Sprintf("%dx%d", size.Width, size.Height), func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			m := initTestModel(withCurrentView(viewQueue),
+				withTestJobs(
+					makeJob(2, withRef("abc1234"), withBranch("feature/retry-logic"), withRepoName("payments-service"), withAgent("codex"), withVerdict("F")),
+					makeJob(1, withRef("def5678"), withBranch("feature/retry-logic"), withRepoName("payments-service"), withAgent("codex"), withVerdict("P")),
+				), withSelection(0, 2))
+			res, _ := m.handleWindowSizeMsg(size)
+			m = res.(model)
+			require.Equal(t, splitlayout.Split, m.layout)
+
+			queue := stripANSI(m.renderSplit())
+			assert.Regexp(`JobID.*Status.*P/F`, queue)
+			assert.Regexp(`abc1234.*\bF\b`, queue)
+			assert.Regexp(`def5678.*\bP\b`, queue)
+		})
+	}
+}
+
+// Reviewer names give up width before the commit ref does.
+func TestSplitQueueExpandedPanelKeepsRefReadable(t *testing.T) {
+	t.Parallel()
+	for _, listWidth := range []int{0, 40} {
+		t.Run(fmt.Sprintf("list_width_%d", listWidth), func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			m := seededPanelModel(t)
+			m.splitListWidth = listWidth
+			m.expandedPanels[testUUID("R")] = true
+			m.panelMembers[testUUID("R")] = []storage.ReviewJob{
+				makeJob(11, withRef("abc1234"), withPanelMember("R", "bugs-reviewer-codex", 0), withVerdict("F")),
+				makeJob(12, withRef("abc1234"), withPanelMember("R", "security-reviewer", 1), withVerdict("P")),
+			}
+			res, _ := m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: 140, Height: 36})
+			m = res.(model)
+			require.Equal(t, splitlayout.Split, m.layout)
+
+			queue := stripANSI(m.renderSplit())
+			assert.Regexp(`JobID.*Status.*P/F`, queue)
+			assert.Regexp(`abc1234.*bugs-.*\bF\b`, queue)
+			assert.Regexp(`abc1234.*secur.*\bP\b`, queue)
+		})
+	}
+}
+
+// A long skip reason gives up width before the commit hash does.
+func TestSplitQueueNarrowExpandedPanel(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	m := seededPanelModel(t)
+	m.splitListWidth = 42
+	m.jobs[0].Status, m.jobs[0].SkipReason = storage.JobStatusSkipped, strings.Repeat("trivial diff ", 4)
+	m.expandedPanels[testUUID("R")] = true
+	m.panelMembers[testUUID("R")] = []storage.ReviewJob{
+		makeJob(11, withRef("abc1234"), withPanelMember("R", "security-frontend", 0), withVerdict("F")),
+		makeJob(12, withRef("abc1234"), withPanelMember("R", "security-backend", 1), withVerdict("P")),
+	}
+	res, _ := m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: 140, Height: 36})
+	m = res.(model)
+	require.Equal(t, splitlayout.Split, m.layout)
+
+	queue := stripANSI(m.renderSplit())
+	assert.Regexp(`JobID.*Status.*P/F`, queue)
+	assert.Regexp(`abc1234.*\bF\b`, queue)
+	assert.Regexp(`abc1234.*\bP\b`, queue)
+}
+
+// One skipped job's long reason must not squeeze the other rows' ref and verdict.
+func TestSplitQueueCapsLongStatus(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	skipped := makeJob(2, withRef("abc1234"), withStatus(storage.JobStatusSkipped))
+	skipped.SkipReason = strings.Repeat("trivial diff ", 4)
+	m := initTestModel(withCurrentView(viewQueue),
+		withTestJobs(skipped, makeJob(1, withRef("def5678"), withVerdict("F"))),
+		withSelection(0, 2))
+	res, _ := m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: 140, Height: 36})
+	m = res.(model)
+	require.Equal(t, splitlayout.Split, m.layout)
+
+	queue := stripANSI(m.renderSplit())
+	assert.Contains(queue, "abc1234")
+	assert.Regexp(`JobID.*Status.*P/F`, queue)
+	assert.Regexp(`def5678.*\bF\b`, queue)
+	assert.Contains(queue, "skipped: trivi")
+
+	m.layout = splitlayout.Stacked
+	m.width = 200
+	assert.Contains(stripANSI(m.renderQueueView()), statusLabel(skipped))
+}
+
+// The Status cap only applies when Ref, Branch, and Repo need the room.
+func TestSplitQueueShowsFullStatusWithRoom(t *testing.T) {
+	t.Parallel()
+	skipped := makeJob(1, withRef("abc1234"), withStatus(storage.JobStatusSkipped))
+	skipped.SkipReason = strings.Repeat("trivial diff ", 4)
+	m := initTestModel(withCurrentView(viewQueue), withTestJobs(skipped), withSelection(0, 1))
+	m.layout = splitlayout.Split
+
+	queue := stripANSI(strings.Join(m.renderQueuePaneBody(160, 20), "\n"))
+	assert.Contains(t, queue, statusLabel(skipped))
+}
+
+// Hiding Ref must not leave a long skip reason clipping P/F.
+func TestSplitQueueHiddenRefKeepsVerdict(t *testing.T) {
+	t.Parallel()
+	skipped := makeJob(2, withStatus(storage.JobStatusSkipped))
+	skipped.SkipReason = strings.Repeat("trivial diff ", 4)
+	m := initTestModel(withCurrentView(viewQueue),
+		withTestJobs(skipped, makeJob(1, withVerdict("F"))),
+		withSelection(0, 2))
+	m.layout = splitlayout.Split
+	m.hiddenColumns = map[int]bool{colRef: true}
+
+	queue := stripANSI(strings.Join(m.renderQueuePaneBody(24, 20), "\n"))
+	assert.Regexp(t, `P/F`, queue)
+	assert.Regexp(t, `\bF\b`, queue)
+}
+
+// Borders must not make the full-screen queue drop P/F at 120 wide.
+func TestQueueBordersKeepVerdict(t *testing.T) {
+	t.Parallel()
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(120, 30),
+		withTestJobs(makeJob(1, withRef("abc1234"), withBranch("feature/retry-logic"),
+			withRepoName("payments-service"), withAgent("codex"), withVerdict("F"))),
+		withSelection(0, 1))
+	m.colBordersOn = true
+
+	assert.Contains(t, stripANSI(m.renderQueueView()), "P/F")
+}
+
+// A narrowed header must not wrap and push the bottom row out of the pane.
+func TestSplitQueueBordersKeepBottomRow(t *testing.T) {
+	t.Parallel()
+	m := seededPanelModel(t)
+	m.layout = splitlayout.Split
+	m.colBordersOn = true
+	m.expandedPanels[testUUID("R")] = true
+
+	rows := len(m.visibleQueueRows())
+	pane := stripANSI(strings.Join(m.renderQueuePaneBody(44, rows+2), "\n"))
+	assert.Contains(t, pane, "m1")
+}
+
+// Reviewer names only give up width where the side-by-side view keeps verdicts.
+func TestQueueExpandedPanelKeepsReviewerNames(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		layout splitlayout.Mode
+		order  []int
+	}{
+		{"full_screen", splitlayout.Stacked, toggleableColumns},
+		{"custom_order", splitlayout.Split, []int{colRef, colReviewType, colStatus, colPF}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := seededPanelModel(t)
+			m.layout = tt.layout
+			m.columnOrder = tt.order
+			m.hiddenColumns = map[int]bool{}
+			for _, c := range toggleableColumns {
+				m.hiddenColumns[c] = c != colRef && c != colReviewType
+			}
+			m.expandedPanels[testUUID("R")] = true
+			m.panelMembers[testUUID("R")] = []storage.ReviewJob{
+				makeJob(11, withRef("abc1234"), withPanelMember("R", "bugs-reviewer-codex", 0)),
+			}
+
+			pane := stripANSI(strings.Join(m.renderQueuePaneBody(36, 20), "\n"))
+			assert.Contains(t, pane, "bugs-reviewer-codex")
+		})
+	}
+}
+
+// A column order the user set decides what drops, verdict columns included.
+func TestQueuePaneColumnsUserOrderDropsVerdict(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	m := initTestModel(withCurrentView(viewQueue))
+	m.layout = splitlayout.Split
+	m.columnOrder = []int{colRef, colReasoning, colStatus, colPF}
+	m.hiddenColumns = map[int]bool{}
+	cw := map[int]int{colJobID: 5, colRef: 7, colReasoning: 9, colStatus: 6, colPF: 3}
+
+	cols := m.queuePaneColumns(26, cw)
+	assert.Contains(cols, colReasoning)
+	assert.NotContains(cols, colStatus)
+	assert.NotContains(cols, colPF)
 }
 
 func TestRenderQueuePaneBody(t *testing.T) {

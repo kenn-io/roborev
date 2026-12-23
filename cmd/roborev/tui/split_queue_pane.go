@@ -1,14 +1,33 @@
 package tui
 
+import "go.kenn.io/kit/tui/splitlayout"
+
+// splitStatusWidth is how far the Status column shrinks in the split view while
+// the column order is the default, so one long skip reason can't squeeze every
+// row's ref and verdict.
+const splitStatusWidth = 16
+
+// keepsVerdictColumns reports whether Status and P/F can't be dropped for
+// width: the split list has to show which reviews failed, and a custom column
+// order decides for itself what matters.
+func (m model) keepsVerdictColumns() bool {
+	return m.layout == splitlayout.Split && m.usesDefaultColumnOrder()
+}
+
 // queuePaneColumns returns the visible queue columns that fit paneW,
 // dropping from the end of the user's configured column order (rightmost-
-// configured drops first). colSel, colJobID, and colRef always survive.
+// configured drops first). colSel, colJobID, and colRef always survive, as do
+// colStatus and colPF in the split view while the column order is the default.
 // Expanded panel members also retain colReviewType to identify each reviewer.
 // Estimation: fixed columns use their minimum widths; Ref, Branch, and Repo
-// use caps of 22, 20, and 15 characters; +1 spacing applies per non-first
+// use caps of 22, 20, and 15 characters, and Status is capped in the split view
+// while the column order is the default; +1 spacing applies per non-first
 // column. renderQueueTable performs the exact layout after this fit check.
 func (m model) queuePaneColumns(paneW int, contentWidth map[int]int) []int {
 	core := map[int]bool{colSel: true, colJobID: true, colRef: true}
+	if m.keepsVerdictColumns() {
+		core[colStatus], core[colPF] = true, true
+	}
 	for _, row := range m.visibleQueueRows() {
 		if row.depth == 1 {
 			core[colReviewType] = true
@@ -20,6 +39,11 @@ func (m model) queuePaneColumns(paneW int, contentWidth map[int]int) []int {
 		switch c {
 		case colSel:
 			return 2
+		case colStatus:
+			if m.keepsVerdictColumns() {
+				return min(w, splitStatusWidth)
+			}
+			return w
 		case colRef:
 			return min(max(w, 4), 22)
 		case colBranch:
