@@ -113,6 +113,12 @@ func TestRepoRejectsInvalidMainCheckout(t *testing.T) {
 
 	_, err = resolveMoveTargetPath(t.Context(), worktree)
 	require.ErrorIs(t, err, os.ErrNotExist)
+
+	_, err = resolveMoveTargetPath(t.Context(), repo.Dir)
+	require.ErrorContains(t, err, "missing")
+	chdir(t, repo.Dir)
+	_, err = resolveRepoIdentifier(t.Context(), ".")
+	require.ErrorContains(t, err, "missing")
 }
 
 func TestRepoMoveRejectsInvalidDirectory(t *testing.T) {

@@ -40,7 +40,7 @@ func resolveRepoIdentifier(ctx context.Context, arg string) (repoIdentifier, err
 	}
 	id.root = root
 	if arg == "." {
-		main, err := git.MainCheckoutRoot(ctx, root)
+		main, err := git.MainCheckoutRoot(ctx, path)
 		if err != nil {
 			return repoIdentifier{}, fmt.Errorf("resolve main checkout: %w", err)
 		}

@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1376,8 +1377,8 @@ func ResolveGitCommonDir(repoPath string) (string, error) {
 // common directory is interpreted from the same path Git used.
 func MainCheckoutRoot(ctx context.Context, path string) (string, error) {
 	root, err := gitrepo.Root(ctx, path)
-	if err != nil {
-		return "", err
+	if _, statErr := os.Stat(root); err != nil || statErr != nil {
+		return "", cmp.Or(err, statErr) // Git can report a folder that is gone.
 	}
 	return gitrepo.MainRoot(ctx, root)
 }
