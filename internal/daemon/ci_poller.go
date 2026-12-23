@@ -241,7 +241,6 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	p.gitFetchPRHeadFn = gitFetchPRHead
 	p.defaultBranchFn = p.remoteDefaultBranch
 	p.mergeBaseFn = gitpkg.GetMergeBase
-	p.postPRCommentFn = p.postPRComment
 
 	p.repoResolver = &RepoResolver{baseURL: p.githubAPIBaseURL()}
 	p.repoResolver.canonicalRepoFn = func(ctx context.Context, ghRepo, token string) (string, error) {
@@ -2977,7 +2976,9 @@ func (p *CIPoller) ensureReviewAttempt(row *storage.CIPanel) (*storage.ReviewAtt
 // postPanelComment posts usable review output, sets the commit status, and
 // finalizes the panel and its attempt in the same transaction.
 func (p *CIPoller) postPanelComment(row *storage.CIPanel, members []storage.BatchReviewResult) {
-	publication, err := p.preparePanelComment(row, members)
+	// One comment follows one version of the settings, from its text to its delivery.
+	ctx := p.rememberSettings(context.Background())
+	publication, err := p.preparePanelComment(ctx, row, members)
 	if err != nil {
 		p.handlePanelPostError(row, err)
 		return
@@ -2985,14 +2986,14 @@ func (p *CIPoller) postPanelComment(row *storage.CIPanel, members []storage.Batc
 	outcome := storage.PanelOutcomeReviewPosted
 	if publication.silent {
 		updated := false
-		if p.resolveUpsertComments(p.rememberSettings(context.Background()), row.GithubRepo) {
+		if p.resolveUpsertComments(ctx, row.GithubRepo) {
 			updated, err = p.updateExistingPRComment(row.GithubRepo, row.PRNumber, publication.body)
 		}
 		if !updated {
 			outcome = storage.PanelOutcomeReviewSuppressed
 		}
 	} else {
-		err = p.callPostPRComment(row.GithubRepo, row.PRNumber, publication.body)
+		err = p.callPostPRComment(ctx, row.GithubRepo, row.PRNumber, publication.body)
 	}
 	if err != nil {
 		p.handlePanelPostError(row, err)
@@ -3071,7 +3072,7 @@ func (p *CIPoller) recordDeferral(
 // fallback, which already carries the header and renders row.HeadSHA. SHAs
 // always come from row.HeadSHA.
 func (p *CIPoller) panelCommentBody(row *storage.CIPanel, members []storage.BatchReviewResult) (string, error) {
-	publication, err := p.preparePanelComment(row, members)
+	publication, err := p.preparePanelComment(p.rememberSettings(context.Background()), row, members)
 	return publication.body, err
 }
 
@@ -3080,9 +3081,7 @@ type panelCommentPublication struct {
 	silent bool
 }
 
-func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.BatchReviewResult) (panelCommentPublication, error) {
-	// One comment follows one version of the settings.
-	ctx := p.rememberSettings(context.Background())
+func (p *CIPoller) preparePanelComment(ctx context.Context, row *storage.CIPanel, members []storage.BatchReviewResult) (panelCommentPublication, error) {
 	results := toReviewResults(members)
 	for i, result := range results {
 		if !reviewpkg.IsTooLargeFailure(result) {
@@ -4028,11 +4027,11 @@ func (p *CIPoller) callBuildReviewPromptResult(ctx context.Context, repoPath, gi
 	)
 }
 
-func (p *CIPoller) callPostPRComment(ghRepo string, prNumber int, body string) error {
+func (p *CIPoller) callPostPRComment(ctx context.Context, ghRepo string, prNumber int, body string) error {
 	if p.postPRCommentFn != nil {
 		return p.postPRCommentFn(ghRepo, prNumber, body)
 	}
-	return p.postPRComment(ghRepo, prNumber, body)
+	return p.postPRComment(ctx, ghRepo, prNumber, body)
 }
 
 func (p *CIPoller) callSetCommitStatus(ghRepo, sha, state, description string) error {
@@ -4718,15 +4717,15 @@ func formatCost(tokenUsage string) string {
 // When upsert_comments is enabled (per-repo > global > false),
 // it finds and patches an existing marker comment; otherwise it
 // always creates a new comment.
-func (p *CIPoller) postPRComment(ghRepo string, prNumber int, body string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+func (p *CIPoller) postPRComment(ctx context.Context, ghRepo string, prNumber int, body string) error {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	client, err := p.githubClientForRepo(ghRepo)
 	if err != nil {
 		return err
 	}
 	key := ciPRKey{ghRepo, prNumber}
-	if p.resolveUpsertComments(p.rememberSettings(ctx), ghRepo) {
+	if p.resolveUpsertComments(ctx, ghRepo) {
 		p.mu.Lock()
 		knownID := p.prCommentIDs[key]
 		p.mu.Unlock()
