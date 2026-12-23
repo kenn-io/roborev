@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitworktree "go.kenn.io/kit/git/worktree"
@@ -25,7 +26,7 @@ func createWorkerWorktree(
 	pullLFS := opts.PullLFS
 	runner := opts.Runner
 	if runner.Env == nil {
-		runner = gitcmd.New()
+		runner = trustedGit()
 	}
 	opts.InitSubmodules = false
 	opts.PullLFS = false
@@ -247,7 +248,7 @@ func attributeContentUsesGitLFS(content string) bool {
 }
 
 func gitOutput(ctx context.Context, repoPath string, args ...string) ([]byte, error) {
-	return gitcmd.New().Output(ctx, repoPath, args...)
+	return trustedGit().Output(ctx, repoPath, args...)
 }
 
 func isGitExitCode(err error, code int) bool {
@@ -256,4 +257,23 @@ func isGitExitCode(err error, code int) bool {
 	}
 	var exitErr *exec.ExitError
 	return errors.As(err, &exitErr) && exitErr.ExitCode() == code
+}
+
+var sharedGit struct {
+	mu     sync.Mutex
+	env    []string
+	runner gitcmd.Runner
+}
+
+// trustedGit returns gitcmd.New's runner and keeps it while the environment stays
+// the same. The runner remembers the user's safe.directory settings and notices
+// when the config files change; a new runner starts Git to read them again.
+func trustedGit() gitcmd.Runner {
+	env := os.Environ()
+	sharedGit.mu.Lock()
+	defer sharedGit.mu.Unlock()
+	if !slices.Equal(env, sharedGit.env) {
+		sharedGit.env, sharedGit.runner = env, gitcmd.New()
+	}
+	return sharedGit.runner
 }
