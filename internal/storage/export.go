@@ -14,6 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -299,8 +300,7 @@ type exportReviewRow struct {
 	panelRunUUID        sql.Null[uuid.UUID]
 	panelRole           sql.NullString
 	tokenUsage          sql.NullString
-	project             string
-	repoIdentity        sql.NullString
+	repo                Repo
 	commitSHA           sql.NullString
 	ciGitHubRepo        sql.NullString
 	ciPRNumber          sql.NullInt64
@@ -332,7 +332,7 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 		return ExportReviewsPage{}, err
 	}
 
-	rows, err := db.queryExportReviewRows(opts, cursor)
+	rows, names, err := db.queryExportReviewRows(opts, cursor)
 	if err != nil {
 		return ExportReviewsPage{}, err
 	}
@@ -350,6 +350,10 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 			break
 		}
 		review := row.toExportReview(opts.Profile, machineID)
+		if names != nil {
+			// Keep the name we matched even if the checkout was re-registered.
+			review.Repo = names[row.repo.ID]
+		}
 		review.Experiments, err = db.GetExperimentAssignmentsForJobUUID(row.jobUUID)
 		if err != nil {
 			return ExportReviewsPage{}, err
@@ -379,12 +383,42 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 	return page, nil
 }
 
-func (db *DB) queryExportReviewRows(opts ExportReviewsOptions, cursor *exportCursor) (*sql.Rows, error) {
-	query, args := exportReviewRowsQuery(opts, cursor)
-	return db.Query(query, args...)
+func (r Repo) exportName() string {
+	if strings.TrimSpace(r.Identity) == "" {
+		return r.Name
+	}
+	if r.IdentitySource != "explicit" {
+		if name := config.HistoryRemoteIdentity(r.Identity); name != "" {
+			return name
+		}
+	}
+	return r.Identity
 }
 
-func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor) (string, []any) {
+func (db *DB) queryExportReviewRows(opts ExportReviewsOptions, cursor *exportCursor) (*sql.Rows, map[int64]string, error) {
+	var ids []int64
+	var names map[int64]string
+	if opts.Repo != "" {
+		repos, err := db.ListRepos()
+		if err != nil {
+			return nil, nil, err
+		}
+		names = make(map[int64]string)
+		remote := config.HistoryRemoteIdentity(opts.Repo)
+		for _, repo := range repos {
+			name := repo.exportName()
+			if name == opts.Repo || remote != "" && name == remote {
+				ids = append(ids, repo.ID)
+				names[repo.ID] = name
+			}
+		}
+	}
+	query, args := exportReviewRowsQuery(opts, cursor, ids)
+	rows, err := db.Query(query, args...)
+	return rows, names, err
+}
+
+func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor, ids []int64) (string, []any) {
 	outputExpr := "NULL"
 	if opts.Profile == ExportProfileContent {
 		outputExpr = "rv.structured_output"
@@ -413,8 +447,10 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor) (str
 		args = append(args, opts.UpdatedSince.UTC().Format(time.RFC3339))
 	}
 	if opts.Repo != "" {
-		conditions = append(conditions, "COALESCE(NULLIF(TRIM(rp.identity), ''), rp.name) = ?")
-		args = append(args, opts.Repo)
+		clause, values := repoIDFilter(ids)
+		// Let SQLite page by completion time instead of sorting jobs by repo.
+		conditions = append(conditions, "+"+clause)
+		args = append(args, values...)
 	}
 	if opts.Project != "" {
 		conditions = append(conditions, "rp.name = ?")
@@ -441,7 +477,7 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor) (str
 		       j.status, j.enqueued_at, j.started_at, j.finished_at, j.agent, j.model,
 		       j.git_ref, COALESCE(j.job_type, 'review'), j.branch, j.ci_base_branch,
 		       j.panel_run_uuid, j.panel_role, j.token_usage,
-		       rp.name, rp.identity, c.sha,
+		       j.repo_id, rp.name, COALESCE(rp.identity, ''), rp.identity_source, c.sha,
 		       cp.github_repo, cp.pr_number, cp.head_sha, j.resume_source_job_uuid
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
@@ -477,8 +513,10 @@ func scanExportReviewRow(rows *sql.Rows) (exportReviewRow, error) {
 		&row.panelRunUUID,
 		&row.panelRole,
 		&row.tokenUsage,
-		&row.project,
-		&row.repoIdentity,
+		&row.repo.ID,
+		&row.repo.Name,
+		&row.repo.Identity,
+		&row.repo.IdentitySource,
 		&row.commitSHA,
 		&row.ciGitHubRepo,
 		&row.ciPRNumber,
@@ -499,10 +537,6 @@ func scanExportReviewRow(rows *sql.Rows) (exportReviewRow, error) {
 
 func (row exportReviewRow) toExportReview(profile ExportProfile, machineID uuid.UUID) ExportReview {
 	completed := parseSQLiteTime(row.reviewCreated)
-	repo := row.project
-	if row.repoIdentity.Valid && strings.TrimSpace(row.repoIdentity.String) != "" {
-		repo = row.repoIdentity.String
-	}
 	review := ExportReview{
 		ReviewID:            row.reviewID,
 		ExportedByMachineID: machineID,
@@ -513,8 +547,8 @@ func (row exportReviewRow) toExportReview(profile ExportProfile, machineID uuid.
 		Closed:              row.closed,
 		UpdatedAt:           formatExportTime(row.exportUpdatedAt(completed)),
 		DurationMS:          exportDurationMS(row.startedAt, row.finishedAt),
-		Project:             row.project,
-		Repo:                repo,
+		Project:             row.repo.Name,
+		Repo:                row.repo.exportName(),
 		Branch:              stringPtrNonEmpty(firstNonEmpty(row.branch, row.ciBaseBranch)),
 		CommitSHA:           stringPtrNonEmpty(row.exportCommitSHA()),
 		PRNumber:            int64PtrValid(row.ciPRNumber),

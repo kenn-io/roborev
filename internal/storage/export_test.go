@@ -91,14 +91,16 @@ func TestExportReviewsPagesUseCompletedIndex(t *testing.T) {
 		name       string
 		cursor     *exportCursor
 		closedOnly bool
+		repo       string
 		access     string
 	}{
-		{"first", nil, false, "SCAN rv USING INDEX idx_reviews_export_completed"},
-		{"cursor", cursor, false, "SEARCH rv USING INDEX idx_reviews_export_completed (<expr>>?)"},
-		{"closed first", nil, true, "SCAN rv USING INDEX idx_reviews_export_completed"},
+		{"first", nil, false, "", "SCAN rv USING INDEX idx_reviews_export_completed"},
+		{"cursor", cursor, false, "", "SEARCH rv USING INDEX idx_reviews_export_completed (<expr>>?)"},
+		{"repo", cursor, false, "github.com/acme/widgets", "SEARCH rv USING INDEX idx_reviews_export_completed (<expr>>?)"},
+		{"closed first", nil, true, "", "SCAN rv USING INDEX idx_reviews_export_completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			query, args := exportReviewRowsQuery(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 500, ClosedOnly: tc.closedOnly}, tc.cursor)
+			query, args := exportReviewRowsQuery(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 500, ClosedOnly: tc.closedOnly, Repo: tc.repo}, tc.cursor, []int64{1, 2})
 			plan := queryPlan(t, db, query, args...)
 			assert := assert.New(t)
 			assert.Contains(plan, tc.access)
@@ -322,6 +324,58 @@ func TestExportReviewsExportsSubagentDocuments(t *testing.T) {
 	require.Len(t, metadata.Reviews[0].Subagents, 1)
 	assert.Nil(metadata.Reviews[0].Document)
 	assert.Nil(metadata.Reviews[0].Subagents[0].Document)
+}
+
+func TestExportReviewsRepoMatchesAcrossRemoteForms(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	const (
+		name      = "github.com/acme/widgets"
+		https     = "https://github.com/acme/widgets.git"
+		ssh       = "git@github.com:acme/widgets.git"
+		explicit  = "https://example.org/acme/widgets.git"
+		http      = "http://github.com/acme/widgets.git"
+		otherUser = "alice@example.com:acme/widgets"
+	)
+	var ids []uuid.UUID
+	for i, repo := range []struct{ identity, source string }{
+		{https, "remote"},
+		{ssh, "remote"},
+		{https, ""},
+		{explicit, "explicit"},
+		{http, "remote"},
+		{otherUser, "remote"},
+		{"https://github.com/acme/other.git", "remote"},
+	} {
+		r, err := db.GetOrCreateRepo(t.TempDir(), repo.identity, repo.source)
+		require.NoError(t, err)
+		review := seedCompletedExportReview(t, db, r.ID, fmt.Sprintf("%040x", i+1), "2026-06-29 00:00:00", false)
+		ids = append(ids, *review.UUID)
+	}
+
+	for _, tc := range []struct {
+		filter, label string
+		want          []uuid.UUID
+	}{
+		{name, name, ids[:3]},
+		{https, name, ids[:3]},
+		{ssh, name, ids[:3]},
+		{explicit, explicit, ids[3:4]},
+		{http, http, ids[4:5]},
+		{otherUser, otherUser, ids[5:6]},
+		{"example.org/acme/widgets", "", nil},
+	} {
+		t.Run(tc.filter, func(t *testing.T) {
+			page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: tc.filter})
+			require.NoError(t, err)
+			var got []uuid.UUID
+			for _, review := range page.Reviews {
+				assert.Equal(t, tc.label, review.Repo)
+				got = append(got, review.ReviewID)
+			}
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
 }
 
 func TestExportReviewsRepoFilterUsesExportedRepoIdentifier(t *testing.T) {
