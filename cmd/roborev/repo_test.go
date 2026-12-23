@@ -730,6 +730,33 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 	}
 }
 
+func TestRepoDeleteFromLinkedSubdirectory(t *testing.T) {
+	repo, linked := setupWorktree(t)
+	linked, err := filepath.EvalSymlinks(linked)
+	require.NoError(t, err)
+	sub := filepath.Join(linked, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	t.Chdir(sub)
+	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+			path := r.URL.Query().Get("identifier")
+			if path == sub {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			id := map[string]int{repo.Dir: 1, linked: 2}[path]
+			assert.NotZero(t, id)
+			fmt.Fprintf(w, `{"repo":{"id":%d,"root_path":%q},"review_counts":true}`, id, path)
+		},
+		"/api/repos/delete": func(w http.ResponseWriter, r *http.Request) {
+			t.Error("unexpected delete")
+		},
+	}})
+	cmd := repoCmd()
+	cmd.SetArgs([]string{"delete", ".", "--cascade", "--yes"})
+	require.ErrorContains(t, cmd.Execute(), "pass the full path to select one: "+linked+" or "+repo.Dir)
+}
+
 func TestRepoNestedStoredPathInLinkedWorktree(t *testing.T) {
 	repo, linked := setupWorktree(t)
 	linked, err := filepath.EvalSymlinks(linked)

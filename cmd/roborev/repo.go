@@ -63,6 +63,17 @@ func fetchManagedRepo(ctx context.Context, api *roborevclient.Client, identifier
 	})
 }
 
+func fetchEnclosingRepo(ctx context.Context, api *roborevclient.Client, root string) (*generated.GetRepoResponse, error) {
+	enclosing, err := fetchManagedRepo(ctx, api, root)
+	if daemonNotFound(err) {
+		// A stored path can now be inside an unregistered worktree.
+		if main, gitErr := git.MainCheckoutRoot(ctx, root); gitErr == nil && main != root {
+			return fetchManagedRepo(ctx, api, main)
+		}
+	}
+	return enclosing, err
+}
+
 // lookupRepo returns nil when the caller should use the resolved identifier.
 // A retired checkout can become an ordinary subdirectory of another repository.
 func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string) (*generated.GetRepoResponse, error) {
@@ -74,19 +85,19 @@ func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string
 		return nil, err
 	}
 	exact, err := fetchManagedRepo(ctx, api, path)
+	if arg == "." && daemonNotFound(err) {
+		if checkout, gitErr := gitrepo.Root(ctx, path); gitErr == nil && checkout != path && checkout != root {
+			path = checkout
+			exact, err = fetchManagedRepo(ctx, api, path)
+		}
+	}
 	if daemonNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	enclosing, err := fetchManagedRepo(ctx, api, root)
-	if daemonNotFound(err) {
-		// A stored path can now be inside an unregistered worktree.
-		if main, gitErr := git.MainCheckoutRoot(ctx, root); gitErr == nil && main != root {
-			enclosing, err = fetchManagedRepo(ctx, api, main)
-		}
-	}
+	enclosing, err := fetchEnclosingRepo(ctx, api, root)
 	if daemonNotFound(err) {
 		return exact, nil
 	}
