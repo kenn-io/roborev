@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,6 +17,7 @@ import (
 func TestCIReviewJobKeepsItsSettingsWhenTheDefaultBranchMoves(t *testing.T) {
 	assert := assert.New(t)
 	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("REVIEW.md", "Old guidelines.\n", "guidelines")
 	repo.CommitFile(".roborev.toml", "exclude_patterns = [\"old\"]\n[review]\nbinary_evidence = true\n", "old")
 	job := &storage.ReviewJob{JobType: storage.JobTypeRange, Source: storage.JobSourceCI, CIBaseBranch: "main"}
 	cfg := config.DefaultConfig()
@@ -35,8 +37,8 @@ func TestCIReviewJobKeepsItsSettingsWhenTheDefaultBranchMoves(t *testing.T) {
 	next, err := reviewJobSettings(config.RememberDefaultBranchConfigs(t.Context()), job, repo.Path(), cfg)
 	require.NoError(t, err)
 	assert.False(next.BinaryEvidence, "the next job uses the new settings")
-	assert.NotContains(prompt.LoadGuidelines(ctx, repo.Path()), "New guidelines")
-	assert.Contains(prompt.LoadGuidelines(t.Context(), repo.Path()), "New guidelines")
+	assert.Equal("Old guidelines.", strings.TrimSpace(prompt.LoadGuidelines(ctx, repo.Path())))
+	assert.Equal("New guidelines.", strings.TrimSpace(prompt.LoadGuidelines(t.Context(), repo.Path())))
 	assert.Equal([]string{"old"}, config.ResolveExcludePatterns(ctx, repo.Path(), nil, ""))
 }
 
