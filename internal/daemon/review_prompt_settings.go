@@ -174,7 +174,7 @@ func validateExecutionProvider(repoCfg *config.RepoConfig, cfg *config.Config, a
 	if err != nil {
 		return err
 	}
-	if provider != "openai" && strings.TrimSpace(model) == "" {
+	if agent.CanonicalName(agentName) == "codex" && provider != "openai" && strings.TrimSpace(model) == "" {
 		return fmt.Errorf("a model is required for the selected provider")
 	}
 	return nil

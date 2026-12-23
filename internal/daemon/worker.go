@@ -1331,7 +1331,12 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// Skip immediately if the agent is in quota cooldown.
 	// Resolve alias so "claude" checks cooldown for "claude-code".
 	canonicalAgent := agent.CanonicalName(job.Agent)
-	if wp.isAgentCoolingDown(canonicalAgent) {
+	provider := reviewProviderOverride(job)
+	effectiveProvider := provider
+	if canonicalAgent == "codex" && effectiveProvider == "" {
+		effectiveProvider = implicitCodexProvider(configRoot, cfg)
+	}
+	if wp.isAgentCoolingDown(providerCooldownKey(canonicalAgent, effectiveProvider)) {
 		// A review with nothing to review needs no agent, so it is skipped
 		// rather than failed for the agent's cooldown.
 		if wp.skipUnreviewableWithoutAgent(ctx, workerID, job, cfg) {
@@ -1653,17 +1658,14 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 	// A queued session ID only works with the CLI that created it.
 	_, isCodex := a.(*agent.CodexAgent)
-	provider := job.Provider
-	if isCodex && job.RequestedProvider == "" && (provider == "" || provider == "openai" || provider == implicitCodexProvider(job.RepoPath, cfg)) {
-		// Recording a default is separate from overriding Codex configuration.
-		provider = ""
-		if recorded := implicitCodexProvider(job.RepoPath, cfg); job.Provider == "" && recorded != "" {
-			if err := wp.db.SetJobProvider(job.ID, workerID, recorded); err != nil {
-				wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("record provider: %v", err))
-				return
-			}
-			job.Provider = recorded
+	// Refresh the provider recorded by an earlier attempt. Only a selection
+	// adds CLI overrides.
+	if isCodex && provider == "" && job.Provider != effectiveProvider {
+		if err := wp.db.SetJobProvider(job.ID, workerID, effectiveProvider); err != nil {
+			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("record provider: %v", err))
+			return
 		}
+		job.Provider = effectiveProvider
 	}
 	if job.SessionID != "" && job.SessionCLI != sessionCLIForAgent(a) {
 		if err := clearSession(); err != nil {
@@ -2372,6 +2374,33 @@ func applyCodexReviewSettings(a agent.Agent, job *storage.ReviewJob, cfg *config
 	return a
 }
 
+// reviewProviderOverride distinguishes a provider selection from history
+// recorded by a previous Codex attempt.
+func reviewProviderOverride(job *storage.ReviewJob) string {
+	if agent.CanonicalName(job.Agent) != "codex" || job.RequestedProvider != "" ||
+		job.IsSynthesisJob() {
+		return job.Provider
+	}
+	// Older configured panels still carry their selection in the member snapshot.
+	if job.PanelRole == storage.PanelRoleMember {
+		var member struct {
+			Provider string `json:"provider"`
+		}
+		if json.Unmarshal([]byte(job.PanelMemberConfigJSON), &member) == nil {
+			return member.Provider
+		}
+	}
+	return ""
+}
+
+func providerCooldownKey(agentName, provider string) string {
+	name := agent.CanonicalName(agentName)
+	if name == "codex" && provider != "openai" {
+		return name + ":" + provider
+	}
+	return name
+}
+
 // implicitCodexProvider returns a known default only when user configuration
 // cannot supply a different provider. An empty value represents an unknown one.
 func implicitCodexProvider(repoPath string, cfg *config.Config) string {
@@ -2525,7 +2554,7 @@ func (wp *WorkerPool) finalErrorMsg(agentName, errorMsg string, agentError bool)
 }
 
 func (wp *WorkerPool) cooldownAgentForLimit(
-	workerID, agentName string,
+	workerID, agentName string, job *storage.ReviewJob,
 	classification agent.LimitClassification,
 ) {
 	dur := wp.agentQuotaCooldown()
@@ -2537,7 +2566,11 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 			dur = until
 		}
 	}
-	wp.cooldownAgent(agentName, time.Now().Add(dur))
+	provider := job.Provider
+	if agent.CanonicalName(agentName) == "codex" && provider == "" && wp.cfgGetter != nil {
+		provider = implicitCodexProvider(job.RepoPath, wp.cfgGetter.Config())
+	}
+	wp.cooldownAgent(providerCooldownKey(agentName, provider), time.Now().Add(dur))
 	log.Printf("[%s] Agent %s limit exhausted, cooldown %v", workerID, agentName, dur)
 }
 
@@ -2557,7 +2590,7 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 				cls = *classificationOverride
 			}
 			if cls.Kind == agent.LimitKindQuota || cls.Kind == agent.LimitKindSession {
-				wp.cooldownAgentForLimit(workerID, agentName, cls)
+				wp.cooldownAgentForLimit(workerID, agentName, job, cls)
 			}
 		}
 		wp.failoverOrFailNonRetryableAgentLocked(workerID, job, agentName, errorMsg)
@@ -2577,7 +2610,7 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 			wp.failoverOrFailNonRetryableAgentLocked(workerID, job, agentName, errorMsg)
 			return
 		case agent.LimitKindQuota, agent.LimitKindSession:
-			wp.cooldownAgentForLimit(workerID, agentName, cls)
+			wp.cooldownAgentForLimit(workerID, agentName, job, cls)
 			prefix := review.QuotaErrorPrefix
 			label := "quota"
 			if cls.Kind == agent.LimitKindSession {
@@ -2717,8 +2750,9 @@ func failoverWorkflow(job *storage.ReviewJob) string {
 // experiment plan is authoritative, including an explicit empty backup.
 // Ordinary jobs retain the workflow-config fallback.
 func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
+	provider := reviewProviderOverride(job)
 	if job.Source == storage.JobSourceRebuttal ||
-		(agent.CanonicalName(job.Agent) == "codex" && job.RequestedProvider != "" && job.RequestedProvider != "openai") {
+		(agent.CanonicalName(job.Agent) == "codex" && provider != "" && provider != "openai") {
 		return ""
 	}
 	// An explicit per-job backup wins, for reliability: the enqueuer (e.g. a CI

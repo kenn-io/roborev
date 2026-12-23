@@ -66,6 +66,17 @@ var schemaMigrations = []schemaMigration{
 	{26, "job sort keys", migrateJobSortKeys},
 	{27, "local kata publication state", migrateKataPublication},
 	{28, "requested job reasoning", migrateRequestedReasoning},
+	{29, "observed session model", migrateObservedSessionModel},
+}
+
+// Session reuse is local to the machine that recorded the session.
+func migrateObservedSessionModel(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "review_jobs", "model_observed")
+	if err != nil || exists {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `ALTER TABLE review_jobs ADD COLUMN model_observed INTEGER NOT NULL DEFAULT 0`)
+	return err
 }
 
 func migrateRequestedReasoning(ctx context.Context, db *DB) error {

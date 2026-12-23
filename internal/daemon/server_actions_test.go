@@ -719,7 +719,7 @@ func TestResolveRerunKeepsEffectiveOpenRouterModel(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.CodexCmd = "go"
 	job := &storage.ReviewJob{
-		Agent: "codex", Model: "deepseek/example", Provider: "openrouter",
+		Agent: "codex", Model: "deepseek/example", Provider: "openrouter", RequestedProvider: "openrouter",
 		RepoPath: t.TempDir(), Reasoning: "low",
 	}
 	opts, err := resolveRerunOpts(job, cfg, nil, "")
@@ -729,6 +729,10 @@ func TestResolveRerunKeepsEffectiveOpenRouterModel(t *testing.T) {
 	job.Model = ""
 	_, err = resolveRerunOpts(job, cfg, nil, "")
 	require.ErrorContains(t, err, "a model is required for Codex provider")
+	job.RequestedProvider = ""
+	opts, err = resolveRerunOpts(job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Empty(t, opts.Provider)
 }
 
 func TestRerunJobBroadcastsOnlyAcceptedRequest(t *testing.T) {

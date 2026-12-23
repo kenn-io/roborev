@@ -96,6 +96,37 @@ func TestLegacyCodexJobUsesAndRecordsOpenAI(t *testing.T) {
 	args, err := os.ReadFile(argsFile)
 	require.NoError(t, err)
 	assert.NotContains(t, string(args), `model_provider="openai"`)
+	// Simulate rerunning a job after the daemon's passthrough provider changes.
+	cfg.Agent.Codex.Config = map[string]any{"model_provider": "new-provider", "model_catalog_json": "catalog.json"}
+	tc.reconfigurePool(cfg)
+	require.NoError(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{Provider: "previous-provider"}))
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	tc.Pool.processJob(testWorkerID, claimed)
+	stored, err = tc.DB.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "new-provider", stored.Provider)
+	assert.Empty(t, stored.RequestedProvider)
+	args, err = os.ReadFile(argsFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(args), `model_provider="new-provider"`)
+	assert.Contains(t, string(args), `model_catalog_json="catalog.json"`)
+	// OpenAI's exhausted quota must not prevent an explicit OpenRouter run.
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	tc.Pool.cooldownAgent("codex", time.Now().Add(time.Hour))
+	router, model := "openrouter", "fixture/model"
+	require.NoError(t, tc.DB.CancelJob(job.ID))
+	require.NoError(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{
+		Provider: router, RequestedProvider: &router, Model: model, RequestedModel: &model,
+	}))
+	claimed, err = tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	tc.Pool.processJob(testWorkerID, claimed)
+	args, err = os.ReadFile(argsFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(args), `model_provider="openrouter"`)
 }
 
 func TestSuccessfulCodexProviderOnlyClearsItsSignInStatus(t *testing.T) {
@@ -4504,4 +4535,22 @@ func assertTimeoutFailsOver(t *testing.T, tc *workerTestContext, job *storage.Re
 	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.Equal("agent timeout after 2m0s", failed.Error)
 	assert.Zero(failed.RetryCount)
+}
+
+func TestCodexQuotaCooldownIsScopedToProvider(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	tc.reconfigurePool(cfg)
+	sha := testutil.GetHeadSHA(t, tc.TmpDir)
+	primary := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
+	primary.Provider = "openai"
+	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, primary, "codex", "resource exhausted: reset after 1h")
+	assert.True(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openai")))
+	assert.False(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter")))
+
+	router := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
+	router.Provider, router.RequestedProvider = "openrouter", "openrouter"
+	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, router, "codex", "resource exhausted: reset after 1h")
+	assert.True(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter")))
+	assert.True(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openai")))
 }

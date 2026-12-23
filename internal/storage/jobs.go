@@ -881,7 +881,7 @@ func (db *DB) SetJobProvider(jobID int64, workerID, provider string) error {
 
 // SetJobModel records the model observed for the current attempt.
 func (db *DB) SetJobModel(jobID int64, workerID, model string) error {
-	result, err := db.Exec(`UPDATE review_jobs SET model = ?, updated_at = ?, synced_at = NULL WHERE id = ? AND status = 'running' AND worker_id = ? AND COALESCE(model, '') = ''`, model, time.Now().UTC().Format(time.RFC3339Nano), jobID, workerID)
+	result, err := db.Exec(`UPDATE review_jobs SET model = ?, model_observed = 1, updated_at = ?, synced_at = NULL WHERE id = ? AND status = 'running' AND worker_id = ? AND COALESCE(model, '') = ''`, model, time.Now().UTC().Format(time.RFC3339Nano), jobID, workerID)
 	if err != nil {
 		return err
 	}
@@ -1944,7 +1944,7 @@ func (db *DB) ReenqueueJobWithRequest(
 		UPDATE review_jobs
 		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, rubric_sha256 = NULL, synced_at = NULL,
 		    agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_agent ELSE agent END,
-		    model = ?, provider = ?,
+		    model = ?, provider = ?, model_observed = 0,
 		    panel_member_config_json = CASE WHEN ? THEN ? ELSE panel_member_config_json END,
 		    requested_model = CASE WHEN ? THEN ? ELSE requested_model END,
 		    requested_provider = CASE WHEN ? THEN ? ELSE requested_provider END,
@@ -2201,7 +2201,7 @@ func (db *DB) FailoverJob(jobID int64, workerID, backupAgent, backupModel string
 	result, err := db.Exec(`
 		UPDATE review_jobs
 		SET agent = ?, budget_routing_locked = 1,
-		    model = ?,
+		    model = ?, model_observed = 0,
 		    retry_count = 0,
 		    status = 'queued',
 		    worker_id = NULL,
@@ -3476,7 +3476,7 @@ func (db *DB) PromoteClassifyToDesignReview(classifyJobID int64, workerID, agent
 		SET job_type = 'review',
 		    status = 'queued',
 		    agent = ?,
-		    model = ?,
+		    model = ?, model_observed = 0,
 		    worker_id = NULL,
 		    started_at = NULL,
 		    finished_at = NULL,

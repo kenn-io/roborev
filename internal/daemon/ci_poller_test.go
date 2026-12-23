@@ -4663,12 +4663,13 @@ func TestBuildPanelOpts_RecordsPRBranchOnJobs(t *testing.T) {
 		branch:     "feature/review",
 		baseBranch: "release/2.0",
 		prNumber:   42,
-		members:    []config.ResolvedMember{{Name: "m1", Agent: "codex"}},
+		members:    []config.ResolvedMember{{Name: "m1", Agent: "codex", Provider: "openrouter", Model: "fixture-model"}},
 		synth:      config.SynthesisSpec{Agent: "codex"},
 	})
 	require.NoError(t, panelErr)
 
 	require.Len(t, memberOpts, 1)
+	assert.Equal(t, "openrouter", memberOpts[0].RequestedProvider)
 	assert.Equal(t, storage.JobSourceCI, memberOpts[0].Source)
 	assert.Equal(t, "origin/main", promptConfigRef,
 		"prompt files must use the same ref that supplied repository config")

@@ -538,6 +538,9 @@ func applyFrozenExperimentSettings(
 		}
 	}
 
+	if plan.Provider != "" && agent.CanonicalName(job.Agent) == agent.CanonicalName(plan.Agent) {
+		job.Provider, job.RequestedProvider = plan.Provider, plan.Provider
+	}
 	job.MinSeverity = plan.MinSeverity
 	job.BackupAgent = plan.BackupAgent
 	job.BackupModel = plan.BackupModel

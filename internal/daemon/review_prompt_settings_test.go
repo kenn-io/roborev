@@ -322,3 +322,9 @@ func TestSuppliedReviewRerunPersistsOverrides(t *testing.T) {
 	assert.Equal(t, model, updated.Model)
 	assert.Equal(t, reasoning, updated.Reasoning)
 }
+
+func TestPiProviderDoesNotRequireExplicitModel(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.PiCmd = "true"
+	require.NoError(t, validateExecutionProvider(nil, cfg, "pi", "anthropic", ""))
+}
