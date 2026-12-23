@@ -260,6 +260,9 @@ func TestClaudeBuildArgsFallsBackToRawModelOnParseError(t *testing.T) {
 }
 
 func TestBuildClaudeEnv(t *testing.T) {
+	t.Setenv("TEST_CLAUDE_KEY", "expanded")
+	t.Setenv("TEST_EMPTY_KEY", "")
+	require.NoError(t, os.Unsetenv("TEST_EMPTY_KEY"))
 	tests := []struct {
 		name          string
 		baseEnv       []string
@@ -285,6 +288,21 @@ func TestBuildClaudeEnv(t *testing.T) {
 				"CLAUDE_CODE_SUBAGENT_MODEL=glm-5.1:cloud",
 			},
 			wantNoPrefix: []string{"ANTHROPIC_API_KEY="},
+		},
+		{
+			name:         "literal key",
+			apiKey:       "literal",
+			wantContains: []string{"ANTHROPIC_API_KEY=literal"},
+		},
+		{
+			name:         "expanded key",
+			apiKey:       "${TEST_CLAUDE_KEY}",
+			wantContains: []string{"ANTHROPIC_API_KEY=expanded"},
+		},
+		{
+			name:          "empty expansion",
+			apiKey:        "${TEST_EMPTY_KEY}",
+			wantErrSubstr: "anthropic_api_key is empty after expansion",
 		},
 		{
 			name:         "proxy token opt-in does not leak ANTHROPIC_API_KEY",
