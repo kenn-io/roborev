@@ -289,7 +289,8 @@ roborev review --branch --panel none          # Force single-agent review
 ```
 
 If every uncommitted file is excluded from review, `--dirty` stops with an error
-that says how many files were excluded. See
+that says how many files were excluded, unless one is a dependency file such as
+`package-lock.json`. See
 [Exclude Patterns](/docs/configuration/#exclude-patterns).
 
 | Flag | Description |
