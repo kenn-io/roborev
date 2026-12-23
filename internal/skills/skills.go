@@ -514,6 +514,7 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 		return skills, nil
 	}
 	first := make(map[string][]byte)
+	policies := make(map[string][]byte)
 	disable := make(map[string]bool)
 	different := false
 	add := func(set []embeddedSkill) {
@@ -523,6 +524,9 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 				different = true
 			}
 			first[name] = skill.Content
+			if skill.OpenAIYAML != nil {
+				policies[name] = skill.OpenAIYAML
+			}
 			disable[name] = disable[name] || bytes.Contains(skill.Content, []byte("\ndisable-model-invocation: true\n"))
 		}
 	}
@@ -531,15 +535,11 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 		if other.agent == spec.agent {
 			continue
 		}
-		home, err := homeDirForAgent(other)
+		config, err := ConfigDir(other.agent)
 		if err != nil {
 			continue
 		}
-		path, err := agentSkillsDir(home, other)
-		if err != nil {
-			continue
-		}
-		if peer, err := os.Stat(path); err != nil || !os.SameFile(info, peer) {
+		if peer, err := os.Stat(filepath.Join(config, "skills")); err != nil || !os.SameFile(info, peer) {
 			continue
 		}
 		set, err := embeddedSkillsForAgent(other)
@@ -548,7 +548,6 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 		}
 		add(set)
 	}
-
 	if !different {
 		return skills, nil
 	}
@@ -559,6 +558,7 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 	}
 	for i := range shared {
 		skill := &shared[i]
+		skill.OpenAIYAML = policies[skill.DirName]
 		skill.Content = sharedSkill(skill.DirName, skill.Content, disable[skill.DirName])
 	}
 	return shared, nil

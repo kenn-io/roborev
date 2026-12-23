@@ -281,8 +281,14 @@ func TestSharedSkillsDirectory(t *testing.T) {
 		if err := os.Symlink(dir, filepath.Join(home, ".cursor", "skills")); err != nil {
 			t.Skipf("symlink unavailable: %v", err)
 		}
-		_, err := Install(nil)
+		policy := filepath.Join(dir, "roborev-fix", "agents", "openai.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(policy), 0o755))
+		require.NoError(t, os.WriteFile(policy, []byte("private"), 0o644))
+		_, err := Install(nil, Replace)
 		require.NoError(t, err)
+		got, err := os.ReadFile(policy)
+		require.NoError(t, err)
+		assert.Equal(t, "private", string(got))
 		for _, name := range []string{"roborev-review", "roborev-snooze"} {
 			data, err := os.ReadFile(skillInstallPath(dir, name))
 			require.NoError(t, err)
