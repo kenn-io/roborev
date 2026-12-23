@@ -1894,6 +1894,13 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 			return nil, storage.EnqueueOpts{}, fmt.Errorf("resolve CI checker reasoning: %w", err)
 		}
 		check = &ciCheckConfig{Model: in.cfg.CI.CheckModel, Reasoning: reasoning}
+		if config.ResolveCILabel(in.repoCfg, in.cfg) {
+			reasoning, err := config.NormalizeReasoning(in.cfg.CI.LabelReasoning)
+			if err != nil {
+				return nil, storage.EnqueueOpts{}, fmt.Errorf("resolve CI label reasoning: %w", err)
+			}
+			check.Label = &ciLabelConfig{Model: in.cfg.CI.LabelModel, Reasoning: reasoning}
+		}
 		if config.ResolveCIRewrite(in.repoCfg, in.cfg) {
 			check.Rewrite = true
 			check.PullRequest = prompt.PullRequestBlock(in.pullRequest)
