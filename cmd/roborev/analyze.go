@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
@@ -285,6 +286,10 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	if err != nil {
 		return fmt.Errorf("get working directory: %w", err)
 	}
+	workDir, err = pathresolve.EvalSymlinks(workDir)
+	if err != nil {
+		return fmt.Errorf("resolve working directory: %w", err)
+	}
 
 	repoRoot := workDir
 	if root, err := gitrepo.Root(ctx, workDir); err == nil {
@@ -295,18 +300,13 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 
 	if opts.branch != "" {
 		// Branch mode: discover changed files from git
-		var err error
 		files, opts.analysisCommitSHA, err = getBranchFiles(ctx, cmd, repoRoot, opts)
-		if err != nil {
-			return err
-		}
 	} else {
 		// File pattern mode
-		var err error
 		files, err = expandAndReadFiles(ctx, workDir, repoRoot, filePatterns)
-		if err != nil {
-			return err
-		}
+	}
+	if err != nil {
+		return err
 	}
 
 	if len(files) == 0 {

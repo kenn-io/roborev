@@ -912,6 +912,31 @@ func TestEnqueueAnalysisJobRecordsMetadata(t *testing.T) {
 	}))
 }
 
+func TestRunAnalysisFromSymlinkedSubdir(t *testing.T) {
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("src/app.go", "package app\n", "add app")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(repo.Dir, "src"), link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	t.Chdir(link)
+
+	var got daemon.EnqueueRequest
+	NewMockDaemon(t, MockRefineHooks{
+		OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(storage.ReviewJob{ID: 42, Agent: "test", Status: storage.JobStatusQueued})
+			return true
+		},
+	})
+	cmd, _ := newTestCmd(t)
+	cmd.SetContext(t.Context())
+	require.NoError(t, runAnalysis(cmd, "refactor", []string{"app.go"}, analyzeOptions{quiet: true}))
+	assert.Equal(t, []string{"src/app.go"}, got.AnalysisFiles)
+	assert.Equal(t, sha, got.AnalysisCommitSHA)
+}
+
 func TestAnalysisAttributionModes(t *testing.T) {
 	capture := func(t *testing.T, run func(daemon.DaemonEndpoint) error) []daemon.EnqueueRequest {
 		t.Helper()
