@@ -46,7 +46,7 @@ func TestCustomReviewTemplateRendersNamedIncludes(t *testing.T) {
 	assert.NotContains(t, got, "SEVERITY_THRESHOLD_MET")
 
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "review.tmpl"), []byte(`{{ index .Includes "rubrc" }}`), 0o644))
-	require.ErrorContains(t, CheckCustomReviewTypes(repoPath, repoCfg, nil), "rubrc")
+	require.ErrorContains(t, CheckCustomReviewTypes(repoPath, repoCfg, nil, nil), "rubrc")
 	_, err = builder.BuildDirty("diff", 0, "codex", "thermonuclear", "high")
 	assert.ErrorContains(t, err, "rubrc")
 }
