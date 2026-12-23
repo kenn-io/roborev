@@ -223,11 +223,15 @@ func printInitHookStatus(ctx context.Context, root string) {
 		if githook.HookActive(ctx, root, name) {
 			continue
 		}
+		status := "Not reviewing yet"
+		if name == "post-applypatch" {
+			status = "Not reviewing 'git am' commits yet"
+		}
 		if githook.NotInstalled(ctx, root, name) {
-			fmt.Printf("Not reviewing yet: your %s hook isn't a shell script, so roborev couldn't add itself.\n", name)
+			fmt.Printf("%s: your %s hook isn't a shell script, so roborev couldn't add itself.\n", status, name)
 			fmt.Println("Make the hook run 'roborev post-commit'.")
 		} else {
-			fmt.Printf("Not reviewing yet: Git can't run your %s hook.\n", name)
+			fmt.Printf("%s: Git can't run your %s hook.\n", status, name)
 			if dir, err := gitrepo.HooksPath(ctx, root); err == nil && runtime.GOOS != "windows" {
 				fmt.Printf("Make the hook readable and executable (chmod +rx): %s\n", filepath.Join(dir, name))
 			}

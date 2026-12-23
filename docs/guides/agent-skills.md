@@ -20,8 +20,9 @@ configuration `skills/` directory, such as `~/.gemini/skills/`. Hermes honors
 `HERMES_HOME`.
 
 If two agents share a skills directory, even through a symbolic link, roborev
-installs one set of instructions for both. Use each agent’s usual syntax, such
-as `/roborev-fix` in Claude Code or `$roborev-fix` in Codex.
+installs one set of instructions that works in both. Invoke skills with each
+agent's usual syntax, such as `/roborev-fix` in Claude Code or `$roborev-fix` in
+Codex.
 
 To use MCP for review data, comments, closing reviews, snoozing, and hook fix
 completion, install with `roborev agent skills install --mcp` and configure the

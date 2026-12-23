@@ -110,7 +110,7 @@ func sharedSkill(name string, content []byte) []byte {
 		},
 	}
 	rendered := applySkillDerivation(spec, name, content)
-	return []byte(strings.Replace(string(rendered), "\n---\n", "\n---\n\nRead /roborev- as your agent's skill prefix ($roborev- in Codex, /skill:roborev- in Pi and omp). If your shell tool has a time limit, run --wait commands in the background.\n", 1))
+	return []byte(strings.Replace(string(rendered), "\n---\n", "\n---\n\nThese instructions write skill names as `/roborev-*`. Use `$roborev-*` in Codex\nand `/skill:roborev-*` in Pi and omp. If your shell tool has a time limit, run\ncommands with `--wait` in the background.\n", 1))
 }
 
 func applySkillDerivation(spec agentDerivationSpec, skillName string, content []byte) []byte {

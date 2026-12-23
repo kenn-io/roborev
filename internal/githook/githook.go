@@ -588,8 +588,9 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 				return nil
 			}
 			return fmt.Errorf(
-				"%s hook: %w; add the roborev snippet "+
-					"manually or run 'roborev hook install --force' to replace all roborev hooks, including your own scripts",
+				"%s hook: %w; add the roborev command to it yourself, "+
+					"or run 'roborev hook install --force' to overwrite every hook "+
+					"roborev installs, including your own scripts in them",
 				hookName, ErrNonShellHook,
 			)
 		}
