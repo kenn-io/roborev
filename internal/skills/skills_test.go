@@ -264,7 +264,7 @@ func TestSharedSkillsDirectory(t *testing.T) {
 				data, err := os.ReadFile(path)
 				require.NoError(t, err)
 				assert.Contains(t, string(data), "/roborev-fix or $roborev-fix")
-				assert.Contains(t, string(data), "$roborev:roborev-fix")
+				assert.Contains(t, string(data), "`$roborev:roborev-fix`, or structured skill selection")
 				assert.NotContains(t, string(data), "disable-model-invocation:")
 				assert.FileExists(t, filepath.Join(dir, "roborev-fix", "agents", "openai.yaml"))
 				require.NoError(t, os.WriteFile(path, []byte("edited"), 0o644))
@@ -276,6 +276,14 @@ func TestSharedSkillsDirectory(t *testing.T) {
 				data, err = os.ReadFile(path)
 				require.NoError(t, err)
 				assert.Equal(t, "edited", string(data))
+
+				require.NoError(t, os.Remove(filepath.Join(codex, "skills")))
+				results, err = Install(&mcp)
+				require.NoError(t, err)
+				assert.ElementsMatch(t, []string{"roborev-fix"}, findResultByAgent(t, results, AgentClaude).Kept)
+				status, ok := StatusForAgentMode(AgentClaude, &mcp)
+				require.True(t, ok)
+				assert.Equal(t, SkillCurrent, status.Skills["roborev-review"])
 			})
 		}
 	}
@@ -1502,7 +1510,10 @@ func TestSharedPiAndOmpKeepSkillPrefix(t *testing.T) {
 	require.NoError(t, err)
 	got, err := skillsForDir(omp, peer)
 	require.NoError(t, err)
-	assert.Equal(t, want, got)
+	require.Len(t, got, len(want))
+	for i := range want {
+		assert.Equal(t, want[i].Content, got[i].Content)
+	}
 }
 
 func TestOmpSkillsUseSkillPrefixedInvocations(t *testing.T) {
@@ -1589,4 +1600,21 @@ func TestInstallPreservesUnreadableSkill(t *testing.T) {
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "personal", string(got))
+}
+
+func TestSharedDroidCursorInvocation(t *testing.T) {
+	home := setupTestEnv(t)
+	dir := filepath.Join(home, ".factory", "skills")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".cursor"), 0o755))
+	if err := os.Symlink(dir, filepath.Join(home, ".cursor", "skills")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_, err := Install(nil)
+	require.NoError(t, err)
+	for _, name := range []string{"roborev-review", "roborev-snooze"} {
+		data, err := os.ReadFile(skillInstallPath(dir, name))
+		require.NoError(t, err)
+		assert.Equal(t, name == "roborev-snooze", strings.Contains(string(data), "disable-model-invocation: true"), name)
+	}
 }

@@ -550,9 +550,6 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 		add(set)
 		withPolicy = withPolicy || other.agent == AgentCodex
 	}
-	if !different {
-		return skills, nil
-	}
 
 	codex, _ := lookupAgent(AgentCodex)
 	shared, err := embeddedSkillsForAgent(codex)
@@ -561,15 +558,28 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 	}
 	for i := range shared {
 		skill := &shared[i]
-		skill.Content = sharedSkill(skill.DirName, skill.Content)
+		name := skill.DirName
+		disable := slices.ContainsFunc(variants[name], func(text []byte) bool {
+			return bytes.Contains(text, []byte("\ndisable-model-invocation: true\n"))
+		})
+		stock := sharedSkill(name, skill.Content, disable)
+		alternate := sharedSkill(name, skill.Content, !disable)
+		variants[name] = append(variants[name], stock, alternate)
+		skill.Content = stock
 		if !withPolicy {
 			skill.OpenAIYAML = nil
 		}
+	}
+	if different {
+		skills = shared
+	}
+	for i := range skills {
+		skill := &skills[i]
 		for _, text := range variants[skill.DirName] {
 			skill.variants = append(skill.variants, text, renderMCPSkill(text))
 		}
 	}
-	return shared, nil
+	return skills, nil
 }
 
 func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) (InstallResult, error) {

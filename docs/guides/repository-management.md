@@ -339,6 +339,9 @@ Older roborev versions also rewrote tracked directories to an absolute path. To
 restore per-branch hooks, set the relative value again, for example
 `git config core.hooksPath .githooks`.
 
+If you set up the repository before roborev supported `git am`, run
+`roborev init` again to install the `post-applypatch` hook.
+
 Automatic hook maintenance during reviews, daemon startup, and updates only
 modifies hooks inside the repository's Git metadata directory (including the
 shared Git directory for linked worktrees). If `core.hooksPath` points into a

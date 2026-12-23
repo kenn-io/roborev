@@ -143,7 +143,7 @@ func TestPostCommitSkipsRebase(t *testing.T) {
 	}
 }
 
-func TestEmbeddableReplaysStdinToExistingHook(t *testing.T) {
+func TestHookReplaysStdinToFollowingCommands(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
 	}
@@ -158,10 +158,7 @@ func TestEmbeddableReplaysStdinToExistingHook(t *testing.T) {
 				"#!/bin/sh\ncat > \"$ROBOREV_CAPTURE\"\n",
 			), 0o755))
 
-			hook := embedSnippet(
-				"#!/bin/sh\ncat > \"$DOWNSTREAM_CAPTURE\"\n",
-				generateEmbeddableWithBinary(name, fakeRoborev),
-			)
+			hook := generateContentWithBinary(name, fakeRoborev) + "cat > \"$DOWNSTREAM_CAPTURE\"\n"
 			hookPath := filepath.Join(tmpDir, name)
 			require.NoError(t, os.WriteFile(hookPath, []byte(hook), 0o755))
 

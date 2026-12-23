@@ -99,18 +99,18 @@ func lookupDerivationSpec(agent Agent) (agentDerivationSpec, bool) {
 	return agentDerivationSpec{}, false
 }
 
-func sharedSkill(name string, content []byte) []byte {
-	claude, _ := lookupDerivationSpec(AgentClaude)
+func sharedSkill(name string, content []byte, disable bool) []byte {
 	spec := agentDerivationSpec{
-		disableModelInvocation: claude.disableModelInvocation,
+		disableModelInvocation: func(string) bool { return disable },
 		sandboxEscalation:      "the agent's supported sandbox escalation mechanism",
 		extraReplacements: []stringReplacement{
 			{Old: "AGENTS.md", New: "AGENTS.md or CLAUDE.md"},
+			{Old: "structured Codex skill selection", New: "structured skill selection"},
 			{Old: "invokes /" + name, New: "invokes /" + name + " or $" + name},
 		},
 	}
 	rendered := applySkillDerivation(spec, name, content)
-	return []byte(strings.Replace(string(rendered), "\n---\n", "\n---\n\nThese instructions write skill names as `/roborev-*`. Use `$roborev-*` in Codex\nand `/skill:roborev-*` in Pi and omp. If your shell tool has a time limit, run\ncommands with `--wait` in the background.\n", 1))
+	return []byte(strings.Replace(string(rendered), "\n---\n", "\n---\n\nThese instructions write skill names as `/roborev-*`. Use `$roborev-*` in Codex\nand `/skill:roborev-*` in Pi and omp. If your shell tool has a time limit, run\ncommands with `--wait` in the background. In Claude Code, run them directly\nwith Bash using `run_in_background: true` and `timeout: 7200000` (two hours).\n", 1))
 }
 
 func applySkillDerivation(spec agentDerivationSpec, skillName string, content []byte) []byte {
