@@ -315,6 +315,16 @@ func TestSchemaClassifications(t *testing.T) {
 func TestNitVersionAndRoundTrip(t *testing.T) {
 	finding := Finding{Severity: "medium", Problem: "p", Fix: "f", Nit: true, Unlikely: true}
 	doc := Document{Summary: "s", Verdict: VerdictFail, Findings: []Finding{finding}, Check: &Check{Status: CheckCompleted, Findings: []CheckedFinding{{Outcome: CheckKept, Finding: finding, Verdicts: []CheckVerdict{}}}}}
+	plain, err := doc.MarshalJSON()
+	require.NoError(t, err)
+	assert.NotContains(t, string(plain), `"labels"`)
+	labels := []CheckLabel{{Label: "real", Reason: "Normal use."}, {Label: "wrong", Reason: "Already handled."}}
+	doc.Check.Findings[0].Labels = labels
+	raw, err := doc.MarshalJSON()
+	require.NoError(t, err)
+	current, err := Decode(raw)
+	require.NoError(t, err)
+	assert.Equal(t, labels, current.Check.Findings[0].Labels)
 	old, err := doc.MarshalVersion3()
 	require.NoError(t, err)
 	assert.Contains(t, string(old), `"schema_version":3`)
@@ -325,6 +335,7 @@ func TestNitVersionAndRoundTrip(t *testing.T) {
 	require.Len(t, decoded.Findings, 1)
 	require.NotNil(t, decoded.Check)
 	require.Len(t, decoded.Check.Findings, 1)
+	assert.Equal(t, labels, decoded.Check.Findings[0].Labels)
 }
 
 func TestFoldedMarkdown(t *testing.T) {
