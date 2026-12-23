@@ -361,9 +361,9 @@ both modes:
 | Claude Code | Loads only `Read`, `Glob`, and `Grep` | `--dangerously-skip-permissions` |
 | Gemini (Antigravity) | No permission flags; see [allow-rules](#gemini-antigravity-vs-legacy-cli) | `--dangerously-skip-permissions` |
 | Gemini (legacy) | `--approval-mode plan` | `--approval-mode yolo` |
-| Copilot | `--allow-all-tools`, with `--deny-tool` for file writes, `rm`, and Git commands that change the repository | `--allow-all-tools` |
+| Copilot | `--allow-all-tools`, with `--deny-tool` for file writes, `rm`, and `git push`, `commit`, `checkout`, `reset`, `rebase`, `merge`, `stash`, and `clean` | `--allow-all-tools` |
 | Cursor | `--mode plan` | `--force` |
-| OpenCode | No permission flags | No permission flags; OpenCode auto-approves in non-interactive mode |
+| OpenCode | No permission flags | No permission flags |
 | Droid | `--auto low`, which permits file edits | `--auto medium` |
 | Kilo | No permission flags | `--auto` |
 | Kiro | No permission flags | `--trust-all-tools` |

@@ -275,11 +275,18 @@ Other tools (Husky, lefthook, pre-commit, overcommit) can overwrite or corrupt
 the post-commit hook. Symptoms include:
 
 - A stray `fi` with no matching `if`
-- Missing `"$ROBOREV" post-commit` line
+- No line that runs `roborev post-commit`, either directly or as
+    `"$ROBOREV" post-commit`
 - The hook file containing only another tool's boilerplate
 
-To diagnose, inspect the hook file and look for the `"$ROBOREV" post-commit`
-call. If it's missing or the file looks wrong, reinstall:
+To diagnose, inspect the hook file and look for either call. Hooks that roborev
+installs use `"$ROBOREV" post-commit`. A hook that calls `roborev post-commit`
+directly, such as one from a hook manager, also works and doesn't need
+reinstalling.
+
+If the call is missing or the file looks wrong, reinstall. This overwrites the
+`post-commit`, `post-rewrite`, and `pre-push` hooks, including commands other
+tools added to them, so save those commands first:
 
 ```bash
 roborev hook install --force
