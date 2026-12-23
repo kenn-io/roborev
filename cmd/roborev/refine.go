@@ -457,9 +457,6 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 
 	allowUnsafe := resolveAllowUnsafeAgents(opts.allowUnsafeAgents, opts.unsafeFlagChanged, cfg)
 	agent.SetAllowUnsafeAgents(allowUnsafe)
-	if cfg != nil {
-		agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
-	}
 
 	// Get the agent with configured reasoning level (model applied after
 	// backup determination to avoid baking the primary model into a

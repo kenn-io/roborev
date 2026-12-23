@@ -334,3 +334,12 @@ func TestLocalReviewSkipsWhenNothingIsReviewable(t *testing.T) {
 	assert.Contains(t, out.String(), "the only changed file is excluded")
 	assert.NotContains(t, out.String(), "No issues found")
 }
+
+func TestLocalReviewClaudeUsesConfiguredAPIKey(t *testing.T) {
+	keyFile := setupClaudeKeyRecorder(t, `{"schema_version":4,"summary":"OK","verdict":"pass","findings":[]}`)
+	h := newReviewHarness(t)
+	require.NoError(t, h.run(runOpts{Agent: "claude"}))
+	key, err := os.ReadFile(keyFile)
+	require.NoError(t, err)
+	assert.Equal(t, "configured-test-key", string(key))
+}

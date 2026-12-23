@@ -4756,3 +4756,15 @@ func TestFixBackupAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestFixClaudeUsesConfiguredAPIKey(t *testing.T) {
+	keyFile := setupClaudeKeyRecorder(t, `OK`)
+	repo := newTestGitRepo(t)
+	a, err := resolveFixAgent(repo.Dir, fixOptions{agentName: "claude"})
+	require.NoError(t, err)
+	_, err = a.Review(t.Context(), repo.Dir, "HEAD", "fix", nil)
+	require.NoError(t, err)
+	key, err := os.ReadFile(keyFile)
+	require.NoError(t, err)
+	assert.Equal(t, "configured-test-key", string(key))
+}
