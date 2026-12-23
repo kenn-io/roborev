@@ -747,3 +747,15 @@ func TestRenderMarkdownLinesInlineEntities(t *testing.T) {
 	assert.Contains(t, got, "&amp;")
 	assert.Contains(t, got, "&lt;")
 }
+
+func TestRenderMarkdownLinesTableLinkCode(t *testing.T) {
+	const input = "| Command |\n| --- |\n| [Use `&amp;`](https://example.com) |"
+	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
+	assert.Contains(t, strings.Join(lines, "\n"), "Use &amp;")
+}
+
+func TestRenderMarkdownLinesImageCode(t *testing.T) {
+	const input = "![Run `a && b`](test.png)"
+	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
+	assert.Contains(t, strings.Join(lines, "\n"), "Run a && b")
+}

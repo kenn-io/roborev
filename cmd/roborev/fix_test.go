@@ -2136,7 +2136,7 @@ func TestBuildBatchFixPrompt(t *testing.T) {
 		},
 		{
 			jobID: 456,
-			job:   &storage.ReviewJob{GitRef: "deadbeef1234", JobType: storage.JobTypeReview},
+			job:   &storage.ReviewJob{GitRef: "deadbeef1234..abcdef123456", JobType: storage.JobTypeReview},
 			review: &storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("Missing error check in bar.go"), Output: "Missing error check in bar.go",
 			},
@@ -2153,8 +2153,8 @@ func TestBuildBatchFixPrompt(t *testing.T) {
 	assert.Contains(t, prompt, "## Review 1 (Job 123 — abc123d)")
 	assert.Contains(t, prompt, "Reviewed git ref: \"abc123def456\".")
 	assert.Contains(t, prompt, "Found bug in foo.go")
-	assert.Contains(t, prompt, "## Review 2 (Job 456 — deadbee)")
-	assert.Contains(t, prompt, "Reviewed git ref: \"deadbeef1234\".")
+	assert.Contains(t, prompt, "## Review 2 (Job 456 — deadbee..abcdef1)")
+	assert.Contains(t, prompt, "Reviewed git ref: \"deadbeef1234..abcdef123456\".")
 	assert.Contains(t, prompt, "Missing error check in bar.go")
 	assert.Contains(t, prompt, "inspect the relevant repository history")
 

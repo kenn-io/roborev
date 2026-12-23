@@ -63,7 +63,7 @@ func TestCICheckApply(t *testing.T) {
 			outcomes: []string{kept, kept}, firstVerdicts: []structuredreview.CheckVerdict{{Evidence: "ok", Reason: "refuted"}},
 		},
 		{
-			name: "all dropped", raw: `{"verdicts":[{"finding":1,"keep":false,"evidence":"ok","reason":"refuted"},{"finding":2,"keep":false,"evidence":"ok","reason":"refuted"}]}`, summary: "No issues found.", want: []string{},
+			name: "all dropped", raw: `{"verdicts":[{"finding":1,"keep":false,"evidence":"ok","reason":"refuted"},{"finding":2,"keep":false,"evidence":"ok","reason":"refuted"}]}`, summary: "All reviews passed.", want: []string{},
 			outcomes: []string{dropped, dropped}, firstVerdicts: []structuredreview.CheckVerdict{{Keep: &drop, Evidence: "ok", Reason: "refuted"}},
 		},
 		{name: "missing verdict", raw: `{"verdicts":[]}`, outcomes: []string{kept, kept}},

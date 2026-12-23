@@ -598,7 +598,7 @@ func applyCICheck(doc structuredreview.Document, raw jsontext.Value, out io.Writ
 	if len(kept) == 1 {
 		doc.Summary = "1 finding."
 	} else if len(kept) == 0 {
-		doc.Summary = "No issues found."
+		doc.Summary = reviewpkg.CleanPanelSummary
 	}
 	return doc, nil
 }

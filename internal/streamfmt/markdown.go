@@ -8,6 +8,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer"
 	"github.com/yuin/goldmark/text"
@@ -75,15 +76,35 @@ func (literalReviewText) Transform(doc *ast.Document, reader text.Reader, _ pars
 	preserveReviewText(doc, reader.Source())
 }
 
+// Glamour reads image descriptions and table link labels verbatim.
+func verbatimCode(span *ast.CodeSpan) bool {
+	inLink := false
+	for n := span.Parent(); n != nil; n = n.Parent() {
+		switch n.(type) {
+		case *ast.Image:
+			return true
+		case *ast.Link:
+			inLink = true
+		case *extast.TableCell:
+			return inLink
+		}
+	}
+	return false
+}
+
 func preserveReviewText(parent ast.Node, source []byte) {
 	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
 		// Glamour unescapes HTML entities once, even inside inline code.
 		if span, ok := child.(*ast.CodeSpan); ok {
+			if verbatimCode(span) {
+				continue
+			}
 			for part := span.FirstChild(); part != nil; part = part.NextSibling() {
 				value := part.(*ast.Text).Value(source)
 				if bytes.ContainsRune(value, '&') {
 					escaped := ast.NewString(bytes.ReplaceAll(value, []byte("&"), []byte("&amp;")))
 					span.ReplaceChild(span, part, escaped)
+					escaped.AppendChild(escaped, part)
 					part = escaped
 				}
 			}
@@ -104,8 +125,8 @@ func preserveReviewText(parent ast.Node, source []byte) {
 	}
 }
 
-// NewMarkdownRenderer keeps tags and generic types in terminal review text.
-func NewMarkdownRenderer(glamourStyle ansi.StyleConfig, wrapWidth int) goldmark.Markdown {
+// newMarkdownRenderer keeps tags and generic types in terminal review text.
+func newMarkdownRenderer(glamourStyle ansi.StyleConfig, wrapWidth int) goldmark.Markdown {
 	inlines := parser.DefaultInlineParsers()
 	for i, p := range inlines {
 		switch p.Value {

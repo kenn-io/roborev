@@ -1919,7 +1919,7 @@ func buildBatchPromptFooter(metadata config.FixCommitMetadata, fixGuidelines str
 // The index parameter is the 1-based position in the batch.
 func batchEntrySize(index int, e batchEntry) int {
 	toolAttempts, userComments, plans := prompt.SplitResponses(e.comments)
-	size := len(fmt.Sprintf("## Review %d (Job %d — %s)\n\n%s\n\n", index, e.jobID, gitrepo.ShortSHA(e.job.GitRef), e.review.Output))
+	size := len(fmt.Sprintf("## Review %d (Job %d — %s)\n\n%s\n\n", index, e.jobID, shortRef(e.job.GitRef), e.review.Output))
 	size += len(autofix.FormatReviewedRef(reviewedRefForFix(e.job)))
 	size += len(prompt.FormatPlans(plans))
 	size += len(prompt.FormatToolAttempts(toolAttempts))
@@ -1992,7 +1992,7 @@ func buildBatchFixPromptWithMetadata(
 
 	for i, e := range entries {
 		toolAttempts, userComments, plans := prompt.SplitResponses(e.comments)
-		fmt.Fprintf(&sb, "## Review %d (Job %d — %s)\n\n", i+1, e.jobID, gitrepo.ShortSHA(e.job.GitRef))
+		fmt.Fprintf(&sb, "## Review %d (Job %d — %s)\n\n", i+1, e.jobID, shortRef(e.job.GitRef))
 		sb.WriteString(autofix.FormatReviewedRef(reviewedRefForFix(e.job)))
 		sb.WriteString(e.review.Output)
 		sb.WriteString("\n\n")

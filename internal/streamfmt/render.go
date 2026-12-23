@@ -8,6 +8,7 @@ import (
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
+	"github.com/rivo/uniseg"
 )
 
 // ansiEscapePattern matches ANSI escape sequences (colors, cursor
@@ -124,22 +125,38 @@ func WrapText(text string, width int) []string {
 			runes := []rune(line)
 			breakPoint := 0
 			currentWidth := 0
+			firstGlyph := 0
 
-			for i, r := range runes {
-				rw := runewidth.RuneWidth(r)
-				if currentWidth+rw > width {
+			// Walk glyphs up to the width limit. A glyph is what a terminal
+			// draws as one character and may be several runes: a flag, an
+			// emoji carrying a skin tone, a family joined by zero-width
+			// joiners. The loop above asks StringWidth, which counts a family
+			// as the two columns it occupies; adding its runes up gives eight,
+			// and a break between them tears the glyph apart.
+			rest := line
+			state := -1
+			for len(rest) > 0 {
+				var cluster string
+				cluster, rest, _, state = uniseg.FirstGraphemeClusterInString(rest, state)
+				n := len([]rune(cluster))
+				if firstGlyph == 0 {
+					firstGlyph = n
+				}
+				gw := runewidth.StringWidth(cluster)
+				if currentWidth+gw > width {
 					break
 				}
-				currentWidth += rw
-				breakPoint = i + 1
+				currentWidth += gw
+				breakPoint += n
 			}
 
-			// Ensure forward progress
+			// Ensure forward progress: if the first glyph is wider than width,
+			// take at least one glyph to avoid an infinite loop.
 			if breakPoint == 0 {
-				breakPoint = 1
+				breakPoint = firstGlyph
 			}
 
-			// Try to find a space to break at
+			// Try to find a space to break at (look back from breakPoint)
 			bestBreak := breakPoint
 			scanWidth := 0
 			for i := breakPoint - 1; i >= 0; i-- {
@@ -149,14 +166,12 @@ func WrapText(text string, width int) []string {
 				}
 				scanWidth += runewidth.RuneWidth(runes[i])
 				if scanWidth > width/2 {
-					break
+					break // Don't look back too far
 				}
 			}
 
 			result = append(result, string(runes[:bestBreak]))
-			line = strings.TrimLeft(
-				string(runes[bestBreak:]), " ",
-			)
+			line = strings.TrimLeft(string(runes[bestBreak:]), " ")
 		}
 		if len(line) > 0 {
 			result = append(result, line)
@@ -251,7 +266,7 @@ func RenderMarkdownLines(
 	colorProfile termenv.Profile,
 ) []string {
 	text = TruncateLongLines(text, maxWidth, tabWidth)
-	md := NewMarkdownRenderer(glamourStyle, wrapWidth)
+	md := newMarkdownRenderer(glamourStyle, wrapWidth)
 	var out strings.Builder
 	if err := md.Convert([]byte(text), &out); err != nil {
 		return SanitizeLines(WrapText(text, wrapWidth))

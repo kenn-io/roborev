@@ -8,10 +8,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	gansi "charm.land/glamour/v2/ansi"
-	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
-	"github.com/rivo/uniseg"
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -343,77 +341,7 @@ func (m *model) setJobError(jobID int64, errMsg string) {
 // and breaking at word boundaries when possible. Uses runewidth for correct
 // display width calculation with Unicode and wide characters.
 func wrapText(text string, width int) []string {
-	if width <= 0 {
-		width = 100
-	}
-
-	var result []string
-	for line := range strings.SplitSeq(text, "\n") {
-		lineWidth := runewidth.StringWidth(line)
-		if lineWidth <= width {
-			result = append(result, line)
-			continue
-		}
-
-		// Wrap long lines using display width
-		for runewidth.StringWidth(line) > width {
-			runes := []rune(line)
-			breakPoint := 0
-			currentWidth := 0
-			firstGlyph := 0
-
-			// Walk glyphs up to the width limit. A glyph is what a terminal
-			// draws as one character and may be several runes: a flag, an
-			// emoji carrying a skin tone, a family joined by zero-width
-			// joiners. The loop above asks StringWidth, which counts a family
-			// as the two columns it occupies; adding its runes up gives eight,
-			// and a break between them tears the glyph apart.
-			rest := line
-			state := -1
-			for len(rest) > 0 {
-				var cluster string
-				cluster, rest, _, state = uniseg.FirstGraphemeClusterInString(rest, state)
-				n := len([]rune(cluster))
-				if firstGlyph == 0 {
-					firstGlyph = n
-				}
-				gw := runewidth.StringWidth(cluster)
-				if currentWidth+gw > width {
-					break
-				}
-				currentWidth += gw
-				breakPoint += n
-			}
-
-			// Ensure forward progress: if the first glyph is wider than width,
-			// take at least one glyph to avoid an infinite loop.
-			if breakPoint == 0 {
-				breakPoint = firstGlyph
-			}
-
-			// Try to find a space to break at (look back from breakPoint)
-			bestBreak := breakPoint
-			scanWidth := 0
-			for i := breakPoint - 1; i >= 0; i-- {
-				if runes[i] == ' ' {
-					bestBreak = i
-					break
-				}
-				scanWidth += runewidth.RuneWidth(runes[i])
-				if scanWidth > width/2 {
-					break // Don't look back too far
-				}
-			}
-
-			result = append(result, string(runes[:bestBreak]))
-			line = strings.TrimLeft(string(runes[bestBreak:]), " ")
-		}
-		if len(line) > 0 {
-			result = append(result, line)
-		}
-	}
-
-	return result
+	return streamfmt.WrapText(text, width)
 }
 
 // wrapLine wraps a single line (no embedded newlines) to the given
@@ -531,85 +459,6 @@ func newMarkdownCache(tabWidth int) *markdownCache {
 	return &markdownCache{glamourStyle: style, colorProfile: profile, tabWidth: tabWidth}
 }
 
-// truncateLongLines normalizes tabs and truncates lines inside fenced code
-// blocks that exceed maxWidth, so glamour won't word-wrap them. Prose lines
-// outside code blocks are left intact for glamour to word-wrap naturally.
-//
-// Fence detection follows CommonMark rules: 0-3 spaces of indentation
-// followed by 3+ backticks or 3+ tildes. A closing fence must use the
-// same character and be at least as long as the opening fence.
-func truncateLongLines(text string, maxWidth int, tabWidth int) string {
-	if maxWidth <= 0 {
-		return text
-	}
-	if tabWidth <= 0 {
-		tabWidth = 2
-	} else if tabWidth > 16 {
-		tabWidth = 16
-	}
-	// Expand tabs to spaces. runewidth counts tabs as width 0 but
-	// terminals expand them to up to 8 columns, causing width mismatch.
-	text = strings.ReplaceAll(text, "\t", strings.Repeat(" ", tabWidth))
-	lines := strings.Split(text, "\n")
-	var fenceChar byte // '`' or '~' for the opening fence
-	var fenceLen int   // length of the opening fence run
-	for i, line := range lines {
-		if fenceLen == 0 {
-			// Not inside a code block — check for opening fence.
-			if ch, n, _ := parseFence(line); n > 0 {
-				fenceChar = ch
-				fenceLen = n
-			}
-			continue
-		}
-		// Inside a code block — check for closing fence.
-		// Closing fences must have whitespace-only trailing content.
-		if ch, n, wsOnly := parseFence(line); n >= fenceLen && ch == fenceChar && wsOnly {
-			fenceLen = 0
-			continue
-		}
-		if runewidth.StringWidth(line) > maxWidth {
-			lines[i] = runewidth.Truncate(line, maxWidth, "")
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-// parseFence checks if line is a CommonMark fenced code block delimiter.
-// Returns the fence character ('`' or '~'), the run length, and whether
-// trailing content is whitespace-only (required for closing fences).
-// Returns (0, 0, false) if the line is not a valid fence.
-// Allows 0-3 leading spaces.
-func parseFence(line string) (byte, int, bool) {
-	// Strip up to 3 leading spaces.
-	indent := 0
-	for indent < 3 && indent < len(line) && line[indent] == ' ' {
-		indent++
-	}
-	rest := line[indent:]
-	if len(rest) < 3 {
-		return 0, 0, false
-	}
-	ch := rest[0]
-	if ch != '`' && ch != '~' {
-		return 0, 0, false
-	}
-	n := 0
-	for n < len(rest) && rest[n] == ch {
-		n++
-	}
-	if n < 3 {
-		return 0, 0, false
-	}
-	trailing := rest[n:]
-	wsOnly := strings.TrimSpace(trailing) == ""
-	// Backtick fences can't have backticks in the info string.
-	if ch == '`' && strings.ContainsRune(trailing, '`') {
-		return 0, 0, false
-	}
-	return ch, n, wsOnly
-}
-
 // nonCSIEscRe matches non-CSI escape sequences: OSC, DCS, and bare ESC.
 var nonCSIEscRe = regexp.MustCompile(
 	// OSC: ESC ] ... (terminated by BEL or ST)
@@ -663,53 +512,13 @@ func sanitizeLines(lines []string) []string {
 	return lines
 }
 
-// trailingPadRe matches trailing whitespace and ANSI SGR sequences.
-// Glamour pads code block lines with spaces (using background color) to fill
-// the wrap width. Stripping this padding prevents overflow on narrow terminals.
-var trailingPadRe = regexp.MustCompile(`(\s|\x1b\[[0-9;]*m)+$`)
-
-// allSGRRe matches any ANSI SGR escape sequence.
-var allSGRRe = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-
-// stripTrailingPadding removes trailing whitespace and ANSI SGR codes from a
-// glamour output line, then appends a reset to ensure clean color state.
-// When noColor is true, all SGR sequences are stripped to prevent open
-// attributes (bold, underline) from bleeding across lines.
-func stripTrailingPadding(line string, noColor bool) string {
-	line = trailingPadRe.ReplaceAllString(line, "")
-	if noColor {
-		return allSGRRe.ReplaceAllString(line, "")
-	}
-	return line + "\x1b[0m"
-}
-
 // renderMarkdownLines renders markdown text using glamour and splits into lines.
 // wrapWidth controls glamour's word-wrap column (capped for readability).
 // maxWidth controls line truncation (actual terminal width).
 // colorProfile controls post-render color stripping.
 // Falls back to wrapText if glamour rendering fails.
 func renderMarkdownLines(text string, wrapWidth, maxWidth int, glamourStyle gansi.StyleConfig, tabWidth int, colorProfile termenv.Profile) []string {
-	// Truncate long lines before glamour so they don't get word-wrapped.
-	// Use maxWidth (terminal width) so content fills the available space.
-	text = truncateLongLines(text, maxWidth, tabWidth)
-	md := streamfmt.NewMarkdownRenderer(glamourStyle, wrapWidth)
-	var out strings.Builder
-	if err := md.Convert([]byte(text), &out); err != nil {
-		return sanitizeLines(wrapText(text, wrapWidth))
-	}
-	noColor := colorProfile == termenv.Ascii
-	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
-	for i, line := range lines {
-		line = stripTrailingPadding(line, noColor)
-		line = sanitizeEscapes(line)
-		// Truncate output lines that still exceed maxWidth (glamour can add
-		// indentation for block quotes, lists, etc. beyond the wrap width).
-		if xansi.StringWidth(line) > maxWidth {
-			line = xansi.Truncate(line, maxWidth, "")
-		}
-		lines[i] = line
-	}
-	return lines
+	return streamfmt.RenderMarkdownLines(text, wrapWidth, maxWidth, glamourStyle, tabWidth, colorProfile)
 }
 
 // getReviewLines returns glamour-rendered lines for a review, using the cache
