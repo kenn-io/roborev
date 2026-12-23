@@ -15,8 +15,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -378,37 +378,34 @@ func (s *Server) listRepos(ctx context.Context, in listReposInput) (listReposOut
 }
 
 func (s *Server) resolveRepoPath(ctx context.Context, path string) (string, error) {
-	absolute := filepath.IsAbs(path) || storage.IsWindowsAbsPath(path)
-	repo, err := s.backend.GetRepo(ctx, path)
-	if absolute && errorCode(err) == ErrorCodeNotFound {
-		repo, err = s.lookupCheckout(ctx, path, err)
+	if !filepath.IsAbs(path) && !storage.IsWindowsAbsPath(path) {
+		repo, err := s.backend.GetRepo(ctx, path)
+		if errorCode(err) == ErrorCodeNotFound || err == nil && repo.RootPath != path {
+			return "", NewError(ErrorCodeInvalidArgument, "repo_path must be an absolute path")
+		}
+		if err != nil {
+			return "", err
+		}
+		return path, nil
 	}
-	// Only stored identities may be relative to avoid using the daemon's directory.
-	if !absolute && (errorCode(err) == ErrorCodeNotFound || err == nil && repo.RootPath != path) {
-		return "", NewError(ErrorCodeInvalidArgument, "repo_path must be an absolute path")
-	}
-	if err != nil {
-		return "", err
-	}
-	return repo.RootPath, nil
+	return s.registeredCheckout(ctx, path)
 }
 
-func (s *Server) lookupCheckout(ctx context.Context, path string, missing error) (*storage.Repo, error) {
-	root, err := gitrepo.Root(ctx, path)
-	if err != nil {
-		return nil, missing
-	}
-	main, _ := gitrepo.MainRoot(ctx, root)
-	if main != "" && main != path {
-		repo, err := s.backend.GetRepo(ctx, main)
-		if errorCode(err) != ErrorCodeNotFound {
-			return repo, err
+func (s *Server) registeredCheckout(ctx context.Context, path string) (string, error) {
+	root, err := git.ResolveRepoFilter(ctx, path, false, func(candidate string) (string, error) {
+		repo, err := s.backend.GetRepo(ctx, candidate)
+		if errorCode(err) == ErrorCodeNotFound {
+			return "", nil
 		}
+		if err != nil {
+			return "", err
+		}
+		return repo.RootPath, nil
+	})
+	if err == nil && root == "" {
+		return "", NewError(ErrorCodeNotFound, "repository not found")
 	}
-	if root != path && root != main {
-		return s.backend.GetRepo(ctx, root)
-	}
-	return nil, missing
+	return root, err
 }
 
 func (s *Server) listBranches(ctx context.Context, in listBranchesInput) (listBranchesOutput, error) {

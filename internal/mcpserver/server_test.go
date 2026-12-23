@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
 type fakeBackend struct {
@@ -852,30 +849,4 @@ func TestGetJobOutputReportsAvailableLines(t *testing.T) {
 	assert.Equal(t, maxOutputLines+5, out.AvailableLines)
 	assert.Len(t, out.Lines, maxOutputLines)
 	assert.True(t, out.Truncated)
-}
-
-type checkoutBackend struct {
-	Backend
-	root string
-}
-
-func (b checkoutBackend) GetRepo(_ context.Context, path string) (*storage.Repo, error) {
-	if path != b.root {
-		return nil, NewError(ErrorCodeNotFound, "repository not found")
-	}
-	return &storage.Repo{RootPath: path}, nil
-}
-
-func TestResolveLinkedSubfolder(t *testing.T) {
-	repo := testutil.NewTestRepoWithCommit(t)
-	linked := filepath.Join(t.TempDir(), "linked")
-	repo.Run("worktree", "add", "--detach", linked)
-	linked, err := filepath.EvalSymlinks(linked)
-	require.NoError(t, err)
-	src := filepath.Join(linked, "src")
-	require.NoError(t, os.Mkdir(src, 0o755))
-	s := Server{backend: checkoutBackend{root: linked}}
-	got, err := s.resolveRepoPath(t.Context(), src)
-	require.NoError(t, err)
-	assert.Equal(t, linked, got)
 }

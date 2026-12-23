@@ -606,48 +606,70 @@ func registeredPath(path, stored string) http.HandlerFunc {
 	}
 }
 
-func TestKnownRepoRejectsDaemonRelativePath(t *testing.T) {
-	t.Chdir(t.TempDir())
-	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos/detail": registeredPath("./other", t.TempDir())}})
-	cmd := listCmd()
-	cmd.SetContext(t.Context())
-	_, err := resolveKnownRepo(cmd, getDaemonEndpoint(), "./other")
-	require.ErrorContains(t, err, "repository not found")
-}
-
-func TestKnownRepoLinkedSubfolder(t *testing.T) {
-	_, linked := setupWorktree(t)
-	linked, err := filepath.EvalSymlinks(linked)
-	require.NoError(t, err)
-	src := filepath.Join(linked, "src")
-	require.NoError(t, os.Mkdir(src, 0o755))
-	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos/detail": registeredPath(linked, linked)}})
-	cmd := listCmd()
-	cmd.SetContext(t.Context())
-	got, err := resolveKnownRepo(cmd, getDaemonEndpoint(), src)
-	require.NoError(t, err)
-	assert.Equal(t, linked, got)
-}
-
-func TestSearchPreservesAbsoluteRepoPath(t *testing.T) {
+func TestRepoFilterCheckout(t *testing.T) {
 	repo, linked := setupWorktree(t)
-	NewMockDaemon(t, MockRefineHooks{
-		Routes: map[string]http.HandlerFunc{
-			"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("identifier") == repo.Dir {
-					registeredPath(repo.Dir, repo.Dir)(w, r)
-					return
-				}
-				registeredPath(linked, linked)(w, r)
-			},
-			"/api/search": func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, linked, r.URL.Query().Get("repo"))
-				writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
-			},
-		},
-	})
-	_, _, err := executeSearchCmd(t, "--repo", linked, "issues")
+	main, err := filepath.EvalSymlinks(repo.Dir)
 	require.NoError(t, err)
+	linked, err = filepath.EvalSymlinks(linked)
+	require.NoError(t, err)
+	t.Chdir(linked)
+	src := filepath.Join(linked, "src")
+	require.NoError(t, os.Mkdir(src, 0755))
+	both := []string{main, linked}
+	for _, tc := range []struct {
+		name, path string
+		registered []string
+		want       string
+	}{
+		{"dot", ".", both, main},
+		{"dot fallback", ".", []string{linked}, linked},
+		{"exact", linked, both, linked},
+		{"relative", "./src", both, linked},
+		{"subfolder", src, both, linked},
+		{"main fallback", src, []string{main}, main},
+		{"stored only", src, []string{src}, src},
+		{"conflict", src, []string{src, linked}, ""},
+		{"daemon relative", "./other", nil, ""},
+		{"missing below link", "./alias/missing", []string{filepath.Join(main, "missing")}, filepath.Join(main, "missing")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "missing below link" {
+				if err := os.Symlink(main, "alias"); err != nil {
+					t.Skip(err)
+				}
+			}
+			NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+					for i, path := range tc.registered {
+						if r.URL.Query().Get("identifier") == path {
+							fmt.Fprintf(w, `{"repo":{"id":%d,"name":%q,"root_path":%q}}`, i+1, filepath.Base(path), path)
+							return
+						}
+					}
+					registeredPath("./other", main)(w, r)
+				},
+				"/api/search": func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, tc.want, r.URL.Query().Get("repo"))
+					writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
+				},
+			}})
+			cmd := listCmd()
+			cmd.SetContext(t.Context())
+			got, err := resolveKnownRepo(cmd, getDaemonEndpoint(), tc.path)
+			if tc.want == "" {
+				require.Error(t, err)
+				if tc.name == "conflict" {
+					assert.ErrorContains(t, err, fmt.Sprintf("%q", src))
+					assert.ErrorContains(t, err, fmt.Sprintf("%q", linked))
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			_, _, err = executeSearchCmd(t, "--repo", tc.path, "issues")
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
@@ -829,12 +851,6 @@ func TestRepoDeleteFromSymlinkedParent(t *testing.T) {
 	}})
 	checkRepoDeleteRefused(t, "./component", nested)
 	checkRepoDeleteRefused(t, filepath.Join(link, "component"), nested)
-	t.Run("filter conflict", func(t *testing.T) {
-		cmd := listCmd()
-		cmd.SetContext(t.Context())
-		_, err := resolveKnownRepo(cmd, getDaemonEndpoint(), nested)
-		require.ErrorContains(t, err, "temporarily rename "+nested+" on disk")
-	})
 	t.Run("leaf symlink", func(t *testing.T) {
 		alias := filepath.Join(t.TempDir(), "alias")
 		require.NoError(t, os.Symlink(nested, alias))
@@ -858,17 +874,4 @@ func TestMoveOutsideMainCheckout(t *testing.T) {
 	repo.Run("config", "core.worktree", t.TempDir())
 	_, err := resolveMoveTargetPath(t.Context(), linked)
 	require.Error(t, err)
-}
-
-func TestAbsoluteRepoPathMissingBelowLink(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	t.Chdir(t.TempDir())
-	link := "alias"
-	if err := os.Symlink(root, link); err != nil {
-		t.Skip(err)
-	}
-	got, err := absoluteRepoPath(filepath.Join(link, "missing"))
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(root, "missing"), got)
 }

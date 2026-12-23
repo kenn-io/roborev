@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -148,18 +147,9 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 		return fmt.Errorf("create search client: %w", err)
 	}
 	if isExplicitRepoPath(opts.repo) {
-		var exact *generated.Repo
-		if filepath.IsAbs(opts.repo) {
-			exact, err = (liveDoctorDaemon{ep: endpoint}).RegisteredRepo(cmd.Context(), opts.repo)
-			if err != nil {
-				return err
-			}
-		}
-		if exact == nil {
-			opts.repo, err = resolveKnownRepo(cmd, endpoint, opts.repo)
-			if err != nil {
-				return err
-			}
+		opts.repo, err = resolveKnownRepo(cmd, endpoint, opts.repo)
+		if err != nil {
+			return err
 		}
 	}
 	params := searchRequestQuery(query, opts)

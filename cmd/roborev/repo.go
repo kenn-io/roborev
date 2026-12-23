@@ -493,13 +493,13 @@ func resolveMoveTargetPath(ctx context.Context, p string) (string, error) {
 		return "", err
 	}
 	root, err := git.MainCheckoutRoot(ctx, p)
-	if err != nil {
-		return "", err
+	if err == nil {
+		err = checkMoveDirectory(root)
 	}
-	if _, err := gitrepo.Root(ctx, root); err != nil {
-		return "", err
+	if err == nil {
+		_, err = gitrepo.Root(ctx, root)
 	}
-	return filepath.ToSlash(root), nil
+	return filepath.ToSlash(root), err
 }
 
 func checkMoveDirectory(path string) error {

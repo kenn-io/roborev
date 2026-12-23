@@ -676,24 +676,19 @@ func TestMCPJobRepoPaths(t *testing.T) {
 	nested := filepath.Join(repo.Root, "nested")
 	require.NoError(t, os.Mkdir(nested, 0o755))
 	const synced = "github.com/org/synced"
-	wt := filepath.Join(t.TempDir(), "linked")
-	repo.RunGit("worktree", "add", "--detach", wt)
 	// The daemon runs inside a registered repository that relative paths must not reach.
 	t.Chdir(repo.Root)
 	for _, transport := range []string{"http", "stdio-backend"} {
 		t.Run(transport, func(t *testing.T) {
 			server, db := newMCPTestServer(t, true)
 			job := seedCompletedReview(t, db, registeredRoot)
-			nestedRepo, err := db.GetOrCreateRepo(nested)
+			_, err := db.GetOrCreateRepo(nested)
 			require.NoError(t, err)
 			syncedID, err := db.GetOrCreateRepoByIdentity(synced, "")
 			require.NoError(t, err)
-			want := map[string]int64{sub: job.ID, wt: job.ID}
-			for path, id := range map[string]int64{nested: nestedRepo.ID, synced: syncedID} {
-				seed, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: id, GitRef: "HEAD", Branch: "stored", Agent: "test"})
-				require.NoError(t, err)
-				want[path] = seed.ID
-			}
+			seed, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: syncedID, GitRef: "HEAD", Branch: "stored", Agent: "test"})
+			require.NoError(t, err)
+			want := map[string]int64{registeredRoot: job.ID, synced: seed.ID}
 			api := httptest.NewServer(server.httpServer.Handler)
 			t.Cleanup(api.Close)
 			endpoint := api.URL + mcpserver.HTTPPath
@@ -715,6 +710,9 @@ func TestMCPJobRepoPaths(t *testing.T) {
 				return result
 			}
 			for _, tool := range []string{"roborev_list_jobs", "roborev_list_branches"} {
+				conflict := list(tool, nested)
+				require.True(t, conflict.IsError)
+				assert.Contains(t, conflict.Content[0].(*mcp.TextContent).Text, "inside registered repository")
 				failure := list(tool, filepath.Join(repo.Root, "missing"))
 				require.True(t, failure.IsError)
 				assert.Contains(t, failure.Content[0].(*mcp.TextContent).Text, mcpserver.ErrorCodeNotFound)
@@ -738,10 +736,10 @@ func TestMCPJobRepoPaths(t *testing.T) {
 					Jobs []storage.ReviewJob `json:"jobs"`
 				}
 				require.NoError(t, json.Unmarshal([]byte(all.Content[0].(*mcp.TextContent).Text), &every))
-				assert.Len(t, every.Jobs, 3)
+				assert.Len(t, every.Jobs, 2)
 			}
 			for path, id := range want {
-				if transport == "stdio-backend" && path != sub {
+				if transport == "stdio-backend" && path != registeredRoot {
 					continue
 				}
 				branches := list("roborev_list_branches", path)
