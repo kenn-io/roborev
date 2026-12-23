@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,16 @@ import (
 // git subprocesses and exhausting macOS CI runner resources. It also disables
 // kit PostHog telemetry except in the dedicated telemetry test process.
 func TestMain(m *testing.M) {
+	if path := os.Getenv("ROBOREV_FAKE_ARGS"); path != "" {
+		if err := os.WriteFile(path, []byte(strings.Join(os.Args[1:], "\n")), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if runAsRoborev() {
+		return
+	}
 	if os.Getenv("ROBOREV_TEST_FAKE_CLAUDE") == "1" {
 		fmt.Println("Scope: User config\nStatus: Connected")
 		os.Exit(0)

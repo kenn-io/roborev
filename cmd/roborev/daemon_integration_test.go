@@ -170,13 +170,7 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 	dbPath, configPath := setupTestDaemon(t)
 	tmpDir := filepath.Dir(dbPath) // Extract isolated temp dir for binary build
 
-	// 1. Build a test binary
-	binPath := filepath.Join(tmpDir, "roborev-test")
-	// Use "." since we are in cmd/roborev package. The built daemon runs in a
-	// subprocess, so compile kit's test telemetry disable tag into that binary.
-	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", binPath, ".")
-	out, err := buildCmd.CombinedOutput()
-	require.NoError(t, err, "failed to build test binary:\n%s", out)
+	binPath := writeRoborev(t, tmpDir, "roborev-test", "")
 
 	// 2. Start daemon in subprocess
 	// Use an ephemeral port (0) to avoid conflicts
@@ -334,15 +328,7 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 	dbPath, configPath := setupTestDaemon(t)
 	tmpDir := filepath.Dir(dbPath)
 
-	binPath := filepath.Join(tmpDir, "roborev-test")
-	if runtime.GOOS == "windows" {
-		binPath += ".exe"
-	}
-	// The built daemon runs in a subprocess, so compile kit's test telemetry
-	// disable tag into that binary.
-	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", binPath, ".")
-	out, err := buildCmd.CombinedOutput()
-	require.NoError(t, err, "failed to build test binary: %s", out)
+	binPath := writeRoborev(t, tmpDir, "roborev-test", "")
 
 	cmd := exec.CommandContext(t.Context(), binPath, "daemon", "run",
 		"--db", dbPath,
@@ -438,6 +424,8 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			repo := testutil.NewGitRepo(t)
 			firstSHA := repo.CommitFile("first.txt", "first\n", "first")
 			script := writeSlowUpdateAgent(t, dataDir)
+			release := filepath.Join(dataDir, "release")
+			holdUpdateAgent(t, script, release)
 			configPath := filepath.Join(dataDir, "config.toml")
 			configBody := fmt.Sprintf("max_workers = 1\ncodex_cmd = %s\n", strconv.Quote(script))
 			require.NoError(t, os.WriteFile(configPath, []byte(configBody), 0o600))
@@ -459,6 +447,8 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 				job, err := readUpdateJob(t.Context(), old.endpoint, queued.ID)
 				return err != nil || job.Status != storage.JobStatusQueued
 			}, 250*time.Millisecond, 25*time.Millisecond)
+			// The held review keeps the old daemon draining until here.
+			require.NoError(t, os.WriteFile(release, nil, 0o600))
 
 			drainCtx, cancelDrain := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancelDrain()
@@ -475,13 +465,6 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			shutdownIsolatedUpdateDaemon(t, replacement)
 		})
 	}
-}
-
-var updateDaemonBinaries struct {
-	once      sync.Once
-	oldBinary string
-	newBinary string
-	err       error
 }
 
 func TestPostCommitKeepsBusyOldDaemon(t *testing.T) {
@@ -523,35 +506,8 @@ func TestPostCommitKeepsBusyOldDaemon(t *testing.T) {
 
 func versionedUpdateDaemonBinaries(t *testing.T) (string, string) {
 	t.Helper()
-	updateDaemonBinaries.once.Do(func() {
-		buildDir, err := os.MkdirTemp(os.Getenv("ROBOREV_DATA_DIR"), "roborev-update-binaries-*")
-		if err != nil {
-			updateDaemonBinaries.err = err
-			return
-		}
-		updateDaemonBinaries.oldBinary, updateDaemonBinaries.err = buildVersionedUpdateDaemon(t.Context(), buildDir, "roborev-old", "v-old")
-		if updateDaemonBinaries.err != nil {
-			return
-		}
-		updateDaemonBinaries.newBinary, updateDaemonBinaries.err = buildVersionedUpdateDaemon(t.Context(), buildDir, "roborev-new", "v-new")
-	})
-	require.NoError(t, updateDaemonBinaries.err, "build versioned daemons")
-	return updateDaemonBinaries.oldBinary, updateDaemonBinaries.newBinary
-}
-
-func buildVersionedUpdateDaemon(ctx context.Context, dir, name, version string) (string, error) {
-	path := filepath.Join(dir, name)
-	cmd := exec.CommandContext(ctx,
-		"go", "build",
-		"-ldflags", "-X go.kenn.io/roborev/internal/version.Version="+version,
-		"-o", path, ".",
-	)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("build %s daemon: %w\n%s", version, err, out)
-	}
-	return path, nil
+	dir := t.TempDir()
+	return writeRoborev(t, dir, "roborev-old", "v-old"), writeRoborev(t, dir, "roborev-new", "v-new")
 }
 
 func writeSlowUpdateAgent(t *testing.T, dir string) string {
@@ -560,6 +516,7 @@ func writeSlowUpdateAgent(t *testing.T, dir string) string {
 	body := `#!/bin/sh
 case "$*" in
   *--help*) echo "usage: codex exec --json --sandbox --ignore-user-config"; exit 0 ;;
+  app-server*) exit 1 ;; # sign-in probe; only a review takes time
 esac
 sleep 2
 printf '%s\n' '{"type":"thread.started","thread_id":"integration-session"}'
@@ -735,13 +692,7 @@ func assertDaemonUpdateVersion(
 // running.
 func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 	binDir := t.TempDir()
-	binPath := filepath.Join(binDir, "roborev-test")
-	if runtime.GOOS == "windows" {
-		binPath += ".exe"
-	}
-	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", binPath, ".")
-	out, err := buildCmd.CombinedOutput()
-	require.NoError(t, err, "failed to build test binary: %s", out)
+	binPath := writeRoborev(t, binDir, "roborev-test", "")
 
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("README.md", "hello\n", "initial commit")
