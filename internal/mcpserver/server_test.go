@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 type fakeBackend struct {
@@ -849,4 +852,18 @@ func TestGetJobOutputReportsAvailableLines(t *testing.T) {
 	assert.Equal(t, maxOutputLines+5, out.AvailableLines)
 	assert.Len(t, out.Lines, maxOutputLines)
 	assert.True(t, out.Truncated)
+}
+
+func TestListToolsRejectNestedRegistration(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	path := filepath.Join(repo.Root, "former")
+	require.NoError(t, os.Mkdir(path, 0o755))
+	session := connectSession(t, &fakeBackend{})
+	for _, tool := range []string{"roborev_list_jobs", "roborev_list_branches"} {
+		result := callTool(t, session, tool, map[string]any{"repo_path": path})
+		require.True(t, result.IsError)
+		var failure toolErrorOutput
+		decodeText(t, result, &failure)
+		assert.Equal(t, ErrorCodeInvalidArgument, failure.Error.Code, tool)
+	}
 }

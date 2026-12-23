@@ -8,6 +8,14 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 )
 
+type RepoConflictError struct {
+	Stored, Enclosing string
+}
+
+func (e *RepoConflictError) Error() string {
+	return fmt.Sprintf("stored repository %q is now inside registered repository %q", e.Stored, e.Enclosing)
+}
+
 // ResolveRepoFilter returns the registered root, or "" when lookup finds none.
 // Dot prefers the main checkout. An explicit worktree has its own history.
 func ResolveRepoFilter(ctx context.Context, abs, path string, lookup func(string) (string, error)) (string, error) {
@@ -50,7 +58,7 @@ func registeredRoot(ctx context.Context, abs string, dot bool, lookup func(strin
 		return enclosing, err
 	}
 	if enclosing != "" && exact != enclosing {
-		return "", fmt.Errorf("stored repository %q is now inside registered repository %q", exact, enclosing)
+		return "", &RepoConflictError{Stored: exact, Enclosing: enclosing}
 	}
 	return exact, nil
 }

@@ -85,8 +85,10 @@ func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string
 		return nil, err
 	}
 	exact, err := fetchManagedRepo(ctx, api, path)
-	if arg == "." && daemonNotFound(err) {
-		if checkout, gitErr := gitrepo.Root(ctx, path); gitErr == nil && checkout != path && checkout != root {
+	var checkout string
+	if arg == "." {
+		checkout, _ = gitrepo.Root(ctx, path)
+		if daemonNotFound(err) && checkout != "" && checkout != path && checkout != root {
 			path = checkout
 			exact, err = fetchManagedRepo(ctx, api, path)
 		}
@@ -97,6 +99,9 @@ func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string
 	if err != nil {
 		return nil, err
 	}
+	if checkout != "" && checkout != path {
+		root = checkout
+	}
 	enclosing, err := fetchEnclosingRepo(ctx, api, root)
 	if daemonNotFound(err) {
 		return exact, nil
@@ -104,20 +109,22 @@ func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string
 	if err != nil {
 		return nil, err
 	}
-	if exact.Repo.ID != enclosing.Repo.ID {
-		if arg == "." {
-			if checkout, err := gitrepo.Root(ctx, path); err == nil && checkout == path {
-				return nil, fmt.Errorf("worktree and main checkout have separate histories; pass the full path to select one: %s or %s", path, root)
-			}
-		}
-		return nil, fmt.Errorf("%s is stored as repository %q, but Git now resolves it to repository %q at %s\n"+
-			"To select %q, temporarily rename %s on disk and retry with that full path.\n"+
-			"To select %q, pass %s",
-			exact.Repo.RootPath, exact.Repo.Name, enclosing.Repo.Name, enclosing.Repo.RootPath,
-			exact.Repo.Name, exact.Repo.RootPath,
-			enclosing.Repo.Name, enclosing.Repo.RootPath)
+	if exact.Repo.ID == enclosing.Repo.ID {
+		return exact, nil
 	}
-	return exact, nil
+	if checkout == path {
+		return nil, fmt.Errorf("worktree and main checkout have separate histories; pass the full path to select one: %s or %s", path, root)
+	}
+	return nil, nestedRepoError(exact, enclosing)
+}
+
+func nestedRepoError(exact, enclosing *generated.GetRepoResponse) error {
+	return fmt.Errorf("%s is stored as repository %q, but Git now resolves it to repository %q at %s\n"+
+		"To select %q, temporarily rename %s on disk and retry with that full path.\n"+
+		"To select %q, pass %s",
+		exact.Repo.RootPath, exact.Repo.Name, enclosing.Repo.Name, enclosing.Repo.RootPath,
+		exact.Repo.Name, exact.Repo.RootPath,
+		enclosing.Repo.Name, enclosing.Repo.RootPath)
 }
 
 func isExplicitRepoPath(path string) bool {

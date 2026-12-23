@@ -764,25 +764,29 @@ func TestRepoNestedStoredPathInLinkedWorktree(t *testing.T) {
 	nested := filepath.Join(linked, "component")
 	require.NoError(t, os.Mkdir(nested, 0o755))
 	t.Chdir(nested)
-	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
-		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
-			path := r.URL.Query().Get("identifier")
-			if path == linked {
-				w.WriteHeader(http.StatusNotFound)
-				return
+	for _, missing := range []string{linked, repo.Dir} {
+		t.Run(filepath.Base(missing), func(t *testing.T) {
+			NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+					path := r.URL.Query().Get("identifier")
+					if path == missing {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					id := map[string]int{repo.Dir: 1, nested: 2, linked: 3}[path]
+					assert.NotZero(t, id)
+					fmt.Fprintf(w, `{"repo":{"id":%d,"root_path":%q},"review_counts":true}`, id, path)
+				},
+				"/api/repos/delete": func(w http.ResponseWriter, r *http.Request) {
+					t.Error("unexpected delete")
+				},
+			}})
+			for _, args := range [][]string{{"delete", "--cascade", "--yes", "."}, {"show", nested}} {
+				cmd := repoCmd()
+				cmd.SetArgs(args)
+				assert.ErrorContains(t, cmd.Execute(), "temporarily rename "+nested+" on disk")
 			}
-			id := map[string]int{repo.Dir: 1, nested: 2}[path]
-			assert.NotZero(t, id)
-			fmt.Fprintf(w, `{"repo":{"id":%d,"root_path":%q},"review_counts":true}`, id, path)
-		},
-		"/api/repos/delete": func(w http.ResponseWriter, r *http.Request) {
-			t.Error("unexpected delete")
-		},
-	}})
-	for _, args := range [][]string{{"delete", "--cascade", "--yes", "."}, {"show", nested}} {
-		cmd := repoCmd()
-		cmd.SetArgs(args)
-		assert.ErrorContains(t, cmd.Execute(), "temporarily rename "+nested+" on disk")
+		})
 	}
 }
 

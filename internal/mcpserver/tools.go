@@ -391,17 +391,24 @@ func (s *Server) resolveRepoPath(ctx context.Context, path string) (string, erro
 	return s.registeredCheckout(ctx, path)
 }
 
+func (s *Server) lookupRepoRoot(ctx context.Context, candidate string) (string, error) {
+	repo, err := s.backend.GetRepo(ctx, candidate)
+	if errorCode(err) == ErrorCodeNotFound {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return repo.RootPath, nil
+}
+
 func (s *Server) registeredCheckout(ctx context.Context, path string) (string, error) {
 	root, err := git.ResolveRepoFilter(ctx, path, path, func(candidate string) (string, error) {
-		repo, err := s.backend.GetRepo(ctx, candidate)
-		if errorCode(err) == ErrorCodeNotFound {
-			return "", nil
-		}
-		if err != nil {
-			return "", err
-		}
-		return repo.RootPath, nil
+		return s.lookupRepoRoot(ctx, candidate)
 	})
+	if conflict, ok := errors.AsType[*git.RepoConflictError](err); ok {
+		return "", NewError(ErrorCodeInvalidArgument, conflict.Error())
+	}
 	if err == nil && root == "" {
 		return "", NewError(ErrorCodeNotFound, "repository not found")
 	}
