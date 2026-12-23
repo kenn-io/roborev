@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -12,9 +13,54 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
+
+func experimentReportPath(id string) *generated.GetExperimentReportPath {
+	id = url.PathEscape(id)
+	// ServeMux cleans literal dot segments before routing.
+	if id == "." || id == ".." {
+		id = strings.ReplaceAll(id, ".", "%2E")
+	}
+	return &generated.GetExperimentReportPath{ID: id}
+}
+
+// Only a confirmed conflict invalidates the config. The daemon may be offline
+// or have no assignments yet for this experiment.
+func checkStoredExperiments(ctx context.Context, global *config.Config, repo *config.RepoConfig, raw map[string]any) error {
+	seen := make(map[string]bool)
+	for _, workflow := range []config.ExperimentWorkflow{config.ExperimentWorkflowReview, config.ExperimentWorkflowCI} {
+		arms, err := config.WorkflowExperimentArms(workflow, global, repo, raw)
+		if err != nil {
+			continue
+		}
+		for _, arm := range arms {
+			id := arm.ExperimentID
+			if arm.DefinitionHash == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ep, err := resolveDaemonEndpoint()
+			if err != nil || ep.IsRemote() {
+				return nil
+			}
+			// Exclude all review cohorts; only the stored definition matters.
+			resp, err := ep.APIClient(statusRequestTimeout).GetExperimentReportRaw(ctx, &generated.GetExperimentReportRequestOptions{
+				PathParams: experimentReportPath(id), Query: &generated.GetExperimentReportQuery{Until: new("1970-01-01T00:00:00Z")},
+			})
+			if err != nil {
+				continue
+			}
+			report, err := decodeDaemonResponse[storage.ExperimentReport](resp, "read experiment definition")
+			if err == nil && report.DefinitionHash != "" && report.DefinitionHash != arm.DefinitionHash {
+				return fmt.Errorf("experiment definition conflict for %q: use a new experiment ID", id)
+			}
+		}
+	}
+	return nil
+}
 
 func reportExperimentCmd() *cobra.Command {
 	var since, until string
@@ -40,14 +86,9 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 				query.Until = new(until)
 			}
 			ep := getDaemonEndpoint()
-			id := url.PathEscape(args[0])
-			// ServeMux cleans literal dot segments before routing.
-			if id == "." || id == ".." {
-				id = strings.ReplaceAll(id, ".", "%2E")
-			}
 			resp, err := ep.APIClient(0).GetExperimentReportRaw(cmd.Context(), &generated.GetExperimentReportRequestOptions{
 				// The generated runtime substitutes path parameters without escaping.
-				PathParams: &generated.GetExperimentReportPath{ID: id}, Query: &query,
+				PathParams: experimentReportPath(args[0]), Query: &query,
 			})
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)

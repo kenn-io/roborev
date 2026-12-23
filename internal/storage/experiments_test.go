@@ -50,6 +50,7 @@ func TestEnqueueJobStoresExperimentAtomically(t *testing.T) {
 		Experiment: &conflict,
 	})
 	require.ErrorContains(t, err, "experiment definition conflict")
+	require.ErrorContains(t, err, "use a new experiment ID")
 
 	var jobs, definitions, assignments int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM review_jobs`).Scan(&jobs))

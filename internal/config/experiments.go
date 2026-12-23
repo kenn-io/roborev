@@ -340,10 +340,11 @@ func SelectReviewExperiment(in ExperimentSelectionInput) (ExperimentSelection, e
 // ExperimentArmConfig is the repository config that one arm of a workflow's
 // experiment runs with. ExperimentID is empty when no experiment applies.
 type ExperimentArmConfig struct {
-	ExperimentID  string
-	Arm           ExperimentArm
-	RepoConfig    *RepoConfig
-	RawRepoConfig map[string]any
+	DefinitionHash string
+	ExperimentID   string
+	Arm            ExperimentArm
+	RepoConfig     *RepoConfig
+	RawRepoConfig  map[string]any
 	// Review is this arm's review config merged over the global config.
 	Review ReviewConfig
 	// Assignable is false only for the experimental arm at ratio 0, which no
@@ -384,8 +385,13 @@ func WorkflowExperimentArms(
 		if err != nil {
 			return nil, err
 		}
+		_, hash, err := canonicalizeExperimentDefinition(definition)
+		if err != nil {
+			return nil, fmt.Errorf("experiment %q: %w", id, err)
+		}
 		arms = append(arms, ExperimentArmConfig{
-			ExperimentID: id, Arm: ExperimentArmExperimental, RepoConfig: cfg, RawRepoConfig: raw,
+			DefinitionHash: hash,
+			ExperimentID:   id, Arm: ExperimentArmExperimental, RepoConfig: cfg, RawRepoConfig: raw,
 			Assignable: *definition.Ratio > 0,
 		})
 	}

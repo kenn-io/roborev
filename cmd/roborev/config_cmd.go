@@ -264,7 +264,7 @@ func configValidateCmd() *cobra.Command {
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			if err := validateConfigForScope(
+			if err := validateConfigForScope(cmd.Context(),
 				defaultRepoResolver{ctx: cmd.Context()}, scope, cmd.ErrOrStderr(),
 			); err != nil {
 				return err
@@ -279,7 +279,7 @@ func configValidateCmd() *cobra.Command {
 	return cmd
 }
 
-func validateConfigForScope(resolver RepoResolver, scope configScope, warnings io.Writer) error {
+func validateConfigForScope(ctx context.Context, resolver RepoResolver, scope configScope, warnings io.Writer) error {
 	switch scope {
 	case scopeGlobal:
 		globalCfg, err := config.LoadGlobalFrom(config.GlobalConfigPath())
@@ -361,7 +361,10 @@ func validateConfigForScope(resolver RepoResolver, scope configScope, warnings i
 		); err != nil {
 			return fmt.Errorf("validate merged config: %w", err)
 		}
-		return checkSettings(warnings, repoPath, repoCfg, globalCfg)
+		if err := checkSettings(warnings, repoPath, repoCfg, globalCfg); err != nil {
+			return err
+		}
+		return checkStoredExperiments(ctx, globalCfg.ForRepoCtx(ctx, repoPath), repoCfg, rawRepo)
 	}
 }
 

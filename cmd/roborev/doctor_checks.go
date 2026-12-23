@@ -156,6 +156,7 @@ func runDoctorChecks(env *doctorEnv) []doctorCheck {
 		checkDoctorGlobalConfig,
 		checkDoctorDaemonTLS,
 		checkDoctorRepoConfig,
+		checkDoctorExperiments,
 		checkDoctorDaemon,
 		checkDoctorAgents,
 		checkDoctorFailedJobs,
