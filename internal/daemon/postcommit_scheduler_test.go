@@ -12,12 +12,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPostCommitSchedulerDebouncesPerBranch(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("file", "base", "base")
+	repository, err := gitrepo.MainRoot(t.Context(), repo.Root)
+	require.NoError(t, err)
 	checkout, other := repo.Root, filepath.Join(t.TempDir(), "linked")
 	repo.Run("worktree", "add", "--detach", other)
 	synctest.Test(t, func(t *testing.T) {
@@ -27,11 +30,11 @@ func TestPostCommitSchedulerDebouncesPerBranch(t *testing.T) {
 			return nil
 		})
 		defer scheduler.stop()
-		require.NoError(t, scheduler.schedule(repo.Root, checkout, "feature", "first", time.Minute))
+		require.NoError(t, scheduler.schedule(repository, checkout, "feature", "first", time.Minute))
 		synctest.Wait()
 		time.Sleep(40 * time.Second)
-		require.NoError(t, scheduler.schedule(repo.Root, other, "feature", "second", time.Minute))
-		require.NoError(t, scheduler.schedule(repo.Root, checkout, "other", "third", 20*time.Second))
+		require.NoError(t, scheduler.schedule(repository, other, "feature", "second", time.Minute))
+		require.NoError(t, scheduler.schedule(repository, checkout, "other", "third", 20*time.Second))
 		synctest.Wait()
 		time.Sleep(20 * time.Second)
 		synctest.Wait()
@@ -50,6 +53,8 @@ func TestPostCommitSchedulerDebouncesPerBranch(t *testing.T) {
 func TestPostCommitSchedulerRemovedWorktree(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("file", "base", "base")
+	repository, err := gitrepo.MainRoot(t.Context(), repo.Root)
+	require.NoError(t, err)
 	checkout := filepath.Join(t.TempDir(), "linked")
 	repo.Run("worktree", "add", "-b", "feature", checkout)
 	synctest.Test(t, func(t *testing.T) {
@@ -59,14 +64,14 @@ func TestPostCommitSchedulerRemovedWorktree(t *testing.T) {
 			return nil
 		})
 		defer scheduler.stop()
-		require.NoError(t, scheduler.schedule(repo.Root, checkout, "feature", "tip", time.Minute))
+		require.NoError(t, scheduler.schedule(repository, checkout, "feature", "tip", time.Minute))
 		repo.Run("worktree", "remove", checkout)
 		require.NoError(t, os.Mkdir(checkout, 0o755))
 		synctest.Wait()
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		require.Len(t, calls, 1)
-		assert.Equal(t, repo.Root+":feature:tip", <-calls)
+		assert.Equal(t, repository+":feature:tip", <-calls)
 	})
 }
 

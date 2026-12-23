@@ -1791,6 +1791,7 @@ func TestPostCommitPauseAfterDisablingBatching(t *testing.T) {
 	require.Len(t, reviews, 1)
 	require.Equal(t, base+".."+last, <-reviews)
 
+	repo.Run("branch", "-m", "renamed")
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 0`)
 	paused.Store(true)
 	commit("four")

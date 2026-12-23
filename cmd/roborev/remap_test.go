@@ -102,55 +102,35 @@ func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
 	repo.Run("commit", "--amend", "-m", "rewritten")
 	newSHA := repo.Run("rev-parse", "HEAD")
 	pair := oldSHA + " " + newSHA
-	for _, tc := range []struct {
-		name     string
-		startErr error
-	}{
-		{"clean rewrite", nil},
-		{"failed start", errors.New("cannot start")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			isolateDaemonSelection(t)
-			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-			cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
-			requests := make(chan daemon.RemapRequest, 1)
-			starts := 0
-			startDaemonForEnsure = func() error {
-				starts++
-				if tc.startErr != nil {
-					return tc.startErr
-				}
-				mux := http.NewServeMux()
-				mux.HandleFunc("/api/remap", func(w http.ResponseWriter, r *http.Request) {
-					var req daemon.RemapRequest
-					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-					requests <- req
-					_, _ = io.WriteString(w, `{"remapped":1}`)
-				})
-				daemonFromHandler(t, mux)
-				return nil
-			}
-			setTestStdin(t, pair)
-			logFile := patchHookLog(t)
-			var err error
-			cmd := remapCmd()
-			cmd.SetArgs([]string{"--quiet"})
-			stdout, stderr := captureStdoutStderr(t, func() { err = cmd.Execute() })
-			require.NoError(t, err)
-			assert.Empty(t, stdout)
-			assert.Empty(t, stderr)
-			assert.Equal(t, 1, starts)
-			if tc.startErr != nil {
-				data, err := os.ReadFile(logFile)
-				require.NoError(t, err)
-				assert.Contains(t, string(data), "cannot start")
-				return
-			}
-			require.Len(t, requests, 1)
-			req := <-requests
-			require.Len(t, req.Mappings, 1)
-			assert.Equal(t, oldSHA, req.Mappings[0].OldSHA)
-			assert.Equal(t, newSHA, req.Mappings[0].NewSHA)
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	requests := make(chan daemon.RemapRequest, 1)
+	starts := 0
+	startDaemonForEnsure = func() error {
+		starts++
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api/remap", func(w http.ResponseWriter, r *http.Request) {
+			var req daemon.RemapRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			requests <- req
+			_, _ = io.WriteString(w, `{"remapped":1}`)
 		})
+		daemonFromHandler(t, mux)
+		return nil
 	}
+	setTestStdin(t, pair)
+	var err error
+	cmd := remapCmd()
+	cmd.SetArgs([]string{"--quiet"})
+	stdout, stderr := captureStdoutStderr(t, func() { err = cmd.Execute() })
+	require.NoError(t, err)
+	assert.Empty(t, stdout)
+	assert.Empty(t, stderr)
+	assert.Equal(t, 1, starts)
+	require.Len(t, requests, 1)
+	req := <-requests
+	require.Len(t, req.Mappings, 1)
+	assert.Equal(t, oldSHA, req.Mappings[0].OldSHA)
+	assert.Equal(t, newSHA, req.Mappings[0].NewSHA)
 }

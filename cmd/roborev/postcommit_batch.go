@@ -68,6 +68,7 @@ type postCommitBatchDecision struct {
 	Pending            int
 	Reason             string
 	ClearCheckpoint    bool
+	hadPending         bool
 	PreserveCheckpoint bool
 	statePath          string
 	state              postCommitBatchState
@@ -233,7 +234,7 @@ func planPostCommitBatch(
 			branch, head, statePath, "load batch state: "+err.Error(),
 		)
 	}
-	checkpoint, hasCheckpoint, stateChanged := planCommitCheckpoint(
+	checkpoint, hasCheckpoint, stateChanged, _ := planCommitCheckpoint(
 		ctx, root, branch, head, &state,
 	)
 	if !hasCheckpoint || checkpoint == "" {
@@ -314,11 +315,11 @@ func orphanedBatchEntries(ctx context.Context, root, branch string, state postCo
 
 // Prune only at commit time. During a push, a later tag may still need
 // a pending range that no local branch holds.
-func planCommitCheckpoint(ctx context.Context, root, branch, head string, state *postCommitBatchState) (string, bool, bool) {
+func planCommitCheckpoint(ctx context.Context, root, branch, head string, state *postCommitBatchState) (string, bool, bool, bool) {
 	orphans := orphanedBatchEntries(ctx, root, branch, *state)
 	pruned := pruneOrphanedBatches(ctx, root, state, orphans)
-	checkpoint, found, changed := resolvePostCommitCheckpoint(ctx, root, branch, head, state, orphans)
-	return checkpoint, found, changed || pruned
+	checkpoint, found, changed, hadPending := resolvePostCommitCheckpoint(ctx, root, branch, head, state, orphans)
+	return checkpoint, found, changed || pruned, hadPending
 }
 
 func pruneOrphanedBatches(ctx context.Context, root string, state *postCommitBatchState, orphans map[string]postCommitBatchEntry) bool {
@@ -356,15 +357,16 @@ func resolvePostCommitCheckpoint(
 	root, branch, head string,
 	state *postCommitBatchState,
 	orphans map[string]postCommitBatchEntry,
-) (checkpoint string, hasCheckpoint, stateChanged bool) {
+) (checkpoint string, hasCheckpoint, stateChanged, hadPending bool) {
 	changed := propagateEscapedPostCommitRange(ctx, root, branch, head, state)
 	own, hasOwn := state.Branches[branch]
+	hadPending = own.Checkpoint != own.Tip
 	if len(orphans) == 0 {
-		return own.Checkpoint, hasOwn, changed
+		return own.Checkpoint, hasOwn, changed, hadPending
 	}
 	baseline, ok := postCommitCheckpointBaseline(ctx, root, own.Checkpoint, head)
 	if !ok {
-		return own.Checkpoint, hasOwn, changed
+		return own.Checkpoint, hasOwn, changed, hadPending
 	}
 	adopted := ""
 	adoptedPending := baseline
@@ -386,6 +388,7 @@ func resolvePostCommitCheckpoint(
 				continue
 			}
 		}
+		hadPending = hadPending || entry.Checkpoint != entry.Tip
 		delete(state.Branches, name)
 		changed = true
 		if pending >= adoptedPending {
@@ -394,10 +397,10 @@ func resolvePostCommitCheckpoint(
 		}
 	}
 	if adopted == "" {
-		return own.Checkpoint, hasOwn, changed
+		return own.Checkpoint, hasOwn, changed, hadPending
 	}
 	state.Branches[branch] = postCommitBatchEntry{Checkpoint: adopted, Tip: head}
-	return adopted, true, true
+	return adopted, true, true, hadPending
 }
 
 // propagateEscapedPostCommitRange handles an entry whose recorded tip is no
@@ -559,7 +562,7 @@ func planDisabledPostCommitBatch(
 	}
 	// A rename before batching was disabled leaves the pending range under
 	// the old branch name; adoption moves it here so the drain covers it.
-	checkpoint, hasCheckpoint, stateChanged := planCommitCheckpoint(
+	checkpoint, hasCheckpoint, stateChanged, hadPending := planCommitCheckpoint(
 		ctx, root, branch, head, &state,
 	)
 	if stateChanged {
@@ -572,6 +575,7 @@ func planDisabledPostCommitBatch(
 	}
 	decision.Track = true
 	decision.ClearCheckpoint = true
+	decision.hadPending = hadPending
 	decision.Branch = branch
 	decision.Head = head
 	decision.statePath = statePath
@@ -645,7 +649,7 @@ func planStoredPostCommitBatch(
 		return decision
 	}
 	decision.state = state
-	checkpoint, hasCheckpoint, stateChanged := resolvePostCommitCheckpoint(
+	checkpoint, hasCheckpoint, stateChanged, _ := resolvePostCommitCheckpoint(
 		ctx, root, branch, head, &state, orphanedBatchEntries(ctx, root, branch, state),
 	)
 	if stateChanged {
