@@ -429,9 +429,10 @@ type repoBranchesMsg struct {
 	repoIdx      int                // Which repo in filterTree
 	rootPaths    []string           // Repo identity (for stale message detection)
 	branches     []branchFilterItem // Branch data
-	err          error              // Non-nil on fetch failure
-	expandOnLoad bool               // Set expanded=true when branches arrive
-	searchSeq    int                // Search generation; stale errors don't set fetchFailed
+	totalCount   int
+	err          error // Non-nil on fetch failure
+	expandOnLoad bool  // Set expanded=true when branches arrive
+	searchSeq    int   // Search generation; stale errors don't set fetchFailed
 }
 
 // failedCommentsMsg delivers persisted comments for a job whose review is

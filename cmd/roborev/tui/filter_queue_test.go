@@ -459,13 +459,48 @@ func TestTUIBKeyNoOpOutsideQueue(t *testing.T) {
 	assert.Nil(t, cmd)
 }
 
+func TestPickerKeepsReposOnBranchFailure(t *testing.T) {
+	t.Parallel()
+	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("repo") != "" {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"repos":[{"name":"docs","root_path":"/docs","count":2}]}`))
+	})
+	m.cwdRepoRoot = "/workspace/service"
+	m.currentView = viewFilter
+	m, _ = updateModel(t, m, m.fetchRepos()())
+	assert.Contains(t, m.renderFilterView(), "docs (2)")
+}
+
+func TestPickerGroupedCheckout(t *testing.T) {
+	t.Parallel()
+	paths := []string{"/workspace/service", "/other/service"}
+	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.ElementsMatch(t, paths, r.URL.Query()["repo"])
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"branches":[{"name":"main","count":2}]}`))
+	})
+	m.cwdRepoRoot = paths[0]
+	m.currentView, m.filterBranchMode = viewFilter, true
+	for _, active := range [][]string{nil, paths[:1]} {
+		m.activeRepoFilter = active
+		picker, expand := updateModel(t, m, reposMsg{repos: []repoFilterItem{{name: "service", rootPaths: paths, count: 2}}})
+		picker, _ = updateModel(t, picker, expand())
+		picker, _ = pressSpecial(picker, tea.KeyEnter)
+		assert.ElementsMatch(t, paths, picker.activeRepoFilter)
+	}
+}
+
 func TestTUIBKeyPreservesSelectedRepoGroup(t *testing.T) {
 	t.Parallel()
 	paths := []string{"/workspace/service", "/other/service"}
 	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		assert.ElementsMatch(t, paths, r.URL.Query()["repo"])
-		_, _ = w.Write([]byte(`{"branches":[{"name":"main","count":2}]}`))
+		_, _ = w.Write([]byte(`{"branches":[{"name":"main","count":2}],"total_count":2}`))
 	})
 	m.cwdRepoRoot = "/workspace/docs"
 	m.branchBackfillDone = true
@@ -484,6 +519,10 @@ func TestTUIBKeyPreservesSelectedRepoGroup(t *testing.T) {
 	m, expand := updateModel(t, m, repos)
 	require.NotNil(t, expand)
 	m, _ = updateModel(t, m, expand())
+	assert.Contains(t, m.renderFilterView(), "service (2)")
+	row, _ := pressSpecial(m, tea.KeyUp)
+	row, _ = pressSpecial(row, tea.KeyEnter)
+	assert.ElementsMatch(t, paths, row.activeRepoFilter)
 	m, _ = pressSpecial(m, tea.KeyEnter)
 	assert.Equal(t, "main", m.activeBranchFilter)
 	assert.ElementsMatch(t, paths, m.activeRepoFilter)

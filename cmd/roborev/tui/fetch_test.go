@@ -329,6 +329,13 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 	m, _ = updateModel(t, m, m.fetchRepos()())
 	assert.Contains(t, m.renderFilterView(), "mine (3)")
 	assert.Contains(t, m.renderFilterView(), "All (7)")
+	filtered := m
+	filtered.activeBranchFilter = "synced"
+	filtered, _ = updateModel(t, filtered, filtered.fetchRepos()())
+	assert.Contains(t, filtered.renderFilterView(), "mine (3)")
+	filtered.lockedBranchFilter = true
+	filtered, _ = updateModel(t, filtered, filtered.fetchRepos()())
+	assert.Contains(t, filtered.renderFilterView(), "mine (2)")
 	m, _ = pressSpecial(m, tea.KeyEnter)
 	check(m, shared.ID, clone.ID, dirty.ID)
 

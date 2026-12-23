@@ -554,28 +554,27 @@ func (m model) fetchRepos() tea.Cmd {
 		}
 		if m.cwdRepoRoot != "" && !m.lockedRepoFilter && (checkout == nil || len(checkout.rootPaths) == 1) {
 			paths := []string{m.cwdRepoRoot}
-			history, err := m.loadBranchList(paths)
-			if err != nil {
-				return errMsg(fmt.Errorf("fetch repos: %w", err))
-			}
-			count := history.TotalCount
-			if filtered {
-				count = 0
-				for _, b := range history.Branches {
-					if b.Name == activeBranchFilter {
-						count = b.Count
-						break
+			// Shared counts are optional; keep the repo list if the lookup fails.
+			if history, err := m.loadBranchList(paths); err == nil {
+				count := history.TotalCount
+				if filtered && m.lockedBranchFilter {
+					count = 0
+					for _, b := range history.Branches {
+						if b.Name == activeBranchFilter {
+							count = b.Count
+							break
+						}
 					}
 				}
-			}
-			if checkout != nil {
-				checkout.historyCount = count
-			} else if count > 0 {
-				name := cmp.Or(config.GetDisplayName(m.cwdRepoRoot, m.globalCfg), filepath.Base(m.cwdRepoRoot))
-				if displayNameMap[name] != nil {
-					name += " (current checkout)"
+				if checkout != nil {
+					checkout.historyCount = count
+				} else if count > 0 {
+					name := cmp.Or(config.GetDisplayName(m.cwdRepoRoot, m.globalCfg), filepath.Base(m.cwdRepoRoot))
+					if displayNameMap[name] != nil {
+						name += " (current checkout)"
+					}
+					msg.checkout = &repoFilterItem{name: name, rootPaths: paths, historyCount: count}
 				}
-				msg.checkout = &repoFilterItem{name: name, rootPaths: paths, historyCount: count}
 			}
 		}
 		for _, name := range displayNameOrder {
@@ -621,6 +620,7 @@ func (m model) fetchBranchesForRepo(
 			repoIdx:      repoIdx,
 			rootPaths:    rootPaths,
 			branches:     branches,
+			totalCount:   branchResult.TotalCount,
 			expandOnLoad: expand,
 			searchSeq:    searchSeq,
 		}

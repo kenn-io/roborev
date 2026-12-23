@@ -142,7 +142,7 @@ func (m model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// Repo node -- filter by repo only
 			node := m.filterTree[entry.repoIdx]
 			if !m.lockedRepoFilter {
-				m.activeRepoFilter = node.rootPaths
+				m.activeRepoFilter = node.branchScope()
 				m.autoRepoFilter = false
 				m.pushFilter(filterTypeRepo)
 			}

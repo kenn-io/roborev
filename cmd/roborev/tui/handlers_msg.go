@@ -524,12 +524,12 @@ func (m model) handleReposMsg(
 					return !slices.Contains(node.rootPaths, path)
 				}) {
 					targetIdx = i
-					m.filterTree[i].checkoutPaths = m.activeRepoFilter
+					if len(m.activeRepoFilter) > 1 && len(m.activeRepoFilter) < len(node.rootPaths) {
+						m.filterTree[i].checkoutPaths = m.activeRepoFilter
+					}
 					break
 				}
 			}
-		} else if !m.lockedRepoFilter && slices.Contains(m.filterTree[targetIdx].rootPaths, m.cwdRepoRoot) {
-			m.filterTree[targetIdx].checkoutPaths = []string{m.cwdRepoRoot}
 		}
 		m.filterTree[targetIdx].loading = true
 		for i, entry := range m.filterFlatList {
@@ -583,6 +583,9 @@ func (m model) handleRepoBranchesMsg(
 		m.consecutiveErrors = 0
 		m.filterTree[msg.repoIdx].loading = false
 		m.filterTree[msg.repoIdx].children = msg.branches
+		if m.filterTree[msg.repoIdx].checkoutPaths != nil {
+			m.filterTree[msg.repoIdx].historyCount = msg.totalCount
+		}
 		if msg.expandOnLoad {
 			m.filterTree[msg.repoIdx].expanded = true
 		}
