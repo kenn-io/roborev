@@ -69,8 +69,11 @@ Examples:
 				return fmt.Errorf("fetch job log: %w", err)
 			}
 			defer resp.Body.Close()
+			if rawOutput && resp.StatusCode == http.StatusNotFound {
+				return fmt.Errorf("no log file stored for job %d; 'roborev job log clean' or job_log_retention_days may have removed it", jobID)
+			}
 			if resp.StatusCode != http.StatusOK {
-				return fmt.Errorf("no log for job %d; daemon returned %s (use --raw for an orphaned log)", jobID, resp.Status)
+				return fmt.Errorf("fetch log for job %d: daemon returned %s", jobID, resp.Status)
 			}
 			out := cmd.OutOrStdout()
 			if showPath {
