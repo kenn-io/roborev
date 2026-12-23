@@ -59,6 +59,19 @@ func TestApplyJobProvider(t *testing.T) {
 	require.ErrorContains(t, err, "unknown Codex provider")
 }
 
+func TestValidateExecutionProviderRequiresExplicitModelOnlyForCodex(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	cfg := config.DefaultConfig()
+	cfg.PiCmd = executable
+	cfg.CodexCmd = executable
+
+	assert.NoError(t, validateExecutionProvider(nil, cfg, "pi", "anthropic", ""))
+	assert.ErrorContains(t, validateExecutionProvider(nil, cfg, "codex", "openrouter", ""), "model is required")
+	assert.NoError(t, validateExecutionProvider(nil, cfg, "codex", "openrouter", "openai/gpt-5-nano"))
+}
+
 func TestPinnedCodexProviderDoesNotFailOver(t *testing.T) {
 	pool := &WorkerPool{}
 	job := &storage.ReviewJob{Agent: "codex", Provider: "openrouter", RequestedProvider: "openrouter", BackupAgent: "test"}
