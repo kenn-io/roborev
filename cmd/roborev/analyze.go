@@ -95,20 +95,23 @@ Available analysis types:
   security       Find concrete security risks in existing code
 
 Examples:
-  roborev analyze test-fixtures internal/storage/*_test.go
-  roborev analyze duplication cmd/roborev/*.go
+  roborev analyze test-fixtures "internal/storage/*_test.go"
+  roborev analyze duplication "cmd/roborev/*.go"
   roborev analyze refactor --wait main.go utils.go
   roborev analyze complexity --agent gemini ./...
   roborev analyze architecture internal/storage/    # analyze a directory
   roborev analyze security ./...                    # security hardening pass
   roborev analyze --list
 
+In a Git repository, quoted patterns skip files Git ignores; files your shell
+expands from an unquoted pattern count as named and are always read.
+
 Per-file mode (--per-file):
   Creates one analysis job per file instead of bundling all files together.
   Useful for parallel analysis or when total content would be too large.
 
-  roborev analyze refactor --per-file internal/storage/*.go
-  roborev analyze complexity --per-file --wait *.go
+  roborev analyze refactor --per-file "internal/storage/*.go"
+  roborev analyze complexity --per-file --wait "*.go"
 
 Branch mode (--branch):
   Analyzes files changed on the current branch since diverging from the base.
@@ -125,7 +128,7 @@ Fix mode (--fix):
   The analysis job closes when roborev detects changes and stays open otherwise.
 
   roborev analyze refactor --fix ./...
-  roborev analyze duplication --fix --fix-agent claude-code *.go
+  roborev analyze duplication --fix --fix-agent claude-code "*.go"
 
 To fix an existing analysis job, use: roborev fix <job_id>
 `,
