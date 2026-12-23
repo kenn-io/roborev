@@ -619,12 +619,7 @@ func isAgentKey(tag string) bool {
 	if tag == "agent" || strings.HasSuffix(tag, "_agent") {
 		return true
 	}
-	_, level, ok := strings.Cut(tag, "_agent_")
-	if !ok || level == "" {
-		return false
-	}
-	_, err := NormalizeReasoning(level)
-	return err == nil
+	return strings.Contains(tag, "_agent_")
 }
 
 // walkAgentReferences calls visit for every agent name a config struct sets:
