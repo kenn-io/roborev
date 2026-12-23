@@ -556,14 +556,15 @@ func holdUpdateAgent(t *testing.T, script, release string) {
 }
 
 func startIsolatedUpdateDaemon(
-	t *testing.T, binary, dataDir, dbPath, configPath, addr string,
+	t *testing.T, binary, dataDir, dbPath, configPath, addr string, args ...string,
 ) *isolatedUpdateDaemon {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), binary, "daemon", "run",
+	cmd := exec.CommandContext(t.Context(), binary, append([]string{
+		"daemon", "run",
 		"--db", dbPath,
 		"--config", configPath,
 		"--addr", addr,
-	)
+	}, args...)...)
 	cmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+dataDir)
 	output := new(syncBuffer)
 	cmd.Stdout = output
@@ -613,11 +614,12 @@ func enqueueUpdateJob(
 	t *testing.T, endpoint daemon.DaemonEndpoint, repoPath, gitRef string,
 ) storage.ReviewJob {
 	t.Helper()
-	body, err := json.Marshal(daemon.EnqueueRequest{
-		RepoPath: repoPath,
-		GitRef:   gitRef,
-		Agent:    "codex",
-	})
+	return enqueueJob(t, endpoint, daemon.EnqueueRequest{RepoPath: repoPath, GitRef: gitRef, Agent: "codex"})
+}
+
+func enqueueJob(t *testing.T, endpoint daemon.DaemonEndpoint, job daemon.EnqueueRequest) storage.ReviewJob {
+	t.Helper()
+	body, err := json.Marshal(job)
 	require.NoError(t, err)
 	client := endpoint.HTTPClient(5 * time.Second)
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint.BaseURL()+"/api/enqueue", bytes.NewReader(body))
@@ -627,9 +629,9 @@ func enqueueUpdateJob(
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
-	var job storage.ReviewJob
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&job))
-	return job
+	var queued storage.ReviewJob
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&queued))
+	return queued
 }
 
 func getUpdateJob(

@@ -151,9 +151,7 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 			releaseReview := filepath.Join(dataDir, "finish-review")
 			// Hold the active review until released so the single worker
 			// cannot claim the queued review while the scenario runs.
-			if pausing || scenario == "socket vanished pause" {
-				holdUpdateAgent(t, script, releaseReview)
-			}
+			holdUpdateAgent(t, script, releaseReview)
 			require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte("server_addr = \"127.0.0.1:0\"\nmax_workers = 1\ncodex_cmd = "+strconv.Quote(script)+"\n"), 0o600))
 			name := fmt.Sprintf("roborev-test-%d-%d", os.Getpid(), time.Now().UnixNano())
 			unit := name + ".service"
@@ -252,7 +250,7 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 					installRoborev(t, newBinary, link)
 					assertVanishedSocketPauseRefused(t, original, unit, dataDir, releaseReview, queued)
 				} else {
-					assertSocketReplacementKept(t, original, unit, listen, queued)
+					assertSocketReplacementKept(t, original, unit, listen, releaseReview, queued)
 				}
 				return
 			}
@@ -348,6 +346,7 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 				second := exec.CommandContext(t.Context(), link, "status", "--json")
 				require.NoError(t, second.Start())
 				defer second.Process.Kill()
+				require.NoError(t, os.WriteFile(releaseReview, nil, 0o600))
 				require.NoError(t, cli.Wait(), "%s", stderr.String())
 				require.NoError(t, second.Wait())
 			} else {
@@ -478,7 +477,7 @@ func assertVanishedSocketPauseRefused(t *testing.T, original *daemon.RuntimeInfo
 
 // assertSocketReplacementKept triggers socket activation after the old daemon
 // exits and before recovery starts the unit.
-func assertSocketReplacementKept(t *testing.T, original *daemon.RuntimeInfo, unit, listen string, queued storage.ReviewJob) {
+func assertSocketReplacementKept(t *testing.T, original *daemon.RuntimeInfo, unit, listen, releaseReview string, queued storage.ReviewJob) {
 	t.Helper()
 	// The test binary is not the service executable; accept its installation.
 	oldFind, oldDrain := findDaemonService, drainManagedDaemon
@@ -492,6 +491,10 @@ func assertSocketReplacementKept(t *testing.T, original *daemon.RuntimeInfo, uni
 	}
 	var activated int
 	drainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+		// The review runs until the drain starts. Stopping waits for it.
+		if err := os.WriteFile(releaseReview, nil, 0o600); err != nil {
+			return err
+		}
 		if err := daemon.KillDaemon(info); err != nil {
 			return err
 		}
