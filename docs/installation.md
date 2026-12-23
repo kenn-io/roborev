@@ -390,6 +390,10 @@ Check the rows that apply to your installation:
     roborev agent hook uninstall --agent all
     ```
 
+    If you installed hooks with `--config`, `--agent all` misses that file; also
+    run `roborev agent hook uninstall --agent <name> --config <path>` with the
+    same agent and path.
+
 1. Stop the daemon:
 
     ```bash
@@ -426,13 +430,14 @@ Check the rows that apply to your installation:
 
 These steps leave:
 
-- Reviews, settings, and logs in `~/.roborev` (or `$ROBOREV_DATA_DIR`). Delete
-    the folder to erase them. If you ran the daemon with `--db`, also delete the
-    database at that path.
+- Reviews, settings, and logs in `~/.roborev` (or `$ROBOREV_DATA_DIR`). If you
+    ran the daemon with `--db`, the review database is at that path instead.
 - `roborev-*` skill folders in each agent's
     [skills directory](/docs/guides/agent-skills/), and `roborev` entries in
     agent [MCP settings](/docs/integrations/mcp/#install-for-coding-agents).
-    Delete these by hand.
+    Delete these by hand, but remove an MCP entry marked `_managedBy` through
+    the tool it names. A `.<config name>.agentmcp` record also stays beside the
+    Claude Code and Codex configs.
 - Files from the [service setup](/docs/configuration/#persistent-daemon) in the
     configuration guide. Delete these by hand:
     - macOS: `~/Library/LaunchAgents/com.roborev.daemon.plist` and the
