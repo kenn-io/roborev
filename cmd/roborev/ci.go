@@ -569,9 +569,7 @@ func ciReviewMatrix(opts ciReviewOpts, repo *config.RepoConfig, raw map[string]a
 		byAgent := make(map[string][]string)
 		for _, pair := range matrix {
 			name := agent.CanonicalName(pair.Agent)
-			if !slices.Contains(byAgent[name], pair.ReviewType) {
-				byAgent[name] = append(byAgent[name], pair.ReviewType)
-			}
+			byAgent[name] = append(byAgent[name], pair.ReviewType)
 			if !slices.Contains(allTypes, pair.ReviewType) {
 				allTypes = append(allTypes, pair.ReviewType)
 			}
@@ -586,6 +584,7 @@ func ciReviewMatrix(opts ciReviewOpts, repo *config.RepoConfig, raw map[string]a
 				matrix = append(matrix, config.AgentReviewType{Agent: name, ReviewType: rt})
 			}
 		}
+		matrix = config.CanonicalizeMatrix(matrix)
 	}
 	selected := make([]string, 0, len(matrix))
 	for _, pair := range matrix {

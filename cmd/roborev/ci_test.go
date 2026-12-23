@@ -2077,6 +2077,7 @@ func TestCIReviewMatrixFlags(t *testing.T) {
 	}{
 		{"", "", []pair{{Agent: "claude-code", ReviewType: "design"}, {Agent: "droid", ReviewType: "default"}, {Agent: "droid", ReviewType: "security"}}},
 		{"claude", "", []pair{{Agent: "claude", ReviewType: "design"}}},
+		{"test,test", "", []pair{{Agent: "test", ReviewType: "design"}, {Agent: "test", ReviewType: "default"}, {Agent: "test", ReviewType: "security"}}},
 		{"test", "", []pair{{Agent: "test", ReviewType: "design"}, {Agent: "test", ReviewType: "default"}, {Agent: "test", ReviewType: "security"}}},
 		{"", "review", []pair{{Agent: "droid", ReviewType: "default"}}},
 		{"droid", "", []pair{{Agent: "droid", ReviewType: "default"}, {Agent: "droid", ReviewType: "security"}}},
