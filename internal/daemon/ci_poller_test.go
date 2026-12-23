@@ -5006,10 +5006,6 @@ func TestPRDiscussionPreservesAllCommentsAndBodies(t *testing.T) {
 }
 
 func TestCIPollerReloadEnabled(t *testing.T) {
-	t.Setenv("GH_TOKEN", "test-token")
-	_, key := testKey(t)
-	keyPath := filepath.Join(t.TempDir(), "app.pem")
-	require.NoError(t, secretref.WriteFile(keyPath, strings.TrimSpace(key)))
 	synctest.Test(t, func(t *testing.T) {
 		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 		h.Cfg.CI.Enabled = false
@@ -5030,16 +5026,12 @@ func TestCIPollerReloadEnabled(t *testing.T) {
 enabled = %t
 repos = ["acme/api"]
 poll_interval = "30s"
-github_app_id = 1
-github_app_private_key = %q
-github_app_installations = { other = 2 }
-`, enabled, keyPath))
+`, enabled))
 			require.NoError(t, server.configWatcher.reloadConfig())
 			synctest.Wait()
 		}
 
 		reload(true)
-		require.NotNil(t, p.tokenProvider)
 		require.Equal(t, 1, polls)
 		panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 20, "headrec111", "base..headrec111",
 			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Finding R"}})

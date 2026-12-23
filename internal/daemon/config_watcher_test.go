@@ -274,13 +274,14 @@ func TestConfigWatcher_StopDrainsReload(t *testing.T) {
 	writeTestFile(t, path, "[ci]\nenabled = true\n")
 	cw := NewConfigWatcher(path, config.DefaultConfig(), NewBroadcaster(), nil)
 	started := make(chan struct{})
-	release := make(chan struct{})
+	finished := make(chan struct{})
 	calls := 0
 	cw.OnReload(func(*config.Config) {
 		calls++
 		if calls == 1 {
 			close(started)
-			<-release
+			<-cw.stopCh
+			close(finished)
 		}
 	})
 	done := make(chan error, 1)
@@ -290,17 +291,13 @@ func TestConfigWatcher_StopDrainsReload(t *testing.T) {
 	case err := <-done:
 		t.Fatalf("reload returned before callback: %v", err)
 	}
-	stopped := make(chan struct{})
-	go func() { cw.Stop(); close(stopped) }()
-	<-cw.stopCh
+	cw.Stop()
 	select {
-	case <-stopped:
+	case <-finished:
+	default:
 		t.Error("Stop returned while a reload callback was running")
-	case <-time.After(50 * time.Millisecond):
 	}
-	close(release)
 	require.NoError(t, <-done)
-	<-stopped
 	_ = cw.reloadConfig()
 	assert.Equal(t, 1, calls)
 }

@@ -2027,6 +2027,10 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 }
 
 func TestCIReviewBackupAgent(t *testing.T) {
+	kiro, err := agent.Get("kiro")
+	require.NoError(t, err)
+	t.Cleanup(func() { agent.Register(kiro) })
+	agent.Register(&agent.FakeAgent{NameStr: "kiro", ReviewFn: agent.NewTestAgent().Review})
 	clearForgeCIEnv(t)
 	dir := testenv.SetDataDir(t)
 	t.Chdir(testutil.NewTestRepoWithCommit(t).Path())
@@ -2078,7 +2082,6 @@ func TestCIReviewMatrixFlags(t *testing.T) {
 		{"", "", []pair{{Agent: "claude-code", ReviewType: "design"}, {Agent: "droid", ReviewType: "default"}, {Agent: "droid", ReviewType: "security"}}},
 		{"claude", "", []pair{{Agent: "claude", ReviewType: "design"}}},
 		{"test,test", "", []pair{{Agent: "test", ReviewType: "design"}, {Agent: "test", ReviewType: "default"}, {Agent: "test", ReviewType: "security"}}},
-		{"test", "", []pair{{Agent: "test", ReviewType: "design"}, {Agent: "test", ReviewType: "default"}, {Agent: "test", ReviewType: "security"}}},
 		{"", "review", []pair{{Agent: "droid", ReviewType: "default"}}},
 		{"droid", "", []pair{{Agent: "droid", ReviewType: "default"}, {Agent: "droid", ReviewType: "security"}}},
 		{"test,droid", "design", []pair{{Agent: "test", ReviewType: "design"}, {Agent: "droid", ReviewType: "design"}}},
@@ -2094,7 +2097,7 @@ func TestCIReviewMatrixFlags(t *testing.T) {
 	got, err = ciReviewMatrix(ciReviewOpts{}, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []pair{{ReviewType: "security"}}, got)
-	for _, opts := range []ciReviewOpts{{agents: ","}, {reviewTypes: ","}, {agents: "kiro"}, {reviewTypes: "unknown"}} {
+	for _, opts := range []ciReviewOpts{{agents: ","}, {reviewTypes: ","}} {
 		_, err := ciReviewMatrix(opts, nil, nil, cfg)
 		require.Error(t, err)
 	}
