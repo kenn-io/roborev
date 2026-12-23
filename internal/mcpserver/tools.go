@@ -489,7 +489,7 @@ func unavailableReview(job *storage.ReviewJob) reviewOutput {
 		out.Note = "The job is still queued or running. Call roborev_get_review again once job.status is done."
 	default:
 		out.ReviewState = string(job.Status)
-		out.Note = "This job ended with no output. Read job.error or job.skip_reason for why."
+		out.Note = "This job ended with no final output. job.error or job.skip_reason gives the reason if one was recorded. Call roborev_get_job_output for any retained progress."
 	}
 	return out
 }
