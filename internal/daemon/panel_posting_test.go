@@ -38,7 +38,7 @@ func TestPanelPRCommentFiltersStructuredFindingsWithoutChangingReview(t *testing
 		{Agent: "gemini", Status: "failed"},
 		{Agent: "codex", Status: "done", Output: "Found issues."},
 	}
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "medium"}, rev), rev, "F", members, false, "abc1234", "")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "medium"}, rev), rev, "F", members, false, "abc1234", reviewpkg.UnreadCoverage{})
 	assert := assert.New(t)
 	assert.Contains(comment, "### High\n\n- `worker.go:10`: State is lost.\n\n  **Fix:** Persist it.")
 	assert.NotContains(comment, "Reported by")
@@ -57,7 +57,7 @@ func TestPanelPRCommentFiltersProseWithoutChangingReview(t *testing.T) {
 		Output:      prose,
 		Job:         &storage.ReviewJob{MinSeverity: "low"},
 	}
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "high"}, rev), rev, "F", nil, false, "abc1234", "")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "high"}, rev), rev, "F", nil, false, "abc1234", reviewpkg.UnreadCoverage{})
 	assert.NotContains(t, comment, "Minor naming issue.")
 	assert.Contains(t, comment, "State is lost. Persist it.")
 	assert.Equal(t, prose, rev.Output)
@@ -1319,7 +1319,7 @@ func TestPanelMemberEventIgnored(t *testing.T) {
 
 func TestPanelCommentUnreadSplit(t *testing.T) {
 	const tooLarge = reviewpkg.TooLargeErrorPrefix + "too big"
-	const notice = "**Not fully reviewed:** too large for a reviewer to read: `big.go`"
+	const notice = "`big.go`"
 	const big = "Review\n```diff\ndiff --git a/big.go b/big.go\n--- a/big.go\n+++ b/big.go\n@@ -0,0 +1 @@\n+line\n```"
 	small := strings.ReplaceAll(big, "big.go", "small.go")
 	parts, ok := prompt.SplitDiffPrompt(strings.TrimSuffix(big, "```") + strings.TrimPrefix(small, "Review\n```diff\n"))
@@ -1363,9 +1363,30 @@ func TestPanelCommentUnreadSplit(t *testing.T) {
 			before, _, found := strings.Cut(body, "**Verdict:** No issues found.")
 			require.True(t, found)
 			assert.Contains(t, before, "**Not fully reviewed:**")
-			assert.Contains(t, before, tc.want)
+			assert.Contains(t, body, tc.want)
 			assert.NotContains(t, body, "small.go")
 			assert.NotContains(t, body, "example.go")
 		})
+	}
+}
+
+func TestUnreadFilesLeaveRoomForFindings(t *testing.T) {
+	files := make([]string, 1000)
+	for i := range files {
+		files[i] = fmt.Sprintf("generated/%060d.go", i)
+	}
+	results := []reviewpkg.ReviewResult{
+		{Status: reviewpkg.ResultFailed, Error: reviewpkg.TooLargeErrorPrefix + "limit", UnreadFiles: files},
+		{Status: reviewpkg.ResultDone, Output: "Lost edits."},
+	}
+	rev := &storage.Review{Output: results[1].Output}
+	prepared := preparePanelReviewComment(reviewpkg.CommentConfig{}, rev)
+	for name, body := range map[string]string{
+		"panel": formatPreparedPanelPRCommentWithHead(prepared, rev, "F", nil, false, "abc1234", reviewpkg.UnreadNotice(results)),
+		"raw":   reviewpkg.TruncateComment(reviewpkg.FormatRawBatchComment(reviewpkg.CommentConfig{}, results, "abc1234")),
+	} {
+		before, _, found := strings.Cut(body, "Lost edits.")
+		assert.True(t, found, "%s lost the finding", name)
+		assert.True(t, strings.Contains(before, "Not fully reviewed"), name)
 	}
 }

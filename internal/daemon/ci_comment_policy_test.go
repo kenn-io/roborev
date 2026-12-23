@@ -417,7 +417,7 @@ func TestCIPanelCommentTruncationDropsFold(t *testing.T) {
 	}}
 	prepared := reviewpkg.PrepareComment(reviewpkg.CommentConfig{}, reviewpkg.ReviewResult{Structured: &doc})
 	stored := &storage.Review{Job: &storage.ReviewJob{Agent: "test"}}
-	got := formatPreparedPanelPRCommentWithHead(prepared, stored, "F", nil, false, "abcdef123456", "")
+	got := formatPreparedPanelPRCommentWithHead(prepared, stored, "F", nil, false, "abcdef123456", reviewpkg.UnreadCoverage{})
 	assert.NotContains(t, got, "Keep this finding.")
 	assert.NotContains(t, got, "oversized")
 	assert.Contains(t, got, panelCommentTruncSuffix)

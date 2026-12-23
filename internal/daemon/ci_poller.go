@@ -3106,7 +3106,7 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	commentConfig.FullReviewReference = fmt.Sprintf("roborev show --job %d", synth.ID)
 	prepared := preparePanelReviewComment(commentConfig, rev)
 	unread := reviewpkg.UnreadNotice(results)
-	silent := !whenClean && unread == "" && prepared.IsClean()
+	silent := !whenClean && unread.Warning == "" && prepared.IsClean()
 	if silent {
 		prepared = prepared.WithoutFoldedFindings()
 	}
@@ -4392,7 +4392,7 @@ func preparePanelReviewComment(cfg reviewpkg.CommentConfig, review *storage.Revi
 	return reviewpkg.PrepareComment(cfg, result)
 }
 
-func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, review *storage.Review, verdict string, members []storage.BatchReviewResult, includeCosts bool, headSHA, unread string) string {
+func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, review *storage.Review, verdict string, members []storage.BatchReviewResult, includeCosts bool, headSHA string, unread reviewpkg.UnreadCoverage) string {
 	var b strings.Builder
 
 	if headSHA != "" {
@@ -4409,7 +4409,7 @@ func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, re
 		}
 	}
 
-	b.WriteString(unread)
+	b.WriteString(unread.Warning)
 	notice := prepared.OmissionNotice()
 	output, outputFoldAt := reviewpkg.FormatCommentWithFold(prepared)
 	output = strings.TrimSuffix(output, notice)
@@ -4426,7 +4426,7 @@ func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, re
 	} else if verdict == "P" && headSHA != "" {
 		b.WriteString("No issues found.\n")
 	}
-
+	b.WriteString(unread.Files)
 	return appendPanelPRFooterWithNotice(b.String(), foldAt, notice, review, members, includeCosts)
 }
 

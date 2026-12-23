@@ -331,25 +331,28 @@ func IsNoVerdictFailure(r ReviewResult) bool {
 // posted with the available reviews.
 const TimeoutErrorPrefix = "timeout: "
 
+type UnreadCoverage struct {
+	Warning, Files string
+}
+
 // UnreadNotice identifies parts that exceeded a reviewer's context.
-func UnreadNotice(results []ReviewResult) string {
+func UnreadNotice(results []ReviewResult) UnreadCoverage {
 	var files []string
-	var warning string
+	var notice UnreadCoverage
 	for _, r := range results {
 		if IsTooLargeFailure(r) {
-			if len(r.UnreadFiles) == 0 {
-				warning = "**Not fully reviewed:** part of this change was too large for a reviewer to read.\n\n"
-			}
+			notice.Warning = "**Not fully reviewed:** part of this change was too large for a reviewer to read.\n\n"
 			files = append(files, r.UnreadFiles...)
 		}
 	}
 	if len(files) == 0 {
-		return warning
+		return notice
 	}
 	slices.Sort(files)
 	files = slices.Compact(files)
 	for i, name := range files {
 		files[i] = "`" + name + "`"
 	}
-	return "**Not fully reviewed:** too large for a reviewer to read: " + strings.Join(files, ", ") + "\n\n" + warning
+	notice.Files = "\n**Files too large for a reviewer to read:** " + strings.Join(files, ", ") + "\n"
+	return notice
 }

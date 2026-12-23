@@ -338,13 +338,12 @@ func formatRawBatchOutput(reviews []ReviewResult, headSHA string, cfg *CommentCo
 	var b strings.Builder
 	var foldAt *CommentFold
 	failed := writeCombinedHeader(&b, reviews, headSHA)
-	b.WriteString(UnreadNotice(reviews))
+	unread := UnreadNotice(reviews)
+	b.WriteString(unread.Warning)
 	if failed > 0 {
 		b.WriteString(failedReviewerVerdict + "\n\n")
 	}
-	b.WriteString(
-		"> Synthesis unavailable. " +
-			"Showing individual review outputs.\n\n")
+	b.WriteString("> Synthesis unavailable. Showing individual review outputs.\n\n")
 
 	wroteReview := false
 	for i, r := range reviews {
@@ -397,7 +396,7 @@ func formatRawBatchOutput(reviews []ReviewResult, headSHA string, cfg *CommentCo
 			b.WriteString("(no output)\n\n")
 		}
 	}
-
+	b.WriteString(unread.Files)
 	if foldAt != nil {
 		return TruncateCommentTo(b.String(), foldAt, MaxCommentLen-len(CommentMarker)-1, CommentTruncSuffix)
 	}

@@ -15,8 +15,8 @@ func TestUnreadNoticeMixedCoverage(t *testing.T) {
 		{Status: ResultFailed, Error: TooLargeErrorPrefix + "limit", UnreadFiles: []string{"parser.go"}},
 		{Status: ResultFailed, Error: TooLargeErrorPrefix + "limit"},
 	})
-	assert.Contains(t, notice, "`parser.go`")
-	assert.Contains(t, notice, "part of this change was too large for a reviewer to read.")
+	assert.Contains(t, notice.Files, "`parser.go`")
+	assert.Contains(t, notice.Warning, "part of this change was too large for a reviewer to read.")
 }
 
 func TestTrimPartialRune(t *testing.T) {
