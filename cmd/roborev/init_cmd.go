@@ -72,6 +72,9 @@ func initCmd() *cobra.Command {
 						return fmt.Errorf("create repo config: %w", err)
 					}
 					fmt.Printf("  Created %s\n", repoConfigPath)
+				} else if err == nil {
+					fmt.Println("  Didn't set the repo agent because .roborev.toml already exists.")
+					fmt.Printf("  To set it, run: roborev config set agent %s\n", agent)
 				}
 			}
 

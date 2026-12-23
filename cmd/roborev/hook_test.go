@@ -599,6 +599,24 @@ func TestInitNoDaemonWithoutRuntimeReportsDaemonNotRunning(t *testing.T) {
 	assert.NotContains(t, output, "failed to register repo")
 }
 
+func TestInitWithAgentKeepsExistingRepoConfig(t *testing.T) {
+	repo := initNoDaemonSetup(t)
+	setupMockServer(t, okHandler)
+	path := filepath.Join(repo.Root, ".roborev.toml")
+	const original = "review_guidelines = 'Check errors.'\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+	output := captureStdout(t, func() {
+		require.NoError(t, runInit("--no-daemon", "--agent", "opencode"))
+	})
+
+	assert.Contains(t, output, "Didn't set the repo agent")
+	assert.Contains(t, output, "roborev config set agent opencode")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(data))
+}
+
 func TestInitNoDaemonWithAgentCreatesCommentedRepoConfig(t *testing.T) {
 	repo := initNoDaemonSetup(t)
 	setupMockServer(t, okHandler)
