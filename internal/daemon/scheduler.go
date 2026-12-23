@@ -528,6 +528,9 @@ func (w *analysisScheduler) markDue(ctx context.Context, repo storage.Repo, head
 // base marks every path changed.
 func changedSince(ctx context.Context, repoRoot, base, head string) (changeSet, error) {
 	changed := changeSet{paths: map[string]struct{}{}}
+	if base == head {
+		return changed, nil // no new commits since the last analysis
+	}
 	if _, err := git.ResolveCommitCtx(ctx, repoRoot, base); err != nil {
 		if ctx.Err() != nil {
 			return changed, ctx.Err()

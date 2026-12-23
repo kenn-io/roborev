@@ -319,13 +319,14 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 		if len(files) > 0 {
 			sources = files[0]
 		}
-		repo.CommitFiles(sources, "add sources")
+		commit := memoryCommit{files: sources}
+		commit.sha = repo.CommitFiles(sources, "add sources")
 		registered, err := db.GetOrCreateRepo(repo.Path())
 		require.NoError(t, err)
 		return server, db, repo, registered, &analysisScheduler{
 			server: server, lastRun: map[int64]time.Time{},
 			openCommit: func(context.Context, string) (scheduledCommit, error) {
-				return memoryCommit{sha: repo.HeadSHA(), files: sources}, nil
+				return commit, nil
 			},
 		}
 	}
