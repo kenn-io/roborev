@@ -1251,7 +1251,7 @@ func TestPostCommitConfigErrorRetriesWithNextCommit(t *testing.T) {
 	base := repo.CommitFile("base", "base", "base")
 	first := repo.CommitFile("a", "a", "a")
 	path := config.GlobalConfigPath()
-	require.NoError(t, os.WriteFile(path, []byte("post_commit_batch_size = "), 0600))
+	require.NoError(t, os.WriteFile(path, []byte("post_commit_batch_size = "), 0o600))
 	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
 	assert.Contains(t, stderr, "the next commit or push will retry it")
