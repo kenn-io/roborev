@@ -136,6 +136,7 @@ func TestCheckAgentsCodexReviewSettings(t *testing.T) {
 		{"default", "", true, false},
 		{"use user config", "[agent.codex]\nignore_review_user_config = false\n", false, false},
 		{"disable sandbox", "disable_codex_sandbox = true\n", true, true},
+		{"unsafe agents", "allow_unsafe_agents = true\n", true, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			setupConfigEnv(t, tt.config, "")
@@ -143,7 +144,7 @@ func TestCheckAgentsCodexReviewSettings(t *testing.T) {
 			t.Setenv("CODEX_ARGS_FILE", log)
 			t.Cleanup(testutil.MockBinaryInPath(t, "codex", `#!/bin/sh
 case "$*" in
-  *--help*) echo "usage --sandbox --ignore-user-config"; exit 0;;
+  *--help*) echo "usage --sandbox --ignore-user-config --dangerously-bypass-approvals-and-sandbox"; exit 0;;
 esac
 printf '%s\n' "$@" > "$CODEX_ARGS_FILE"
 case "$*" in
