@@ -31,6 +31,14 @@ func TestStreamReconnectWaitUsesContextAndTimer(t *testing.T) {
 }
 
 func TestStreamTermination(t *testing.T) {
+	t.Run("local key refused", func(t *testing.T) {
+		daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		cmd := streamCmd()
+		cmd.SetOut(io.Discard)
+		require.ErrorContains(t, cmd.Execute(), "auth_key")
+	})
 	t.Run("daemon closed after large findings event", func(t *testing.T) {
 		event := `{"type":"review.completed","findings":"` + strings.Repeat("x", 2*1024*1024) + `"}` + "\n"
 		daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

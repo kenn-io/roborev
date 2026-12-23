@@ -536,7 +536,7 @@ func managedStartAdvice(unit string) (string, string) {
 	if strings.Trim(unit, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._:/-") != "" {
 		unit = daemon.ShellEscape(unit)
 	}
-	command := serviceStartCommand + " " + unit
+	command := serviceRestartCommand + " " + unit
 	return command, "run " + command
 }
 

@@ -86,11 +86,12 @@ Examples:
 					return fmt.Errorf("connect to daemon: %w", err)
 				}
 				if resp.StatusCode != http.StatusOK {
+					if resp.StatusCode == http.StatusUnauthorized {
+						_ = resp.Body.Close()
+						return fmt.Errorf("stream failed: HTTP %d: %s", resp.StatusCode, ep.AuthKeyHint())
+					}
 					if ep.IsRemote() {
 						_ = resp.Body.Close()
-						if resp.StatusCode == http.StatusUnauthorized {
-							return fmt.Errorf("remote stream failed: HTTP %d: %s", resp.StatusCode, ep.AuthKeyHint())
-						}
 						return fmt.Errorf("remote stream failed: HTTP %d", resp.StatusCode)
 					}
 					body, _ := io.ReadAll(resp.Body)
