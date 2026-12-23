@@ -332,7 +332,7 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 		return ExportReviewsPage{}, err
 	}
 
-	rows, names, err := db.queryExportReviewRows(opts, cursor)
+	rows, err := db.queryExportReviewRows(opts, cursor)
 	if err != nil {
 		return ExportReviewsPage{}, err
 	}
@@ -350,10 +350,6 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 			break
 		}
 		review := row.toExportReview(opts.Profile, machineID)
-		if names != nil {
-			// Keep the name we matched even if the checkout was re-registered.
-			review.Repo = names[row.repo.ID]
-		}
 		review.Experiments, err = db.GetExperimentAssignmentsForJobUUID(row.jobUUID)
 		if err != nil {
 			return ExportReviewsPage{}, err
@@ -395,27 +391,23 @@ func (r Repo) exportName() string {
 	return r.Identity
 }
 
-func (db *DB) queryExportReviewRows(opts ExportReviewsOptions, cursor *exportCursor) (*sql.Rows, map[int64]string, error) {
+func (db *DB) queryExportReviewRows(opts ExportReviewsOptions, cursor *exportCursor) (*sql.Rows, error) {
 	var ids []int64
-	var names map[int64]string
 	if opts.Repo != "" {
 		repos, err := db.ListRepos()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		names = make(map[int64]string)
 		remote := config.HistoryRemoteIdentity(opts.Repo)
 		for _, repo := range repos {
 			name := repo.exportName()
 			if name == opts.Repo || remote != "" && name == remote {
 				ids = append(ids, repo.ID)
-				names[repo.ID] = name
 			}
 		}
 	}
 	query, args := exportReviewRowsQuery(opts, cursor, ids)
-	rows, err := db.Query(query, args...)
-	return rows, names, err
+	return db.Query(query, args...)
 }
 
 func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor, ids []int64) (string, []any) {
@@ -477,7 +469,7 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor, ids 
 		       j.status, j.enqueued_at, j.started_at, j.finished_at, j.agent, j.model,
 		       j.git_ref, COALESCE(j.job_type, 'review'), j.branch, j.ci_base_branch,
 		       j.panel_run_uuid, j.panel_role, j.token_usage,
-		       j.repo_id, rp.name, COALESCE(rp.identity, ''), rp.identity_source, c.sha,
+		       rp.name, COALESCE(rp.identity, ''), rp.identity_source, c.sha,
 		       cp.github_repo, cp.pr_number, cp.head_sha, j.resume_source_job_uuid
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
@@ -513,7 +505,6 @@ func scanExportReviewRow(rows *sql.Rows) (exportReviewRow, error) {
 		&row.panelRunUUID,
 		&row.panelRole,
 		&row.tokenUsage,
-		&row.repo.ID,
 		&row.repo.Name,
 		&row.repo.Identity,
 		&row.repo.IdentitySource,
