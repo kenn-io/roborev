@@ -139,7 +139,7 @@ type ExportReviewsQuery struct {
 	// UpdatedSince Inclusive updated_at lower bound (RFC3339 or YYYY-MM-DD). A filter that combines with since, until, cursor, and the other filters; ordering stays on completed_at.
 	UpdatedSince *string `json:"updated_since,omitempty"`
 
-	// Repo Exact exported repo identifier filter
+	// Repo Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address
 	Repo *string `json:"repo,omitempty"`
 
 	// Project Exact project display-name filter

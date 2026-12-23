@@ -158,7 +158,7 @@ unstructured Markdown reviews).`),
 	cmd.Flags().StringVar(&opts.cursor, "cursor", "", "opaque next_cursor from a previous export; resumes after that cursor and cannot be used with --since")
 	cmd.Flags().BoolVar(&opts.closedOnly, "closed-only", false, "only include reviews marked closed")
 	cmd.Flags().StringVar(&opts.updatedSince, "updated-since", "", "inclusive updated_at lower bound (RFC3339 or YYYY-MM-DD); a filter that combines with --cursor and the other flags")
-	cmd.Flags().StringVar(&opts.repo, "repo", "", "exact exported repo identifier filter")
+	cmd.Flags().StringVar(&opts.repo, "repo", "", "repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address")
 	cmd.Flags().StringVar(&opts.project, "project", "", "exact project display-name filter")
 	cmd.Flags().IntVar(&opts.limit, "limit", 0, "maximum number of top-level reviews to emit")
 	return cmd

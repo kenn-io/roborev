@@ -7619,12 +7619,12 @@ paths:
           schema:
             description: Inclusive updated_at lower bound (RFC3339 or YYYY-MM-DD). A filter that combines with since, until, cursor, and the other filters; ordering stays on completed_at.
             type: string
-        - description: Exact exported repo identifier filter
+        - description: Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address
           explode: false
           in: query
           name: repo
           schema:
-            description: Exact exported repo identifier filter
+            description: Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address
             type: string
         - description: Exact project display-name filter
           explode: false
