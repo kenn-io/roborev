@@ -360,10 +360,7 @@ repeat without `--dry-run` to refresh the registration and bundled skills.
 uses a shim does not change the version selected by that shim.
 
 A daemon restart is a separate operation. Agents must follow local approval
-rules before restarting an existing daemon. `roborev daemon status` can
-automatically replace an outdated daemon in a supported systemd user service.
-Responsive daemons in unsupported service modes stay in use with a manual
-restart command; follow local approval rules before running it.
+rules before restarting an existing daemon. `roborev daemon status` never starts or restarts the daemon.
 
 ### ZCode
 

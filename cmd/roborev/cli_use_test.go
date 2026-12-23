@@ -655,9 +655,11 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 		epA, err := daemon.ParseEndpoint(mdA.Server.URL)
 		require.NoError(t, err)
 
-		origEnsure := statusEnsureDaemon
-		t.Cleanup(func() { statusEnsureDaemon = origEnsure })
-		statusEnsureDaemon = func() error {
+		root := newRootCmd()
+		list, _, err := root.Find([]string{"job", "list"})
+		require.NoError(t, err)
+		runList := list.RunE
+		list.RunE = func(cmd *cobra.Command, args []string) error {
 			if _, err := daemon.ProbeDaemonPing(epA, 2*time.Second); err != nil {
 				return err
 			}
@@ -666,11 +668,12 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 				return err
 			}
 			_ = resp.Body.Close()
-			return nil
+			return runList(cmd, args)
 		}
-
-		run := runCLI(t, "status", "--server", mdB.Server.URL)
-		require.NoError(t, run.err)
+		root.SetArgs([]string{"job", "list", "--server", mdB.Server.URL})
+		root.SetOut(io.Discard)
+		require.NoError(t, root.Execute())
+		waitCLIUse()
 		assert.Equal([]string{"GET /api/ping", "POST /api/shutdown"}, recA.businessPaths())
 		assert.Empty(recA.telemetryPosts())
 		// Activity reporting crosses the test-server socket.

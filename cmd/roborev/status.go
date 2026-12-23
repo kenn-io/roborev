@@ -20,10 +20,7 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-var (
-	statusEnsureDaemon = ensureDaemon
-	statusDiscover     = uiRuntimeInfo
-)
+var statusDiscover = uiRuntimeInfo
 
 type statusJSONResult struct {
 	Running           bool                  `json:"running"`
@@ -82,13 +79,18 @@ func statusCmd() *cobra.Command {
 				return nil
 			}
 
-			// Ensure daemon is running (and restart if version mismatch)
-			if err := statusEnsureDaemon(); err != nil {
-				if _, managed := errors.AsType[*managedRecoveryError](err); managed || errors.Is(err, errRecoveryLock) {
-					return writeStatusUnavailable(managedRecoveryStatus(err))
-				}
+			ep, err := resolveDaemonEndpoint()
+			if err == nil && serverAddr != "" {
+				_, err = daemon.ProbeDaemon(ep, 2*time.Second)
+			}
+			if err != nil {
 				if errors.Is(err, daemon.ErrClientConfig) {
-					return err
+					return withHint(err, clientConfigHint())
+				}
+				if serverAddr == "" && errors.Is(err, ErrDaemonNotRunning) {
+					if result := managedRecoveryStatus(err); result.Running {
+						return writeStatusUnavailable(result)
+					}
 				}
 				if daemon.IsDaemonAccessError(err) {
 					message := fmt.Sprintf(
@@ -119,7 +121,6 @@ func statusCmd() *cobra.Command {
 			}
 			webStatus = discoverWebUI(statusDiscover)
 
-			ep := getDaemonEndpoint()
 			client := ep.APIClient(statusRequestTimeout)
 			resp, err := client.GetStatusRaw(cmd.Context())
 			if err != nil {
