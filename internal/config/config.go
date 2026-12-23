@@ -1691,6 +1691,15 @@ func RepoConfigPathCtx(ctx context.Context, repoPath string) string {
 		return local
 	}
 
+	// Most linked worktrees have no config to inherit. Their Git files name the
+	// main checkout, so that takes no Git process. This runs for every config
+	// read, and a review job reads the config many times.
+	if _, commonDir, err := git.CheckoutGitDirs(repoPath); err == nil && filepath.Base(commonDir) == ".git" {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(commonDir), ".roborev.toml")); errors.Is(err, os.ErrNotExist) {
+			return local
+		}
+	}
+
 	// Not present (or unreadable) at repoPath. If repoPath is a worktree, the
 	// config may live only in the main checkout. Any resolution failure (not a
 	// git repo, etc.) falls through to the local path.
