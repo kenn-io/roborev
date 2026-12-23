@@ -509,9 +509,16 @@ func (m model) fetchRepoNames() tea.Cmd {
 	}
 }
 
-func (m model) checkoutPaths(result *repoListResult) map[string]bool {
+// checkoutRepoPath returns a listed repo holding the checkout's reviews, so the
+// picker can find the checkout's row in a clone the daemon does not track yet.
+func (m model) checkoutRepoPath(result *repoListResult) string {
 	if !m.sharedCheckout(m.activeRepoFilter) {
-		return nil
+		return ""
+	}
+	for _, repo := range result.Repos {
+		if repo.RootPath == m.cwdRepoRoot {
+			return repo.RootPath
+		}
 	}
 	identity, source := config.ResolveRepoIdentitySource(m.cwdRepoRoot, func(root, name string) string {
 		return git.GetRemoteURLCtx(m.apiContext(), root, name)
@@ -520,17 +527,20 @@ func (m model) checkoutPaths(result *repoListResult) map[string]bool {
 	if source == "remote" {
 		remote = config.HistoryRemoteIdentity(identity)
 	}
-	paths := map[string]bool{m.cwdRepoRoot: true}
 	for _, repo := range result.Repos {
 		if repo.Identity == identity || remote != "" && config.HistoryRemoteIdentity(repo.Identity) == remote {
-			paths[repo.RootPath] = true
+			return repo.RootPath
 		}
 	}
-	return paths
+	return ""
 }
 
 func (m model) fetchRepos() tea.Cmd {
 	activeBranchFilter := m.activeBranchFilter // Constrain repos by active branch filter
+	if m.filterBranchMode {
+		// The user is changing branch, so the current one must not hide repos.
+		activeBranchFilter = ""
+	}
 
 	return func() tea.Msg {
 		reposResult, filtered, err := m.loadRepoList(activeBranchFilter)
@@ -538,7 +548,6 @@ func (m model) fetchRepos() tea.Cmd {
 			return errMsg(fmt.Errorf("fetch repos: %w", err))
 		}
 
-		checkout := m.checkoutPaths(reposResult)
 		displayNameMap := make(map[string]*repoFilterItem)
 		var displayNameOrder []string // Preserve order for stable display
 		for _, r := range reposResult.Repos {
@@ -546,22 +555,23 @@ func (m model) fetchRepos() tea.Cmd {
 			if displayName == "" {
 				displayName = r.Name
 			}
-
-			item := displayNameMap[displayName]
-			if item == nil {
-				item = &repoFilterItem{name: displayName}
-				displayNameMap[displayName] = item
+			if item, ok := displayNameMap[displayName]; ok {
+				item.rootPaths = append(item.rootPaths, r.RootPath)
+				item.count += r.Count
+			} else {
+				displayNameMap[displayName] = &repoFilterItem{
+					name:      displayName,
+					rootPaths: []string{r.RootPath},
+					count:     r.Count,
+				}
 				displayNameOrder = append(displayNameOrder, displayName)
 			}
-			item.rootPaths = append(item.rootPaths, r.RootPath)
-			item.count += r.Count
-			item.checkout = item.checkout || checkout[r.RootPath]
 		}
 		repos := make([]repoFilterItem, len(displayNameOrder))
 		for i, name := range displayNameOrder {
 			repos[i] = *displayNameMap[name]
 		}
-		return reposMsg{repos: repos, branchFiltered: filtered}
+		return reposMsg{repos: repos, checkoutPath: m.checkoutRepoPath(reposResult), branchFiltered: filtered}
 	}
 }
 

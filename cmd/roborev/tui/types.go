@@ -44,7 +44,6 @@ type repoFilterItem struct {
 	name      string   // Display name. Empty string means "All repos"
 	rootPaths []string // Repo paths that share this display name. Empty for "All repos"
 	count     int
-	checkout  bool
 }
 
 // branchFilterItem represents a branch in the filter modal
@@ -400,7 +399,8 @@ type releaseNotesErrMsg struct{ err error }
 
 type reposMsg struct {
 	repos          []repoFilterItem
-	branchFiltered bool // true if fetched with a branch constraint
+	checkoutPath   string // Listed repo sharing the checkout's identity, to preselect its row
+	branchFiltered bool   // true if fetched with a branch constraint
 }
 
 // repoNamesMsg delivers the display-name-to-root-paths mapping from
