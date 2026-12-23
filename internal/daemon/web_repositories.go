@@ -13,7 +13,6 @@ import (
 	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
-	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	gitpkg "go.kenn.io/roborev/internal/git"
@@ -207,7 +206,7 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 // user presses again after a repair.
 func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, mainRoot, button string) error {
 	action, retry := "add this checkout", fmt.Sprintf("press %s again", button)
-	checkoutHooks, err := gitcmd.New().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
+	checkoutHooks, err := trustedGit().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
 	if err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
 	}
