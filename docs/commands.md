@@ -1914,8 +1914,7 @@ part of a fix, the job still closes, so check `git status` for the rest.
 With `--fix`, if roborev can't queue a review of the fix commit, it leaves the
 analysis job open and comments on it with the commit ID. It prints a warning
 even with `--quiet`. If the fix commit is excluded from reviews, the analysis
-job still closes. Pausing the repository doesn't stop `roborev analyze --fix`
-from queueing this review.
+job still closes.
 
 See: [Assisted Refactoring](/docs/guides/assisted-refactoring/)
 

@@ -427,6 +427,30 @@ func TestShowPromptRequiresType(t *testing.T) {
 	assert.Contains(t, err.Error(), "requires an analysis type", "error should mention 'requires an analysis type'")
 }
 
+func perFileJobs(t *testing.T, first, second storage.JobStatus) http.HandlerFunc {
+	t.Helper()
+	var polled [2]atomic.Bool
+	t.Cleanup(func() {
+		for i := range polled {
+			assert.True(t, polled[i].Load(), "job %d was never polled", i+1)
+		}
+	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		var job storage.ReviewJob
+		switch r.URL.Query().Get("id") {
+		case "1":
+			job.ID, job.Status = 1, first
+		case "2":
+			job.ID, job.Status = 2, second
+		default:
+			http.Error(w, "unexpected job ID", http.StatusBadRequest)
+			return
+		}
+		polled[job.ID-1].Store(true)
+		writeJobs(w, []storage.ReviewJob{job})
+	}
+}
+
 func TestPerFileAnalysisWait(t *testing.T) {
 	for _, tc := range []struct {
 		first   storage.JobStatus
@@ -437,8 +461,8 @@ func TestPerFileAnalysisWait(t *testing.T) {
 		{storage.JobStatusCanceled, true, "job 1: prompt was canceled"},
 	} {
 		t.Run(string(tc.first), func(t *testing.T) {
-			ts, state := newMockServer(t, MockServerOpts{
-				JobStatusSequence: []storage.JobStatus{tc.first, storage.JobStatusDone},
+			ts, _ := newMockServer(t, MockServerOpts{
+				OnJobs: perFileJobs(t, tc.first, storage.JobStatusDone),
 			})
 			patchServerAddr(t, ts.URL)
 			cmd, output := newTestCmd(t)
@@ -446,7 +470,6 @@ func TestPerFileAnalysisWait(t *testing.T) {
 			opts := analyzeOptions{wait: true, quiet: tc.quiet}
 			err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize)
 
-			assert.Equal(t, int32(2), atomic.LoadInt32(&state.JobsCount))
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.NotContains(t, err.Error(), "job 2")
 			if tc.quiet {
@@ -459,15 +482,14 @@ func TestPerFileAnalysisWait(t *testing.T) {
 }
 
 func TestPerFileAnalysisFix(t *testing.T) {
-	ts, state := newMockServer(t, MockServerOpts{
-		JobStatusSequence: []storage.JobStatus{storage.JobStatusFailed, storage.JobStatusCanceled},
+	ts, _ := newMockServer(t, MockServerOpts{
+		OnJobs: perFileJobs(t, storage.JobStatusFailed, storage.JobStatusCanceled),
 	})
 	patchServerAddr(t, ts.URL)
 	cmd, output := newTestCmd(t)
 	files := map[string]string{"a.go": "package a", "b.go": "package b"}
 	err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, analyzeOptions{fix: true}, config.DefaultMaxPromptSize)
 
-	assert.Equal(t, int32(2), atomic.LoadInt32(&state.JobsCount))
 	require.ErrorContains(t, err, "job 1 (a.go): analysis failed")
 	require.ErrorContains(t, err, "job 2 (b.go): analysis failed")
 	assert.Contains(t, output.String(), "Warning: fix for job 1 failed")
