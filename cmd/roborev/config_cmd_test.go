@@ -810,6 +810,12 @@ members = ["critic"]
 		}
 	}
 	require.NoError(t, setConfigKey(repoPath, "review.default_panel", "shared", false))
+	for _, key := range []string{"review.default_panel", "review.hook_review_panel"} {
+		for _, value := range []string{" shared ", "  "} {
+			assert.ErrorContains(t, setConfigKey(repoPath, key, value, false), "not defined")
+		}
+		require.NoError(t, setConfigKey(repoPath, key, "", false))
+	}
 	for _, value := range []string{" shared ", "  "} {
 		require.NoError(t, setConfigKey(repoPath, "ci.panel", value, false))
 	}
