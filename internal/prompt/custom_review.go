@@ -130,7 +130,7 @@ func (b *Builder) renderCustomReview(repoCfg *config.RepoConfig, resolved config
 		checkContainment := archiveAllowed && (resolved.RepoDefined || repoRelative)
 		data, inside, readErr := b.readCustomReviewFile(trimmedPath, checkContainment)
 		if warnings != nil && repoRelative && !resolved.RepoDefined && errors.Is(readErr, os.ErrNotExist) {
-			fmt.Fprintf(warnings, "Warning: review type %q: repository file %q is missing\n", reviewType, trimmedPath)
+			fmt.Fprintf(warnings, "Warning: review type %q from your global config can't run in this repository because its file %q is missing\n", reviewType, trimmedPath)
 			skipped = true
 			return "", nil
 		}

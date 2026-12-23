@@ -922,9 +922,11 @@ optional agent, model, and reasoning overrides. See
 [Custom Review Types](/docs/advanced/custom-review-types/) for path rules,
 template values, structured output, and examples.
 
-If a global review type refers to a repository-relative template or include
-that's missing, `roborev config validate` warns but still succeeds.
-With `--global`, it skips repository-relative files.
+A review type in your global configuration can use a template or include that
+only some of your repositories have. It can't run in a repository without that
+file, so `roborev config validate` names the review type and the missing file in
+a warning there, but still succeeds. With `--global` or outside a repository,
+it doesn't look for repository-relative files.
 
 ### Strict Review Tool Policies
 
