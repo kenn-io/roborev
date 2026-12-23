@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -153,18 +154,8 @@ func initCmd() *cobra.Command {
 				fmt.Println("Run 'roborev doctor' to see why.")
 			} else if warning != "" {
 				fmt.Println("Reviews may not run: Git uses another hooks directory. See the warning above.")
-			} else if !githook.HookActive(ctx, root, "post-commit") {
-				if githook.NotInstalled(ctx, root, "post-commit") {
-					fmt.Println("Not reviewing yet: your post-commit hook isn't a shell script, so roborev couldn't add itself.")
-					fmt.Println("Make the hook run 'roborev post-commit'.")
-				} else {
-					fmt.Println("Not reviewing yet: Git can't run your post-commit hook.")
-				}
-				if dir, err := gitrepo.HooksPath(ctx, root); err == nil && runtime.GOOS != "windows" {
-					fmt.Printf("Make the hook readable and executable (chmod +rx): %s\n", filepath.Join(dir, "post-commit"))
-				}
 			} else {
-				fmt.Println("Ready! Every commit will now be automatically reviewed.")
+				printInitHookStatus(ctx, root)
 			}
 			fmt.Println()
 			fmt.Println("Commands:")
@@ -225,4 +216,23 @@ func printInitWarning(err error, noDaemon bool) {
 	if exit, ok := errors.AsType[*exitError](err); ok && exit.hint != "" {
 		fmt.Printf("  Hint: %s\n", exit.hint)
 	}
+}
+
+func printInitHookStatus(ctx context.Context, root string) {
+	for _, name := range []string{"post-commit", "post-applypatch"} {
+		if githook.HookActive(ctx, root, name) {
+			continue
+		}
+		if githook.NotInstalled(ctx, root, name) {
+			fmt.Printf("Not reviewing yet: your %s hook isn't a shell script, so roborev couldn't add itself.\n", name)
+			fmt.Println("Make the hook run 'roborev post-commit'.")
+		} else {
+			fmt.Printf("Not reviewing yet: Git can't run your %s hook.\n", name)
+			if dir, err := gitrepo.HooksPath(ctx, root); err == nil && runtime.GOOS != "windows" {
+				fmt.Printf("Make the hook readable and executable (chmod +rx): %s\n", filepath.Join(dir, name))
+			}
+		}
+		return
+	}
+	fmt.Println("Ready! Every commit will now be automatically reviewed.")
 }

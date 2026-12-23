@@ -589,7 +589,7 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 			}
 			return fmt.Errorf(
 				"%s hook: %w; add the roborev snippet "+
-					"manually or use --force to overwrite",
+					"manually or run 'roborev hook install --force' to replace all roborev hooks, including your own scripts",
 				hookName, ErrNonShellHook,
 			)
 		}

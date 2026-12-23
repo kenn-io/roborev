@@ -518,6 +518,7 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 			expectContains: []string{
 				"non-shell interpreter",
+				"roborev hook install --force",
 				"your post-commit hook isn't a shell script",
 				"Make the hook run 'roborev post-commit'",
 			},
@@ -533,7 +534,16 @@ func TestInitNoDaemon(t *testing.T) {
 				check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
 				assert.Equal(t, doctorOK, check.Status, check.Details)
 			},
-			expectNot: []string{"Ready!"},
+			expectNot: []string{"Ready!", "chmod"},
+		},
+		{
+			name:          "Warns On Non-Shell Applypatch Hook",
+			serverHandler: okHandler,
+			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
+				repo.WriteNamedHook("post-applypatch", "#!/usr/bin/env python3\nprint('hello')\n")
+			},
+			expectContains: []string{"your post-applypatch hook isn't a shell script", "Make the hook run 'roborev post-commit'"},
+			expectNot:      []string{"Ready!", "chmod"},
 		},
 		{
 			name:          "Warns On Non-Executable Hook",
