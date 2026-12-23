@@ -578,11 +578,7 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([
 		return nil, nil, fmt.Errorf("determine repository root: %w", err)
 	}
 	if repoPath != "" {
-		repoCfg, err = config.LoadRepoConfig(repoPath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("load repo config: %w", err)
-		}
-		rawRepo, err = config.LoadRawRepo(repoPath)
+		repoCfg, rawRepo, err = config.LoadRepoConfigWithRawCtx(ctx, repoPath)
 		if err != nil {
 			return nil, nil, fmt.Errorf("load repo config: %w", err)
 		}
@@ -832,8 +828,8 @@ func validateRepoKey(key, value string) error {
 // assignmentError names key in err. The checked config holds only defaults plus
 // the assignment, so any failure belongs to key.
 func assignmentError(key string, err error) error {
-	if err != nil {
+	if err != nil && !strings.HasPrefix(err.Error(), key+":") {
 		return fmt.Errorf("%s: %w", key, err)
 	}
-	return nil
+	return err
 }

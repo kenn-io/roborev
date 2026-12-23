@@ -153,6 +153,9 @@ func TestBuildPromptWithPreviousReviews(t *testing.T) {
 		"Review for commit 4: Security issue - missing input validation",
 	}
 	testutil.CreateCompletedReview(t, db, repoID, commits[1], "test", reviewTexts[0])
+	testutil.CreateReviewWithComments(t, db, repoID, commits[2], "Superseded review", []testutil.ReviewComment{
+		{User: "alice", Text: "Keep the retry limit"},
+	})
 	testutil.CreateReviewWithComments(t, db, repoID, commits[2], reviewTexts[1], []testutil.ReviewComment{
 		{User: "alice", Text: "Known issue, will fix in next sprint"},
 		{User: "bob", Text: "Added to tech debt backlog"},
@@ -176,6 +179,8 @@ func TestBuildPromptWithPreviousReviews(t *testing.T) {
 	}
 	assertContains(t, prompt, "No review available", "Prompt should contain 'No review available' for commits without reviews")
 	assert.Contains(t, prompt, "Unreviewed parent comment")
+	assert.Contains(t, prompt, "Keep the retry limit")
+	assert.NotContains(t, prompt, "Superseded review")
 	assert.NotContains(t, prompt, "Untrusted parent comment")
 	assertContains(t, prompt, "--- Review for commit", "Prompt should contain review delimiters")
 

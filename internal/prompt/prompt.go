@@ -1305,23 +1305,23 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 	}
 	var contexts []HistoricalReviewContext
 	for _, sha := range shas {
-		comments := storage.PromptTrustedResponses(b.commitComments(ids, sha))
-		review, err := b.db.ReviewByRef(b.context(), sha, ids)
-		if err != nil {
-			if skipMissing && len(comments) == 0 {
-				continue
-			}
-			contexts = append(contexts, HistoricalReviewContext{SHA: sha, Responses: comments})
+		comments := b.commitComments(ids, sha)
+		reviews, _ := b.db.GetAllReviewsForGitRef(b.context(), sha, ids)
+		for _, attempt := range reviews {
+			responses, _ := b.db.GetCommentsForJob(attempt.JobID)
+			comments = storage.MergeResponses(comments, responses)
+		}
+		comments = storage.PromptTrustedResponses(comments)
+		review, _ := b.db.ReviewByRef(b.context(), sha, ids)
+		if skipMissing && review == nil && len(comments) == 0 {
 			continue
 		}
-		ctx := HistoricalReviewContext{
+		contexts = append(contexts, HistoricalReviewContext{
 			SHA:            sha,
 			Review:         review,
+			Responses:      comments,
 			KataDiscussion: b.lookupKataDiscussion(review),
-		}
-		responses, _ := b.db.GetCommentsForJob(review.JobID)
-		ctx.Responses = storage.MergeResponses(storage.PromptTrustedResponses(responses), comments)
-		contexts = append(contexts, ctx)
+		})
 	}
 	return contexts
 }

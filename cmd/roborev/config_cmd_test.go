@@ -880,6 +880,7 @@ func TestSetConfigKeyValidatesAssignedValue(t *testing.T) {
 			path := filepath.Join(t.TempDir(), name)
 			err := setConfigKey(path, tt.key, tt.value, tt.global)
 			require.ErrorContains(t, err, tt.key)
+			assert.NotContains(t, err.Error(), tt.key+": "+tt.key+":")
 			require.NoFileExists(t, path)
 		})
 	}
@@ -1502,6 +1503,7 @@ review_reasoning = "low"
 exclude_patterns = ["file.txt"]
 [projects."example.invalid/team/repo"]
 review_model = "project-model"
+synthesis_model = "project-synthesis"
 review_reasoning = "high"
 display_name = "Example"
 `, "")
@@ -1520,6 +1522,7 @@ display_name = "Example"
 		assert.Contains(t, strings.Join(strings.Fields(out), " "), origin+" "+key+" "+strings.Join(strings.Fields(value), " "))
 	}
 	check("review_model", "project-model", "project")
+	check("ci.synthesis_model", "project-synthesis", "project")
 	require.NoError(t, setConfigKey(filepath.Join(repo.Root, ".roborev.toml"), "review_context_count", "2", false))
 	check("review_model", "project-model", "project")
 	check("review_reasoning", "high", "project")
