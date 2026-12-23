@@ -44,7 +44,7 @@ reuse_review_session = true
 	patchServerAddr(t, httpServer.URL)
 	check := func(t *testing.T, content string, conflict bool) {
 		t.Helper()
-		require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(content), 0600))
+		require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(content), 0o600))
 		err := validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard)
 		doctor := loadDoctorEnv(t.Context(), env.RepoDir, newDoctorDaemon(getDaemonEndpoint()))
 		checks := checkDoctorExperiments(doctor)

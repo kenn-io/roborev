@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -113,7 +114,7 @@ Examples:
 				if ctx.Err() != nil {
 					return nil
 				}
-				if err != nil && (source.err == nil || source.err == io.EOF) {
+				if err != nil && (source.err == nil || errors.Is(source.err, io.EOF)) {
 					return fmt.Errorf("write stream: %w", err)
 				}
 				if !ep.IsRemote() {
