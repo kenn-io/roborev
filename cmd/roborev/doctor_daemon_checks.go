@@ -20,12 +20,9 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 			c.Fix = clientConfigHint()
 		} else if daemon.IsDaemonAccessError(env.pingErr) {
 			c.Summary = "cannot reach the daemon: access denied"
-			live, _ := env.daemon.(liveDoctorDaemon)
 			if errors.Is(env.pingErr, daemon.ErrDaemonAccessDenied) {
 				c.Summary = "the daemon refused the key because it is missing or wrong"
-				c.Fix = live.ep.AuthKeyHint()
-			} else if live.ep.IsRemote() {
-				c.Fix = "check the server certificate and the CA trusted by the client"
+				c.Fix = daemon.LocalAuthKeyHint
 			} else {
 				c.Fix = "check [daemon_tls] in the global config; if roborev runs in a sandbox, allow loopback or Unix socket access and retry"
 			}

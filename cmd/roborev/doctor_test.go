@@ -820,12 +820,11 @@ func TestDoctorDaemonRefusedKey(t *testing.T) {
 	assert.Contains(t, checks[0].Fix, "auth_key")
 	assert.NotContains(t, checks[0].Fix, "restart")
 	assert.NotContains(t, strings.Join(checks[0].Details, " "), "unmapped client error")
-	env.daemon = newDoctorDaemon(daemon.DaemonEndpoint{Network: "https"})
-	assert.Contains(t, checkDoctorDaemon(env)[0].Fix, "[remote_client]")
 	env.pingErr = &tls.CertificateVerificationError{Err: errors.New("unknown authority")}
 	check := checkDoctorDaemon(env)[0]
 	assert.NotContains(t, check.Summary, "refused the key")
 	assert.NotContains(t, check.Fix, "key")
+	assert.Contains(t, check.Fix, "[daemon_tls]")
 }
 
 func TestDoctorDaemonClientConfig(t *testing.T) {

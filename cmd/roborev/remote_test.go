@@ -111,7 +111,7 @@ func TestRemoteCommandsRejectLocalOperations(t *testing.T) {
 	old := serverAddr
 	serverAddr = "https://reviews.example.com/history"
 	t.Cleanup(func() { serverAddr = old; parsedServerEndpoint = nil })
-	for _, name := range []string{"fix", "refine", "review", "daemon"} {
+	for _, name := range []string{"fix", "refine", "review", "daemon", "doctor"} {
 		require.Error(t, validateRemoteCommand(name))
 	}
 	for _, name := range []string{"list", "show", "wait"} {
