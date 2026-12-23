@@ -829,6 +829,7 @@ func (c *Config) Validate() (err error) {
 	}
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
+		{key: "ci.label_reasoning", value: c.CI.LabelReasoning},
 		{key: "analyze_reasoning", value: c.AnalyzeReasoning},
 		{key: "review_reasoning", value: c.ReviewReasoning},
 		{key: "refine_reasoning", value: c.RefineReasoning},
@@ -1796,7 +1797,7 @@ func validateRepoConfigScope(md toml.MetaData) error {
 			"goal_review.kata_gate",
 		)
 	}
-	for _, key := range []string{"check_model", "check_reasoning", "check_log_dir"} {
+	for _, key := range []string{"check_model", "check_reasoning", "check_log_dir", "label_model", "label_reasoning"} {
 		if md.IsDefined("ci", key) {
 			return fmt.Errorf(
 				"repository config key %q is global-only; move it to ~/.roborev/config.toml",
