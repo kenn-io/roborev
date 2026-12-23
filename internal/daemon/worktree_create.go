@@ -28,6 +28,7 @@ func createWorkerWorktree(
 	if runner.Env == nil {
 		runner = trustedGit()
 	}
+	opts.Runner = runner
 	opts.InitSubmodules = false
 	opts.PullLFS = false
 
