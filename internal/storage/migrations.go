@@ -65,6 +65,7 @@ var schemaMigrations = []schemaMigration{
 	{25, "rubric digest", migrateRubricDigest},
 	{26, "job sort keys", migrateJobSortKeys},
 	{27, "local kata publication state", migrateKataPublication},
+	{28, "named sync targets", migrateSyncTargets},
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {
@@ -497,4 +498,30 @@ func migrateKataPublication(ctx context.Context, db *DB) error {
 		}
 	}
 	return nil
+}
+
+func migrateSyncTargets(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "review_jobs", "sync_target")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE review_jobs ADD COLUMN sync_target TEXT"); err != nil {
+			return err
+		}
+	}
+	_, err = db.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_review_jobs_sync_target
+			ON review_jobs(sync_target, id) WHERE sync_target IS NOT NULL;
+		CREATE TABLE IF NOT EXISTS sync_target_acks (
+			target TEXT NOT NULL,
+			database_id TEXT NOT NULL,
+			record_type TEXT NOT NULL CHECK(record_type IN ('job', 'review', 'response')),
+			record_uuid TEXT NOT NULL,
+			revision TEXT NOT NULL,
+			acked_at TEXT NOT NULL,
+			PRIMARY KEY(target, record_type, record_uuid, database_id)
+		);
+	`)
+	return err
 }

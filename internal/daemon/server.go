@@ -93,7 +93,7 @@ type Server struct {
 	browserStopping         bool
 	allowWebCompilationStub bool
 	webDevOrigin            string
-	syncWorker              *storage.SyncWorker
+	syncWorkers             []*storage.SyncWorker
 	syncEnabledAtStart      bool // [sync] needs a restart; reloads leave the worker as started
 	ciPoller                *CIPoller
 	hookRunner              *HookRunner
@@ -895,12 +895,16 @@ func (s *Server) stopOnce0() error {
 	if s.hookRunner != nil {
 		s.hookRunner.Shutdown()
 	}
-	if s.syncWorker != nil {
-		if err := s.syncWorker.FinalPush(); err != nil {
-			log.Printf("Final sync push error: %v", err)
-		}
-		s.syncWorker.Stop()
+	var syncShutdown sync.WaitGroup
+	for _, worker := range s.syncWorkers {
+		syncShutdown.Go(func() {
+			if err := worker.FinalPush(); err != nil {
+				log.Printf("Final sync push error: %v", err)
+			}
+			worker.Stop()
+		})
 	}
+	syncShutdown.Wait()
 
 	// Clean up Unix domain sockets after the server stops accepting requests.
 	s.endpointMu.Lock()
@@ -1103,10 +1107,13 @@ func (s *Server) telemetryProperties(ctx context.Context, cfg *config.Config) ma
 	return props
 }
 
-// SetSyncWorker sets the sync worker for triggering manual syncs
+// SetSyncWorker registers a worker before startup, in target name order.
 func (s *Server) SetSyncWorker(sw *storage.SyncWorker) {
-	s.syncWorker = sw
-	sw.SetAfterPullWrite(s.afterSyncPullWrite)
+	s.syncWorkers = append(s.syncWorkers, sw)
+	if sw.Target() == "" {
+		sw.SetAfterPullWrite(s.afterSyncPullWrite)
+		sw.SetAfterPull(s.captureSetupFinishedTelemetry)
+	}
 	sw.SetOnSyncFailed(func(reason string) {
 		if s.telemetry == nil || !s.telemetry.Enabled() {
 			return
@@ -1116,7 +1123,6 @@ func (s *Server) SetSyncWorker(sw *storage.SyncWorker) {
 			telemetry.PropertyReason:     reason,
 		})
 	})
-	sw.SetAfterPull(s.captureSetupFinishedTelemetry)
 }
 
 func (s *Server) afterSyncPullWrite() {
@@ -4183,13 +4189,17 @@ func (s *Server) humaGetHealth(
 	}
 	components = append(components, agents)
 
-	if s.syncWorker != nil {
-		syncHealthy, syncMessage := s.syncWorker.HealthCheck()
+	for _, worker := range s.syncWorkers {
+		syncHealthy, syncMessage := worker.HealthCheck()
+		name := "sync"
+		if worker.Target() != "" {
+			name += "." + worker.Target()
+		}
 		if !syncHealthy {
 			allHealthy = false
 		}
 		components = append(components, storage.ComponentHealth{
-			Name:    "sync",
+			Name:    name,
 			Healthy: syncHealthy,
 			Message: syncMessage,
 		})
@@ -4404,9 +4414,17 @@ func (s *Server) humaSyncStatus(
 	resp := &SyncStatusOutput{}
 	cfg := s.configWatcher.Config()
 	resp.Body.Interval = cfg.Sync.Interval
+	if cfg.Sync.Named() {
+		if interval, err := time.ParseDuration(resp.Body.Interval); err != nil || interval <= 0 {
+			resp.Body.Interval = "1h"
+		}
+	}
 	resp.Body.MachineName = cfg.Sync.MachineName
 	resp.Body.Warnings = cfg.Sync.Validate()
-	if s.syncWorker == nil {
+	dormant, dormantErr := s.db.DormantSyncCount(ctx)
+	resp.Body.DormantPending = dormant
+	resp.Body.PendingIncomplete = dormantErr != nil
+	if len(s.syncWorkers) == 0 {
 		resp.Body.Message = "sync not enabled"
 		return resp, nil
 	}
@@ -4418,15 +4436,31 @@ func (s *Server) humaSyncStatus(
 	// Preserve the CLI's existing status query cap and >= display at the cap.
 	const maxPending = 1000
 	resp.Body.PendingLimit = maxPending
+	if s.syncWorkers[0].Target() != "" {
+		resp.Body.Enabled = true
+		resp.Body.Connected = true
+		for _, worker := range s.syncWorkers {
+			name := worker.Target()
+			connected, message := worker.HealthCheck()
+			jobs, reviews, comments, err := s.db.PendingSync(ctx, machineID, name, maxPending)
+			resp.Body.Targets = append(resp.Body.Targets, SyncTargetStatus{
+				Name: name, Connected: connected, Message: message, Paused: worker.Paused(),
+				PendingPush:       SyncPendingCounts{Jobs: jobs, Reviews: reviews, Comments: comments},
+				PendingIncomplete: err != nil,
+			})
+			resp.Body.Connected = resp.Body.Connected && connected
+		}
+		return resp, ctx.Err()
+	}
 	jobs, jobsErr := s.db.GetJobsToSync(machineID, maxPending)
 	reviews, reviewsErr := s.db.GetReviewsToSync(machineID, maxPending)
 	comments, commentsErr := s.db.GetCommentsToSync(machineID, maxPending)
 	resp.Body.PendingPush = SyncPendingCounts{Jobs: len(jobs), Reviews: len(reviews), Comments: len(comments)}
-	resp.Body.PendingIncomplete = jobsErr != nil || reviewsErr != nil || commentsErr != nil
+	resp.Body.PendingIncomplete = dormantErr != nil || jobsErr != nil || reviewsErr != nil || commentsErr != nil
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	healthy, message := s.syncWorker.HealthCheck()
+	healthy, message := s.syncWorkers[0].HealthCheck()
 	resp.Body.Enabled = true
 	resp.Body.Connected = healthy
 	resp.Body.Message = message
@@ -4760,11 +4794,84 @@ func (s *Server) humaJobPatch(
 	}}, nil
 }
 
+// Finish all destinations before emitting the single terminal stream record.
+// Clients stop reading at the first error.
+func (s *Server) syncNowPayload(ctx context.Context, progress func(string, storage.SyncProgress) bool) (map[string]any, error) {
+	workers := make(map[string]*storage.SyncWorker, len(s.syncWorkers))
+	names := make([]string, 0, len(s.syncWorkers))
+	for _, worker := range s.syncWorkers {
+		name := worker.Target()
+		names = append(names, name)
+		workers[name] = worker
+	}
+	return syncNowPayloadWorkers(ctx, names, func(name string, report func(storage.SyncProgress) bool) (*storage.SyncStats, error) {
+		return workers[name].SyncNowWithProgress(report)
+	}, progress)
+}
+
+func syncNowPayloadWorkers(ctx context.Context, names []string, syncWorker func(string, func(storage.SyncProgress) bool) (*storage.SyncStats, error), progress func(string, storage.SyncProgress) bool) (map[string]any, error) {
+	var total storage.SyncStats
+	var targets []map[string]any
+	var failed, succeeded, incomplete []string
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var report func(storage.SyncProgress) bool
+		if progress != nil {
+			report = func(p storage.SyncProgress) bool { return progress(name, p) }
+		}
+		stats, err := syncWorker(name, report)
+		if name == "" {
+			if err != nil {
+				return nil, err
+			}
+			return syncCompletePayload(stats, progress != nil), nil
+		}
+		if err != nil {
+			failed = append(failed, name+": "+err.Error())
+			continue
+		}
+		if stats.UploadsRemaining {
+			incomplete = append(incomplete, name)
+		} else {
+			succeeded = append(succeeded, name)
+		}
+		addSyncPushStats(&total, stats)
+		result := syncCompletePayload(stats, false)
+		result["name"] = name
+		targets = append(targets, result)
+	}
+	if len(failed) > 0 {
+		return nil, syncTargetsError(failed, succeeded, incomplete)
+	}
+	payload := syncCompletePayload(&total, progress != nil)
+	payload["targets"] = targets
+	return payload, nil
+}
+
+func addSyncPushStats(total, stats *storage.SyncStats) {
+	total.UploadsRemaining = total.UploadsRemaining || stats.UploadsRemaining
+	total.PushedJobs += stats.PushedJobs
+	total.PushedReviews += stats.PushedReviews
+	total.PushedResponses += stats.PushedResponses
+}
+
+func syncTargetsError(failed, succeeded, incomplete []string) error {
+	if len(succeeded) > 0 {
+		failed = append(failed, "synced: "+strings.Join(succeeded, ", "))
+	}
+	if len(incomplete) > 0 {
+		failed = append(failed, "incomplete: "+strings.Join(incomplete, ", ")+" (run sync now again or wait for background sync)")
+	}
+	return errors.New(strings.Join(failed, "; "))
+}
+
 func (s *Server) humaSyncNow(
 	ctx context.Context, input *SyncNowInput,
 ) (*huma.StreamResponse, error) {
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
-		if s.syncWorker == nil {
+		if len(s.syncWorkers) == 0 {
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
 			hctx.SetStatus(http.StatusNotFound)
 			_, _ = hctx.BodyWriter().Write([]byte("Sync not enabled\n"))
@@ -4784,24 +4891,27 @@ func (s *Server) humaSyncNow(
 				return
 			}
 
-			stats, err := s.syncWorker.SyncNowWithProgress(
-				func(p storage.SyncProgress) bool {
-					if !writeHumaNDJSON(writer, map[string]any{
-						"type":        "progress",
-						"phase":       p.Phase,
-						"batch":       p.BatchNum,
-						"batch_jobs":  p.BatchJobs,
-						"batch_revs":  p.BatchRevs,
-						"batch_resps": p.BatchResps,
-						"total_jobs":  p.TotalJobs,
-						"total_revs":  p.TotalRevs,
-						"total_resps": p.TotalResps,
-					}) {
-						return false
-					}
-					flusher.Flush()
-					return true
-				})
+			payload, err := s.syncNowPayload(ctx, func(name string, p storage.SyncProgress) bool {
+				record := map[string]any{
+					"type":        "progress",
+					"phase":       p.Phase,
+					"batch":       p.BatchNum,
+					"batch_jobs":  p.BatchJobs,
+					"batch_revs":  p.BatchRevs,
+					"batch_resps": p.BatchResps,
+					"total_jobs":  p.TotalJobs,
+					"total_revs":  p.TotalRevs,
+					"total_resps": p.TotalResps,
+				}
+				if name != "" {
+					record["target"] = name
+				}
+				if !writeHumaNDJSON(writer, record) {
+					return false
+				}
+				flusher.Flush()
+				return true
+			})
 			if err != nil {
 				writeHumaNDJSON(writer, map[string]any{
 					"type":  "error",
@@ -4809,11 +4919,11 @@ func (s *Server) humaSyncNow(
 				})
 				return
 			}
-			writeHumaNDJSON(writer, syncCompletePayload(stats, true))
+			writeHumaNDJSON(writer, payload)
 			return
 		}
 
-		stats, err := s.syncWorker.SyncNow()
+		payload, err := s.syncNowPayload(ctx, nil)
 		if err != nil {
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
 			hctx.SetStatus(http.StatusInternalServerError)
@@ -4821,7 +4931,7 @@ func (s *Server) humaSyncNow(
 			return
 		}
 
-		writeHumaJSON(hctx, http.StatusOK, syncCompletePayload(stats, false))
+		writeHumaJSON(hctx, http.StatusOK, payload)
 	}}, nil
 }
 

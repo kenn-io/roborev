@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -41,11 +40,11 @@ func syncStatusCmd() *cobra.Command {
 			}
 			if !status.Enabled {
 				cmd.Println("Sync: disabled")
+				if status.DormantPending != nil && *status.DormantPending > 0 {
+					cmd.Printf("Dormant pending: %d\n", *status.DormantPending)
+				}
 				cmd.Println()
-				cmd.Println("Enable in ~/.roborev/config.toml:")
-				cmd.Println("  [sync]")
-				cmd.Println("  enabled = true")
-				cmd.Println("  postgres_url = \"postgres://...\"")
+				cmd.Println("Enable in ~/.roborev/config.toml: set enabled = true under [sync], then use either postgres_url or [sync.targets.NAME] tables, not both. Restart the daemon.")
 				return nil
 			}
 			cmd.Println("Sync: enabled")
@@ -69,6 +68,34 @@ func syncStatusCmd() *cobra.Command {
 				}
 				return fmt.Sprintf("%d", count)
 			}
+			if status.DormantPending != nil && *status.DormantPending > 0 {
+				cmd.Printf("Dormant pending: %d\n\n", *status.DormantPending)
+			}
+			if len(status.Targets) > 0 {
+				for i, target := range status.Targets {
+					if i > 0 {
+						cmd.Println()
+					}
+					cmd.Printf("Target %s\n", target.Name)
+					if target.PendingIncomplete {
+						cmd.Println("  Warning: pending counts may be incomplete")
+					}
+					counts := target.PendingPush
+					cmd.Printf("  Pending push: %s jobs, %s reviews, %s comments\n",
+						formatCount(counts.Jobs), formatCount(counts.Reviews), formatCount(counts.Comments))
+					state := "disconnected"
+					if target.Paused {
+						state = "paused"
+					} else if target.Connected {
+						state = "connected"
+					}
+					cmd.Printf("  PostgreSQL: %s\n", state)
+					if target.Message != "" && target.Message != state {
+						cmd.Printf("  %s\n", target.Message)
+					}
+				}
+				return nil
+			}
 			cmd.Printf("Pending push: %s jobs, %s reviews, %s comments\n",
 				formatCount(status.PendingPush.Jobs), formatCount(status.PendingPush.Reviews), formatCount(status.PendingPush.Comments))
 			cmd.Println()
@@ -87,6 +114,29 @@ func syncStatusCmd() *cobra.Command {
 	}
 }
 
+type syncCounts struct {
+	Jobs      int `json:"jobs"`
+	Reviews   int `json:"reviews"`
+	Responses int `json:"responses"`
+}
+
+type syncResult struct {
+	Name    string     `json:"name"`
+	Message string     `json:"message"`
+	Pushed  syncCounts `json:"pushed"`
+	Pulled  syncCounts `json:"pulled"`
+}
+
+func (r syncResult) print() {
+	fmt.Println(r.Message)
+	fmt.Printf("Pushed: %d jobs, %d reviews, %d comments\n",
+		r.Pushed.Jobs, r.Pushed.Reviews, r.Pushed.Responses)
+	if r.Name == "" {
+		fmt.Printf("Pulled: %d jobs, %d reviews, %d comments\n",
+			r.Pulled.Jobs, r.Pulled.Reviews, r.Pulled.Responses)
+	}
+}
+
 func syncNowCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "now",
@@ -100,8 +150,8 @@ func syncNowCmd() *cobra.Command {
 
 			ep := getDaemonEndpoint()
 			addr := ep.BaseURL()
-			// Use longer timeout since sync operations can take up to 5 minutes
-			client := ep.HTTPClient(6 * time.Minute)
+			// Each target has its own timeout; command cancellation still ends the request.
+			client := ep.HTTPClient(0)
 
 			// Use streaming endpoint to show progress
 			resp, err := newDaemonAPI(addr, client).SyncNowRaw(cmd.Context(), &generated.SyncNowRequestOptions{Query: &generated.SyncNowQuery{Stream: new("1")}})
@@ -123,79 +173,49 @@ func syncNowCmd() *cobra.Command {
 			// Read streaming progress
 			scanner := bufio.NewScanner(resp.Body)
 			completed := false
-			completionMessage := "Sync completed"
 			progressLineOpen := false
-			var finalPushed, finalPulled struct {
-				Jobs      int `json:"jobs"`
-				Reviews   int `json:"reviews"`
-				Responses int `json:"responses"`
-			}
-
-			// Helper to safely get int from map
-			getInt := func(m map[string]any, key string) int {
-				if v, ok := m[key].(float64); ok {
-					return int(v)
-				}
-				return 0
-			}
-			getString := func(m map[string]any, key string) string {
-				if v, ok := m[key].(string); ok {
-					return v
-				}
-				return ""
-			}
-
+			var result syncResult
+			var targets []syncResult
 			for scanner.Scan() {
-				line := scanner.Text()
-				if line == "" {
+				var msg struct {
+					syncResult
+					Type           string       `json:"type"`
+					Phase          string       `json:"phase"`
+					Batch          int          `json:"batch"`
+					Target         string       `json:"target"`
+					TotalJobs      int          `json:"total_jobs"`
+					TotalReviews   int          `json:"total_revs"`
+					TotalResponses int          `json:"total_resps"`
+					Error          string       `json:"error"`
+					Targets        []syncResult `json:"targets"`
+				}
+				if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
 					continue
 				}
-
-				var msg map[string]any
-				if err := json.Unmarshal([]byte(line), &msg); err != nil {
-					continue
-				}
-
-				switch getString(msg, "type") {
+				switch msg.Type {
 				case "progress":
-					phase := getString(msg, "phase")
-					switch phase {
+					prefix := ""
+					if msg.Target != "" {
+						prefix = "[" + msg.Target + "] "
+					}
+					switch msg.Phase {
 					case "push":
-						batch := getInt(msg, "batch")
-						totalJobs := getInt(msg, "total_jobs")
-						totalRevs := getInt(msg, "total_revs")
-						totalResps := getInt(msg, "total_resps")
-						fmt.Printf("\rPushing: batch %d (total: %d jobs, %d reviews, %d comments)     ",
-							batch, totalJobs, totalRevs, totalResps)
+						fmt.Printf("\r%sPushing: batch %d (total: %d jobs, %d reviews, %d comments)     ",
+							prefix, msg.Batch, msg.TotalJobs, msg.TotalReviews, msg.TotalResponses)
 						progressLineOpen = true
 					case "pull":
-						totalJobs := getInt(msg, "total_jobs")
-						totalRevs := getInt(msg, "total_revs")
-						totalResps := getInt(msg, "total_resps")
-						fmt.Printf("\rPulled: %d jobs, %d reviews, %d comments     \n",
-							totalJobs, totalRevs, totalResps)
+						fmt.Printf("\r%sPulled: %d jobs, %d reviews, %d comments     \n",
+							prefix, msg.TotalJobs, msg.TotalReviews, msg.TotalResponses)
 						progressLineOpen = false
 					}
 				case "error":
 					fmt.Println()
-					return fmt.Errorf("sync failed: %s", getString(msg, "error"))
+					return fmt.Errorf("sync failed: %s", msg.Error)
 				case "complete":
 					completed = true
-					if message := getString(msg, "message"); message != "" {
-						completionMessage = message
-					}
+					result, targets = msg.syncResult, msg.Targets
 					if progressLineOpen {
 						fmt.Println()
-					}
-					if pushed, ok := msg["pushed"].(map[string]any); ok {
-						finalPushed.Jobs = getInt(pushed, "jobs")
-						finalPushed.Reviews = getInt(pushed, "reviews")
-						finalPushed.Responses = getInt(pushed, "responses")
-					}
-					if pulled, ok := msg["pulled"].(map[string]any); ok {
-						finalPulled.Jobs = getInt(pulled, "jobs")
-						finalPulled.Reviews = getInt(pulled, "reviews")
-						finalPulled.Responses = getInt(pulled, "responses")
 					}
 				}
 			}
@@ -214,11 +234,17 @@ func syncNowCmd() *cobra.Command {
 				return fmt.Errorf("error reading sync progress: %w", err)
 			}
 
-			fmt.Println(completionMessage)
-			fmt.Printf("Pushed: %d jobs, %d reviews, %d comments\n",
-				finalPushed.Jobs, finalPushed.Reviews, finalPushed.Responses)
-			fmt.Printf("Pulled: %d jobs, %d reviews, %d comments\n",
-				finalPulled.Jobs, finalPulled.Reviews, finalPulled.Responses)
+			if len(targets) > 0 {
+				for _, target := range targets {
+					fmt.Printf("Target %s\n", target.Name)
+					target.print()
+				}
+			} else {
+				if result.Message == "" {
+					result.Message = "Sync completed"
+				}
+				result.print()
+			}
 
 			return nil
 		},

@@ -4,9 +4,11 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/secretref"
@@ -26,6 +28,9 @@ type SyncConfig struct {
 	// of inline in this config, and lets a daemon started outside the process
 	// that set the env still resolve the password.
 	PostgresURL string `toml:"postgres_url" sensitive:"true"`
+
+	ConfirmDatabaseID string                `toml:"confirm_database_id"`
+	Targets           map[string]SyncTarget `toml:"targets" sensitive:"true"`
 
 	// Interval is how often to sync (e.g., "5m", "1h"). Default: 1h
 	Interval string `toml:"interval"`
@@ -99,6 +104,16 @@ func (c *SyncConfig) Validate() []string {
 		return warnings
 	}
 
+	if c.Named() {
+		for _, name := range slices.Sorted(maps.Keys(c.Targets)) {
+			target := c.ForTarget(name)
+			for _, warning := range target.Validate() {
+				warnings = append(warnings, name+": "+warning)
+			}
+		}
+		return warnings
+	}
+
 	if c.PostgresURL == "" {
 		warnings = append(warnings, "sync.enabled is true but sync.postgres_url is not set")
 		return warnings
@@ -125,4 +140,73 @@ func (c *SyncConfig) Validate() []string {
 	}
 
 	return warnings
+}
+
+// SyncTarget selects the repositories published to one push-only destination.
+type SyncTarget struct {
+	PostgresURL       string   `toml:"postgres_url" sensitive:"true" json:"-"`
+	Repos             []string `toml:"repos"`
+	ConfirmDatabaseID string   `toml:"confirm_database_id" json:"-"`
+}
+
+func (c SyncConfig) Named() bool { return len(c.Targets) != 0 }
+
+func (c SyncConfig) ForTarget(name string) SyncConfig {
+	t := c.Targets[name]
+	c.Targets = nil
+	c.PostgresURL = t.PostgresURL
+	c.ConfirmDatabaseID = t.ConfirmDatabaseID
+	return c
+}
+
+// TargetFor fails closed if an identity matches more than one destination.
+func (c SyncConfig) TargetFor(identity, source string) string {
+	if identity == "" {
+		return ""
+	}
+	var match string
+	for name, target := range c.Targets {
+		for _, repo := range target.Repos {
+			repo = strings.TrimSpace(repo)
+			if repo == identity || (source == "remote" && SameRemoteIdentity(repo, identity)) {
+				if match != "" {
+					return ""
+				}
+				match = name
+				break
+			}
+		}
+	}
+	return match
+}
+
+var syncTargetName = regexp.MustCompile(`^[a-z0-9_-]+$`)
+
+func (c SyncConfig) ValidateTargets() error {
+	if c.Named() && c.PostgresURL != "" {
+		return fmt.Errorf("postgres_url and named targets cannot be used together")
+	}
+	seen := make(map[string]string)
+	for _, name := range slices.Sorted(maps.Keys(c.Targets)) {
+		target := c.Targets[name]
+		if !syncTargetName.MatchString(name) {
+			return fmt.Errorf("invalid sync target name %q (use lowercase letters, digits, _ or -)", name)
+		}
+		if strings.TrimSpace(target.PostgresURL) == "" || len(target.Repos) == 0 {
+			return fmt.Errorf("targets.%s requires postgres_url and a nonempty repos list", name)
+		}
+		for _, repo := range target.Repos {
+			repo = strings.TrimSpace(repo)
+			if repo == "" {
+				return fmt.Errorf("targets.%s has an empty repository identity", name)
+			}
+			for previous, other := range seen {
+				if previous == repo || SameRemoteIdentity(previous, repo) {
+					return fmt.Errorf("overlapping repositories in targets.%s and targets.%s", other, name)
+				}
+			}
+			seen[repo] = name
+		}
+	}
+	return nil
 }
