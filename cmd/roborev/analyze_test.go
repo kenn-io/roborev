@@ -167,20 +167,6 @@ func TestExpandAndReadFilesCheckoutInPlainFolder(t *testing.T) {
 	}
 }
 
-func TestExpandAndReadFilesStaleGitFileInPlainFolder(t *testing.T) {
-	dir := writeTestFiles(t, map[string]string{
-		"old/.git":       "gitdir: missing\n",
-		"old/app.go":     "app",
-		"old/pkg/lib.go": "lib",
-	})
-
-	for _, pattern := range []string{".", "./...", "old", "old/*"} {
-		files, err := expandAndReadFiles(t.Context(), dir, dir, []string{pattern})
-		require.NoError(t, err, pattern)
-		assert.Equal(t, "app", files[filepath.Join("old", "app.go")], pattern)
-	}
-}
-
 func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.WriteFile(".gitignore", "clone/\n")
@@ -204,47 +190,6 @@ func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
 	files, err = expandAndReadFiles(t.Context(), clone, clone, []string{"pkg", "*.go"})
 	require.NoError(t, err)
 	assert.Len(t, files, 2)
-}
-
-func TestExpandAndReadFilesLeftoverGitFile(t *testing.T) {
-	repo := newTestGitRepo(t)
-	repo.CommitFile("sub/app.go", "sub", "add sub")
-	repo.Run("rm", "-r", "--cached", "sub")
-	repo.Run("update-index", "--add", "--cacheinfo", "160000,"+repo.HeadSHA()+",sub")
-	repo.WriteFile(".gitignore", "secret.go\nprivate/\n")
-	for _, dir := range []string{"old", "private", "sub"} {
-		repo.WriteFile(dir+"/.git", "gitdir: ../missing\n")
-	}
-	repo.WriteFile("old/app.go", "app")
-	repo.WriteFile("old/secret.go", "secret")
-	repo.WriteFile("old/pkg/lib.go", "lib")
-	repo.WriteFile("private/app.go", "private")
-
-	app := filepath.Join("old", "app.go")
-	all := map[string]string{app: "app", filepath.Join("old", "pkg", "lib.go"): "lib"}
-	for pattern, want := range map[string]map[string]string{
-		"./...":    all,
-		"old":      all,
-		"*/*.go":   {app: "app"},
-		"old/pkg":  {filepath.Join("old", "pkg", "lib.go"): "lib"},
-		"private":  {},
-		"sub":      {},
-		"sub/*.go": {},
-	} {
-		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
-		require.NoError(t, err, pattern)
-		assert.Equal(t, want, files, pattern)
-	}
-	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"*"})
-	require.NoError(t, err)
-	assert.Subset(t, files, all)
-	assert.NotContains(t, files, filepath.Join("old", "secret.go"))
-	assert.NotContains(t, files, filepath.Join("private", "app.go"))
-	assert.NotContains(t, files, filepath.Join("sub", "app.go"))
-
-	repo.WriteFile("old/.git", "junk\n")
-	_, err = expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"old"})
-	require.Error(t, err)
 }
 
 func TestExpandAndReadFilesFolderBecameFile(t *testing.T) {

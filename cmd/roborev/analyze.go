@@ -1033,48 +1033,20 @@ func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns 
 	return files, nil
 }
 
-// analysisGitFiles returns nil outside Git and an empty list in a Git metadata directory.
+// analysisGitFiles returns nil outside Git.
 func analysisGitFiles(ctx context.Context, dir string) ([]string, error) {
 	runner := git.UserConfigRunner()
 	dir = filepath.Clean(dir)
 	runner.Env = append(runner.Env, "LC_ALL=C")
-	out, err := runner.Output(ctx, dir, "rev-parse", "--is-inside-work-tree")
+	out, err := runner.Output(ctx, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	var gitErr *gitcmd.GitError
 	if ctx.Err() == nil && errors.As(err, &gitErr) && strings.Contains(err.Error(), "not a git repository (or any") {
 		return nil, nil
 	}
 	if err != nil {
-		return analysisParentFiles(ctx, dir, err)
-	}
-	if strings.TrimSpace(string(out)) != "true" {
-		return []string{}, nil
-	}
-	out, err = runner.Output(ctx, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-	if err != nil {
 		return nil, err
 	}
 	return strings.Split(string(out), "\x00"), nil
-}
-
-// analysisParentFiles lists a folder whose .git file points nowhere through
-// its parent repository, or returns nil when there is none. It returns cause
-// for any other failure.
-func analysisParentFiles(ctx context.Context, dir string, cause error) ([]string, error) {
-	parent := filepath.Dir(dir)
-	if parent == dir || !strings.Contains(cause.Error(), "not a git repository: ") {
-		return nil, cause
-	}
-	names, err := analysisGitFiles(ctx, parent)
-	if err != nil || names == nil {
-		return nil, err
-	}
-	files := []string{}
-	for _, name := range names {
-		if rest, ok := strings.CutPrefix(name, filepath.Base(dir)+"/"); ok {
-			files = append(files, rest)
-		}
-	}
-	return files, nil
 }
 
 // analysisDirFiles lists dir through Git, or its direct entries outside Git.
