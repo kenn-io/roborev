@@ -46,8 +46,8 @@ with cgo enabled and `Distribution` set to `homebrew`:
 make homebrew VERSION=1.2.3 BINDIR=/path/to/bin
 ```
 
-Other `make` and GoReleaser builds read `Distribution` from the `DISTRIBUTION`
-variable, which is empty by default.
+Other `make` builds read `Distribution` from the `DISTRIBUTION` variable, which
+is empty by default.
 
 ### Container image
 

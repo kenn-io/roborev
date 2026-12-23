@@ -120,7 +120,6 @@ jobs:
               - 'internal/daemon/browser_*.go'
               - 'pkg/client/openapi.yaml'
               - 'Makefile'
-              - '.goreleaser.yaml'
               - '.github/workflows/ci.yml'
             release-commands:
               - 'README.md'
