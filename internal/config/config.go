@@ -1165,10 +1165,15 @@ func (c *RepoConfig) validate(editing bool) (err error) {
 	if c.CI.CommentMaxFindings != nil && *c.CI.CommentMaxFindings < 0 {
 		return fmt.Errorf("ci.comment_max_findings must be non-negative")
 	}
-	if !editing {
-		if err := c.validateReasoningSettings(); err != nil {
-			return err
-		}
+	if editing {
+		return nil
+	}
+	return c.validateReasoningAndSeverity()
+}
+
+func (c *RepoConfig) validateReasoningAndSeverity() error {
+	if err := c.validateReasoningSettings(); err != nil {
+		return err
 	}
 	return validateMinSeverityValues(
 		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
@@ -1326,7 +1331,11 @@ func loadGlobalFile(path string, editing bool) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := errors.Join(errors.Join(cfg.daemonErrs...), validateAgentMemoryMaxMB(cfg.AgentMemoryMaxMB)); err != nil {
+	err = errors.Join(cfg.daemonErrs...)
+	if !editing {
+		err = errors.Join(err, validateAgentMemoryMaxMB(cfg.AgentMemoryMaxMB))
+	}
+	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return cfg, nil

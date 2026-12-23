@@ -767,7 +767,11 @@ func TestMergedConfigWithOriginWorkflowFallbacks(t *testing.T) {
 	}
 	repo := &RepoConfig{JobTimeoutMinutes: -1, HookTimeoutSeconds: -1, Agent: "test", Model: "local-model", FixAgent: "local-fix"}
 	raw := map[string]any{"job_timeout_minutes": -1, "hook_timeout_seconds": -1, "agent": "test", "model": "local-model", "fix_agent": "local-fix"}
-	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
+	rows := MergedConfigWithOrigin(global, repo, nil, raw)
+	for _, row := range rows {
+		assert.NotContains(t, []string{"review_agent_high", "review_model_high", "fix_model", "design_agent"}, row.Key)
+	}
+	assertOrigins(t, rows, map[string]expectedOrigin{
 		"job_timeout_minutes":  {"12", "global"},
 		"hook_timeout_seconds": {"8", "global"},
 		"review_agent":         {"test", "local"},
@@ -792,6 +796,7 @@ func TestMergedConfigWithOriginInheritance(t *testing.T) {
 	global.AutoDesignReview.ClassifierTimeoutSeconds = 12
 	global.SessionContext.Mode = "on"
 	global.CI.ReviewDefaultBranch = true
+	global.CI.SynthesisModel = "base"
 	global.ExcludePatterns = []string{"global"}
 	repo := &RepoConfig{ReviewReasoning: " HIGH ", ReviewContextCount: new(0)}
 	repo.Schedule.Enabled = new(false)

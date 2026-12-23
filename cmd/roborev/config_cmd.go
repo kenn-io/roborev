@@ -16,7 +16,6 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/tokens"
 )
@@ -407,32 +406,11 @@ func checkRepoSnapshotDir(repoPath string) error {
 	if repoPath == "" {
 		return nil
 	}
-	return checkSnapshotDir(repoPath)
-}
-
-// checkSnapshotDir checks that reviews can use the repo's snapshot directory.
-func checkSnapshotDir(repoPath string) error {
 	dir, err := config.ResolveSnapshotDir(repoPath)
 	if err != nil {
 		return err
 	}
-	if err := git.ValidateRepoLocalPathNoSymlinks(repoPath, dir); err != nil {
-		return err
-	}
-	if err := git.EnsureNoTrackedFilesUnder(repoPath, dir); err != nil {
-		return err
-	}
-	info, err := os.Stat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("snapshot_dir: %w", err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("snapshot_dir is not a directory: %s", dir)
-	}
-	return nil
+	return prompt.ValidateSnapshotRoot(repoPath, dir)
 }
 
 // checkGlobalValues is shared by config validate and config set --global.

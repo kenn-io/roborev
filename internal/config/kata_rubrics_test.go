@@ -83,7 +83,7 @@ func TestKataRubricsConfigSetAndRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".roborev.toml")
 	globalPath := filepath.Join(dir, "config.toml")
-	require.NoError(t, UpdateRepoField(path, &RepoConfig{Agent: "test"}, "agent"))
+	require.NoError(t, UpdateRepoFieldChecked(path, &RepoConfig{Agent: "test"}, "agent", nil))
 	cfg, err := LoadRepoConfig(dir)
 	require.NoError(t, err)
 	assert.Empty(t, cfg.KataRubrics.Mode)
@@ -95,7 +95,7 @@ func TestKataRubricsConfigSetAndRoundTrip(t *testing.T) {
 	assert.Equal(t, "current", reloadedGlobal.KataRubrics.Mode)
 
 	repoCfg := &RepoConfig{KataRubrics: KataRubricsConfig{Mode: "off"}}
-	require.NoError(t, UpdateRepoField(path, repoCfg, "kata_rubrics.mode"))
+	require.NoError(t, UpdateRepoFieldChecked(path, repoCfg, "kata_rubrics.mode", nil))
 	reloadedRepo, err := LoadRepoConfig(dir)
 	require.NoError(t, err)
 	assert.Equal(t, "off", reloadedRepo.KataRubrics.Mode)

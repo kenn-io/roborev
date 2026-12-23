@@ -795,6 +795,12 @@ hook_review_panel = "guard"
 	assert.Contains(t, got.Details, `experiments.try-guard: review.hook_review_panel = "guard" includes a security reviewer`)
 }
 
+func TestDoctorDaemonClientConfig(t *testing.T) {
+	check := findDoctorCheck(t, checkDoctorDaemon(&doctorEnv{pingErr: daemon.ErrClientConfig}), "daemon.running")
+	assert.NotContains(t, check.Summary, "access denied")
+	assert.Contains(t, check.Fix, config.GlobalConfigPath())
+}
+
 func TestDoctorDaemonTLS(t *testing.T) {
 	assert.Empty(t, checkDoctorDaemonTLS(&doctorEnv{global: &config.Config{}}), "no check without [daemon_tls]")
 

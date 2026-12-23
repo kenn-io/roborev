@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/review/autotype"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -1574,6 +1575,10 @@ custom = "keep"
 	raw := readTOML(t, path)
 	assert.Equal(t, false, getNestedValue(t, raw, "auto_design_review.hook_enabled"))
 	assert.False(t, config.IsKeyInTOMLFile(raw, "auto_design_review.trigger_message_patterns"))
+	h := config.ResolveAutoDesignHeuristics(filepath.Dir(path), nil)
+	decision, err := autotype.Classify(t.Context(), autotype.Input{ChangedFiles: []string{"db/schema.sql"}}, h, autotype.ErrOnClassifier{})
+	require.NoError(t, err)
+	assert.False(t, decision.Run)
 }
 
 func TestSetConfigKeyInlineRepoTable(t *testing.T) {
@@ -1708,6 +1713,16 @@ func TestSetConfigKeyPreservesUnrelatedErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSetConfigKeyRepairSeverityAndMemory(t *testing.T) {
+	env := setupConfigEnv(t, "agent_memory_max_mb = -1", "review_min_severity = 'bad'\nfix_min_severity = 'bad'")
+	path := config.RepoConfigPath(env.RepoDir)
+	require.NoError(t, setConfigKey(path, "review_min_severity", "high", false))
+	require.ErrorContains(t, setConfigKey(path, "fix_min_severity", "urgent", false), "fix_min_severity")
+	require.NoError(t, setConfigKey(path, "fix_min_severity", "low", false))
+	require.NoError(t, setConfigKey(config.GlobalConfigPath(), "review_context_count", "3", true))
+	require.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), "agent_memory_max_mb", "-2", true), "agent_memory_max_mb")
 }
 
 func TestSetConfigKeyRepairReasoning(t *testing.T) {

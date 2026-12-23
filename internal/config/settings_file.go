@@ -349,11 +349,6 @@ func UpdateGlobalField(path string, cfg *Config, key string) error {
 	return nil
 }
 
-// UpdateRepoField writes only the requested field and validates the resulting file.
-func UpdateRepoField(path string, cfg *RepoConfig, key string) error {
-	return UpdateRepoFieldChecked(path, cfg, key, nil)
-}
-
 // UpdateRepoFieldChecked checks the exact edited TOML, including explicit zero values,
 // against the original before replacing the file.
 func UpdateRepoFieldChecked(path string, cfg *RepoConfig, key string, check func(*RepoConfig, map[string]any, *RepoConfig, map[string]any) error) error {
