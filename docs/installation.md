@@ -109,10 +109,30 @@ commands there:
 docker exec roborev roborev status
 ```
 
-The image includes Git but no review agents, so it rejects reviews until an
-agent can run. Build a derived image that installs the [agents](agents/index.md)
-you use. Repositories must be mounted at the paths the daemon records for them.
+Repositories must be mounted at the paths the daemon records for them.
 `roborev update` refuses to replace the binary; pull a newer image instead.
+
+The image includes Git but no review agents, so it rejects reviews until an
+agent can run. It is built on
+[distroless](https://github.com/GoogleContainerTools/distroless) Debian 13 and
+has no package manager, so a derived image cannot run `apt-get` or `npm`. Install
+the [agents](agents/index.md) you use in a Debian 13 image and copy them:
+
+```dockerfile
+FROM node:26-trixie-slim AS agents
+RUN npm install --global @openai/codex @anthropic-ai/claude-code
+
+FROM ghcr.io/kenn-io/roborev:<version>
+COPY --from=agents /usr/local/ /usr/local/
+```
+
+[Hooks](guides/hooks.md) and agents can use `sh`, Bash, and basic text and file
+tools such as `cat`, `grep`, `sed`, `awk`, and `find`. Other programs that they
+run, such as `curl`, `jq`, or `gh`, must be in the derived image. To add Debian
+packages, install them and `git` and `tini` in a Debian 13 image, copy
+`/usr/local/bin/roborev` into it, and keep the user, environment, and entrypoint
+from the
+[release Dockerfile](https://github.com/kenn-io/roborev/blob/main/docker/release/Dockerfile).
 
 ## Go Install
 
