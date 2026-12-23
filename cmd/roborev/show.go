@@ -282,7 +282,17 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")
 			}
+			var job *storage.ReviewJob
 			if resp.StatusCode == http.StatusNotFound && numericRefJobID > 0 {
+				job, err = newDaemonReviewAPI(addr, client).getJob(ctx, numericRefJobID)
+				if errors.Is(err, ErrJobNotFound) {
+					err = nil
+				} else if err != nil {
+					resp.Body.Close()
+					return fmt.Errorf("job lookup failed: %w", err)
+				}
+			}
+			if job != nil {
 				resp.Body.Close()
 				// Say which lookup missed, so a reader of the job review (or of
 				// the job error below) knows the commit was tried first.
@@ -306,12 +316,11 @@ Examples:
 			var review storage.Review
 			skipped := false
 			if resp.StatusCode == http.StatusNotFound {
-				var job *storage.ReviewJob
 				if jobIDForPromptFallback < 0 {
 					if query.Has("repo") {
 						job, err = findJobForCommitMatching(ctx, query.Get("repo"), query.Get("sha"), isCommitReviewLookupJob)
 					}
-				} else {
+				} else if job == nil {
 					job, err = newDaemonReviewAPI(addr, client).getJob(ctx, jobIDForPromptFallback)
 				}
 				switch {
