@@ -59,15 +59,27 @@ config files.
 ### Get a value
 
 ```bash
-roborev config get default_agent              # merged: tries local, then global
+roborev config get default_agent              # merged value for this repo
 roborev config get default_agent --global     # global config only
 roborev config get review_agent --local       # repo config only
 roborev config get sync.enabled               # nested keys use dot notation
 ```
 
-Without `--global` or `--local`, `get` uses merged scope: it checks the repo
-config first, then falls back to global. The raw value is printed to stdout for
-easy piping, except `auth_key`, which is masked.
+Without `--global` or `--local`, `config get` and `config list` combine global,
+project, and repo settings for each key. They don't follow fallbacks to other
+keys. For example, if you set only `review_model`,
+`config get review_model_high` prints an empty line and `config list` omits
+`review_model_high`, even though a review may use `review_model`.
+
+`get acp` and `get budget.agent_costs` print the whole table; `list` shows
+individual entries.
+
+Most empty values in `.roborev.toml` count as unset. `exclude_patterns`,
+`review_guidelines`, `hooks`, `experiments`, `review.types`, `review.subagents`,
+and `review.panels` combine the repo and global values.
+
+The raw value is printed to stdout for easy piping, except `auth_key`, which is
+masked.
 
 ### Set a value
 
@@ -81,6 +93,9 @@ roborev config set ci.repos "org/repo1,org/repo2" --global
 
 Without `--global` or `--local`, `set` defaults to writing the repo config
 (`.roborev.toml`). You must be inside a git repository for local writes.
+
+Global writes preserve comments and unknown settings. If the value is invalid or
+the edit would overwrite another setting, the command leaves the file unchanged.
 
 Values are automatically coerced to the correct type:
 
@@ -103,20 +118,33 @@ global config (which may contain secrets) and `0644` for repo config.
 ### List all values
 
 ```bash
-roborev config list                    # merged config (effective values)
+roborev config list                    # merged config
 roborev config list --global           # global config only
 roborev config list --local            # repo config only
 roborev config list --show-origin      # show where each value comes from
 ```
 
-The `--show-origin` flag adds a column showing whether each value comes from
-`global`, `local`, or `default`:
+The `--show-origin` flag adds a column showing where each value comes from:
+`local`, `project`, `global`, `default`, or `local+global` when both files
+contribute:
 
 ```
-global  default_agent   codex
-local   review_agent    claude-code
-default max_workers     4
+global        default_agent     codex
+local         review_agent      claude-code
+project       review_model      gpt-5.6-sol
+local+global  exclude_patterns  vendor/,dist/
+default       max_workers       4
 ```
+
+With `--global` or `--local`, every row shows `global` or `local`.
+
+!!! note
+
+    Merged `get` and `list` read the checked-out `.roborev.toml` and `REVIEW.md`.
+    Commit and range reviews can differ: they read `exclude_patterns` and
+    `review_guidelines` from the default branch's `.roborev.toml`, or the
+    checked-out one if that branch has none, and `REVIEW.md` from the default
+    branch.
 
 Sensitive values (API keys, database URLs) are automatically masked in list
 output, showing only the last 4 characters.
@@ -134,6 +162,13 @@ overlays before any review is queued. The merged command also checks repository
 enablement overrides against their global experiment definitions. All complete
 experiment definitions are checked, including disabled experiments, so a new
 definition can be validated before it is enabled.
+
+Validation also catches values that roborev would otherwise replace with a
+default, such as an `agent_quota_cooldown` of `"5 minutes"`. Unknown keys print
+a warning on stderr and don't fail validation.
+
+It loads the template and include files of custom review types and reports
+missing files and template errors. `--global` skips repository-relative files.
 
 ## Project Defaults by Git Remote
 
@@ -286,7 +321,7 @@ max_chars = 50000
 | `agent` | string | AI agent to use for this repo |
 | `model` | string | Model to use (overrides global `default_model`) |
 | `display_name` | string | Custom name shown in TUI |
-| `review_context_count` | int | Number of earlier reviews to include as context. Overrides the global value; `0` turns context off for this repo |
+| `review_context_count` | int | Number of earlier reviews to include as context. Overrides the global value; `0` turns context off for this repo, but a range review still includes reviews of the commits inside it |
 | `isolate_reviews` | bool | Run committed reviews in daemon-owned detached checkouts. Overrides the global setting; see [Isolated Review Checkouts](#isolated-review-checkouts) |
 | `excluded_branches` | array | Branches to skip automatic reviews on |
 | `excluded_branch_patterns` | array | Whole-name branch globs to skip automatic post-commit reviews on |
@@ -408,9 +443,11 @@ agents addressing findings. Fix and refine planning also receive it with
 `--plan` or `--plan-only`. It appears at the end of triggered reminders for
 every Agent Hook profile. Missing or empty guidance preserves the existing
 automatic behavior. With guidance configured, direct `roborev fix` runs record
-whether changes were applied and preserve the agent's final explanation before
-closing each review. Batch runs record a neutral batch outcome, while the agent
-report gives every job ID a fixed or skipped disposition.
+whether changes were applied and preserve the agent's final explanation. Batch
+runs that make changes record a neutral batch outcome, while the agent report
+gives every job ID a fixed or skipped disposition. Runs that change nothing
+record "No changes applied" and the agent's report with or without guidance. See
+[Fixing Reviews](/docs/commands/#fixing-reviews) for when a review stays open.
 
 This key is not accepted in `.roborev.toml` and has no CLI or environment
 override. Agent Hook's `--config` option still controls profile thresholds and
@@ -887,6 +924,12 @@ optional agent, model, and reasoning overrides. See
 [Custom Review Types](/docs/advanced/custom-review-types/) for path rules,
 template values, structured output, and examples.
 
+A review type in your global configuration can use a template or include that
+only some of your repositories have. It can't run in a repository without that
+file, so `roborev config validate` names the review type and the missing file in
+a warning there, but still succeeds. With `--global` or outside a repository, it
+doesn't look for repository-relative files.
+
 ### Strict Review Tool Policies
 
 A custom review type can ask for a strict tool policy. The agent then gets only
@@ -1152,6 +1195,13 @@ the daemon) or fails during execution (rate limits, network errors, crashes),
 roborev can use a configured backup agent. This is useful when your primary
 agent has usage caps. For example, Codex plans often hit rate limits during
 heavy review sessions, so falling back to Claude Code keeps reviews flowing.
+
+If the primary agent fails while planning or making changes, `fix` and `refine`
+retry the step with the backup and use it for the rest of the run. With `fix`,
+the backup continues from any edits the primary left in your checkout. `refine`
+retries implementation in a clean worktree and repairs failed hooks in your
+checkout. `fix --resume-session` and `fix --goal` don't switch agents mid-run.
+After a switch, `--model` doesn't apply to the backup.
 
 An explicit Codex permission refusal uses the backup immediately, without
 retrying the denied request.
@@ -1600,7 +1650,7 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `agent_quota_cooldown` | string | `30m0s` | Maximum daemon-wide cooldown after an agent quota or session-limit error, as a Go duration such as `10m`, `30m`, or `1h` | Yes |
 | `allow_unsafe_agents` | bool | false | Enable agentic mode globally | Yes |
 | `anthropic_api_key` | string | - | Anthropic API key for Claude Code | Yes |
-| `review_context_count` | int | 3 | Earlier reviews to include as context; `0` turns context off. A repo `.roborev.toml` value overrides it | Yes |
+| `review_context_count` | int | 3 | Earlier reviews to include as context; `0` turns context off, but a range review still includes reviews of the commits inside it. A repo `.roborev.toml` value overrides it | Yes |
 | `review_guidelines` | string | - | Global reviewer instructions included in review prompts for every repo | Yes |
 | `review_mcp_config` | string | - | Absolute path to a Claude Code MCP config file that defines the servers strict review types may be granted. Global only; see [Strict Review Tool Policies](#strict-review-tool-policies) | Yes |
 | `review_mcp_allowed_tools` | array | `[]` | Exact `server/tool` pairs that strict review types may request. Global only; see [Strict Review Tool Policies](#strict-review-tool-policies) | Yes |
@@ -1738,6 +1788,11 @@ Changing `max_workers` resizes the worker pool without a restart. Lowering it
 never cancels a running job: each busy worker above the new limit finishes its
 job, then stops. If the daemon was started with `--workers`, that flag keeps the
 pool size fixed and the daemon logs that it ignored the new file value.
+
+Changing `[ci] enabled` starts or stops GitHub polling without a restart. After
+you turn it off, the daemon starts no more polls, and a review already running
+still posts when it finishes. Retries, cleanup of closed PRs, and the CI time
+limit (`batch_timeout`) wait until CI is on again.
 
 ### Browser Application
 
@@ -1950,9 +2005,13 @@ clients refuse this newer schema.
 - Closing a cached legacy review after a peer converts it keeps the converted
     content and syncs the closure. The closing machine receives the conversion
     on its next pull.
-- Reviews sync with their producing attempt. A failed or canceled rerun has no
-    current review, and an older attempt that finishes later cannot replace a
-    newer attempt's output. Reruns also update the agent and start time on other
+- Reviews sync with their producing attempt. A failed, canceled, or skipped
+    rerun on another machine leaves the completed review in the shared database
+    if that machine runs a version with this protection. That machine shows its
+    own failed attempt until a newer attempt replaces it. A failed rerun on the
+    machine that produced the review still clears it. An older attempt that
+    finishes later cannot replace a newer attempt's output. A rerun that
+    replaces the shared attempt also updates the agent and start time on other
     machines. A rerun sorts after its predecessor even when this machine's clock
     is behind. If two machines rerun the same job with identical enqueue times,
     the producing machine ID breaks the tie so both machines keep the same
@@ -2253,6 +2312,11 @@ retrying.
     when registering repos. Otherwise, `roborev init` auto-starts a background
     daemon that the service must stop before it can start.
 
+Before you run a snippet below that writes a service file, check that
+`command -v roborev` prints an absolute path, one that starts with `/`. Spaces
+in the path are fine, but special characters such as `&`, `<`, `%`, `"`, `'`,
+and `\` can break the service file.
+
 **macOS (launchd):**
 
 ```bash
@@ -2260,7 +2324,7 @@ retrying.
 ROBOREV_BIN="$(command -v roborev)"
 BREW_PREFIX="$(brew --prefix 2>/dev/null || echo /usr/local)"
 
-mkdir -p ~/Library/Logs/roborev
+mkdir -p ~/Library/Logs/roborev ~/Library/LaunchAgents
 cat > ~/Library/LaunchAgents/com.roborev.daemon.plist << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2421,7 +2485,7 @@ Description=roborev daemon
 After=network.target
 
 [Service]
-ExecStart=${ROBOREV_BIN} daemon run
+ExecStart="${ROBOREV_BIN}" daemon run
 Restart=on-failure
 
 [Install]
@@ -2545,6 +2609,9 @@ name files that hold secrets. A leading `~/` is your home directory. Each file:
 Daemon shared key files also require owner-only access when owned by root. If
 roborev refuses a file, the error names the setting without the path or the
 secret.
+
+`remote.cert_file` also accepts a leading `~/`, but a certificate is not a
+secret, so these ownership and permission rules do not apply to it.
 
 ### AgentsView
 
@@ -3000,6 +3067,11 @@ branches = ["main", "release/*"]
 type = "kata"    # Built-in: creates Kata issues for failures/findings
 ```
 
+The Beads and Kata hooks open an issue when a review fails to run or reports
+findings. When a panel of several reviewers runs, they open at most one issue,
+for the combined result, instead of one per reviewer. When you review a range of
+commits, the Beads issue title names the last commit in the range.
+
 ### Hook Options
 
 | Option | Type | Description |
@@ -3131,8 +3203,9 @@ List fields replace defaults wholesale. Setting an empty list (e.g.
 `trigger_paths = []`) disables that family of heuristics for the repo. Unset
 list fields inherit the next layer's value.
 
-Invalid globs and uncompilable regexes fail validation at startup so config
-typos surface loudly instead of silently suppressing every dispatch.
+If automatic design reviews are enabled in the global config, the daemon won't
+start while that file has an invalid glob or regex. To check a repository's
+patterns too, run `roborev config validate` inside it.
 
 ### Classifier
 

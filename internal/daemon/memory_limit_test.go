@@ -23,6 +23,13 @@ import (
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
+// sampleMemoryOften keeps a breach from waiting for the product's two second
+// sampling interval.
+func sampleMemoryOften(t *testing.T) {
+	t.Helper()
+	t.Cleanup(proctrack.SetSampleIntervalForTest(50 * time.Millisecond))
+}
+
 // runMemoryHog starts a tracked command whose dd fills a 300 MiB buffer, then
 // blocks writing it to a reader that never reads, holding the memory.
 func runMemoryHog(ctx context.Context) error {
@@ -31,6 +38,7 @@ func runMemoryHog(ctx context.Context) error {
 }
 
 func TestWorkerMemoryBreachFailsJobWithoutBackup(t *testing.T) {
+	sampleMemoryOften(t)
 	const hog = "memory-hog-test"
 	agent.RegisterForTest(t, &agent.FakeAgent{
 		NameStr: hog,
@@ -61,6 +69,7 @@ func TestWorkerMemoryBreachFailsJobWithoutBackup(t *testing.T) {
 }
 
 func TestCICheckMemoryBreachKeepsReview(t *testing.T) {
+	sampleMemoryOften(t)
 	tc, job, doc, original := setupCICheckCompletion(t, "high", "", nil)
 	tc.Pool.ciCheck = func(ctx context.Context, _ *storage.ReviewJob, _ ciCheckConfig, _ structuredreview.Document, _ []string, _ io.Writer) (structuredreview.Document, error) {
 		return structuredreview.Document{}, fmt.Errorf("run CI checker: %w", runMemoryHog(ctx))
@@ -87,6 +96,7 @@ func TestCICheckMemoryBreachKeepsReview(t *testing.T) {
 // The classifier tries its backup on any primary error, so a breach must stop
 // it there.
 func TestClassifyMemoryBreachSkipsBackup(t *testing.T) {
+	sampleMemoryOften(t)
 	tc := newWorkerTestContext(t, 1)
 	backupInvoked := make(chan struct{}, 1)
 	primaryName := "memory-classifier-primary"
@@ -133,6 +143,7 @@ func TestClassifyMemoryBreachSkipsBackup(t *testing.T) {
 // A synthesis agent canceled by a breach used to look like a user
 // cancellation, which records nothing, so the job stayed running.
 func TestSynthesisMemoryBreachFailsJob(t *testing.T) {
+	sampleMemoryOften(t)
 	tc := newWorkerTestContext(t, 1)
 	cfg := config.DefaultConfig()
 	cfg.AgentMemoryMaxMB = 64
@@ -156,6 +167,7 @@ func TestSynthesisMemoryBreachFailsJob(t *testing.T) {
 // A checker that returns verdicts after its processes breached must not have
 // them applied: the breach decides the check's outcome.
 func TestCICheckBreachOverridesReturnedVerdicts(t *testing.T) {
+	sampleMemoryOften(t)
 	tc, job, doc, original := setupCICheckCompletion(t, "high", "", nil)
 	tc.Pool.ciCheck = func(ctx context.Context, _ *storage.ReviewJob, _ ciCheckConfig, doc structuredreview.Document, _ []string, _ io.Writer) (structuredreview.Document, error) {
 		_ = runMemoryHog(ctx)
@@ -177,6 +189,7 @@ func TestCICheckBreachOverridesReturnedVerdicts(t *testing.T) {
 // to leave the job running: the check saw the canceled attempt and skipped
 // completion, and no other path recorded an outcome.
 func TestSynthesisBreachBeforeCheckFailsJob(t *testing.T) {
+	sampleMemoryOften(t)
 	tc := newWorkerTestContext(t, 1)
 	cfg := config.DefaultConfig()
 	cfg.AgentMemoryMaxMB = 64
@@ -209,6 +222,7 @@ func TestSynthesisBreachBeforeCheckFailsJob(t *testing.T) {
 // A breach cancels the agent before the job's deadline; if the deadline then
 // passes before the outcome is recorded, the breach still decides it.
 func TestMemoryBreachBeforeDeadlineFailsJob(t *testing.T) {
+	sampleMemoryOften(t)
 	tc := newWorkerTestContext(t, 1)
 	cfg := config.DefaultConfig()
 	cfg.AgentMemoryMaxMB = 64
@@ -221,7 +235,7 @@ func TestMemoryBreachBeforeDeadlineFailsJob(t *testing.T) {
 		time.Sleep(time.Until(deadline) + 200*time.Millisecond)
 		return "", fmt.Errorf("agent exited: %w", err)
 	}})
-	enqueuePanelRun(t, tc, "memory-deadline-panel", []memberSpec{{name: "only", agent: hog, timeout: "6s"}})
+	enqueuePanelRun(t, tc, "memory-deadline-panel", []memberSpec{{name: "only", agent: hog, timeout: "3s"}})
 	job, err := tc.DB.ClaimJob(testWorkerID)
 	require.NoError(t, err)
 

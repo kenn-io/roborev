@@ -14,6 +14,9 @@ type ListActivityQuery struct {
 }
 
 type ListBranchesQuery struct {
+	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
+	SharedHistory *bool `json:"shared_history,omitempty"`
+
 	// Repo Filter to branches in these repo paths
 	Repo []string `json:"repo,omitempty"`
 }
@@ -30,6 +33,9 @@ type ListCommentsQuery struct {
 }
 
 type GetCostQuery struct {
+	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
+	SharedHistory *bool `json:"shared_history,omitempty"`
+
 	// Repo Repo root paths (repeatable)
 	Repo []string `json:"repo,omitempty"`
 
@@ -478,6 +484,9 @@ type StreamEventsQuery struct {
 }
 
 type GetSummaryQuery struct {
+	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
+	SharedHistory *bool `json:"shared_history,omitempty"`
+
 	// Findings Include finding outcomes
 	Findings *GetSummaryQueryFindings `json:"findings,omitempty"`
 

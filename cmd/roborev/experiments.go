@@ -55,10 +55,20 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
 				var problem generated.ErrorModel
-				if json.UnmarshalRead(resp.Body, &problem) == nil && problem.Detail != nil && strings.TrimSpace(*problem.Detail) != "" {
-					return fmt.Errorf("daemon returned %s: %s", resp.Status, *problem.Detail)
+				err := fmt.Errorf("daemon returned %s", resp.Status)
+				if json.UnmarshalRead(resp.Body, &problem) == nil {
+					detail := problem.Detail
+					if resp.StatusCode == http.StatusBadRequest && len(problem.Errors) > 0 && problem.Errors[0].Message != nil {
+						detail = problem.Errors[0].Message
+					}
+					if detail != nil && strings.TrimSpace(*detail) != "" {
+						err = fmt.Errorf("%w: %s", err, *detail)
+					}
 				}
-				return fmt.Errorf("daemon returned %s", resp.Status)
+				if resp.StatusCode == http.StatusBadRequest {
+					return validationErr(cmd, err)
+				}
+				return err
 			}
 			var report storage.ExperimentReport
 			if err := json.UnmarshalRead(resp.Body, &report); err != nil {

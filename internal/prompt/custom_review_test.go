@@ -35,15 +35,20 @@ func TestCustomReviewTemplateRendersNamedIncludes(t *testing.T) {
 		},
 	}}
 
-	got, err := NewBuilder(nil).
+	builder := NewBuilder(nil).
 		ForRepo(repoPath, 0).
-		WithRepoConfig(repoCfg, "").
-		BuildDirty("diff --git a/a.go b/a.go", 0, "codex", "thermonuclear", "high")
+		WithRepoConfig(repoCfg, "")
+	got, err := builder.BuildDirty("diff --git a/a.go b/a.go", 0, "codex", "thermonuclear", "high")
 	require.NoError(t, err)
 	assert.Contains(t, got, "Review type: thermonuclear")
 	assert.Contains(t, got, "Find dangerous abstractions.")
 	assert.Contains(t, got, "Return exactly one JSON object")
 	assert.NotContains(t, got, "SEVERITY_THRESHOLD_MET")
+
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "review.tmpl"), []byte(`{{ index .Includes "rubrc" }}`), 0o644))
+	require.ErrorContains(t, CheckCustomReviewTypes(repoPath, repoCfg, nil, nil), "rubrc")
+	_, err = builder.BuildDirty("diff", 0, "codex", "thermonuclear", "high")
+	assert.ErrorContains(t, err, "rubrc")
 }
 
 func TestCustomReviewReadsAbsoluteRepoConfiguredPath(t *testing.T) {
@@ -259,25 +264,25 @@ func TestRenderedRubricBytes(t *testing.T) {
 		"custom": {Template: "review.tmpl", Includes: map[string]string{"rule": "rule.md"}},
 	}}}
 	b := NewBuilder(nil).ForRepo(repoPath, 0).WithRepoConfig(cfg, "")
-	result, err := b.BuildDirtyResult("diff", nil, 0, "test", "custom", "")
+	result, err := b.BuildDirtyResult("diff", nil, 0, "test", "custom", "", "")
 	require.NoError(t, err)
 	assert.Equal(t, []byte("Check safety\n"), result.Rubric)
 	assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte("Check safety\n"))), result.RubricSHA256)
 	other := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(other, "review.tmpl"), []byte("  Check {{ index .Includes \"rule\" }}  \n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(other, "rule.md"), []byte("safety"), 0o644))
-	same, err := NewBuilder(nil).ForRepo(other, 0).WithRepoConfig(cfg, "").BuildDirtyResult("different diff", nil, 0, "test", "custom", "")
+	same, err := NewBuilder(nil).ForRepo(other, 0).WithRepoConfig(cfg, "").BuildDirtyResult("different diff", nil, 0, "test", "custom", "", "")
 	require.NoError(t, err)
 	assert.Equal(t, result.RubricSHA256, same.RubricSHA256)
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "rule.md"), []byte("correctness"), 0o644))
-	changed, err := b.BuildDirtyResult("diff", nil, 0, "test", "custom", "")
+	changed, err := b.BuildDirtyResult("diff", nil, 0, "test", "custom", "", "")
 	require.NoError(t, err)
 	assert.NotEqual(t, result.RubricSHA256, changed.RubricSHA256)
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "review.tmpl"), []byte("Other {{ index .Includes \"rule\" }}"), 0o644))
-	changedTemplate, err := b.BuildDirtyResult("diff", nil, 0, "test", "custom", "")
+	changedTemplate, err := b.BuildDirtyResult("diff", nil, 0, "test", "custom", "", "")
 	require.NoError(t, err)
 	assert.NotEqual(t, changed.RubricSHA256, changedTemplate.RubricSHA256)
-	builtin, err := b.BuildDirtyResult("diff", nil, 0, "test", "security", "")
+	builtin, err := b.BuildDirtyResult("diff", nil, 0, "test", "security", "", "")
 	require.NoError(t, err)
 	assert.Nil(t, builtin.Rubric)
 	assert.Empty(t, builtin.RubricSHA256)
@@ -319,7 +324,7 @@ func TestRubricArchiveEligibilityCapturedAtRender(t *testing.T) {
 			} else {
 				repo.Review.Types = map[string]config.ReviewTypeSpec{"custom": tc.spec}
 			}
-			result, err := NewBuilderWithConfig(nil, global).ForRepo(root, 0).WithRepoConfig(repo, "").BuildDirtyResult("diff", nil, 0, "test", "custom", "")
+			result, err := NewBuilderWithConfig(nil, global).ForRepo(root, 0).WithRepoConfig(repo, "").BuildDirtyResult("diff", nil, 0, "test", "custom", "", "")
 			require.NoError(t, err)
 			assert.Equal(t, tc.enabled, result.RubricArchiveEnabled)
 			assert.Equal(t, []byte(tc.text), result.Rubric)
@@ -342,4 +347,17 @@ func TestReviewResultRubricCommitAndRange(t *testing.T) {
 			assert.Equal(t, []byte("Inspect safety\n"), result.Rubric)
 		})
 	}
+}
+
+func TestCustomReviewIndexPreservesStringAccess(t *testing.T) {
+	got, err := renderReviewTemplate("example", `{{ index .ReviewType 0 }} {{ index .Includes "rule" 1 }} {{ index .Includes "empty" }}`, map[string]string{"rule": "ab", "empty": ""}, true)
+	require.NoError(t, err)
+	assert.Equal(t, "101 98 ", got)
+
+	got, err = renderReviewTemplate("example", `{{ index .Includes }}`, map[string]string{"rule": "ab"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, "map[rule:ab]", got)
+
+	_, err = renderReviewTemplate("example", `{{ index nil }}`, nil, true)
+	require.ErrorContains(t, err, "index of untyped nil")
 }

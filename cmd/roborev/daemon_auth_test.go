@@ -199,8 +199,8 @@ func TestAuthEnqueueStopsOnAccessErrors(t *testing.T) {
 		wantWaits  int
 	}{
 		{name: "first probe", denyAt: 1, wantProbes: 1},
-		{name: "final probe", denyAt: 2, wantProbes: 2, wantWaits: 1},
-		{name: "enqueue", denyAt: 3, wantProbes: 2, wantPosts: 1, wantWaits: 1},
+		{name: "retry probe", denyAt: 2, wantProbes: 2, wantWaits: 1},
+		{name: "enqueue", wantProbes: 1, wantPosts: 1},
 		{name: "config", badConfig: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,6 +220,10 @@ func TestAuthEnqueueStopsOnAccessErrors(t *testing.T) {
 				case "/api/jobs":
 					if probes.Add(1) == tc.denyAt {
 						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					if tc.denyAt > 1 {
+						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
 					_, _ = w.Write([]byte(`{"jobs":[]}`))

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -448,7 +449,7 @@ func TestInsightsPromptIncludesMeasuredOutcomesAndPriorScope(t *testing.T) {
 
 	// Enqueue all-branches insights (Branch == "") and inspect stored prompt.
 	since := now.Add(-24 * time.Hour)
-	builtPrompt, count, err := server.buildInsightsPrompt(t.Context(), mainRoot, "", since)
+	builtPrompt, count, err := server.buildInsightsPrompt(t.Context(), mainRoot, mainRoot, "", since)
 	require.NoError(t, err)
 	assert.Equal(1, count, "only the failing review counts as a failing excerpt")
 
@@ -591,4 +592,26 @@ func TestFetchPriorInsightsSelectionAndOverlap(t *testing.T) {
 	assert.Equal(legacyID, legacyPrior.JobID)
 	assert.Equal("Legacy release rule.", legacyPrior.Suggestion)
 	assert.Nil(legacyPrior.Baseline)
+}
+
+func TestInsightsLinkedWorktreeGuidelines(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	repo := testutil.InitTestRepo(t)
+	mainRoot, err := gitpkg.GetMainRepoRoot(repo.Path())
+	require.NoError(t, err)
+	stored, err := db.GetOrCreateRepo(mainRoot)
+	require.NoError(t, err)
+	enqueueCompletedInsightsReviewJob(t, db, stored.ID, "failure", "main", storage.JobTypeReview, failingInsightsOutput("Bug"))
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.RunGit("worktree", "add", "-b", "feature", linked)
+	repo.WriteFile(".roborev.toml", `review_guidelines = "Main disk rule"`)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`review_guidelines = "Linked disk rule"`), 0o644))
+	job := enqueueViaHTTP(t, server, EnqueueRequest{
+		RepoPath: linked, GitRef: "insights", Agent: "test", JobType: storage.JobTypeInsights,
+		Since: time.Now().Add(-time.Hour).Format(time.RFC3339),
+	})
+	insights, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Contains(t, insights.Prompt, "Linked disk rule")
+	assert.NotContains(t, insights.Prompt, "Main disk rule")
 }

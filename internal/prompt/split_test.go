@@ -75,3 +75,35 @@ func TestSplitDiffPromptBalancesParts(t *testing.T) {
 	assert.NotContains(t, parts[0], "b/c", "the cut lands nearest the middle, after the second file")
 	assert.Contains(t, parts[1], "b/c")
 }
+
+func TestDiffPromptFiles(t *testing.T) {
+	const prefix = "Example\n```diff\n--- a/example\n+++ b/example\n```\nReview\n```diff\n"
+	const patch = `diff --git a/change b/change
+--- a/change
++++ b/change
+@@ -1 +1 @@
+-old
++new
+diff --git a/gone b/gone
+deleted file mode 100644
+--- a/gone
++++ /dev/null
+@@ -1 +0,0 @@
+-old
+diff --git a/old b/new
+similarity index 100%
+rename from old
+rename to new
+diff --git a/image b/image
+index 1234567..abcdef0 100644
+Binary files a/image and b/image differ
+diff --git "a/a\tb" "b/a\tb"
+--- "a/a\tb"
++++ "b/a\tb"
+@@ -1 +1 @@
+-old
++new
+`
+	assert.Equal(t, []string{"change", "gone", "new", "image", "a\tb"}, DiffPromptFiles(prefix+patch+"```"))
+	assert.Nil(t, DiffPromptFiles("No diff"))
+}

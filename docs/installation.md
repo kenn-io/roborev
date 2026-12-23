@@ -29,7 +29,9 @@ The install script downloads the latest release binary for your platform:
     curl -fsSL https://roborev.io/install.sh | bash
     ```
 
-    This installs to `~/.local/bin` by default.
+    This installs to `/usr/local/bin` if you can write to it, otherwise to
+    `~/.local/bin`. If the release download fails and Go is installed, the script
+    falls back to [`go install`](#go-install). It prints the folder it used.
 
 === "Windows"
 
@@ -120,11 +122,17 @@ If you have Go installed:
 go install go.kenn.io/roborev/cmd/roborev@latest
 ```
 
-Ensure `$GOPATH/bin` is in your PATH:
+Go installs to `GOBIN` if it is set, otherwise to `bin` in the first `GOPATH`
+folder. Ensure that folder is in your PATH. On macOS or Linux:
 
 ```bash
-export PATH="$PATH:$(go env GOPATH)/bin"
+gobin="$(go env GOBIN)"
+export PATH="$PATH:${gobin:-$(go env GOPATH | cut -d: -f1)/bin}"
 ```
+
+On Windows, add the folder to your user PATH under **Edit environment variables
+for your account**. It is `%USERPROFILE%\go\bin` unless you changed `GOBIN` or
+`GOPATH`.
 
 Go module source archives contain a compilation stub rather than generated web
 assets, so `go install ...@latest` installs the CLI and terminal UI but leaves
@@ -207,6 +215,7 @@ Check these items before updating from 0.76.x or earlier:
 
 | If you use... | Upgrade action |
 | --- | --- |
+| A local database | Stop the daemon and back up its data directory plus any custom `--db` path before updating. Version 0.77 adds one SQLite migration (schema version 21). Releases 0.72.0 through 0.76.x refuse to open the upgraded database. Releases before 0.72.0 do not check the schema version and may try to use it. To roll back, restore the pre-upgrade backup before running an older version. |
 | Gemini reviews through `agy` | Upgrade `agy` to 1.1.8 or later (1.1.10 or later if you configure a model). Every review type on `agy` now uses `--json-schema`, and older versions fail with an upgrade error. See [Gemini: Antigravity vs Legacy CLI](/docs/agents/#gemini-antigravity-vs-legacy-cli). |
 | Review exports from a synced machine | Run one full export after upgrading so synced reviews with unknown origins omit `source_machine_id` instead of being credited to the exporting machine. Rows already stamped with the local ID by earlier releases keep that ID. See [Exporting Reviews](/docs/commands/#exporting-reviews). |
 
@@ -223,7 +232,7 @@ conversion runs when the new daemon starts.
 
 | If you use... | Upgrade action |
 | --- | --- |
-| A local database | Stop the daemon and back up its data directory before updating. Version 0.76 adds five SQLite migrations (schema versions 15 through 19). Releases 0.72.0 through 0.75.x refuse to open the upgraded database. Releases before 0.72.0 do not check the schema version and may try to use it. To roll back, restore the pre-upgrade backup before running an older version. |
+| A local database | Stop the daemon and back up its data directory plus any custom `--db` path before updating. Version 0.76 adds six SQLite migrations (schema versions 15 through 20). Releases 0.72.0 through 0.75.x refuse to open the upgraded database. Releases before 0.72.0 do not check the schema version and may try to use it. To roll back, restore the pre-upgrade backup before running an older version. |
 | A shared PostgreSQL mirror | Upgrade every roborev machine that uses the mirror before restarting any of them, as described below. Version 0.76 advances the mirror schema to 25, which older releases refuse. To roll back, follow the rollback steps below. |
 
 To upgrade machines that share a PostgreSQL mirror:
@@ -362,6 +371,79 @@ Check the rows that apply to your installation:
 | An obsolete Agent Hook registration | Remove the command named by the error from your agent configuration, then reinstall. See [Agent Hook runtime](/docs/agent-hook/#runtime-model). |
 | Git hooks in a working tree or external directory | Update them explicitly; automatic maintenance leaves them unchanged, including through symlinks. See [hook maintenance](/docs/guides/repository-management/#git-hook-maintenance). |
 | The Nix flake | Roborev no longer ships it. Choose one of the installation methods above. |
+
+## Uninstall
+
+1. Remove the Git hooks. `roborev repo list` shows the repositories roborev
+    tracks; run this in each one that has them:
+
+    ```bash
+    roborev hook uninstall
+    ```
+
+    The list can miss a repository where you ran `roborev hook install` but never
+    had a review. Run the command there too.
+
+1. Remove the [agent hooks](/docs/agent-hook/#check-and-remove-registrations):
+
+    ```bash
+    roborev agent hook uninstall --agent all
+    ```
+
+    If you installed hooks with `--config`, `--agent all` misses that file; also
+    run `roborev agent hook uninstall --agent <name> --config <path>` with the
+    same agent and path.
+
+1. Stop the daemon:
+
+    ```bash
+    roborev daemon stop
+    ```
+
+    If a service runs it, disable the service instead:
+
+    ```bash
+    # Homebrew service
+    brew services stop roborev
+
+    # Linux, units from the DEB or RPM package
+    systemctl --user disable --now roborev.service roborev.socket
+
+    # Linux, unit from the configuration guide
+    systemctl --user disable --now roborev.service
+
+    # macOS, LaunchAgent from the configuration guide
+    launchctl unload ~/Library/LaunchAgents/com.roborev.daemon.plist
+    ```
+
+1. Remove the program the way you installed it:
+
+    | Installed with | Remove with |
+    | --- | --- |
+    | Homebrew | `brew uninstall roborev` |
+    | `uv`, `pipx`, or `pip` | `uv tool uninstall roborev`, `pipx uninstall roborev`, or `pip uninstall roborev` |
+    | DEB or RPM package | `sudo apt remove roborev` or `sudo dnf remove roborev` |
+    | Install script (macOS, Linux, or Git Bash on Windows) | Delete `roborev` (`roborev.exe` on Windows) from `/usr/local/bin` or `~/.local/bin`, whichever has it. If the script fell back to `go install`, use the next row |
+    | `go install` | Delete `roborev` (`roborev.exe` on Windows) from [Go's install folder](#go-install) |
+    | `make install` | Delete `~/.local/bin/roborev` |
+    | PowerShell install script (Windows) | Delete `roborev.exe` from `%USERPROFILE%\.roborev\bin`, or from your `ROBOREV_INSTALL_DIR`. Remove the folder from your user PATH only if the installer added it and nothing else uses it |
+
+These steps leave:
+
+- Reviews, settings, and logs in `~/.roborev` (or `$ROBOREV_DATA_DIR`). If you
+    ran the daemon with `--db`, the review database is at that path instead.
+- `roborev-*` skill folders in each agent's
+    [skills directory](/docs/guides/agent-skills/), and `roborev` entries in
+    agent [MCP settings](/docs/integrations/mcp/#install-for-coding-agents).
+    Delete these by hand, but remove an MCP entry marked `_managedBy` through
+    the tool it names. A `.<config name>.agentmcp` record also stays beside the
+    Claude Code and Codex configs.
+- Files from the [service setup](/docs/configuration/#persistent-daemon) in the
+    configuration guide. Delete these by hand:
+    - macOS: `~/Library/LaunchAgents/com.roborev.daemon.plist` and the
+        `~/Library/Logs/roborev` folder.
+    - Linux: `~/.config/systemd/user/roborev.service`.
+- `.roborev.toml` files in your repositories.
 
 ## Agent Requirements
 

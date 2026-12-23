@@ -412,6 +412,16 @@ func TestCleanupZombieDaemonsPreservesTargetSocket(t *testing.T) {
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
 	require.NoError(t, err)
 	defer ln.Close()
+	// Hang up at once: nothing behind this socket answers a ping.
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
 
 	target := DaemonEndpoint{Network: "unix", Address: socketPath}
 

@@ -121,16 +121,25 @@ func embeddingKeySource(ref secretref.Ref) string {
 }
 
 func logGlobalConfigDiagnostics(path string, cfg *config.Config) {
-	hasDeprecatedAPIKeyEnv := false
 	for _, w := range cfg.DeprecationWarnings() {
 		log.Printf("Warning: %s", w)
+	}
+	filtered := ignoredGlobalKeys(path, cfg)
+	if len(filtered) > 0 {
+		log.Printf("Warning: unknown key(s) in %s are ignored: %s", path, strings.Join(filtered, ", "))
+	}
+}
+
+func ignoredGlobalKeys(path string, cfg *config.Config) []string {
+	hasDeprecatedAPIKeyEnv := false
+	for _, w := range cfg.DeprecationWarnings() {
 		if strings.Contains(w, "search.embeddings.api_key_env") {
 			hasDeprecatedAPIKeyEnv = true
 		}
 	}
 	unknown, err := config.UnknownGlobalKeys(path)
 	if err != nil || len(unknown) == 0 {
-		return
+		return nil
 	}
 	filtered := make([]string, 0, len(unknown))
 	for _, key := range unknown {
@@ -139,9 +148,7 @@ func logGlobalConfigDiagnostics(path string, cfg *config.Config) {
 		}
 		filtered = append(filtered, key)
 	}
-	if len(filtered) > 0 {
-		log.Printf("Warning: unknown key(s) in %s are ignored: %s", path, strings.Join(filtered, ", "))
-	}
+	return filtered
 }
 
 func (s *daemonSearch) Close() error {
@@ -362,7 +369,7 @@ func daemonRunCmd() *cobra.Command {
 			}
 			cfg, err := config.LoadGlobalFrom(configPath)
 			if err != nil {
-				return fmt.Errorf("failed to load config from %s: %w", configPath, err)
+				return withHint(fmt.Errorf("failed to load config from %s: %w", configPath, err), "fix "+configPath+" and try again")
 			}
 			if addr != "" {
 				cfg.ServerAddr = addr
@@ -505,11 +512,9 @@ func daemonRunCmd() *cobra.Command {
 				}
 			}
 
-			// Start CI poller if enabled
-			var ciPoller *daemon.CIPoller
+			ciPoller := daemon.NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+			server.SetCIPoller(ciPoller)
 			if cfg.CI.Enabled {
-				ciPoller = daemon.NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
-				server.SetCIPoller(ciPoller) // wire callbacks before Start to avoid race
 				if err := ciPoller.Start(); err != nil {
 					log.Printf("Warning: failed to start CI poller: %v", err)
 				} else {

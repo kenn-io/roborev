@@ -15,6 +15,7 @@
    `roborev_list_comments` with `job_id`. Report errored/canceled jobs and empty
    verdicts as errors. Only a `pass` verdict on this full-scope review ends the
    loop successfully.
+   If a panel fails with all finding counts at zero, stop without commenting on or closing it, and tell the user to press `r` on the panel in the roborev TUI to rerun it.
 5. Right after each full-scope review is retrieved in step 4, and before any
    fix or closure, update a severity stall streak. The initial review is the
    baseline. Count one round only for the completed `fail` re-review of a new

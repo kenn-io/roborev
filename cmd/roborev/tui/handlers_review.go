@@ -427,6 +427,11 @@ func (m model) handleFixKey() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if job.IncompletePanel() || (m.currentView == viewReview && m.currentReview.IncompletePanel()) {
+		m.setFlash("No findings to fix. Rerun this panel with r in the queue", 2*time.Second, m.currentView)
+		return m, nil
+	}
+
 	if m.currentView == viewReview {
 		// Open inline fix panel within review view
 		m.fixPromptJobID = job.ID

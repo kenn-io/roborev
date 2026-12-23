@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -85,6 +86,20 @@ func (f fakeDoctorDaemon) RegisteredRepo(_ context.Context, path string) (*gener
 
 func (f fakeDoctorDaemon) RepoTracked(context.Context, string) (bool, error) {
 	return !f.untracked, nil
+}
+
+func TestDoctorNonExecutableHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable bit")
+	}
+	repo := testutil.NewGitRepo(t)
+	require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+	require.NoError(t, githook.InstallAllWithOptions(repo.HooksDir, githook.InstallOptions{}))
+	require.NoError(t, os.Chmod(filepath.Join(repo.HooksDir, "post-commit"), 0o644))
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: fakeDoctorDaemon{}}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.Contains(t, check.Fix, "executable")
 }
 
 func TestDoctorChangedRepository(t *testing.T) {
@@ -793,6 +808,12 @@ hook_review_panel = "guard"
 	got := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
 	assert.Equal(t, doctorFail, got.Status)
 	assert.Contains(t, got.Details, `experiments.try-guard: review.hook_review_panel = "guard" includes a security reviewer`)
+}
+
+func TestDoctorDaemonClientConfig(t *testing.T) {
+	check := findDoctorCheck(t, checkDoctorDaemon(&doctorEnv{pingErr: daemon.ErrClientConfig}), "daemon.running")
+	assert.NotContains(t, check.Summary, "access denied")
+	assert.Contains(t, check.Fix, config.GlobalConfigPath())
 }
 
 func TestDoctorDaemonTLS(t *testing.T) {

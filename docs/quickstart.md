@@ -40,7 +40,7 @@ description: Get up and running with roborev in minutes
     go install go.kenn.io/roborev/cmd/roborev@latest
     ```
 
-    Ensure `$GOPATH/bin` is in your PATH.
+    Ensure [Go's install folder](/docs/installation/#go-install) is in your PATH.
 
 !!! tip "Let your agent do it"
 

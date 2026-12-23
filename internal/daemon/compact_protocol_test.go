@@ -142,6 +142,9 @@ func TestCompactWorkerRejectsNewProtocolWithoutInvocation(t *testing.T) {
 }
 
 func TestCompactWorkerRejectsUnavailableLinkedCheckout(t *testing.T) {
+	previous := agent.AllowUnsafeAgents()
+	t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
+	agent.SetAllowUnsafeAgents(true)
 	for _, invalid := range []bool{false, true} {
 		t.Run(fmt.Sprintf("invalid=%t", invalid), func(t *testing.T) {
 			setupTestEnv(t)

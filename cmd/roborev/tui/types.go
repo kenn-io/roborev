@@ -44,6 +44,9 @@ type repoFilterItem struct {
 	name      string   // Display name. Empty string means "All repos"
 	rootPaths []string // Repo paths that share this display name. Empty for "All repos"
 	count     int
+	// Reviews shown when selecting the row, including shared history.
+	// Nil when the lookup is unavailable.
+	historyCount *int
 }
 
 // branchFilterItem represents a branch in the filter modal
@@ -56,12 +59,22 @@ type branchFilterItem struct {
 type treeFilterNode struct {
 	name          string             // Display name
 	rootPaths     []string           // Repo paths (for API calls)
+	checkoutPaths []string           // Paths selected by 'b' within this group
 	count         int                // Total job count
+	historyCount  *int               // Replaces count on the row when available; see repoFilterItem
 	expanded      bool               // Whether children are visible
 	userCollapsed bool               // User explicitly collapsed during search
 	children      []branchFilterItem // Branch children (lazy-loaded)
 	loading       bool               // True while branch fetch is in-flight
 	fetchFailed   bool               // True after a search-triggered fetch failed
+}
+
+// branchScope returns the repo paths a branch of this row is listed and filtered by.
+func (n treeFilterNode) branchScope() []string {
+	if n.checkoutPaths != nil {
+		return n.checkoutPaths
+	}
+	return n.rootPaths
 }
 
 // flatFilterEntry represents a single row in the flattened tree filter view
@@ -398,9 +411,10 @@ type releaseNotesMsg struct {
 type releaseNotesErrMsg struct{ err error }
 
 type reposMsg struct {
-	repos          []repoFilterItem
 	identities     map[string][]string
-	branchFiltered bool // true if fetched with a branch constraint
+	repos          []repoFilterItem
+	checkout       *repoFilterItem // Unregistered checkout, excluded from repoNames and the All total
+	branchFiltered bool            // true if fetched with a branch constraint
 }
 
 // repoNamesMsg delivers the display-name-to-root-paths mapping from
@@ -417,9 +431,10 @@ type repoBranchesMsg struct {
 	repoIdx      int                // Which repo in filterTree
 	rootPaths    []string           // Repo identity (for stale message detection)
 	branches     []branchFilterItem // Branch data
-	err          error              // Non-nil on fetch failure
-	expandOnLoad bool               // Set expanded=true when branches arrive
-	searchSeq    int                // Search generation; stale errors don't set fetchFailed
+	totalCount   int
+	err          error // Non-nil on fetch failure
+	expandOnLoad bool  // Set expanded=true when branches arrive
+	searchSeq    int   // Search generation; stale errors don't set fetchFailed
 }
 
 // failedCommentsMsg delivers persisted comments for a job whose review is

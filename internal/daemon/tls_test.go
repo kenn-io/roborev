@@ -178,7 +178,7 @@ func TestCheckTLSFiles(t *testing.T) {
 	require.ErrorContains(t, CheckTLSFiles(notPEM), "contains no PEM certificates")
 }
 
-func TestTLSKeyFilesUnderHome(t *testing.T) {
+func TestTLSFilesUnderHome(t *testing.T) {
 	pki := newTestPKI(t)
 	home := filepath.Dir(pki.KeyFile)
 	t.Setenv("HOME", home)
@@ -187,6 +187,10 @@ func TestTLSKeyFilesUnderHome(t *testing.T) {
 	pki.ClientKeyFile = "~/" + filepath.Base(pki.ClientKeyFile)
 
 	require.NoError(t, CheckTLSFiles(pki))
+
+	_, err := loadKeyPair("remote.cert_file", "~/"+filepath.Base(pki.CertFile),
+		"remote.tls_key_file", pki.KeyFile)
+	require.NoError(t, err)
 }
 
 func TestTLSKeyFilesAreRefused(t *testing.T) {

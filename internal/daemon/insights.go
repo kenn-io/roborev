@@ -18,7 +18,7 @@ import (
 const maxInsightsReviews = 100
 
 func (s *Server) buildInsightsPrompt(
-	ctx context.Context, repoRoot, branch string, since time.Time,
+	ctx context.Context, repoRoot, checkoutRoot, branch string, since time.Time,
 ) (string, int, error) {
 	asOf := time.Now()
 	reviews, err := s.fetchInsightsReviews(repoRoot, branch, since, asOf)
@@ -45,8 +45,8 @@ func (s *Server) buildInsightsPrompt(
 	}
 
 	cfg := s.configWatcher.Config()
-	maxPromptSize := config.ResolveMaxPromptSize(repoRoot, cfg)
-	guidelines := prompt.LoadGuidelinesWithConfig(ctx, repoRoot, cfg)
+	maxPromptSize := config.ResolveMaxPromptSize(checkoutRoot, cfg)
+	guidelines := prompt.LoadGuidelinesWithConfig(ctx, checkoutRoot, cfg)
 
 	scope := prompt.InsightsScope{Branch: branch, Since: since.UTC(), AsOf: asOf.UTC()}
 	promptText := prompt.BuildInsightsPrompt(prompt.InsightsData{

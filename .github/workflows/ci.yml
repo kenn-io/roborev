@@ -74,10 +74,14 @@ jobs:
               - 'scripts/ci-test-fast.sh'
               - '.custom-gcl.yml'
               - '.golangci.yml'
+              # It pins fastgcl, which builds the linter.
+              - 'Makefile'
             platforms:
               - '**/*_{windows,darwin,nonlinux,other}.go'
               - '**/*_{windows,darwin}_*.go'
               - 'internal/procutil/loginpath_unix*.go'
+              # Exercises filesystem error handling that differs on Windows.
+              - 'cmd/roborev/analyze_integration_test.go'
             # Files with the integration build tag. internal/storage uses the
             # postgres tag for files with the same naming.
             integration:
@@ -832,11 +836,12 @@ jobs:
         if: needs.go-changes.outputs.changed == 'true'
         with:
           go-version: '1.27.5'
+          cache: false
 
-      - name: Resolve pinned golangci-lint version
+      - name: Resolve linter version
         if: needs.go-changes.outputs.changed == 'true'
         id: golangci
-        run: echo "version=v$(make -s print-golangci-lint-version)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(make -s print-fastgcl-version)" >> "$GITHUB_OUTPUT"
 
       - name: Restore linter cache
         if: needs.go-changes.outputs.changed == 'true'
@@ -850,24 +855,18 @@ jobs:
       # Build only on a cache miss; the key validates the custom binary.
       - name: Build custom linter
         if: needs.go-changes.outputs.changed == 'true' && hashFiles('custom-gcl') == ''
-        uses: step-security/golangci-lint-action@v9.3.0
-        with:
-          version: ${{ steps.golangci.outputs.version }}
-          install-only: true
-          skip-cache: true
+        env:
+          GOCACHE: ${{ runner.temp }}/custom-gcl-build
+          GOMODCACHE: ${{ runner.temp }}/custom-gcl-mod
+          FASTGCL_VERSION: ${{ steps.golangci.outputs.version }}
+        run: kit-retry 3 5 go run "go.kenn.io/fastgcl@$FASTGCL_VERSION" -destination . -name custom-gcl
 
-      - name: golangci-lint
+      # On Windows this lints the packages that differ there and type checks the rest.
+      - name: golangci-lint for Linux and Windows
         if: needs.go-changes.outputs.changed == 'true'
         run: |
           ./custom-gcl config verify
-          ./custom-gcl run ./...
-
-      # Reuse the restored or freshly built custom binary for Windows analysis.
-      - name: golangci-lint for Windows
-        if: needs.go-changes.outputs.changed == 'true'
-        env:
-          GOOS: windows
-        run: ./custom-gcl run ./...
+          ./custom-gcl platforms --goos linux,windows -- ./...
 
       - name: Save linter cache
         if: needs.go-changes.outputs.changed == 'true'

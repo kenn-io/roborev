@@ -38,7 +38,7 @@ type CISummary struct {
 // CIPRSummary counts runs and recorded cost for one repository-scoped PR.
 // PRs are ordered by descending Runs, then GithubRepo and PRNumber.
 // PeakHourRuns is the most runs created within any one hour of each other.
-// A Cost with zero JobsWithCost is unavailable, including zero eligible jobs.
+// Cost is unavailable only when no spend is recorded and no jobs are fully priced.
 type CIPRSummary struct {
 	GithubRepo   string        `json:"github_repo"`
 	PRNumber     int           `json:"pr_number"`
@@ -66,22 +66,23 @@ func summaryCI(q querier, opts SummaryOptions) (*CISummary, error) {
 	conditions := []string{"datetime(cp.created_at) >= datetime(?)"}
 	args := []any{opts.Since.UTC().Format("2006-01-02 15:04:05")}
 	if opts.RepoPath != "" {
-		conditions = append(conditions, "r.root_path = ?")
-		args = append(args, opts.RepoPath)
+		clause, values := opts.repoFilter()
+		conditions = append(conditions, clause)
+		args = append(args, values...)
 	}
 	if opts.Branch != "" {
-		conditions = append(conditions, "syn.branch = ?")
+		conditions = append(conditions, "j.branch = ?")
 		args = append(args, opts.Branch)
 	}
 	rows, err := q.Query(`WITH selected AS (
   SELECT cp.* FROM ci_pr_panels cp
-  LEFT JOIN review_jobs syn ON syn.id = cp.synthesis_job_id
-  LEFT JOIN repos r ON r.id = syn.repo_id
+  LEFT JOIN review_jobs j ON j.id = cp.synthesis_job_id
+  LEFT JOIN repos r ON r.id = j.repo_id
   WHERE `+strings.Join(conditions, " AND ")+`
  ), costs AS (
   SELECT j.panel_run_uuid,
-   SUM(CASE WHEN `+costEligible+` THEN 1 ELSE 0 END) AS eligible,
-   SUM(CASE WHEN `+costEligible+` AND `+hasCost+` THEN 1 ELSE 0 END) AS priced,
+   SUM(CASE WHEN `+aggregateEligible+` THEN 1 ELSE 0 END) AS eligible,
+   SUM(CASE WHEN `+costEligible+` AND j.attempt_dropped = 0 AND `+costComplete+` THEN 1 ELSE 0 END) AS priced,
    SUM(CASE WHEN `+costEligible+` AND `+hasCost+` THEN json_extract(j.token_usage, '$.cost_usd') ELSE 0 END) AS usd
   FROM review_jobs j
   WHERE j.panel_run_uuid IN (SELECT panel_run_uuid FROM selected)

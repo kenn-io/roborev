@@ -670,6 +670,10 @@ func TestGetAllReviewsForGitRefExcludesPanelMembers(t *testing.T) {
 		PanelRole:    PanelRoleSynthesis,
 	}, "synthesis output")
 
+	createCompletedJobWithOptions(t, db, EnqueueOpts{
+		RepoID: repo.ID, GitRef: "panel-ref", Agent: "test", JobType: JobTypeTask,
+	}, "task output")
+
 	reviews, err := db.GetAllReviewsForGitRef(t.Context(), "panel-ref", []int64{repo.ID})
 	require.NoError(t, err)
 

@@ -536,33 +536,12 @@ func TestRepairHooksAfterUpdateUsesNewBinary(t *testing.T) {
 	binDir := filepath.Join(tmpDir, "bin")
 	require.NoError(t, os.MkdirAll(binDir, 0o755))
 
-	fakeSource := filepath.Join(tmpDir, "fake_roborev.go")
 	argsPath := filepath.Join(tmpDir, "args.txt")
-	require.NoError(t, os.WriteFile(fakeSource, []byte(`package main
-
-import (
-	"fmt"
-	"os"
-	"strings"
-)
-
-func main() {
-	argsPath := os.Getenv("ROBOREV_FAKE_ARGS")
-	if argsPath == "" {
-		os.Exit(2)
-	}
-	if err := os.WriteFile(argsPath, []byte(strings.Join(os.Args[1:], "\n")), 0o644); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-}
-`), 0o644))
-
 	newBinary := updatedRoborevBinary(binDir)
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", newBinary, fakeSource)
-	build.Env = os.Environ()
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "build fake roborev: %s", out)
+	writeRoborev(t, binDir, filepath.Base(newBinary), "")
+	newBinary, err := filepath.EvalSymlinks(newBinary)
+	require.NoError(t, err)
+	// TestMain writes its path and arguments to this file instead of running roborev.
 	t.Setenv("ROBOREV_FAKE_ARGS", argsPath)
 
 	require.NoError(t, repairHooksAfterUpdateResult(t.Context(), binDir, nil))
@@ -570,6 +549,7 @@ func main() {
 	gotBytes, err := os.ReadFile(argsPath)
 	require.NoError(t, err)
 	assert.Equal(t, strings.Join([]string{
+		newBinary,
 		"install-hook",
 		"repair",
 		"--registered",

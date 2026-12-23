@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,20 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
+
+// waitsForMutex reports whether a goroutine running the named method is blocked
+// in Mutex.Lock.
+func waitsForMutex(method string) bool {
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	for stack := range strings.SplitSeq(string(stacks), "\n\n") {
+		header, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(header, "[sync.Mutex.Lock") && strings.Contains(stack, ")."+method+"(") {
+			return true
+		}
+	}
+	return false
+}
 
 func TestRepoManagementWaitsForScheduledEnqueue(t *testing.T) {
 	for _, action := range []string{"merge", "delete", "move"} {
@@ -69,11 +85,16 @@ func TestRepoManagementWaitsForScheduledEnqueue(t *testing.T) {
 				}
 			}()
 			var early bool
-			select {
-			case err = <-done:
-				early = true
-			case <-time.After(2 * time.Second):
-			}
+			handler := map[string]string{"merge": "humaMergeRepos", "delete": "humaDeleteRepo", "move": "humaMoveRepo"}[action]
+			// Wall-clock wait: a goroutine that waits for a mutex is not idle to synctest.
+			require.Eventually(t, func() bool {
+				select {
+				case err = <-done:
+					early = true
+				default:
+				}
+				return early || waitsForMutex(handler)
+			}, workerStartTimeout, time.Millisecond, "%s neither finished nor waited for the registration lock", action)
 			close(release)
 			released = true
 			require.NoError(t, testutil.ReceiveWithTimeout(t, enqueued, workerStartTimeout))

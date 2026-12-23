@@ -233,12 +233,12 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 		completed = true
 		agent.ClearSignInNeeded(a.Name())
 		verdict := storage.ParseVerdict(output)
-		wp.autoClosePassingReview(workerID, job, verdict)
+		closed := wp.autoClosePassingReview(workerID, job, verdict)
 		event.Type = "goal_review.completed"
 		event.TS = time.Now()
 		event.Verdict = string(verdict)
 		event.Findings = output
-		wp.broadcaster.Broadcast(event)
+		wp.broadcastReviewCompletion(job, event, closed)
 	})
 	if completed && wp.captureSetupFinished != nil {
 		wp.captureSetupFinished()

@@ -3,6 +3,8 @@ package prompt
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sourcegraph/go-diff/diff"
 )
 
 const (
@@ -10,6 +12,40 @@ const (
 	diffFenceClose = "```"
 	diffFileHeader = "diff --git "
 )
+
+func diffBlock(text string) (before, body, after string) {
+	open := strings.LastIndex(text, "\n"+diffFenceOpen)
+	if open < 0 {
+		return "", "", ""
+	}
+	bodyStart := open + 1 + len(diffFenceOpen)
+	bodyLen := strings.Index(text[bodyStart:], "\n"+diffFenceClose)
+	if bodyLen < 0 {
+		return "", "", ""
+	}
+	body = text[bodyStart : bodyStart+bodyLen+1]
+	return text[:open+1], body, text[bodyStart+len(body):]
+}
+
+// DiffPromptFiles lists the paths in the inline diff of a review prompt.
+func DiffPromptFiles(text string) []string {
+	_, body, _ := diffBlock(text)
+	files, err := diff.ParseMultiFileDiff([]byte(body))
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	for _, file := range files {
+		name := strings.TrimPrefix(file.NewName, "b/")
+		if name == "/dev/null" || name == "" {
+			name = strings.TrimPrefix(file.OrigName, "a/")
+		}
+		if name != "" && name != "/dev/null" {
+			paths = append(paths, name)
+		}
+	}
+	return paths
+}
 
 // SplitDiffPrompt splits a complete review prompt into two prompts that each
 // carry part of its diff, divided at file boundaries into halves of about
@@ -24,16 +60,7 @@ const (
 // render it after every other section. A git diff line never starts with a
 // fence, so the block ends at the first fence line after it opens.
 func SplitDiffPrompt(text string) (parts [2]string, ok bool) {
-	open := strings.LastIndex(text, "\n"+diffFenceOpen)
-	if open < 0 {
-		return parts, false
-	}
-	bodyStart := open + 1 + len(diffFenceOpen)
-	bodyLen := strings.Index(text[bodyStart:], "\n"+diffFenceClose)
-	if bodyLen < 0 {
-		return parts, false
-	}
-	body := text[bodyStart : bodyStart+bodyLen+1]
+	before, body, after := diffBlock(text)
 	files := splitDiffFiles(body)
 	if len(files) < 2 {
 		return parts, false
@@ -47,7 +74,6 @@ func SplitDiffPrompt(text string) (parts [2]string, ok bool) {
 			half, best = i+1, gap
 		}
 	}
-	before, after := text[:open+1], text[bodyStart+len(body):]
 	// A part split again replaces its note rather than stacking a second one.
 	if i := strings.LastIndex(before, partNotePrefix); i >= 0 &&
 		strings.HasSuffix(before, partNoteSuffix) &&

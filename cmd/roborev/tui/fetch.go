@@ -2,14 +2,18 @@ package tui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	neturl "net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,6 +80,9 @@ type branchListResult struct {
 
 func (m model) loadJobsPage(params neturl.Values) (*jobsPageResult, error) {
 	apiParams := daemonclient.ListJobsRequestOptions{Query: listJobsQuery(params)}
+	if m.sharedCheckout(apiParams.Query.Repo) {
+		apiParams.Query.SharedHistory = new(true)
+	}
 	resp, err := m.api.ListJobsWithResponse(m.apiContext(), &apiParams)
 	if err != nil && resp == nil {
 		return nil, err
@@ -114,14 +121,11 @@ func (m model) loadRepoList(branchFilter string) (*repoListResult, bool, error) 
 }
 
 func (m model) loadBranchList(rootPaths []string) (*branchListResult, error) {
-	var query daemonclient.ListBranchesQuery
-	if len(rootPaths) > 0 {
-		query.Repo = append([]string(nil), rootPaths...)
+	query := daemonclient.ListBranchesQuery{Repo: rootPaths}
+	if m.sharedCheckout(rootPaths) {
+		query.SharedHistory = new(true)
 	}
-	resp, err := m.api.ListBranchesWithResponse(
-		m.apiContext(),
-		&daemonclient.ListBranchesRequestOptions{Query: &query},
-	)
+	resp, err := m.api.ListBranchesWithResponse(m.apiContext(), &daemonclient.ListBranchesRequestOptions{Query: &query})
 	if err != nil && resp == nil {
 		return nil, err
 	}
@@ -308,6 +312,9 @@ func (m model) fetchCost() tea.Cmd {
 	var query daemonclient.GetCostQuery
 	if len(m.activeRepoFilter) > 0 {
 		query.Repo = append([]string(nil), m.activeRepoFilter...)
+		if m.sharedCheckout(query.Repo) {
+			query.SharedHistory = new(true)
+		}
 	}
 	if m.activeBranchFilter == branchNone {
 		be := daemonclient.True
@@ -511,7 +518,10 @@ func (m model) fetchRepoNames() tea.Cmd {
 }
 
 func (m model) fetchRepos() tea.Cmd {
-	activeBranchFilter := m.activeBranchFilter // Constrain repos by active branch filter
+	var activeBranchFilter string
+	if m.lockedBranchFilter {
+		activeBranchFilter = m.activeBranchFilter
+	}
 
 	return func() tea.Msg {
 		reposResult, filtered, err := m.loadRepoList(activeBranchFilter)
@@ -519,7 +529,6 @@ func (m model) fetchRepos() tea.Cmd {
 			return errMsg(fmt.Errorf("fetch repos: %w", err))
 		}
 
-		// Aggregate repos by display name
 		displayNameMap := make(map[string]*repoFilterItem)
 		identities := make(map[string][]string)
 		var displayNameOrder []string // Preserve order for stable display
@@ -543,11 +552,42 @@ func (m model) fetchRepos() tea.Cmd {
 				displayNameOrder = append(displayNameOrder, displayName)
 			}
 		}
-		repos := make([]repoFilterItem, len(displayNameOrder))
-		for i, name := range displayNameOrder {
-			repos[i] = *displayNameMap[name]
+		msg := reposMsg{identities: identities, branchFiltered: filtered}
+		var checkout *repoFilterItem
+		for _, item := range displayNameMap {
+			if slices.Contains(item.rootPaths, m.cwdRepoRoot) {
+				checkout = item
+			}
 		}
-		return reposMsg{repos: repos, identities: identities, branchFiltered: filtered}
+		if m.cwdRepoRoot != "" && !m.lockedRepoFilter && (checkout == nil || len(checkout.rootPaths) == 1) {
+			paths := []string{m.cwdRepoRoot}
+			// Shared counts are optional; keep the repo list if the lookup fails.
+			if history, err := m.loadBranchList(paths); err == nil {
+				count := history.TotalCount
+				if activeBranchFilter != "" {
+					count = 0
+					for _, b := range history.Branches {
+						if b.Name == activeBranchFilter {
+							count = b.Count
+							break
+						}
+					}
+				}
+				if checkout != nil {
+					checkout.historyCount = &count
+				} else if count > 0 {
+					name := cmp.Or(config.GetDisplayName(m.cwdRepoRoot, m.globalCfg), filepath.Base(m.cwdRepoRoot))
+					if displayNameMap[name] != nil {
+						name += " (current checkout)"
+					}
+					msg.checkout = &repoFilterItem{name: name, rootPaths: paths, historyCount: &count}
+				}
+			}
+		}
+		for _, name := range displayNameOrder {
+			msg.repos = append(msg.repos, *displayNameMap[name])
+		}
+		return msg
 	}
 }
 
@@ -587,6 +627,7 @@ func (m model) fetchBranchesForRepo(
 			repoIdx:      repoIdx,
 			rootPaths:    rootPaths,
 			branches:     branches,
+			totalCount:   branchResult.TotalCount,
 			expandOnLoad: expand,
 			searchSeq:    searchSeq,
 		}
@@ -1386,10 +1427,17 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 			}
 		}
 
+		// A review synced before this clone existed records a path that is
+		// not here, but the checkout has its commits.
+		repoPath := job.RepoPath
+		if _, err := os.Stat(repoPath); errors.Is(err, fs.ErrNotExist) {
+			repoPath = m.cwdRepoRoot
+		}
+
 		// Check if this is a range (contains "..")
 		if strings.Contains(job.GitRef, "..") {
 			// Fetch all commits in range
-			commits, err := git.GetRangeCommits(job.RepoPath, job.GitRef)
+			commits, err := git.GetRangeCommits(repoPath, job.GitRef)
 			if err != nil {
 				return commitMsgMsg{jobID: jobID, err: err}
 			}
@@ -1405,7 +1453,7 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 			fmt.Fprintf(&content, "Commits in %s (%d commits):\n\n", job.GitRef, len(commits))
 
 			for i, sha := range commits {
-				info, err := git.GetCommitInfo(job.RepoPath, sha)
+				info, err := git.GetCommitInfo(repoPath, sha)
 				if err != nil {
 					fmt.Fprintf(&content, "%d. %s: (error: %v)\n\n", i+1, gitrepo.ShortSHA(sha), err)
 					continue
@@ -1428,7 +1476,7 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 		}
 
 		// Single commit
-		info, err := git.GetCommitInfo(job.RepoPath, job.GitRef)
+		info, err := git.GetCommitInfo(repoPath, job.GitRef)
 		if err != nil {
 			return commitMsgMsg{jobID: jobID, err: err}
 		}

@@ -96,6 +96,13 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 		}, "daemon did not create runtime file or is not responding (myPID=%d, found %d runtimes)", myPID, len(runtimes))
 	}
 
+	// CI starts disabled in the minimal config. Enable it without restarting.
+	assert.NoError(t, os.WriteFile(configPath, []byte("max_workers = 1\n[ci]\nenabled = true\n"), 0o644))
+	assert.True(t, waitFor(t, 5*time.Second, func() bool {
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(dbPath), "daemon.log"))
+		return err == nil && bytes.Contains(data, []byte("CI poller started on reload"))
+	}), "daemon never started the CI poller after enabling CI")
+
 	// Trigger shutdown via context cancellation instead of sending OS signal
 	cancel()
 
@@ -163,13 +170,7 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 	dbPath, configPath := setupTestDaemon(t)
 	tmpDir := filepath.Dir(dbPath) // Extract isolated temp dir for binary build
 
-	// 1. Build a test binary
-	binPath := filepath.Join(tmpDir, "roborev-test")
-	// Use "." since we are in cmd/roborev package. The built daemon runs in a
-	// subprocess, so compile kit's test telemetry disable tag into that binary.
-	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", binPath, ".")
-	out, err := buildCmd.CombinedOutput()
-	require.NoError(t, err, "failed to build test binary:\n%s", out)
+	binPath := writeRoborev(t, tmpDir, "roborev-test", "")
 
 	// 2. Start daemon in subprocess
 	// Use an ephemeral port (0) to avoid conflicts
@@ -189,21 +190,7 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 
 	require.NoError(t, cmd.Start(), "failed to start daemon")
 
-	// Ensure cleanup in case of failure
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
-			_ = cmd.Process.Kill()
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-			}
-		}
-	})
+	exit := watchDaemonExit(t, cmd)
 
 	// 3. Wait for daemon to be ready
 	// The daemon writes runtime/daemon.<pid>.json
@@ -228,8 +215,8 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 	// 5. Wait for exit
 
 	select {
-	case err := <-done:
-		if err != nil {
+	case <-exit.done:
+		if err := exit.err; err != nil {
 			// Check if it's an exit status error. Ideally exit code 0.
 			if exitErr, ok := err.(*exec.ExitError); ok {
 				require.Condition(t, func() bool {
@@ -327,15 +314,7 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 	dbPath, configPath := setupTestDaemon(t)
 	tmpDir := filepath.Dir(dbPath)
 
-	binPath := filepath.Join(tmpDir, "roborev-test")
-	if runtime.GOOS == "windows" {
-		binPath += ".exe"
-	}
-	// The built daemon runs in a subprocess, so compile kit's test telemetry
-	// disable tag into that binary.
-	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", binPath, ".")
-	out, err := buildCmd.CombinedOutput()
-	require.NoError(t, err, "failed to build test binary: %s", out)
+	binPath := writeRoborev(t, tmpDir, "roborev-test", "")
 
 	cmd := exec.CommandContext(t.Context(), binPath, "daemon", "run",
 		"--db", dbPath,
@@ -348,17 +327,7 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 	cmd.Stderr = outputBuffer
 	require.NoError(t, cmd.Start(), "failed to start daemon")
 
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
-			_ = cmd.Process.Kill()
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-			}
-		}
-	})
+	exit := watchDaemonExit(t, cmd)
 
 	// Wait for the daemon to publish its runtime record and answer pings.
 	pid := cmd.Process.Pid
@@ -402,20 +371,43 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 	resp.Body.Close()
 
 	select {
-	case <-done:
-		// Daemon exited.
+	case <-exit.done:
+		require.NoError(t, exit.err, "daemon exited with an error. Output:\n%s", outputBuffer.String())
 	case <-time.After(15 * time.Second):
 		require.Fail(t, "daemon did not exit after /api/shutdown", "Output:\n%s", outputBuffer.String())
 	}
 	assert.False(t, daemon.ProcessExists(pid), "daemon process must be gone after shutdown")
 }
 
+// daemonExit is a started daemon's exit. Read err only after done is closed.
+type daemonExit struct {
+	done chan struct{}
+	err  error
+}
+
+// watchDaemonExit waits for cmd in the background and kills it when the test ends.
+func watchDaemonExit(t *testing.T, cmd *exec.Cmd) *daemonExit {
+	t.Helper()
+	exit := &daemonExit{done: make(chan struct{})}
+	go func() {
+		exit.err = cmd.Wait()
+		close(exit.done)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill() // does nothing once the daemon has exited
+		select {
+		case <-exit.done:
+		case <-time.After(2 * time.Second):
+		}
+	})
+	return exit
+}
+
 type isolatedUpdateDaemon struct {
 	cmd      *exec.Cmd
 	endpoint daemon.DaemonEndpoint
-	done     chan error
+	exit     *daemonExit
 	output   *syncBuffer
-	waited   bool
 }
 
 func TestUpdateDrainCutoverIntegration(t *testing.T) {
@@ -431,6 +423,10 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			repo := testutil.NewGitRepo(t)
 			firstSHA := repo.CommitFile("first.txt", "first\n", "first")
 			script := writeSlowUpdateAgent(t, dataDir)
+			release := filepath.Join(dataDir, "release")
+			holdUpdateAgent(t, script, release)
+			// The agent outlives a killed daemon, so end its wait if the test fails.
+			t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
 			configPath := filepath.Join(dataDir, "config.toml")
 			configBody := fmt.Sprintf("max_workers = 1\ncodex_cmd = %s\n", strconv.Quote(script))
 			require.NoError(t, os.WriteFile(configPath, []byte(configBody), 0o600))
@@ -440,6 +436,11 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			assertDaemonUpdateVersion(t, old.endpoint, "v-old")
 			active := enqueueUpdateJob(t, old.endpoint, repo.Path(), firstSHA)
 			waitForUpdateJobStatus(t, old.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
+			// A job counts as running before its agent starts, so wait for the agent too.
+			require.True(t, waitFor(t, 10*time.Second, func() bool {
+				_, err := os.Stat(release + ".started")
+				return err == nil
+			}), "the review agent never started")
 
 			session, err := prepareUpdateDaemon(
 				t.Context(), old.endpoint, "integration-owner", policy, io.Discard,
@@ -452,10 +453,23 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 				job, err := readUpdateJob(t.Context(), old.endpoint, queued.ID)
 				return err != nil || job.Status != storage.JobStatusQueued
 			}, 250*time.Millisecond, 25*time.Millisecond)
+			finishReview := func() { require.NoError(t, os.WriteFile(release, nil, 0o600)) }
+			if policy == policyWait {
+				// The held review keeps the old daemon draining until here.
+				finishReview()
+			}
 
 			drainCtx, cancelDrain := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancelDrain()
 			require.NoError(t, waitForPreparedDrain(drainCtx, session, io.Discard))
+			drained := getUpdateJob(t, old.endpoint, active.ID).Status
+			if policy == policyWait {
+				assert.Equal(t, storage.JobStatusDone, drained, "the old daemon finishes the review")
+			} else {
+				// The review is still held, so the drain ended by interrupting it.
+				assert.Equal(t, storage.JobStatusQueued, drained)
+				finishReview()
+			}
 			require.NoError(t, session.shutdown(t.Context()))
 			waitForIsolatedUpdateDaemonExit(t, old, 10*time.Second)
 
@@ -468,13 +482,6 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			shutdownIsolatedUpdateDaemon(t, replacement)
 		})
 	}
-}
-
-var updateDaemonBinaries struct {
-	once      sync.Once
-	oldBinary string
-	newBinary string
-	err       error
 }
 
 func TestPostCommitKeepsBusyOldDaemon(t *testing.T) {
@@ -516,35 +523,8 @@ func TestPostCommitKeepsBusyOldDaemon(t *testing.T) {
 
 func versionedUpdateDaemonBinaries(t *testing.T) (string, string) {
 	t.Helper()
-	updateDaemonBinaries.once.Do(func() {
-		buildDir, err := os.MkdirTemp(os.Getenv("ROBOREV_DATA_DIR"), "roborev-update-binaries-*")
-		if err != nil {
-			updateDaemonBinaries.err = err
-			return
-		}
-		updateDaemonBinaries.oldBinary, updateDaemonBinaries.err = buildVersionedUpdateDaemon(t.Context(), buildDir, "roborev-old", "v-old")
-		if updateDaemonBinaries.err != nil {
-			return
-		}
-		updateDaemonBinaries.newBinary, updateDaemonBinaries.err = buildVersionedUpdateDaemon(t.Context(), buildDir, "roborev-new", "v-new")
-	})
-	require.NoError(t, updateDaemonBinaries.err, "build versioned daemons")
-	return updateDaemonBinaries.oldBinary, updateDaemonBinaries.newBinary
-}
-
-func buildVersionedUpdateDaemon(ctx context.Context, dir, name, version string) (string, error) {
-	path := filepath.Join(dir, name)
-	cmd := exec.CommandContext(ctx,
-		"go", "build",
-		"-ldflags", "-X go.kenn.io/roborev/internal/version.Version="+version,
-		"-o", path, ".",
-	)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("build %s daemon: %w\n%s", version, err, out)
-	}
-	return path, nil
+	dir := t.TempDir()
+	return writeRoborev(t, dir, "roborev-old", "v-old"), writeRoborev(t, dir, "roborev-new", "v-new")
 }
 
 func writeSlowUpdateAgent(t *testing.T, dir string) string {
@@ -553,6 +533,7 @@ func writeSlowUpdateAgent(t *testing.T, dir string) string {
 	body := `#!/bin/sh
 case "$*" in
   *--help*) echo "usage: codex exec --json --sandbox --ignore-user-config"; exit 0 ;;
+  app-server*) exit 1 ;; # sign-in probe; only a review takes time
 esac
 sleep 2
 printf '%s\n' '{"type":"thread.started","thread_id":"integration-session"}'
@@ -562,12 +543,15 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{
 	return path
 }
 
+// holdUpdateAgent makes the fake agent wait until release exists. The agent creates
+// release.started once its review is running. It also stops when
+// the test's directory is gone, so a failed test leaves nothing running.
 func holdUpdateAgent(t *testing.T, script, release string) {
 	t.Helper()
 	body, err := os.ReadFile(script)
 	require.NoError(t, err)
 	require.Contains(t, string(body), "sleep 2")
-	body = bytes.Replace(body, []byte("sleep 2"), []byte("while [ ! -f "+strconv.Quote(release)+" ]; do sleep 0.05; done"), 1)
+	body = bytes.Replace(body, []byte("sleep 2"), []byte(fmt.Sprintf(": > %q\nwhile [ -d %q ] && [ ! -f %q ]; do sleep 0.05; done", release+".started", filepath.Dir(release), release)), 1)
 	require.NoError(t, os.WriteFile(script, body, 0o755))
 }
 
@@ -586,18 +570,8 @@ func startIsolatedUpdateDaemon(
 	cmd.Stderr = output
 	require.NoError(t, cmd.Start())
 	instance := &isolatedUpdateDaemon{
-		cmd: cmd, done: make(chan error, 1), output: output,
+		cmd: cmd, exit: watchDaemonExit(t, cmd), output: output,
 	}
-	go func() { instance.done <- cmd.Wait() }()
-	t.Cleanup(func() {
-		if !instance.waited {
-			_ = cmd.Process.Kill()
-			select {
-			case <-instance.done:
-			case <-time.After(2 * time.Second):
-			}
-		}
-	})
 	// Wall-clock wait: update daemon subprocess exit.
 	require.Eventually(t, func() bool {
 		info, err := daemon.ReadRuntimeForPID(cmd.Process.Pid)
@@ -614,16 +588,12 @@ func waitForIsolatedUpdateDaemonExit(
 	t *testing.T, instance *isolatedUpdateDaemon, timeout time.Duration,
 ) {
 	t.Helper()
-	exited := false
-	var exitErr error
 	select {
-	case exitErr = <-instance.done:
-		exited = true
-		instance.waited = true
+	case <-instance.exit.done:
 	case <-time.After(timeout):
+		require.FailNow(t, "daemon exit timed out", "output:\n%s", instance.output.String())
 	}
-	require.True(t, exited, "daemon exit timed out; output:\n%s", instance.output.String())
-	require.NoError(t, exitErr, "daemon output:\n%s", instance.output.String())
+	require.NoError(t, instance.exit.err, "daemon output:\n%s", instance.output.String())
 }
 
 func shutdownIsolatedUpdateDaemon(t *testing.T, instance *isolatedUpdateDaemon) {
@@ -728,13 +698,7 @@ func assertDaemonUpdateVersion(
 // running.
 func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 	binDir := t.TempDir()
-	binPath := filepath.Join(binDir, "roborev-test")
-	if runtime.GOOS == "windows" {
-		binPath += ".exe"
-	}
-	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", binPath, ".")
-	out, err := buildCmd.CombinedOutput()
-	require.NoError(t, err, "failed to build test binary: %s", out)
+	binPath := writeRoborev(t, binDir, "roborev-test", "")
 
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("README.md", "hello\n", "initial commit")
@@ -847,20 +811,18 @@ func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 		runCmd.Stderr = output
 		require.NoError(t, runCmd.Start())
 
-		done := make(chan error, 1)
-		go func() { done <- runCmd.Wait() }()
+		exit := watchDaemonExit(t, runCmd)
 		var info *daemon.RuntimeInfo
 		t.Cleanup(func() {
-			if info != nil {
-				shutdownDaemon(t, info)
-			} else {
-				_ = runCmd.Process.Kill()
+			if info == nil {
+				return // never became ready; watchDaemonExit kills it
 			}
+			shutdownDaemon(t, info)
 			select {
-			case <-done:
+			case <-exit.done:
+				assert.NoError(t, exit.err, "daemon exited with an error. Output:\n%s", output.String())
 			case <-time.After(5 * time.Second):
-				_ = runCmd.Process.Kill()
-				<-done
+				assert.Fail(t, "daemon did not exit after shutdown", "Output:\n%s", output.String())
 			}
 		})
 

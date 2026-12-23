@@ -1813,3 +1813,23 @@ func TestSSEPendingRefreshStateMachine(t *testing.T) {
 		assert.False(m.ssePendingRefresh, "should not set flag when not loading")
 	})
 }
+
+func TestIncompletePanelFixKey(t *testing.T) {
+	t.Parallel()
+	m := newModel(testEndpoint, withExternalIODisabled())
+	m.tasksEnabled = true
+	job := storage.ReviewJob{ID: 42, Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Verdict: new("F"), FindingCounts: &storage.FindingCounts{}}
+	m.jobs = []storage.ReviewJob{job}
+	m.selectedIdx, m.selectedJobID = 0, 42
+	m.currentView = viewQueue
+	job.FindingCounts = nil
+	m.currentReview = &storage.Review{Job: &job, VerdictBool: new(0), StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "Incomplete", "verdict": "fail", "findings": []any{}}}
+	for range 2 {
+		result, cmd := m.Update(keyPressMsg('F'))
+		updated := result.(model)
+		assert.Nil(t, cmd)
+		assert.Contains(t, updated.flashMessage, "Rerun this panel")
+		assert.False(t, updated.reviewFixPanelOpen)
+		m.currentView = viewReview
+	}
+}

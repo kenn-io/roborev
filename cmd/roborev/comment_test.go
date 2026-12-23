@@ -3,6 +3,9 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"uuid"
 
@@ -10,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func mockCommentHandler(t *testing.T, receivedJobID *int64) http.HandlerFunc {
@@ -168,4 +172,73 @@ func TestCommentJobFlag(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCommentInvalidUTF8(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"positional", []string{"42", "fixed caf\xe9"}},
+		{"flag", []string{"42", "-m", "fixed caf\xe9"}},
+		{"editor", []string{"42"}},
+		{"ref", []string{"bad\xffref", "ok"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "editor" {
+				if runtime.GOOS == "windows" {
+					t.Skip("requires a shell editor")
+				}
+				editor := filepath.Join(t.TempDir(), "editor")
+				require.NoError(t, os.WriteFile(editor, []byte("#!/bin/sh\nprintf 'fixed caf\\351' > \"$1\"\n"), 0o755))
+				t.Setenv("EDITOR", editor)
+			}
+			var got map[string]any
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+				w.WriteHeader(http.StatusCreated)
+			}))
+			cmd := commentCmd()
+			cmd.SetArgs(append(tc.args, "--commenter", "Ren\xe9"))
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			err := cmd.Execute()
+			if tc.name == "ref" {
+				require.ErrorContains(t, err, "encode comment request")
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "fixed caf�", got["comment"])
+			assert.Equal(t, "Ren�", got["commenter"])
+		})
+	}
+}
+
+func TestCommentResolvesInvalidUTF8Ref(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	repo.Run("tag", "bad\xff")
+	chdir(t, repo.Root)
+	var got map[string]any
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		w.WriteHeader(http.StatusCreated)
+	}))
+	cmd := commentCmd()
+	cmd.SetArgs([]string{"bad\xff", "ok"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, repo.HeadSHA(), got["sha"])
+}
+
+func TestCommentUnresolvedInvalidUTF8Ref(t *testing.T) {
+	chdir(t, testutil.InitTestRepo(t).Root)
+	old := serverAddr
+	serverAddr = "http://["
+	t.Cleanup(func() { serverAddr = old })
+	cmd := commentCmd()
+	cmd.SetArgs([]string{"missing\xff", "ok"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	require.ErrorContains(t, cmd.Execute(), "invalid UTF-8")
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ var errStartFixSession = errors.New("could not start fix in the requested sessio
 
 // fixSessionTracker selects the session for each implementation call.
 type fixSessionTracker struct {
+	workflow          agent.WorkflowConfig
 	enabled           bool        // --resume or --resume-session passed
 	base              agent.Agent // resolved once (already WithAgentic/WithReasoning/WithModel)
 	last              string      // supplied session ID or latest non-empty captured ID
@@ -115,13 +117,28 @@ func ensureBaseAgent(repoRoot string, opts fixOptions, tracker *fixSessionTracke
 	if tracker.base != nil {
 		return nil
 	}
-	base, err := resolveFixAgent(repoRoot, opts)
+	workflow, err := resolveFixWorkflow(repoRoot, opts)
+	if err == nil {
+		tracker.workflow = workflow
+		tracker.base, err = buildFixAgent(workflow, opts)
+	}
 	if err != nil {
 		if tracker.initial {
 			return fmt.Errorf("%w: %w", errStartFixSession, err)
 		}
 		return err
 	}
-	tracker.base = base
 	return nil
+}
+
+func (t *fixSessionTracker) failover(ctx context.Context, opts fixOptions, stderr io.Writer) agent.Agent {
+	if opts.resumeSession != "" || opts.goal {
+		return nil
+	}
+	backup := foregroundBackup(ctx, stderr, t.workflow, t.base.Name())
+	if backup == nil {
+		return nil
+	}
+	t.base, t.last = backup.WithAgentic(true), ""
+	return t.base
 }

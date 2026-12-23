@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -222,16 +223,28 @@ func TestFindExistingComment_FoundNewestMatch(t *testing.T) {
 	assert.Equal(t, int64(30), id)
 }
 
-func TestFindExistingComment_Error(t *testing.T) {
-	api := newCommentAPIServer(t)
-	api.listIssueStatus = http.StatusInternalServerError
-	srv := httptest.NewServer(http.HandlerFunc(api.handler))
-	defer srv.Close()
+// handlerTransport answers requests from handler without a socket, so a test can
+// run in a synctest bubble and retry delays pass at once.
+func handlerTransport(handler http.HandlerFunc) *http.Client {
+	return &http.Client{Transport: retryTransport(func(r *http.Request) (*http.Response, error) {
+		recorder := httptest.NewRecorder()
+		handler(recorder, r)
+		response := recorder.Result()
+		response.Request = r
+		return response, nil
+	})}
+}
 
-	client := newTestGitHubClient(t, "", srv)
-	_, err := client.FindExistingComment(t.Context(), "owner/repo", 1)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "list issue comments")
+func TestFindExistingComment_Error(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := newCommentAPIServer(t)
+		api.listIssueStatus = http.StatusInternalServerError
+		client, err := NewClient("", WithBaseURL("https://github.example.com/"), WithHTTPClient(handlerTransport(api.handler)))
+		require.NoError(t, err)
+		_, err = client.FindExistingComment(t.Context(), "owner/repo", 1)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "list issue comments")
+	})
 }
 
 func TestUpsertPRComment(t *testing.T) {
