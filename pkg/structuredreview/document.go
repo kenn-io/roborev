@@ -233,6 +233,12 @@ type Check struct {
 	Findings []CheckedFinding `json:"findings"`
 }
 
+// CheckLabel records how the independent labeler classified a kept finding.
+type CheckLabel struct {
+	Label  string `json:"label"`
+	Reason string `json:"reason"`
+}
+
 // CheckedFinding is one finding the checker tried and what became of it.
 type CheckedFinding struct {
 	Outcome string `json:"outcome"`
@@ -244,6 +250,7 @@ type CheckedFinding struct {
 	// whose Evidence and Reason are both set; it is kept otherwise, including
 	// when Verdicts is empty.
 	Verdicts []CheckVerdict `json:"verdicts"`
+	Labels   []CheckLabel   `json:"labels,omitempty"`
 }
 
 // CheckVerdict is one verdict as the checker returned it. A member the
@@ -412,6 +419,7 @@ type checkedFindingWire struct {
 	Outcome  string         `json:"outcome"`
 	Finding  *findingWire   `json:"finding"`
 	Verdicts []CheckVerdict `json:"verdicts"`
+	Labels   []CheckLabel   `json:"labels,omitempty"`
 }
 
 type findingWire struct {
@@ -551,6 +559,7 @@ func decodeCheck(wire checkWire, version int) (Check, error) {
 	}
 	for i, entry := range wire.Findings {
 		checked := &check.Findings[i]
+		checked.Labels = entry.Labels
 		checked.Outcome = strings.ToLower(strings.TrimSpace(entry.Outcome))
 		if checked.Outcome != CheckKept && checked.Outcome != CheckDropped {
 			return Check{}, fmt.Errorf("finding %d has invalid outcome %q", i+1, entry.Outcome)
