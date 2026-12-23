@@ -416,6 +416,7 @@ func TestDetectCIPullRequest(t *testing.T) {
 			}{
 				{name: "environment request", want: want},
 				{name: "matching request", opts: ciReviewOpts{pr: 42, ghRepo: "acme/source", glRepo: "acme/source"}, want: want},
+				{name: "repository case", opts: ciReviewOpts{pr: 42, ghRepo: "Acme/Source", glRepo: "Acme/Source"}, want: want},
 				{name: "different request", opts: ciReviewOpts{pr: 7}},
 				{name: "different repository with same number", opts: ciReviewOpts{pr: 42, ghRepo: "acme/other", glRepo: "acme/other"}},
 				{name: "different host with same repository and number", opts: ciReviewOpts{pr: 42, ghRepo: "acme/source", glRepo: "acme/source", glHost: "https://other.example.com"}, env: map[string]string{"GITHUB_API_URL": "https://other.example.com/api/v3/"}},

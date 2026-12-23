@@ -1070,8 +1070,9 @@ func detectCIPullRequest(forge ciForge, opts ciReviewOpts) prompt.PullRequest {
 
 func matchesCIRepository(repoFlag, ciRepo, host, serverURL string) bool {
 	server, err := url.Parse(serverURL)
+	repoMatches := repoFlag == "" || strings.EqualFold(repoFlag, ciRepo)
 	return err == nil && server.Host != "" && ciRepo != "" &&
-		(repoFlag == "" || repoFlag == ciRepo) && strings.EqualFold(host, server.Host)
+		repoMatches && strings.EqualFold(host, server.Host)
 }
 
 // detectPRNumber attempts to auto-detect the PR number from
