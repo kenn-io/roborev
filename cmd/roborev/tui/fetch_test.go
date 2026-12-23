@@ -249,7 +249,7 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
-	m := newModel(testEndpointFromURL(srv.URL), withExternalIODisabled(), withAutoFilterRepo(fresh.Root))
+	m := newModel(testEndpointFromURL(srv.URL), withExternalIODisabled(), withAutoFilterRepo(filepath.ToSlash(fresh.Root)))
 	m, _ = updateModel(t, m, m.fetchRepoNames()())
 	check := func(m model, want ...int64) {
 		t.Helper()

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -1428,9 +1427,10 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 		}
 
 		// A review synced before this clone existed records a path that is
-		// not here, but the checkout has its commits.
+		// not here, but the checkout has its commits. The path can also be a
+		// remote URL, which Windows rejects as an invalid name.
 		repoPath := job.RepoPath
-		if _, err := os.Stat(repoPath); errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Stat(repoPath); err != nil {
 			repoPath = m.cwdRepoRoot
 		}
 
