@@ -248,7 +248,7 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 		{[]string{"comment", "--job", "0", "message"}, 4, "roborev comment --help"},
 		{[]string{"show", "--job", "abc"}, 4, "roborev show --help"},
 		{[]string{"show"}, 4, "roborev show --job"},
-		{[]string{"wait", "--sha", "HEAD"}, 4, "commit"},
+		{[]string{"wait", "--sha", "HEAD"}, 4, "roborev wait --job 42"},
 		{[]string{"config", "get", "not_a_key"}, 4, "roborev config list"},
 		{[]string{"analyze", "--show-prompt", "invalid"}, 4, "roborev analyze --help"},
 		{[]string{"snooze", "invalid"}, 4, "roborev snooze --help"},
