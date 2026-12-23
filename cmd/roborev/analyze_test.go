@@ -792,6 +792,17 @@ func setupBranchTestRepo(t *testing.T) *TestGitRepo {
 func TestGetBranchFiles(t *testing.T) {
 	cmd, _ := newTestCmd(t)
 
+	t.Run("fix ignores a tag with the branch name", func(t *testing.T) {
+		repo := setupBranchTestRepo(t)
+		repo.Run("tag", "feature", "main")
+		files, sha, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+			branch: "feature", baseBranch: "main", fix: true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, repo.Run("rev-parse", "HEAD"), sha)
+		assert.Contains(t, files, "new.go")
+	})
+
 	t.Run("fix refuses another branch", func(t *testing.T) {
 		repo := setupBranchTestRepo(t)
 		repo.SetHeadBranch("main")

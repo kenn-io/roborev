@@ -253,6 +253,37 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	}
 }
 
+func TestAnalyzeFixBranchSwitchDuringWait(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	repo := setupBranchTestRepo(t)
+	t.Chdir(repo.Dir)
+	ts, state := newMockServer(t, MockServerOpts{
+		ReviewOutput: "Remove duplicate code",
+		OnJobs: func(w http.ResponseWriter, r *http.Request) {
+			if !r.URL.Query().Has("id") {
+				writeJobs(w, nil)
+				return
+			}
+			repo.Run("checkout", "main")
+			writeJobs(w, []storage.ReviewJob{{ID: 1, Branch: "feature", Status: storage.JobStatusDone}})
+		},
+	})
+	daemonFromHandler(t, ts.Config.Handler)
+	calls := 0
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "branch-fix", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		calls++
+		repo.CommitFile("base.go", "package main\n// fixed\n", "Apply fix")
+		return "Done", nil
+	}})
+	cmd := analyzeCmd()
+	cmd.SetArgs([]string{"refactor", "--fix", "--branch=feature", "--base", "main", "--agent", "test", "--fix-agent", "branch-fix"})
+	err := cmd.ExecuteContext(t.Context())
+	require.Equal(t, "main", repo.Run("branch", "--show-current"))
+	assert.Error(t, err)
+	assert.Zero(t, calls, "fix agent ran on main")
+	assert.Zero(t, state.Closes(), "analysis job was closed")
+}
+
 func TestAnalyzeFixUncommitted(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
