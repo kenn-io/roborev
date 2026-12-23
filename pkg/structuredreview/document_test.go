@@ -385,3 +385,8 @@ func TestFindingFoldsExceptions(t *testing.T) {
 		})
 	}
 }
+
+func TestMarkdownCleanPanel(t *testing.T) {
+	doc := Document{Summary: "No issues found.", Verdict: "pass"}
+	assert.Equal(t, "## Summary\n\nNo issues found.\n", doc.Markdown(""))
+}
