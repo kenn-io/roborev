@@ -240,9 +240,9 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 
 	gitRef := "run"
 	if opts.label != "" {
-		gitRef = opts.label
+		gitRef = strings.ToValidUTF8(opts.label, "\uFFFD")
 	}
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:     repoRoot,
 		GitRef:       gitRef,
 		Agent:        opts.agentName,
@@ -251,6 +251,9 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 		CustomPrompt: fullPrompt,
 		Agentic:      opts.agentic,
 	})
+	if err != nil {
+		return err
+	}
 
 	ep := getDaemonEndpoint()
 	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(reqBody))

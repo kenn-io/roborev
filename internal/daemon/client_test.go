@@ -468,6 +468,22 @@ func TestFindPendingJobForRef(t *testing.T) {
 	}
 }
 
+func TestHTTPClientInvalidUTF8(t *testing.T) {
+	client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		assertRequest(t, r, http.MethodPost, "/api/comment")
+		var got AddCommentRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		assert.Equal(t, "fixed caf�", got.Comment)
+		assert.Equal(t, "Ren�", got.Commenter)
+		w.WriteHeader(http.StatusCreated)
+	})
+	require.NoError(t, client.AddComment(t.Context(), 42, "Ren\xe9", "fixed caf\xe9"))
+	for _, tc := range []struct{ path, ref string }{{"/bad\xff", "HEAD"}, {"/repo", "bad\xff"}} {
+		_, err := client.EnqueueReview(t.Context(), tc.path, tc.ref, "")
+		require.ErrorContains(t, err, "encode enqueue request")
+	}
+}
+
 func TestHTTPClientBindCheckout(t *testing.T) {
 	root, run := createTestGitRepo(t)
 	linked := filepath.Join(t.TempDir(), "linked")

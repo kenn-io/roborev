@@ -226,6 +226,17 @@ type AnalyzeJobInfo struct {
 	File  string `json:"file,omitempty"` // Only set in per-file mode
 }
 
+func (result AnalyzeResult) writeJSON(cmd *cobra.Command) error {
+	for i, path := range result.Files {
+		result.Files[i] = strings.ToValidUTF8(path, "\uFFFD")
+	}
+	for i, job := range result.Jobs {
+		result.Jobs[i].File = strings.ToValidUTF8(job.File, "\uFFFD")
+	}
+	enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.AllowInvalidUTF8(true))
+	return json.MarshalEncode(enc, result)
+}
+
 func listAnalysisTypes(cmd *cobra.Command) error {
 	cmd.Println("Available analysis types:")
 	cmd.Println()
@@ -367,8 +378,7 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 			AnalysisType: analysisType.Name,
 			Files:        relPaths,
 		}
-		enc := jsontext.NewEncoder(cmd.OutOrStdout())
-		return json.MarshalEncode(enc, result)
+		return result.writeJSON(cmd)
 	}
 
 	if !opts.quiet {
@@ -460,8 +470,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 			AnalysisType: analysisType.Name,
 			Files:        fileNames,
 		}
-		enc := jsontext.NewEncoder(cmd.OutOrStdout())
-		return json.MarshalEncode(enc, result)
+		return result.writeJSON(cmd)
 	}
 
 	if !opts.quiet {
@@ -532,7 +541,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 		return nil, fmt.Errorf("resolve analyze config: %w", err)
 	}
 
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:          repoRoot,
 		GitRef:            label, // Use analysis type name as the TUI label
 		Branch:            branch,
@@ -546,6 +555,9 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 		AnalysisFiles:     normalizeAnalysisFileList(files),
 		AnalysisCommitSHA: opts.analysisCommitSHA,
 	})
+	if err != nil {
+		return nil, err
+	}
 
 	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {

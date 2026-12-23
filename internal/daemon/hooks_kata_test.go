@@ -142,6 +142,16 @@ func runKataHookFor(t *testing.T, event Event, repoDir string) []kata.CreateReq 
 	return fake.CreateReqs
 }
 
+func TestRunKataHookPreservesUTF8Subject(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("app.txt", "one\n", "Actualiser le café")
+	repo.Run("config", "i18n.logOutputEncoding", "ISO-8859-1")
+
+	reqs := runKataHookFor(t, Event{Type: "review.completed", Verdict: "F", JobID: 9, RepoName: "api", SHA: sha}, repo.Path())
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "Review findings for api ("+sha[:7]+"): Actualiser le café", reqs[0].Title)
+}
+
 func TestRunKataHookLinksLandedCommitAndPullRequest(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	parent := repo.CommitFile("app.txt", "one\n", "initial")

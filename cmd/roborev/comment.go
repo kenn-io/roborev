@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/spf13/cobra"
@@ -78,20 +79,19 @@ Examples:
 				}
 				jobID = id
 			} else {
-				// Auto-detect: try git object first, then job ID
-				// A numeric string could be either - check if it resolves as a git object first
+				// A numeric ref can also be a Git object.
 				if root, err := gitrepo.Root(ctx, "."); err == nil {
 					if resolved, err := gitrepo.Resolve(ctx, root, ref); err == nil {
 						sha = resolved
 					}
 				}
 
-				// If not a valid git object, try parsing as job ID
 				if sha == "" {
 					if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
 						jobID = id
+					} else if !utf8.ValidString(ref) {
+						return validationErr(cmd, fmt.Errorf("encode comment request: invalid UTF-8 in ref"))
 					} else {
-						// Not a valid git object or job ID - use ref as-is
 						sha = ref
 					}
 				}
@@ -162,14 +162,20 @@ Examples:
 				}
 			}
 
+			message = strings.ToValidUTF8(message, "\uFFFD")
+			commenter = strings.ToValidUTF8(commenter, "\uFFFD")
 			if rebuttalOpts.enabled {
+				rebuttalOpts.finding = strings.ToValidUTF8(rebuttalOpts.finding, "\uFFFD")
 				return runCommentRebuttal(cmd, jobID, commenter, message, rebuttalOpts)
 			}
 
-			reqBody, _ := json.Marshal(daemon.AddCommentRequest{
+			reqBody, err := json.Marshal(daemon.AddCommentRequest{
 				JobID: jobID, SHA: sha, Commenter: commenter, Comment: message,
 				ExpectedReviewUUID: expectedReviewUUID,
 			})
+			if err != nil {
+				return fmt.Errorf("encode comment request: %w", err)
+			}
 			resp, err := ep.APIClient(5*time.Second).AddCommentRaw(ctx, nil, roborevclient.WithBody(reqBody))
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)
