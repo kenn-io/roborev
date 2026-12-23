@@ -654,10 +654,6 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		fixModel = opts.model
 	}
 
-	if !opts.quiet {
-		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", fixAgentName)
-	}
-
 	headBefore, before, err := stateBeforeFix(ctx, repoRoot)
 	if err != nil {
 		return err
@@ -852,6 +848,7 @@ func runFixAgent(cmd *cobra.Command, repoPath, agentName, model, reasoning, prom
 	if quiet {
 		out = io.Discard
 	} else {
+		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", a.Name())
 		fmtr = streamfmt.New(
 			cmd.OutOrStdout(),
 			streamfmt.WriterIsTerminal(cmd.OutOrStdout()),

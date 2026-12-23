@@ -126,7 +126,7 @@ func TestLocalReviewWithDirtyDiff(t *testing.T) {
 	err = h.run(runOpts{Dirty: true, Agent: "test", Reasoning: "fast"})
 	require.NoError(t, err, "Expected no error, got: %v")
 
-	// We don't check output for diff content because agent output is mocked.
+	h.assertOutputContains("Running test review (model: agent default, reasoning: fast)")
 	h.assertOutputContains("No issues found.")
 }
 

@@ -773,11 +773,13 @@ func TestRunFixAgent(t *testing.T) {
 
 	cmd, output := newTestCmd(t)
 
-	// Use the built-in test agent
-	err := runFixAgent(cmd, tmpDir, "test", "", "fast", "Fix the issues", false)
+	data := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", data)
+	require.NoError(t, os.WriteFile(filepath.Join(data, "config.toml"), []byte(`fix_agent = "test"`), 0o600))
+	err := runFixAgent(cmd, tmpDir, "", "", "fast", "Fix the issues", false)
 	require.NoError(t, err, "runFixAgent failed: %v")
 
-	// Test agent should produce output
+	assert.Contains(t, output.String(), "Running fix agent (test) to apply changes...")
 	require.NotZero(t, output.Len(), "expected output from test agent")
 }
 
