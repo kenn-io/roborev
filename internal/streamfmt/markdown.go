@@ -1,6 +1,7 @@
 package streamfmt
 
 import (
+	"bytes"
 	"regexp"
 
 	"charm.land/glamour/v2/ansi"
@@ -68,17 +69,29 @@ func (p rawTextBlockParser) Open(parent ast.Node, reader text.Reader, pc parser.
 	return nil, parser.NoChildren
 }
 
-type literalHTMLBlocks struct{}
+type literalReviewText struct{}
 
-func (literalHTMLBlocks) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
-	preserveHTMLBlocks(doc)
+func (literalReviewText) Transform(doc *ast.Document, reader text.Reader, _ parser.Context) {
+	preserveReviewText(doc, reader.Source())
 }
 
-func preserveHTMLBlocks(parent ast.Node) {
+func preserveReviewText(parent ast.Node, source []byte) {
 	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
+		// Glamour unescapes HTML entities once, even inside inline code.
+		if span, ok := child.(*ast.CodeSpan); ok {
+			for part := span.FirstChild(); part != nil; part = part.NextSibling() {
+				value := part.(*ast.Text).Value(source)
+				if bytes.ContainsRune(value, '&') {
+					escaped := ast.NewString(bytes.ReplaceAll(value, []byte("&"), []byte("&amp;")))
+					span.ReplaceChild(span, part, escaped)
+					part = escaped
+				}
+			}
+			continue
+		}
 		block, ok := child.(*ast.HTMLBlock)
 		if !ok {
-			preserveHTMLBlocks(child)
+			preserveReviewText(child, source)
 			continue
 		}
 		code := ast.NewCodeBlock()
@@ -110,7 +123,7 @@ func NewMarkdownRenderer(glamourStyle ansi.StyleConfig, wrapWidth int) goldmark.
 	}
 	p := parser.NewParser(
 		parser.WithBlockParsers(blocks...),
-		parser.WithASTTransformers(util.Prioritized(literalHTMLBlocks{}, 100)),
+		parser.WithASTTransformers(util.Prioritized(literalReviewText{}, 100)),
 		parser.WithInlineParsers(inlines...),
 		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
 		parser.WithAutoHeadingID(),
