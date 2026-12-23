@@ -42,7 +42,7 @@ you explicitly replace it with --force. Use init for the complete setup.`, examp
 	"install-hook repair": {long: `Repair roborev-managed hook registrations after executable paths or git
 hook configuration change. This works on existing managed hooks; install-hook
 creates registrations in a repository that has none.`, example: `  roborev install-hook repair`},
-	"uninstall-hook": {long: `Remove roborev's managed post-commit, post-rewrite and pre-push hooks from
+	"uninstall-hook": {long: `Remove roborev's managed post-commit, post-rewrite, post-applypatch, and pre-push hooks from
 the current repository. Existing review records remain in the daemon.`, example: `  roborev uninstall-hook`},
 	"post-commit": {long: `Git calls this entry point after a commit to enqueue its review according
 to repository policy. Normally install-hook registers it for you; use review

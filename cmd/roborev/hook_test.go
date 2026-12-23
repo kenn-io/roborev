@@ -963,7 +963,7 @@ func setupHuskyHooks(t *testing.T) (*testutil.TestRepo, string) {
 	dir := filepath.Join(repo.Root, ".husky", "_")
 	repo.Run("config", "core.hooksPath", dir)
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range githook.HookNames {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n. \"${0%/*}/h\"\n"), 0o644))
 	}
 	return repo, dir
@@ -987,7 +987,7 @@ func TestHuskyUninstall(t *testing.T) {
 		require.NoError(t, githook.InstallAllWithOptions(hooks, githook.InstallOptions{}))
 	}
 	require.NoError(t, uninstallHookCmd().Execute())
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range githook.HookNames {
 		assert.NoFileExists(t, filepath.Join(filepath.Dir(dir), name))
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		require.NoError(t, err)

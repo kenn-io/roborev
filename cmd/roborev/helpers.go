@@ -136,7 +136,7 @@ func autoInstallHooks(ctx context.Context, repoPath string) {
 	if err != nil {
 		return
 	}
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range githook.HookNames {
 		marker := githook.VersionMarker(name)
 		if githook.NeedsUpgradeInDir(hooksDir, name, marker) ||
 			githook.MissingInDir(hooksDir, name) {

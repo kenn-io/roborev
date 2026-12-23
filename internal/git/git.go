@@ -2167,6 +2167,16 @@ func GetRangeStartCtx(ctx context.Context, repoPath, rangeRef string) (string, e
 	return ResolveSHACtx(ctx, repoPath, start)
 }
 
+// IsApplyingPatches distinguishes git am from git rebase --apply.
+func IsApplyingPatches(repoPath string) bool {
+	dir, err := ResolveGitDir(repoPath)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(dir, "rebase-apply", "applying"))
+	return err == nil
+}
+
 // IsRebaseInProgress returns true if a rebase operation is in progress
 func IsRebaseInProgress(repoPath string) bool {
 	cmd := newGitCmd("rev-parse", "--git-dir")

@@ -75,10 +75,11 @@ func HasRealErrors(err error) bool {
 // Bump these when the hook template changes to trigger
 // upgrade warnings and auto-upgrades.
 const (
-	PostCommitVersionMarker  = "post-commit hook v7"
-	PostRewriteVersionMarker = "post-rewrite hook v4"
-	PrePushVersionMarker     = "pre-push hook v4"
-	roborevHookEndMarker     = "# roborev hook end"
+	PostCommitVersionMarker     = "post-commit hook v7"
+	PostRewriteVersionMarker    = "post-rewrite hook v4"
+	PostApplypatchVersionMarker = "post-applypatch hook v1"
+	PrePushVersionMarker        = "pre-push hook v4"
+	roborevHookEndMarker        = "# roborev hook end"
 )
 
 // VersionMarker returns the current version marker for a hook.
@@ -88,6 +89,8 @@ func VersionMarker(hookName string) string {
 		return PostCommitVersionMarker
 	case "post-rewrite":
 		return PostRewriteVersionMarker
+	case "post-applypatch":
+		return PostApplypatchVersionMarker
 	case "pre-push":
 		return PrePushVersionMarker
 	default:
@@ -452,6 +455,14 @@ var hookTemplates = map[string]hookTemplate{
 		embeddableBody: replayStdin("post-rewrite", "remap --quiet"),
 		endMarker:      roborevHookEndMarker + "\n",
 	},
+	"post-applypatch": {
+		marker:         PostApplypatchVersionMarker,
+		comment:        "reviews patches applied by git am",
+		funcName:       "_roborev_applypatch",
+		standaloneBody: `"$ROBOREV" post-commit` + "\n" + roborevHookEndMarker,
+		embeddableBody: `"$ROBOREV" post-commit`,
+		endMarker:      roborevHookEndMarker + "\n",
+	},
 	"pre-push": {
 		marker:         PrePushVersionMarker,
 		comment:        "flushes pending post-commit batches before push",
@@ -656,7 +667,7 @@ func renderUpdatedHookContent(
 // It attempts all hooks and returns a joined error if any fail.
 func InstallAllWithOptions(hooksDir string, opts InstallOptions) error {
 	var errs []error
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range HookNames {
 		if err := InstallWithOptions(hooksDir, name, opts); err != nil {
 			errs = append(errs, err)
 		}
@@ -825,6 +836,8 @@ func isRoborevMarker(line string) bool {
 		trimmed, "# roborev post-commit hook",
 	) || strings.HasPrefix(
 		trimmed, "# roborev post-rewrite hook",
+	) || strings.HasPrefix(
+		trimmed, "# roborev post-applypatch hook",
 	) || strings.HasPrefix(
 		trimmed, "# roborev pre-push hook",
 	)

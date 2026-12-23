@@ -316,6 +316,7 @@ hooks. Otherwise, choose one of these options:
     hooks. They run in every repository that uses that directory.
 
     - `post-commit`: `roborev post-commit`
+    - `post-applypatch`: `roborev post-commit` for each commit from `git am`
     - `post-rewrite`: `roborev remap --quiet`
     - `pre-push`: `roborev post-commit --flush-push || true`
 

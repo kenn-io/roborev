@@ -93,7 +93,7 @@ func uninstallHookCmd() *cobra.Command {
 }
 
 func uninstallHooks(dir string) error {
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range githook.HookNames {
 		if err := githook.Uninstall(filepath.Join(dir, name)); err != nil {
 			return err
 		}

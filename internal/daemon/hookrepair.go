@@ -65,11 +65,10 @@ func repairRepoHooksAtStartup(ctx context.Context, root, binaryPath string) {
 	if _, err := githook.RepairRepoHooks(ctx, root, binaryPath); err != nil {
 		log.Printf("Warning: failed to repair hooks in %s: %v", root, err)
 	}
-	if githook.Missing(ctx, root, "post-rewrite") {
-		log.Printf("Warning: missing post-rewrite hook in %s -- run 'roborev init' to install", root)
-	}
-	if githook.Missing(ctx, root, "pre-push") {
-		log.Printf("Warning: missing pre-push hook in %s -- run 'roborev init' to install", root)
+	for _, name := range githook.HookNames[1:] {
+		if githook.Missing(ctx, root, name) {
+			log.Printf("Warning: missing %s hook in %s -- run 'roborev init' to install", name, root)
+		}
 	}
 }
 
@@ -87,21 +86,12 @@ func ReadOnlyHookWarnings(ctx context.Context, root, binaryPath string) []string
 		warnings = append(warnings,
 			fmt.Sprintf("Warning: post-commit hook in %s points at a stale roborev binary -- run 'roborev init' to update it", root))
 	}
-	if githook.NeedsUpgrade(ctx, root, "post-rewrite", githook.PostRewriteVersionMarker) ||
-		githook.Missing(ctx, root, "post-rewrite") {
-		warnings = append(warnings,
-			fmt.Sprintf("Warning: missing or outdated post-rewrite hook in %s -- run 'roborev init' to install", root))
-	} else if githook.HookBinaryStale(ctx, root, "post-rewrite", binaryPath) {
-		warnings = append(warnings,
-			fmt.Sprintf("Warning: post-rewrite hook in %s points at a stale roborev binary -- run 'roborev init' to update it", root))
-	}
-	if githook.NeedsUpgrade(ctx, root, "pre-push", githook.PrePushVersionMarker) ||
-		githook.Missing(ctx, root, "pre-push") {
-		warnings = append(warnings,
-			fmt.Sprintf("Warning: missing or outdated pre-push hook in %s -- run 'roborev init' to install", root))
-	} else if githook.HookBinaryStale(ctx, root, "pre-push", binaryPath) {
-		warnings = append(warnings,
-			fmt.Sprintf("Warning: pre-push hook in %s points at a stale roborev binary -- run 'roborev init' to update it", root))
+	for _, name := range githook.HookNames[1:] {
+		if githook.NeedsUpgrade(ctx, root, name, githook.VersionMarker(name)) || githook.Missing(ctx, root, name) {
+			warnings = append(warnings, fmt.Sprintf("Warning: missing or outdated %s hook in %s -- run 'roborev init' to install", name, root))
+		} else if githook.HookBinaryStale(ctx, root, name, binaryPath) {
+			warnings = append(warnings, fmt.Sprintf("Warning: %s hook in %s points at a stale roborev binary -- run 'roborev init' to update it", name, root))
+		}
 	}
 	return warnings
 }

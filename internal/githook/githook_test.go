@@ -982,7 +982,7 @@ func TestInstallAll(t *testing.T) {
 
 	require.NoError(t, InstallAllWithOptions(repo.HooksDir, InstallOptions{}))
 
-	for _, name := range []string{hookPostCommit, hookPostRewrite, hookPrePush} {
+	for _, name := range HookNames {
 		path := filepath.Join(repo.HooksDir, name)
 		content, err := os.ReadFile(path)
 		require.NoError(t, err, "%s hook not created", name)

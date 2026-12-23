@@ -229,7 +229,7 @@ func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, ma
 		case errors.Is(err, githook.ErrHookNotExecutable):
 			return huma.Error409Conflict(fmt.Sprintf("%s. Repair this hook, then %s.", err, retry))
 		case errors.Is(err, githook.ErrNonShellHook):
-			return huma.Error409Conflict("This checkout has a post-commit, post-rewrite or pre-push hook that isn't a shell script, so roborev can't add itself to it.")
+			return huma.Error409Conflict("This checkout has a post-commit, post-rewrite, post-applypatch, or pre-push hook that isn't a shell script, so roborev can't add itself to it.")
 		}
 		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
 	}
