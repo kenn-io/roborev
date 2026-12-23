@@ -100,6 +100,12 @@ func TestDroidReview(t *testing.T) {
 			wantErr:  "droid failed",
 		},
 		{
+			name:         "Streams stdout on failure",
+			mockOpts:     MockCLIOpts{StdoutLines: []string{"login required"}, ExitCode: 1},
+			wantErr:      "droid failed",
+			wantProgress: "login required",
+		},
+		{
 			name:       "Empty Output",
 			mockOpts:   MockCLIOpts{},
 			wantResult: "No review output generated",
@@ -169,15 +175,15 @@ func TestDroidReview(t *testing.T) {
 			} else {
 				result, err = a.Review(t.Context(), t.TempDir(), "HEAD", prompt, nil)
 			}
+			if tt.wantProgress != "" {
+				assert.Contains(t, progress.String(), tt.wantProgress)
+			}
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantResult, result)
-			if tt.wantProgress != "" {
-				assert.Contains(t, progress.String(), tt.wantProgress)
-			}
 			if tt.wantCmdSubstr != "" {
 				assert.Contains(t, a.CommandLine(), tt.wantCmdSubstr)
 			}
