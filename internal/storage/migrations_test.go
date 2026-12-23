@@ -184,6 +184,7 @@ func TestCIPanelRetireReasonMigration(t *testing.T) {
 }
 
 func TestIndexMigrations(t *testing.T) {
+	require.NoError(t, registerContentFunctions())
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -206,6 +207,7 @@ func TestIndexMigrations(t *testing.T) {
 		{"pending jobs", 14, "idx_review_jobs_sync_pending", "ON review_jobs(source_machine_id, id) WHERE status IN"},
 		{"pending reviews", 14, "idx_reviews_sync_pending", "ON reviews(job_id) WHERE uuid IS NOT NULL"},
 		{"pending experiment assignments", 28, "idx_experiment_assignments_sync_pending", "WHERE synced_at IS NULL"},
+		{"dropped attempt cost", 30, "idx_review_jobs_cost", "attempt_dropped = 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openUnmigratedDB(t)

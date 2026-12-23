@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -1164,16 +1166,7 @@ func TestReviewBranchSkillRefValidationBehavior(t *testing.T) {
 				work.RunGit("update-ref", "refs/heads/pwn", work.HeadSHA())
 			}
 
-			for _, ref := range []string{
-				"refs/remotes/upstream/main",
-				"refs/remotes/upstream/feature/x",
-				"refs/remotes/team/upstream/main",
-				"refs/remotes/origin/main",
-			} {
-				precondition := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "--end-of-options", ref)
-				precondition.Dir = work.Path()
-				require.Error(t, precondition.Run(), "%s must start unfetched", ref)
-			}
+			require.Empty(t, refsUnder(t, work, "refs/remotes/"), "remote refs must start unfetched")
 			if tc.localTag {
 				work.RunGit("tag", tc.ref, "main")
 			}
@@ -1181,18 +1174,7 @@ func TestReviewBranchSkillRefValidationBehavior(t *testing.T) {
 				work.RunGit("fetch", "--quiet", "--", "origin", "main")
 			}
 
-			localHeadRefs := func() string {
-				cmd := exec.CommandContext(t.Context(), "git", "for-each-ref", "--format=%(refname)", "refs/heads")
-				cmd.Dir = work.Path()
-				output, err := cmd.Output()
-				require.NoError(t, err)
-				return string(output)
-			}
-			beforeHeadRefs := localHeadRefs()
-			var beforePwnSHA string
-			if tc.maliciousFetchDestination {
-				beforePwnSHA = work.RevParse("refs/heads/pwn")
-			}
+			beforeHeadRefs := refsUnder(t, work, "refs/heads/")
 
 			script := "fetch_log=.fetch-invocations\n" +
 				"git() {\n" +
@@ -1230,27 +1212,13 @@ func TestReviewBranchSkillRefValidationBehavior(t *testing.T) {
 				assert.NotEqual(t, upstreamMainSHA, upstreamFeatureSHA)
 			}
 
-			for _, ref := range []string{
-				"refs/remotes/upstream/main",
-				"refs/remotes/upstream/feature/x",
-				"refs/remotes/team/upstream/main",
-				"refs/remotes/origin/main",
-			} {
-				remoteRef := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "--end-of-options", ref)
-				remoteRef.Dir = work.Path()
-				output, err := remoteRef.Output()
-				wantSHA, wantRef := tc.wantRemoteRefs[ref]
-				if wantRef {
-					require.NoError(t, err, "%s", ref)
-					assert.Equal(t, wantSHA, strings.TrimSpace(string(output)), "%s object ID", ref)
-				} else {
-					require.Error(t, err, "%s", ref)
-				}
+			gotRemoteRefs := refsUnder(t, work, "refs/remotes/")
+			if len(tc.wantRemoteRefs) == 0 {
+				assert.Empty(t, gotRemoteRefs)
+			} else {
+				assert.Equal(t, tc.wantRemoteRefs, gotRemoteRefs)
 			}
-			assert.Equal(t, beforeHeadRefs, localHeadRefs(), "snippet must not mutate refs/heads")
-			if tc.maliciousFetchDestination {
-				assert.Equal(t, beforePwnSHA, work.RevParse("refs/heads/pwn"), "malicious fetch mapping must not change refs/heads/pwn")
-			}
+			assert.Equal(t, beforeHeadRefs, refsUnder(t, work, "refs/heads/"), "snippet must not change refs/heads")
 			fetchLog, err := os.ReadFile(filepath.Join(work.Path(), ".fetch-invocations"))
 			if err != nil {
 				require.ErrorIs(t, err, os.ErrNotExist)
@@ -1261,6 +1229,23 @@ func TestReviewBranchSkillRefValidationBehavior(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+// refsUnder returns the commit of each ref whose name starts with prefix.
+func refsUnder(t *testing.T, repo *testutil.TestRepo, prefix string) map[string]string {
+	t.Helper()
+	opened, err := gogit.PlainOpen(repo.Root)
+	require.NoError(t, err)
+	refs, err := opened.References()
+	require.NoError(t, err)
+	found := map[string]string{}
+	require.NoError(t, refs.ForEach(func(ref *plumbing.Reference) error {
+		if strings.HasPrefix(ref.Name().String(), prefix) {
+			found[ref.Name().String()] = ref.Hash().String()
+		}
+		return nil
+	}))
+	return found
 }
 
 // Every shipped block that validates a user-supplied ref must accept a real

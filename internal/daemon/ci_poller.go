@@ -126,6 +126,7 @@ type CIPoller struct {
 	listPRDiscussionFn  func(context.Context, string, int) ([]ghpkg.PRDiscussionComment, error)
 	gitFetchFn          func(context.Context, string, []string) error
 	gitFetchPRHeadFn    func(context.Context, string, string, []string) error
+	defaultBranchFn     func(ctx context.Context, ghRepo, repoPath string) (string, error)
 	gitCloneFn          func(ctx context.Context, ghRepo, targetPath string, env []string) error
 	mergeBaseFn         func(string, string, string) (string, error)
 	loadRepoConfigFn    func(string) (ciRepoConfigSource, error)
@@ -237,6 +238,7 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	p.listPRDiscussionFn = p.listPRDiscussionComments
 	p.gitFetchFn = gitFetchCtx
 	p.gitFetchPRHeadFn = gitFetchPRHead
+	p.defaultBranchFn = p.remoteDefaultBranch
 	p.mergeBaseFn = gitpkg.GetMergeBase
 	p.loadRepoConfigFn = loadCIRepoConfig
 	p.postPRCommentFn = p.postPRComment
@@ -2968,7 +2970,7 @@ func (p *CIPoller) postPanelComment(row *storage.CIPanel, members []storage.Batc
 		return
 	}
 	outcome := storage.PanelOutcomeReviewPosted
-	if publication.clean && !publication.whenClean {
+	if publication.silent {
 		updated := false
 		if p.resolveUpsertComments(context.Background(), row.GithubRepo) {
 			updated, err = p.updateExistingPRComment(row.GithubRepo, row.PRNumber, publication.body)
@@ -3033,8 +3035,11 @@ func (p *CIPoller) recordDeferral(
 		log.Printf("CI poller: error deferring %s attempt for %s#%d@%s: %v",
 			errClass, row.GithubRepo, row.PRNumber, gitpkg.ShortSHA(row.HeadSHA), err)
 	}
-	if err := p.setPendingReviewStatus(row.GithubRepo, row.PRNumber, row.HeadSHA,
-		"Review pending — provider unavailable, retrying"); err != nil {
+	desc := "Review pending — provider unavailable, retrying"
+	if errClass == "genuine" {
+		desc = "Review failed, retrying; see the daemon log"
+	}
+	if err := p.setPendingReviewStatus(row.GithubRepo, row.PRNumber, row.HeadSHA, desc); err != nil {
 		log.Printf("CI poller: failed to set pending status for %s@%s: %v",
 			row.GithubRepo, gitpkg.ShortSHA(row.HeadSHA), err)
 	}
@@ -3058,13 +3063,24 @@ func (p *CIPoller) panelCommentBody(row *storage.CIPanel, members []storage.Batc
 }
 
 type panelCommentPublication struct {
-	body      string
-	clean     bool
-	whenClean bool
+	body   string
+	silent bool
 }
 
 func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.BatchReviewResult) (panelCommentPublication, error) {
 	results := toReviewResults(members)
+	for i, result := range results {
+		if !reviewpkg.IsTooLargeFailure(result) {
+			continue
+		}
+		job, err := p.db.GetJobByID(members[i].JobID)
+		if err != nil {
+			log.Printf("CI poller: load unread job %d: %v", members[i].JobID, err)
+			continue
+		}
+		text := strings.TrimSuffix(job.Prompt, memberInstructionSuffix(job))
+		results[i].UnreadFiles = prompt.DiffPromptFiles(text)
+	}
 	synth, err := p.db.GetSynthesisJob(row.PanelRunUUID)
 	if err != nil {
 		return panelCommentPublication{}, fmt.Errorf("load synthesis for PR comment: %w", err)
@@ -3091,10 +3107,15 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	commentConfig.MinConfidence = minConfidence
 	commentConfig.FullReviewReference = fmt.Sprintf("roborev show --job %d", synth.ID)
 	prepared := preparePanelReviewComment(commentConfig, rev)
+	unread := reviewpkg.UnreadNotice(results)
+	hideFolded := !whenClean && prepared.IsClean()
+	if hideFolded {
+		prepared = prepared.WithoutFoldedFindings()
+	}
 	body := formatPreparedPanelPRCommentWithHead(
-		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(context.Background(), row.GithubRepo), row.HeadSHA,
+		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(context.Background(), row.GithubRepo), row.HeadSHA, unread,
 	)
-	return panelCommentPublication{body: body, clean: prepared.IsClean(), whenClean: whenClean}, nil
+	return panelCommentPublication{body: body, silent: hideFolded && unread.Warning == ""}, nil
 }
 
 // handlePanelPostError abandons permanent failures and releases the claim for
@@ -3156,7 +3177,7 @@ const tooLargeStatus = "Change too large for reviewers to read"
 
 func panelCommitStatus(members []storage.BatchReviewResult) (state, desc string) {
 	results := toReviewResults(members)
-	realFailures, skippedTotal := requiredMemberFailures(results)
+	realFailures, skippedTotal := reviewpkg.RequiredMemberFailures(results)
 
 	state = "success"
 	desc = "Review complete"
@@ -4376,7 +4397,7 @@ func preparePanelReviewComment(cfg reviewpkg.CommentConfig, review *storage.Revi
 	return reviewpkg.PrepareComment(cfg, result)
 }
 
-func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, review *storage.Review, verdict string, members []storage.BatchReviewResult, includeCosts bool, headSHA string) string {
+func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, review *storage.Review, verdict string, members []storage.BatchReviewResult, includeCosts bool, headSHA string, unread reviewpkg.UnreadCoverage) string {
 	var b strings.Builder
 
 	if headSHA != "" {
@@ -4393,6 +4414,7 @@ func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, re
 		}
 	}
 
+	b.WriteString(unread.Warning)
 	notice := prepared.OmissionNotice()
 	output, outputFoldAt := reviewpkg.FormatCommentWithFold(prepared)
 	output = strings.TrimSuffix(output, notice)
@@ -4409,7 +4431,7 @@ func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, re
 	} else if verdict == "P" && headSHA != "" {
 		b.WriteString("No issues found.\n")
 	}
-
+	b.WriteString(unread.Files)
 	return appendPanelPRFooterWithNotice(b.String(), foldAt, notice, review, members, includeCosts)
 }
 

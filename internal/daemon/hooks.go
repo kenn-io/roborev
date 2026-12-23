@@ -35,8 +35,6 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-const hookOutputWaitDelay = time.Second
-
 // HookRunner listens for broadcaster events and runs configured hooks.
 type HookRunner struct {
 	cfgGetter     ConfigGetter
@@ -49,6 +47,7 @@ type HookRunner struct {
 	shellCtx      context.Context //nolint:containedctx // The runner owns this context until shutdown.
 	cancelShell   context.CancelFunc
 	shutdownGrace time.Duration
+	outputGrace   time.Duration // how long shutdown waits for a stopped hook's output
 	newKataClient func(workdir string) kata.Client
 	onKataPublish func(ctx context.Context, hook config.HookConfig, event Event, workdir string)
 }
@@ -71,6 +70,7 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		shellCtx:      shellCtx,
 		cancelShell:   cancelShell,
 		shutdownGrace: 5 * time.Second,
+		outputGrace:   time.Second,
 	}
 	hr.newKataClient = hr.defaultKataClient
 
@@ -495,7 +495,7 @@ func (hr *HookRunner) runHook(command, workDir string) {
 	case <-hr.shellCtx.Done():
 		select {
 		case output = <-outputDone:
-		case <-time.After(hookOutputWaitDelay):
+		case <-time.After(hr.outputGrace):
 			_ = reader.Close()
 			output = <-outputDone
 		}

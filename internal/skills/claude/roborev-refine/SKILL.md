@@ -126,6 +126,9 @@ If the review **failed**, begin the iterative loop. For each iteration
 
 #### 3a. Fix the findings
 
+If a panel failed with no findings, stop without commenting or closing it.
+Tell the user to press `r` on the panel in `roborev tui` to rerun it.
+
 Parse findings from the review output. Collect every finding with its severity,
 file path, and line number. Then:
 

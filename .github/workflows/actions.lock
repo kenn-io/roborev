@@ -14,7 +14,6 @@ workflows:
         - 'jdx/mise-action@v5.2.5'
         - 'kenn-io/kit@v0.71.0'
         - 'step-security/codecov-action@v7.1.1'
-        - 'step-security/golangci-lint-action@v9.3.0'
         - 'step-security/paths-filter@v4.0.3'
         - 'step-security/setup-buildx-action@v4.4.1'
         - 'step-security/setup-bun@v2.1.3'
@@ -111,11 +110,6 @@ dependencies:
         repo_id: 1250061679
         uses:
             - 'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd'
-    'step-security/golangci-lint-action@v9.3.0':
-        ref: 'v9.3.0'
-        commit: 'sha1-2697867e9c204558ca23d0decdd0039dc21f2b93'
-        owner_id: 88700172
-        repo_id: 1230682818
     'step-security/jactionlint@v2.2.0':
         ref: 'v2.2.0'
         commit: 'sha1-30b636b51bcfb8cd8404be70a661f28e5564466d'

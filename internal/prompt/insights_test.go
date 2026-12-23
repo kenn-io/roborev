@@ -122,6 +122,22 @@ func TestBuildInsightsPrompt(t *testing.T) {
 			maxLen:   5000,
 		},
 		{
+			name:        "heading counts only included excerpts",
+			data:        InsightsData{Reviews: manyReviews, Since: weekAgo, MaxPromptSize: 7000, MaxReviews: 10},
+			contains:    []string{"Showing 2 failing review(s)", "Remaining 8 reviews omitted", "showing most recent 2,"},
+			notContains: []string{"### Review 3"},
+		},
+		{
+			name: "no excerpt fits",
+			data: InsightsData{Reviews: manyReviews, Since: weekAgo, MaxPromptSize: 1024, MaxReviews: 10},
+			contains: []string{
+				"No review excerpts included since",
+				"Remaining 10 reviews omitted",
+				"10 additional failing reviews were omitted.",
+			},
+			notContains: []string{"Showing ", "showing most recent", "### Review 1"},
+		},
+		{
 			name: "truncates large guidelines",
 			data: InsightsData{
 				Reviews:       []InsightsReview{{JobID: 1, Agent: "test", Output: "a finding"}},

@@ -119,7 +119,7 @@ func statusCmd() *cobra.Command {
 			webStatus = discoverWebUI(statusDiscover)
 
 			ep := getDaemonEndpoint()
-			client := ep.APIClient(2 * time.Second)
+			client := ep.APIClient(statusRequestTimeout)
 			resp, err := client.GetStatusRaw(cmd.Context())
 			if err != nil {
 				return writeStatusUnavailable(unavailableStatus(err, true, webStatus))

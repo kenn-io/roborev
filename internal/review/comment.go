@@ -30,17 +30,18 @@ type CommentConfig struct {
 // PreparedComment is a publication-only copy of a review. Its fields are private
 // so formatting receives only findings selected by PrepareComment.
 type PreparedComment struct {
-	minSeverity         string
-	passed              bool
-	confidenceFiltered  bool
-	legacy              bool
-	structured          bool
-	verbatim            *string
-	findings            []commentFinding
-	nits                []commentFinding
-	unlikely            []commentFinding
-	omitted             int
-	fullReviewReference string
+	requiredReviewerFailed bool
+	minSeverity            string
+	passed                 bool
+	filteredByPolicy       bool
+	legacy                 bool
+	structured             bool
+	verbatim               *string
+	findings               []commentFinding
+	nits                   []commentFinding
+	unlikely               []commentFinding
+	omitted                int
+	fullReviewReference    string
 }
 
 type commentFinding struct {
@@ -98,7 +99,7 @@ func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 			}
 			// Stored findings carry kind and confidence together.
 			if finding.Kind != "" && finding.Confidence < cfg.MinConfidence {
-				comment.confidenceFiltered = true
+				comment.filteredByPolicy = true
 				continue
 			}
 			nit, unlikely := finding.Folds()
@@ -150,6 +151,17 @@ func (comment PreparedComment) IsClean() bool {
 	return !comment.legacy && comment.verbatim == nil && len(comment.findings) == 0
 }
 
+// WithoutFoldedFindings returns the visible portion for a silent comment update.
+func (comment PreparedComment) WithoutFoldedFindings() PreparedComment {
+	if len(comment.nits)+len(comment.unlikely) > 0 {
+		comment.filteredByPolicy = true
+	}
+	comment.nits = nil
+	comment.unlikely = nil
+	comment.omitted = 0
+	return comment
+}
+
 // CommentFold records the start of a generated fold.
 type CommentFold struct {
 	Start               int
@@ -164,13 +176,18 @@ func (f *CommentFold) Shift(prefix int) *CommentFold {
 	return &CommentFold{Start: f.Start + prefix, FullReviewReference: f.FullReviewReference}
 }
 
+const failedReviewerVerdict = "**Verdict:** Not passed; a required reviewer failed."
+
 // FormatCommentWithFold also returns the start of the generated fold.
 func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {
 	if comment.verbatim != nil {
 		return *comment.verbatim, nil
 	}
 	if len(comment.findings) == 0 && len(comment.nits)+len(comment.unlikely) == 0 {
-		if comment.confidenceFiltered {
+		if comment.requiredReviewerFailed {
+			return failedReviewerVerdict + "\n", nil
+		}
+		if comment.filteredByPolicy {
 			return "**Verdict:** No findings match the comment filters.\n", nil
 		}
 		if comment.minSeverity != "" && comment.minSeverity != "low" {
@@ -186,7 +203,9 @@ func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {
 		return strings.Join(blocks, "\n\n---\n\n"), nil
 	}
 	var out strings.Builder
-	if comment.passed {
+	if comment.passed && comment.requiredReviewerFailed {
+		out.WriteString(failedReviewerVerdict)
+	} else if comment.passed {
 		out.WriteString("**Verdict:** No fixes needed before merge.")
 	} else {
 		out.WriteString("**Verdict:** Changes require fixes before merge.")

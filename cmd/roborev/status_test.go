@@ -202,6 +202,9 @@ func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {
 }
 
 func TestStatusCmdDoesNotReportNotRunningWhenStatusRequestTimesOut(t *testing.T) {
+	oldTimeout := statusRequestTimeout
+	statusRequestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { statusRequestTimeout = oldTimeout })
 	md := NewMockDaemon(t, MockRefineHooks{
 		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
 			<-r.Context().Done()

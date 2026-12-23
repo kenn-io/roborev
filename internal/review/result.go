@@ -23,6 +23,8 @@ type ReviewResult struct {
 	Output     string
 	Status     string // ResultDone, ResultFailed, or ResultSkipped
 	Error      string
+	// UnreadFiles names the files in a part that was too large to read.
+	UnreadFiles []string
 	// Verdict is the canonical pass/fail result. The runner derives prose
 	// verdicts once and takes custom-review verdicts from structured output.
 	// The empty value is reserved for historical or manually assembled results.
@@ -328,3 +330,29 @@ func IsNoVerdictFailure(r ReviewResult) bool {
 // is canceled because the batch exceeded its timeout and results were
 // posted with the available reviews.
 const TimeoutErrorPrefix = "timeout: "
+
+type UnreadCoverage struct {
+	Warning, Files string
+}
+
+// UnreadNotice identifies parts that exceeded a reviewer's context.
+func UnreadNotice(results []ReviewResult) UnreadCoverage {
+	var files []string
+	var notice UnreadCoverage
+	for _, r := range results {
+		if IsTooLargeFailure(r) {
+			notice.Warning = "**Not fully reviewed:** part of this change was too large for a reviewer to read.\n\n"
+			files = append(files, r.UnreadFiles...)
+		}
+	}
+	if len(files) == 0 {
+		return notice
+	}
+	slices.Sort(files)
+	files = slices.Compact(files)
+	for i, name := range files {
+		files[i] = "`" + name + "`"
+	}
+	notice.Files = "\n**Files too large for a reviewer to read:** " + strings.Join(files, ", ") + "\n"
+	return notice
+}

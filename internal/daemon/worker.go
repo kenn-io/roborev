@@ -774,6 +774,14 @@ func (wp *WorkerPool) ownsJob(workerID string, jobID int64) bool {
 	return ownedJobID == workerClaimingJobID || ownedJobID == jobID || pendingRequeue
 }
 
+func unsafeWorktreeFallback(job *storage.ReviewJob, agentRepoPath string) string {
+	if (job.Agentic || agent.AllowUnsafeAgents() || agent.CodexSandboxDisabled()) && !job.IsFixJob() &&
+		job.WorktreePath != "" && job.WorktreePath != job.RepoPath && samePath(agentRepoPath, job.RepoPath) {
+		return fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
+	}
+	return ""
+}
+
 // resolveEffectiveRepoPath returns the non-CI checkout a job should run
 // against: its worktree when set and still a valid checkout of the same repo,
 // otherwise the main repo path.
@@ -869,7 +877,7 @@ func (wp *WorkerPool) prepareJobCheckout(
 		if err != nil {
 			return preparedJobCheckout{}, err
 		}
-		if !exact {
+		if !exact && unsafeWorktreeFallback(job, repoPath) == "" {
 			return checkout, nil
 		}
 		checkout.isolatedLocalReview = true
@@ -894,6 +902,28 @@ func (wp *WorkerPool) prepareJobCheckout(
 	}
 	checkout.cleanup = cleanup
 	return checkout, nil
+}
+
+// buildDirtyPrompt lists earlier reviews from the commit saved at enqueue,
+// since HEAD may have moved while the job waited.
+func (wp *WorkerPool) buildDirtyPrompt(
+	pb *prompt.Builder, job *storage.ReviewJob, contextCount int, minSeverity string,
+) (prompt.BuildResult, error) {
+	diffContent := ""
+	if job.DiffContent != nil {
+		diffContent = *job.DiffContent
+	}
+	savedSHA := ""
+	if job.CommitID != nil {
+		commit, err := wp.db.GetCommitByID(*job.CommitID)
+		if err != nil {
+			return prompt.BuildResult{}, fmt.Errorf("get saved commit: %w", err)
+		}
+		savedSHA = commit.SHA
+	}
+	return pb.BuildDirtyResult(
+		diffContent, job.DirtyFiles, contextCount, job.Agent, job.ReviewType, minSeverity, savedSHA,
+	)
 }
 
 func (wp *WorkerPool) promptBuilderForJob(
@@ -1412,6 +1442,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			return
 		}
 	}
+	if message := unsafeWorktreeFallback(job, checkout.agentRepoPath); message != "" {
+		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
+		return
+	}
 	var reviewPrompt string
 	var rubricDigest *string
 	var rubricBytes []byte
@@ -1520,14 +1554,8 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 
 		if job.IsDirtyJob() {
 			// Dirty job - use pre-captured diff
-			diffContent := ""
-			if job.DiffContent != nil {
-				diffContent = *job.DiffContent
-			}
 			var built prompt.BuildResult
-			built, err = pb.BuildDirtyResult(
-				diffContent, job.DirtyFiles, contextCount, job.Agent, job.ReviewType, effectiveMinSeverity,
-			)
+			built, err = wp.buildDirtyPrompt(pb, job, contextCount, effectiveMinSeverity)
 			reviewPrompt = built.Prompt
 			if built.RubricSHA256 != "" {
 				rubricDigest = &built.RubricSHA256

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -117,8 +118,9 @@ type Server struct {
 	agentActivityGate       chan struct{}
 	agentActivityNow        func() time.Time
 	startTime               time.Time
-	endpointMu              sync.Mutex // protects endpoint (written by Start, read by Stop)
-	mcpEnabled              bool       // [mcp] enabled at construction; /mcp is mounted on the API listener
+	endpointMu              sync.Mutex          // protects endpoint (written by Start, read by Stop)
+	routes                  func() http.Handler // builds the API routes once
+	mcpEnabled              bool                // [mcp] enabled at construction; /mcp is mounted on the API listener
 	endpoint                DaemonEndpoint
 	alternateEndpoint       *DaemonEndpoint
 	socketActivated         bool // true if started via systemd socket activation
@@ -154,6 +156,7 @@ type Server struct {
 const dailyTelemetryInterval = 24 * time.Hour
 
 var (
+	serverReadyTimeout           = 2 * time.Second
 	shutdownCleanupTimeout       = 35 * time.Second
 	shutdownCleanupRetryInterval = 200 * time.Millisecond
 )
@@ -277,23 +280,30 @@ func newServerWithLogs(
 		daemonAgentHookSource{db: db, errorLog: errorLog},
 	)
 
-	mux := http.NewServeMux()
-	s.registerHumaAPI(mux)
-	s.registerAgentHookRoutes(mux)
-	s.registerTelemetryCaptureRoute(mux)
-	if cfg.MCP.Enabled {
-		s.mcpEnabled = true
-		mcpServer := mcpserver.New(s.mcpBackend(), version.Version, func(ctx context.Context) { _, _ = s.recordAgentCall(ctx) })
-		mux.Handle(mcpserver.HTTPPath, mcpServer.HTTPHandler())
-	}
+	s.mcpEnabled = cfg.MCP.Enabled
+	// Building the API schemas costs milliseconds, and many servers in tests never
+	// get a request. Start builds the routes before it accepts connections.
+	s.routes = sync.OnceValue(func() http.Handler {
+		mux := http.NewServeMux()
+		s.registerHumaAPI(mux)
+		s.registerAgentHookRoutes(mux)
+		s.registerTelemetryCaptureRoute(mux)
+		if s.mcpEnabled {
+			mcpServer := mcpserver.New(s.mcpBackend(), version.Version, func(ctx context.Context) { _, _ = s.recordAgentCall(ctx) })
+			mux.Handle(mcpserver.HTTPPath, mcpServer.HTTPHandler())
+		}
+		return mux
+	})
 
 	// Shutdown waits for active connections, so end long-lived requests such
 	// as event streams when it begins. Stop shuts the server down only after
 	// the worker pool has drained.
 	requestContext, cancelRequests := context.WithCancel(context.Background())
 	s.httpServer = &http.Server{
-		Addr:    cfg.ServerAddr,
-		Handler: withAPIAuthentication(mux, s.authKey),
+		Addr: cfg.ServerAddr,
+		Handler: withAPIAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.routes().ServeHTTP(w, r)
+		}), s.authKey),
 		BaseContext: func(net.Listener) context.Context {
 			return requestContext
 		},
@@ -306,6 +316,7 @@ func newServerWithLogs(
 
 // Start begins the server and worker pool
 func (s *Server) Start(ctx context.Context) error {
+	s.routes()
 	cfg := s.configWatcher.Config()
 	prepared := s.preparedStartup
 	if prepared == nil {
@@ -442,7 +453,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.startSearch(ctx)
 	s.startAutoDesignRepoScan()
 
-	ready, serveExited, err := waitForServerReady(ctx, ep, 2*time.Second, serveErrCh, s.startupAuth())
+	ready, serveExited, err := waitForServerReady(ctx, ep, serverReadyTimeout, serveErrCh, s.startupAuth())
 	if err != nil {
 		_ = listener.Close()
 		s.configWatcher.Stop()
@@ -473,7 +484,7 @@ func (s *Server) Start(ctx context.Context) error {
 				auxServeErrCh <- s.httpServer.Serve(auxListener)
 			}()
 			auxReady, auxExited, readyErr := waitForServerReady(
-				ctx, *candidate, 2*time.Second, auxServeErrCh, s.startupAuth(),
+				ctx, *candidate, serverReadyTimeout, auxServeErrCh, s.startupAuth(),
 			)
 			if readyErr != nil || !auxReady {
 				_ = auxListener.Close()
@@ -1542,7 +1553,8 @@ func isValidGitRef(ref string) bool {
 	return true
 }
 
-func parseDuration(s string) (time.Duration, error) {
+// ParseReportDuration parses a positive report lookback in hours, days, or weeks.
+func ParseReportDuration(s string) (time.Duration, error) {
 	if len(s) < 2 {
 		return 0, fmt.Errorf("duration too short: %s", s)
 	}
@@ -1554,16 +1566,21 @@ func parseDuration(s string) (time.Duration, error) {
 	if val <= 0 {
 		return 0, fmt.Errorf("duration must be positive: %s", s)
 	}
+	var scale time.Duration
 	switch unit {
 	case 'h':
-		return time.Duration(val) * time.Hour, nil
+		scale = time.Hour
 	case 'd':
-		return time.Duration(val) * 24 * time.Hour, nil
+		scale = 24 * time.Hour
 	case 'w':
-		return time.Duration(val) * 7 * 24 * time.Hour, nil
+		scale = 7 * 24 * time.Hour
 	default:
 		return 0, fmt.Errorf("unknown duration unit: %c (use h, d, or w)", unit)
 	}
+	if time.Duration(val) > math.MaxInt64/scale {
+		return 0, fmt.Errorf("duration too large: %s", s)
+	}
+	return time.Duration(val) * scale, nil
 }
 
 // buildFixPromptWithInstructions constructs a fix prompt that includes the review
@@ -1780,14 +1797,11 @@ func (s *Server) humaListJobs(
 
 	var historyOpts []storage.ListJobsOption
 	if input.SharedHistory {
-		if remoteScoped(ctx) || repo == "" {
-			return nil, huma.Error400BadRequest("shared history requires one local checkout")
-		}
-		id, ids, err := s.checkoutHistory(ctx, repo)
+		history, err := s.resolveSharedHistory(ctx, repoPaths...)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("resolve repository history", err)
+			return nil, err
 		}
-		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(ids), storage.WithHistoryCheckout(id)}
+		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(history.RepoIDs), storage.WithHistoryCheckout(history.CheckoutID)}
 		repo = ""
 	}
 	// scope selects the population that both the listing and its stats describe.
@@ -2167,16 +2181,12 @@ func (s *Server) humaExportReviews(
 		return nil, huma.Error400BadRequest("cursor cannot be used with since")
 	}
 
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
-	updatedSince, _, err := parseExportTimeBound(input.UpdatedSince, false)
+	updatedSince, _, _, err := parseExportTimeBound(input.UpdatedSince, false)
 	if err != nil {
 		return nil, huma.Error400BadRequest("invalid updated_since")
 	}
@@ -2251,13 +2261,9 @@ func (s *Server) humaExportCIMetrics(
 	if input.Cursor != "" && input.Since != "" {
 		return nil, huma.Error400BadRequest("cursor cannot be used with since")
 	}
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
 	page, err := s.db.ExportCIMetrics(storage.ExportCIMetricsOptions{
@@ -2303,13 +2309,9 @@ func (s *Server) humaExportCICosts(
 	if input.Cursor != "" && (input.Since != "" || input.Until != "") {
 		return nil, huma.Error400BadRequest("cursor cannot be used with since or until")
 	}
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
 	page, err := s.db.ExportCICosts(storage.ExportCICostOptions{
@@ -2352,25 +2354,46 @@ func (s *Server) humaExportCICosts(
 	return resp, nil
 }
 
-func parseExportTimeBound(raw string, upper bool) (time.Time, *string, error) {
+// parseExportWindow parses the since and until bounds of an export and rejects
+// a since later than until, which would otherwise export nothing.
+func parseExportWindow(rawSince, rawUntil string) (since, until time.Time, sinceOut, untilOut *string, err error) {
+	since, sinceOut, _, err = parseExportTimeBound(rawSince, false)
+	if err != nil {
+		return since, until, nil, nil, errors.New("invalid since")
+	}
+	until, untilOut, untilDateOnly, err := parseExportTimeBound(rawUntil, true)
+	if err != nil || untilOut != nil && until.IsZero() {
+		return since, until, nil, nil, errors.New("invalid until")
+	}
+	if sinceOut != nil && untilOut != nil {
+		// A date-only until is already the start of the following day, so a
+		// since equal to it is past the last included day.
+		if since.After(until) || (untilDateOnly && since.Equal(until)) {
+			return since, until, nil, nil, errors.New("since is later than until")
+		}
+	}
+	return since, until, sinceOut, untilOut, nil
+}
+
+func parseExportTimeBound(raw string, upper bool) (t time.Time, out *string, dateOnly bool, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return time.Time{}, nil, nil
+		return time.Time{}, nil, false, nil
 	}
-	if t, err := time.Parse("2006-01-02", raw); err == nil {
+	if t, err = time.Parse(time.DateOnly, raw); err == nil {
 		if upper {
 			t = t.Add(24 * time.Hour)
 		}
-		out := t.UTC().Format(time.RFC3339)
-		return t, &out, nil
+		formatted := t.UTC().Format(time.RFC3339)
+		return t, &formatted, true, nil
 	}
-	t, err := time.Parse(time.RFC3339Nano, raw)
+	t, err = time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
-		return time.Time{}, nil, err
+		return time.Time{}, nil, false, err
 	}
 	t = t.UTC()
-	out := t.Format(time.RFC3339)
-	return t, &out, nil
+	formatted := t.Format(time.RFC3339)
+	return t, &formatted, false, nil
 }
 
 func (s *Server) humaListComments(
@@ -2659,6 +2682,17 @@ func (s *Server) setQueuePaused(paused bool, action string) (*QueuePauseOutput, 
 	return resp, nil
 }
 
+func (s *Server) resolveSharedHistory(ctx context.Context, paths ...string) (*storage.CheckoutHistory, error) {
+	if remoteScoped(ctx) || len(paths) != 1 || paths[0] == "" {
+		return nil, huma.Error400BadRequest("shared history requires one local checkout")
+	}
+	id, ids, err := s.checkoutHistory(ctx, paths[0])
+	if err != nil {
+		return nil, huma.Error500InternalServerError("resolve repository history", err)
+	}
+	return &storage.CheckoutHistory{CheckoutID: id, RepoIDs: ids}, nil
+}
+
 func (s *Server) humaGetSummary(
 	ctx context.Context, input *GetSummaryInput,
 ) (*GetSummaryOutput, error) {
@@ -2667,7 +2701,7 @@ func (s *Server) humaGetSummary(
 	}
 	since := time.Now().Add(-7 * 24 * time.Hour)
 	if input.Since != "" {
-		d, err := parseDuration(input.Since)
+		d, err := ParseReportDuration(input.Since)
 		if err != nil {
 			return nil, huma.Error400BadRequest(
 				fmt.Sprintf("invalid since value: %s", input.Since),
@@ -2684,6 +2718,14 @@ func (s *Server) humaGetSummary(
 		Findings:   input.Findings == "true",
 		GroupBy:    input.By,
 		MinSamples: input.MinSamples,
+	}
+
+	if input.SharedHistory {
+		history, err := s.resolveSharedHistory(ctx, input.Repo)
+		if err != nil {
+			return nil, err
+		}
+		opts.History = history
 	}
 
 	summary, err := s.db.GetSummary(opts)
@@ -2708,7 +2750,7 @@ func costOptionsFromInput(input *GetCostInput) (storage.CostOptions, error) {
 		BranchEmpty: input.BranchEmpty == "true",
 	}
 	if input.Since != "" {
-		d, err := parseDuration(input.Since)
+		d, err := ParseReportDuration(input.Since)
 		if err != nil {
 			return storage.CostOptions{}, err
 		}
@@ -2725,6 +2767,14 @@ func (s *Server) humaGetCost(
 		return nil, huma.Error400BadRequest(
 			fmt.Sprintf("invalid since value: %s", input.Since),
 		)
+	}
+
+	if input.SharedHistory {
+		history, err := s.resolveSharedHistory(ctx, input.Repo...)
+		if err != nil {
+			return nil, err
+		}
+		opts.History = history
 	}
 
 	cost, err := s.db.GetCostAggregate(opts)
@@ -2824,6 +2874,23 @@ func (s *Server) humaCancelJob(
 	return resp, nil
 }
 
+const noLocalCheckout = "no local checkout here; run this on the machine that made the review"
+
+func (s *Server) missingCheckout(repoID int64) (bool, error) {
+	repo, err := s.db.GetRepoByID(repoID)
+	if err != nil {
+		return false, err
+	}
+	if repo.IsSyncPlaceholder() {
+		return true, nil
+	}
+	_, err = os.Stat(repo.RootPath)
+	if os.IsNotExist(err) {
+		return true, nil
+	}
+	return false, err
+}
+
 func (s *Server) humaRerunJob(
 	ctx context.Context, input *RerunJobInput,
 ) (*RerunJobOutput, error) {
@@ -2873,6 +2940,14 @@ func (s *Server) humaRerunJob(
 
 	if job.Source == storage.JobSourceRebuttal {
 		return nil, huma.Error400BadRequest("rebuttal jobs cannot be rerun; submit a new rebuttal on the original review")
+	}
+
+	missing, err := s.missingCheckout(job.RepoID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("load repo: %v", err))
+	}
+	if missing {
+		return nil, huma.Error400BadRequest(noLocalCheckout)
 	}
 
 	// Rerunning a panel synthesis parent spawns a brand-new panel run (fresh
@@ -3925,6 +4000,14 @@ func (s *Server) humaFixJob(
 		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
 	}
 
+	missing, err := s.missingCheckout(parentJob.RepoID)
+	if err != nil {
+		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("load repo: %v", err)), nil
+	}
+	if missing {
+		return errorJSON(http.StatusBadRequest, noLocalCheckout), nil
+	}
+
 	fixPrompt := ""
 	var planReview *storage.Review
 	var planComments []storage.Response
@@ -3980,6 +4063,9 @@ func (s *Server) humaFixJob(
 		review, err := s.db.GetReviewByJobID(req.ParentJobID)
 		if err != nil || review == nil {
 			return errorJSON(http.StatusBadRequest, "parent job has no review to fix"), nil
+		}
+		if review.IncompletePanel() {
+			return errorJSON(http.StatusBadRequest, "panel review is incomplete; rerun the panel instead of fixing it"), nil
 		}
 
 		commitID, fallbackSHA := parentJob.LegacyCommentLookupTarget()
