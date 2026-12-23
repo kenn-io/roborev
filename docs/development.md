@@ -291,8 +291,9 @@ starts a daemon, service, or container. Run the pull request tests locally with
 
 CI uses GitHub-hosted `ubuntu-26.04`, `macos-latest`, and `windows-2025`
 runners. Test jobs restore a daily Go module and build cache saved by main's
-test legs for each OS. Other jobs use the default `actions/setup-go` cache. The
-lint job also restores main's custom golangci-lint binary and analysis cache.
+test legs for each OS. The lint job restores its own daily cache saved on main:
+Go build results, modules, the custom golangci-lint binary, and its analysis
+results. Other jobs use the default `actions/setup-go` cache.
 
 The exceptions are the seconds-long `CI gate`, `go-changes`, and
 `Sibling pins on main` jobs. They run on the Namespace profile
