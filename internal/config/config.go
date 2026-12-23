@@ -1878,6 +1878,10 @@ func ResolvePostCommitBatchSizeWithError(repoPath string) (int, error) {
 	if AgentHookActsOnFirstFailedReview(repoPath) {
 		return DefaultPostCommitBatchSize, nil
 	}
+	return postCommitBatchSize(repoPath)
+}
+
+func postCommitBatchSize(repoPath string) (int, error) {
 	cfg, raw, err := LoadRepoConfigWithRaw(repoPath)
 	if err != nil {
 		return DefaultPostCommitBatchSize, err
@@ -1905,6 +1909,10 @@ func ResolvePostCommitQuietPeriod(repoPath string) (time.Duration, error) {
 	if AgentHookActsOnFirstFailedReview(repoPath) {
 		return 0, nil
 	}
+	return postCommitQuietPeriod(repoPath)
+}
+
+func postCommitQuietPeriod(repoPath string) (time.Duration, error) {
 	cfg, raw, err := LoadRepoConfigWithRaw(repoPath)
 	if err != nil {
 		return 0, err

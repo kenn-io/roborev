@@ -432,6 +432,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 	if err != nil {
 		return fmt.Errorf("cannot connect to daemon: %w", err)
 	}
+	client.BindCheckout(ctx, repoPath)
 	if runCtx.PollInterval > 0 {
 		client.SetPollInterval(runCtx.PollInterval)
 	}
@@ -558,11 +559,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			// A repo that acts on its first failed review reviews every commit
 			// at once, but the commit after the setting lands can drain an
 			// older checkpoint into a range job only this lookup finds.
-			quietPeriod, quietErr := config.ResolvePostCommitQuietPeriod(repoPath)
-			if config.ResolvePostCommitReview(repoPath) == "branch" ||
-				config.ResolvePostCommitBatchSize(repoPath) >= 2 ||
-				quietErr != nil || quietPeriod > 0 ||
-				config.AgentHookActsOnFirstFailedReview(repoPath) {
+			if config.RefineNeedsRangeReview(ctx, repoPath) {
 				hookJob, err := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, headSHA)
 				if err != nil {
 					return fmt.Errorf("fetch pending post-commit range review: %w", err)
