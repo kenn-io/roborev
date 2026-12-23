@@ -520,6 +520,8 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 	// Automatic reviews remain untouched; skips last only for this invocation.
 	skippedFixes := make(map[string]bool)
 
+	checkRangeReview := config.RefineRangeReviewCheck(ctx, repoPath)
+
 	// A final fix can still have a deferred review. Recover and observe it
 	// without permitting another fix or enqueueing a new branch review.
 	for iteration := 1; iteration <= opts.maxIterations || stall.pendingFixSHA != ""; {
@@ -558,11 +560,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			// A repo that acts on its first failed review reviews every commit
 			// at once, but the commit after the setting lands can drain an
 			// older checkpoint into a range job only this lookup finds.
-			quietPeriod, quietErr := config.ResolvePostCommitQuietPeriod(repoPath)
-			if config.ResolvePostCommitReview(repoPath) == "branch" ||
-				config.ResolvePostCommitBatchSize(repoPath) >= 2 ||
-				quietErr != nil || quietPeriod > 0 ||
-				config.AgentHookActsOnFirstFailedReview(repoPath) {
+			if checkRangeReview() {
 				hookJob, err := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, headSHA)
 				if err != nil {
 					return fmt.Errorf("fetch pending post-commit range review: %w", err)

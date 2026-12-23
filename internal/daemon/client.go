@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
 
@@ -203,8 +204,22 @@ func (c *HTTPClient) getReview(ctx context.Context, query *generated.GetReviewQu
 	return &review, nil
 }
 
+// reviewMainRoot resolves the common case in one Git process. Leave linked
+// worktrees and ambiguous output (such as paths with newlines) to kit.
+func reviewMainRoot(ctx context.Context, repoPath string) (string, error) {
+	out, err := gitcmd.New().Output(ctx, repoPath, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	paths := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(paths) == 3 && paths[1] == paths[2] {
+		return gitrepo.NormalizePath(paths[0]), nil
+	}
+	return gitrepo.MainRoot(ctx, repoPath)
+}
+
 func (c *HTTPClient) GetReviewBySHA(ctx context.Context, repoPath, sha string) (*storage.Review, error) {
-	if mainRoot, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
+	if mainRoot, err := reviewMainRoot(ctx, repoPath); err == nil {
 		repoPath = mainRoot
 	}
 	return c.getReview(ctx, &generated.GetReviewQuery{Sha: &sha, Repo: &repoPath})
@@ -355,7 +370,7 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 	// Normalize repo path to main repo root to handle worktrees consistently.
 	// The daemon stores jobs using the main repo root, so we need to match that.
 	normalizedRepo := repoPath
-	if mainRoot, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
+	if mainRoot, err := reviewMainRoot(ctx, repoPath); err == nil {
 		normalizedRepo = mainRoot
 	}
 	// Also resolve symlinks and make absolute
@@ -436,7 +451,7 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef string) (*storage.ReviewJob, error) {
 	// Normalize repo path to main repo root
 	normalizedRepo := repoPath
-	if mainRoot, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
+	if mainRoot, err := reviewMainRoot(ctx, repoPath); err == nil {
 		normalizedRepo = mainRoot
 	}
 	if resolved, err := pathresolve.EvalSymlinks(normalizedRepo); err == nil {
@@ -496,7 +511,7 @@ func (c *HTTPClient) FindPostCommitRangeReviewForHead(
 	}
 
 	normalizedRepo := repoPath
-	if mainRoot, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
+	if mainRoot, err := reviewMainRoot(ctx, repoPath); err == nil {
 		normalizedRepo = mainRoot
 	}
 	if resolved, err := pathresolve.EvalSymlinks(normalizedRepo); err == nil {

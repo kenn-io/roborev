@@ -119,3 +119,31 @@ func newAgentHookConfigRepo(t *testing.T, committed, working string) string {
 	}
 	return dir
 }
+
+func TestRefineRangeReviewCheck(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	const first = "[agent_hook]\nact_on_first_failed_review = true\n"
+	dir := newAgentHookConfigRepo(t, "", "")
+	check := RefineRangeReviewCheck(t.Context(), dir)
+	assert.False(t, check())
+
+	// A fix can change the working-tree fallback between reviews.
+	writeTestFile(t, dir, ".roborev.toml", first)
+	assert.True(t, check())
+	writeTestFile(t, dir, ".roborev.toml", "post_commit_batch_size = 3\n")
+	assert.True(t, check())
+	writeTestFile(t, dir, ".roborev.toml", "post_commit_quiet_period = '1m'\n")
+	assert.True(t, check())
+	writeTestFile(t, dir, ".roborev.toml", "post_commit_review = 'branch'\n")
+	assert.True(t, check())
+	writeTestFile(t, dir, ".roborev.toml", "")
+	assert.False(t, check())
+
+	// Each new run picks up the latest committed policy.
+	writeTestFile(t, dir, ".roborev.toml", first)
+	execGit(t, dir, "add", ".roborev.toml")
+	execGit(t, dir, "commit", "-m", "review every commit")
+	writeTestFile(t, dir, ".roborev.toml", "")
+	assert.False(t, check())
+	assert.True(t, RefineRangeReviewCheck(t.Context(), dir)())
+}
