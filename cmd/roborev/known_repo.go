@@ -14,20 +14,20 @@ import (
 
 func resolveKnownRepo(cmd *cobra.Command, ep daemon.DaemonEndpoint, path string) (string, error) {
 	ctx := cmd.Context()
-	client := liveDoctorDaemon{ep: ep}
 	abs, err := absoluteRepoPath(path)
 	if err != nil {
 		return "", err
 	}
 	main, _ := gitrepo.MainRoot(ctx, abs)
 	checkout, _ := gitrepo.Root(ctx, abs)
-	var tried []string
-	for _, candidate := range []string{main, abs, path, checkout} {
-		if candidate == "" || slices.Contains(tried, candidate) {
+	if _, err := lookupRepo(ctx, ep.APIClient(0), path, checkout); err != nil {
+		return "", err
+	}
+	for _, candidate := range slices.Compact([]string{main, abs, path, checkout}) {
+		if candidate == "" {
 			continue
 		}
-		tried = append(tried, candidate)
-		repo, err := client.RegisteredRepo(ctx, candidate)
+		repo, err := (liveDoctorDaemon{ep: ep}).RegisteredRepo(ctx, candidate)
 		if err != nil {
 			return "", err
 		}

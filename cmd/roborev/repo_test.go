@@ -829,6 +829,17 @@ func TestRepoDeleteFromSymlinkedParent(t *testing.T) {
 	}})
 	checkRepoDeleteRefused(t, "./component", nested)
 	checkRepoDeleteRefused(t, filepath.Join(link, "component"), nested)
+	t.Run("filter conflict", func(t *testing.T) {
+		cmd := listCmd()
+		cmd.SetContext(t.Context())
+		_, err := resolveKnownRepo(cmd, getDaemonEndpoint(), nested)
+		require.ErrorContains(t, err, "temporarily rename "+nested+" on disk")
+	})
+	t.Run("leaf symlink", func(t *testing.T) {
+		alias := filepath.Join(t.TempDir(), "alias")
+		require.NoError(t, os.Symlink(nested, alias))
+		checkRepoDeleteRefused(t, alias, nested)
+	})
 }
 
 func checkRepoDeleteRefused(t *testing.T, arg, nested string) {

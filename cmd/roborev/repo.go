@@ -83,6 +83,23 @@ func storedRepoPath(arg string) (string, error) {
 	return filepath.Join(parent, filepath.Base(path)), nil
 }
 
+// fetchStoredRepo looks up path as spelled, then with every symlink resolved,
+// unless that resolves to root, which the caller looks up itself.
+func fetchStoredRepo(ctx context.Context, api *roborevclient.Client, path, root string) (*generated.GetRepoResponse, error) {
+	repo, err := fetchManagedRepo(ctx, api, path)
+	if !daemonNotFound(err) {
+		return repo, err
+	}
+	full, resolveErr := pathresolve.EvalSymlinksAllowMissing(path)
+	if resolveErr != nil {
+		return nil, resolveErr
+	}
+	if full == path || full == root {
+		return nil, err
+	}
+	return fetchManagedRepo(ctx, api, full)
+}
+
 // lookupRepo returns nil when the caller should use the resolved identifier.
 // A retired checkout can become an ordinary subdirectory of another repository.
 func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string) (*generated.GetRepoResponse, error) {
@@ -93,7 +110,7 @@ func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string
 	if err != nil || path == root {
 		return nil, err
 	}
-	exact, err := fetchManagedRepo(ctx, api, path)
+	exact, err := fetchStoredRepo(ctx, api, path, root)
 	if daemonNotFound(err) {
 		return nil, nil
 	}
