@@ -68,7 +68,14 @@ func TestFastShards(t *testing.T) {
 		args := append([]string{"--shard", binary, "example.com/fixture", fmt.Sprint(index), "2", strings.TrimSpace(string(converter))}, extra...)
 		cmd := exec.CommandContext(t.Context(), "./ci-test-fast.sh", args...)
 		cmd.Env = append(os.Environ(), env)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
 		out, runErr := cmd.Output()
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("shard %d %s: %v\nstdout:\n%s\nstderr:\n%s", index, env, runErr, out, &stderr)
+			}
+		})
 		ran, result := map[string]int{}, ""
 		for scanner := bufio.NewScanner(bytes.NewReader(out)); scanner.Scan(); {
 			var event struct{ Action, Test string }
