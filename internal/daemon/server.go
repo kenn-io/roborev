@@ -1733,7 +1733,12 @@ func (s *Server) humaListJobs(
 	// ?repo= per path. A single path uses the positional equality filter
 	// (fast path); multiple paths use an IN clause via WithRepoPaths so the
 	// daemon scopes server-side instead of returning every job.
-	repoPaths := cleanRepoPaths(input.Repo)
+	var repoPaths []string
+	for _, p := range input.Repo {
+		if p != "" {
+			repoPaths = append(repoPaths, filepath.ToSlash(filepath.Clean(p)))
+		}
+	}
 	var repo string
 	var repoPathsFilter []string
 	switch len(repoPaths) {
@@ -2534,35 +2539,21 @@ func (s *Server) humaSetAgentHookSnooze(
 	return resp, nil
 }
 
-func cleanRepoPaths(paths []string) []string {
-	var repoPaths []string
-	for _, p := range paths {
-		if p == "" {
-			continue
-		}
-		// Synced reviews are stored under their remote URL, which cleaning
-		// as a file path would break.
-		if !strings.Contains(p, "://") {
-			p = filepath.ToSlash(filepath.Clean(p))
-		}
-		repoPaths = append(repoPaths, p)
-	}
-	return repoPaths
-}
-
 func (s *Server) humaListBranches(
 	ctx context.Context, input *ListBranchesInput,
 ) (*ListBranchesOutput, error) {
-	repoPaths := cleanRepoPaths(input.Repo)
-	var history *storage.CheckoutHistory
-	var err error
-	if input.SharedHistory {
-		history, err = s.resolveSharedHistory(ctx, repoPaths...)
-		if err != nil {
-			return nil, err
+	// Filter out empty strings to treat ?repo= as no filter
+	var repoPaths []string
+	for _, p := range input.Repo {
+		if p != "" {
+			repoPaths = append(
+				repoPaths,
+				filepath.ToSlash(filepath.Clean(p)),
+			)
 		}
 	}
-	result, err := s.db.ListBranchesWithCounts(ctx, repoPaths, history)
+
+	result, err := s.db.ListBranchesWithCounts(repoPaths)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("list branches: %v", err),

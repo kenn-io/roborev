@@ -486,13 +486,14 @@ func (m model) handleReposMsg(
 		m.repoNames = names
 	}
 
-	if msg.checkout != nil {
-		msg.repos = append(msg.repos, *msg.checkout)
-	}
 	// Build filterTree from repos (all collapsed, no children)
 	m.filterTree = make([]treeFilterNode, len(msg.repos))
 	for i, r := range msg.repos {
-		m.filterTree[i] = treeFilterNode{name: r.name, rootPaths: r.rootPaths, count: r.count, historyCount: r.historyCount}
+		m.filterTree[i] = treeFilterNode{
+			name:      r.name,
+			rootPaths: r.rootPaths,
+			count:     r.count,
+		}
 	}
 	// Move cwd repo to first position for quick access
 	if m.cwdRepoRoot != "" && len(m.filterTree) > 1 {
@@ -523,14 +524,21 @@ func (m model) handleReposMsg(
 					node.rootPaths, m.activeRepoFilter,
 				) {
 					targetIdx = i
-					break
+					goto foundTarget
 				}
 			}
 		}
-		// The row may also group other repositories with the same name.
-		if !m.lockedRepoFilter && slices.Contains(m.filterTree[targetIdx].rootPaths, m.cwdRepoRoot) {
-			m.filterTree[targetIdx].checkoutPaths = []string{m.cwdRepoRoot}
+		if m.cwdRepoRoot != "" {
+			for i, node := range m.filterTree {
+				for _, p := range node.rootPaths {
+					if p == m.cwdRepoRoot {
+						targetIdx = i
+						goto foundTarget
+					}
+				}
+			}
 		}
+	foundTarget:
 		m.filterTree[targetIdx].loading = true
 		for i, entry := range m.filterFlatList {
 			if entry.repoIdx == targetIdx &&
@@ -540,7 +548,7 @@ func (m model) handleReposMsg(
 			}
 		}
 		return m, m.fetchBranchesForRepo(
-			m.filterTree[targetIdx].branchScope(),
+			m.filterTree[targetIdx].rootPaths,
 			targetIdx, true, m.filterSearchSeq,
 		)
 	}
@@ -558,7 +566,7 @@ func (m model) handleRepoBranchesMsg(
 		if msg.repoIdx >= 0 &&
 			msg.repoIdx < len(m.filterTree) &&
 			rootPathsMatch(
-				m.filterTree[msg.repoIdx].branchScope(),
+				m.filterTree[msg.repoIdx].rootPaths,
 				msg.rootPaths,
 			) {
 			m.filterTree[msg.repoIdx].loading = false
@@ -577,7 +585,7 @@ func (m model) handleRepoBranchesMsg(
 		msg.repoIdx >= 0 &&
 		msg.repoIdx < len(m.filterTree) &&
 		rootPathsMatch(
-			m.filterTree[msg.repoIdx].branchScope(),
+			m.filterTree[msg.repoIdx].rootPaths,
 			msg.rootPaths,
 		) {
 		m.consecutiveErrors = 0

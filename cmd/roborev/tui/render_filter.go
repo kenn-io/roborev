@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"cmp"
 	"fmt"
 	"strings"
 
@@ -88,7 +87,7 @@ func (m model) renderFilterView() string {
 			if node.loading {
 				suffix = " ..."
 			}
-			line = fmt.Sprintf("  %s %s (%d)%s", chevron, sanitizeForDisplay(node.name), cmp.Or(node.historyCount, node.count), suffix)
+			line = fmt.Sprintf("  %s %s (%d)%s", chevron, sanitizeForDisplay(node.name), node.count, suffix)
 		} else {
 			// Branch node (indented)
 			node := m.filterTree[entry.repoIdx]
