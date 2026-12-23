@@ -83,9 +83,7 @@ func TestRunPlanIsolation(t *testing.T) {
 func TestRunPlanHonorsGlobalIgnore(t *testing.T) {
 	repoPath := newPlanTestRepo(t)
 	home := t.TempDir()
-	testutil.UseIsolatedGlobalGitConfig(t, home)
-	globalConfig := filepath.Join(home, "custom.gitconfig")
-	t.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
+	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, home)
 	excludes := filepath.Join(home, "ignore")
 	require.NoError(t, os.WriteFile(excludes, []byte("ignored.txt\n"), 0o600))
 	planGit(t, repoPath, "config", "--file", globalConfig, "core.excludesFile", excludes)

@@ -150,6 +150,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			calls := 0
 			ts, state := newMockServer(t, MockServerOpts{
 				JobIDStart:     99,
+				ReviewBranch:   repo.Run("branch", "--show-current"),
 				ReviewOutput:   "## CODE SMELLS\n- Found duplicated code in main.go",
 				DoneAfterPolls: 2,
 			})
@@ -198,6 +199,11 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			output, confirmation := captureStdoutStderr(t, func() {
 				err = runAnalyzeAndFix(cmd, mustParseEndpoint(t, ts.URL), repo.Dir, 99, analyze.GetType("refactor"), opts)
 			})
+			if outcome == "snapshot error" {
+				require.ErrorContains(t, err, "check for uncommitted changes:")
+				assert.Zero(t, state.Closes())
+				return
+			}
 			if outcome == "retry" {
 				require.ErrorContains(t, err, "no fix commit was created")
 				require.Equal(t, 2, calls)
@@ -211,9 +217,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				assert.NotContains(t, confirmation, "not committed")
 				assert.NotContains(t, confirmation, "No changes")
 			}
-			if outcome == "snapshot error" {
-				assert.Contains(t, confirmation, "snapshot after fix:")
-			}
+
 			if !committed {
 				assert.Equal(t, before, repo.Run("log", "-1", "--format=%H", "--all"))
 			} else {
@@ -221,7 +225,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			}
 			assert.GreaterOrEqual(t, atomic.LoadInt32(&state.JobsCount), int32(2))
 			assert.NotZero(t, atomic.LoadInt32(&state.ReviewCount))
-			if noChange || outcome == "snapshot error" {
+			if noChange {
 				assert.Zero(t, atomic.LoadInt32(&state.CloseCount))
 			} else {
 				assert.Equal(t, int32(1), atomic.LoadInt32(&state.CloseCount))
@@ -234,9 +238,6 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				if noChange {
 					assert.NotContains(t, confirmation, "Changes committed successfully.")
 					assert.Contains(t, confirmation, "No changes were made by the fix agent.\nAnalysis job 99 left open")
-				} else if outcome == "snapshot error" {
-					assert.Contains(t, confirmation, "Analysis job 99 left open")
-					assert.NotContains(t, confirmation, "No changes")
 				} else {
 					assert.Contains(t, confirmation, "Analysis job 99 closed")
 				}
@@ -255,7 +256,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 }
 
 func TestAnalyzeFixCheckoutChange(t *testing.T) {
-	for _, name := range []string{"single", "per-file", "quiet per-file", "review branch"} {
+	for _, name := range []string{"single", "per-file", "quiet per-file", "review branch", "detached"} {
 		run := runSingleAnalysis
 		if strings.HasSuffix(name, "per-file") {
 			run = runPerFileAnalysis
@@ -263,9 +264,14 @@ func TestAnalyzeFixCheckoutChange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 			repo := setupBranchTestRepo(t)
+			reviewed := "feature"
+			if name == "detached" {
+				repo.Run("checkout", "--detach")
+				reviewed = ""
+			}
 			ts, state := newMockServer(t, MockServerOpts{OnJobs: func(w http.ResponseWriter, r *http.Request) {
 				repo.SetHeadBranch("main")
-				branch := "feature"
+				branch := reviewed
 				if name == "review branch" {
 					branch = "main"
 				}
@@ -274,7 +280,7 @@ func TestAnalyzeFixCheckoutChange(t *testing.T) {
 			handler := ts.Config.Handler
 			ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/review" {
-					json.NewEncoder(w).Encode(storage.Review{JobID: 1, Job: &storage.ReviewJob{ID: 1, Branch: "feature"}, Output: "finished findings"})
+					json.NewEncoder(w).Encode(storage.Review{JobID: 1, Job: &storage.ReviewJob{ID: 1, Branch: reviewed}, Output: "finished findings"})
 					return
 				}
 				handler.ServeHTTP(w, r)
@@ -283,7 +289,9 @@ func TestAnalyzeFixCheckoutChange(t *testing.T) {
 			cmd, buf := newTestCmd(t)
 			opts := analyzeOptions{quiet: name == "quiet per-file", branch: "HEAD", fix: true, fixAgent: "missing-fix-agent", reasoning: "fast"}
 			err := run(t.Context(), cmd, mustParseEndpoint(t, ts.URL), repo.Dir, analyze.GetType("refactor"), map[string]string{"new.go": "package main"}, opts, 100000)
-			if !strings.HasSuffix(name, "per-file") {
+			if name == "detached" {
+				require.ErrorContains(t, err, "analysis started with a detached HEAD")
+			} else if !strings.HasSuffix(name, "per-file") {
 				assert.Contains(t, buf.String(), "finished findings")
 				assert.ErrorContains(t, err, "not on branch")
 			} else {
@@ -340,7 +348,7 @@ func TestAnalyzeFixUncommitted(t *testing.T) {
 				repo.RunGit("checkout", "--orphan", "empty")
 			}
 			t.Chdir(repo.Dir)
-			ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "Remove duplicate code", DoneAfterPolls: 1})
+			ts, state := newMockServer(t, MockServerOpts{ReviewBranch: repo.Run("branch", "--show-current"), ReviewOutput: "Remove duplicate code", DoneAfterPolls: 1})
 			daemonFromHandler(t, ts.Config.Handler)
 			calls := 0
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "edit-only", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
@@ -380,7 +388,7 @@ func TestAnalyzeFixOutlastsAnalysisTimeout(t *testing.T) {
 	setupFastPolling(t)
 	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
 	t.Chdir(repo.Dir)
-	ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "Remove duplicate code", DoneAfterPolls: 1})
+	ts, state := newMockServer(t, MockServerOpts{ReviewBranch: repo.Run("branch", "--show-current"), ReviewOutput: "Remove duplicate code", DoneAfterPolls: 1})
 	daemonFromHandler(t, ts.Config.Handler)
 	original := analyzeJobTimeout
 	analyzeJobTimeout = time.Second
@@ -405,6 +413,7 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
 			ts, state := newMockServer(t, MockServerOpts{
+				ReviewBranch: repo.Run("branch", "--show-current"),
 				ReviewOutput: "Remove duplicate code",
 				OnJobs: func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Query().Has("id") {

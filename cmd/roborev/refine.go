@@ -243,8 +243,8 @@ func validateCurrentBranch(branchFlag, currentBranch string) error {
 	if branchFlag != "" && currentBranch != branchFlag {
 		return fmt.Errorf(
 			"not on branch %q (currently on %q) -- "+
-				"run 'git checkout %s' first",
-			branchFlag, currentBranch, branchFlag,
+				"check out a local branch and pass its name to --branch",
+			branchFlag, currentBranch,
 		)
 	}
 	return nil

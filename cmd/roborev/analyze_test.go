@@ -777,7 +777,7 @@ func TestGetBranchFiles(t *testing.T) {
 		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, &analyzeOptions{
 			branch: "feature", baseBranch: "main", fix: true,
 		})
-		require.EqualError(t, err, `not on branch "feature" (currently on "main") -- run 'git checkout feature' first`)
+		require.EqualError(t, err, `not on branch "feature" (currently on "main") -- check out a local branch and pass its name to --branch`)
 	})
 
 	for _, branch := range []string{"HEAD", "feature"} {

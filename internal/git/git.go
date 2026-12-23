@@ -2846,15 +2846,6 @@ func IsUnsupportedCommitTrailerError(stderr string) bool {
 		strings.Contains(lower, "trailer")
 }
 
-// HasUncommittedChanges checks status with the user's global ignore rules.
-func HasUncommittedChanges(ctx context.Context, repoPath string) (bool, error) {
-	output, err := gitOutput(newGitCommitCmd(ctx, repoPath, "status", "--porcelain", "--untracked-files=normal"))
-	if err != nil {
-		return false, fmt.Errorf("git status: %w", err)
-	}
-	return len(output) != 0, nil
-}
-
 // IsWorkingTreeClean returns false if status fails or reports changes.
 func IsWorkingTreeClean(repoPath string) bool {
 	output, err := newGitCmd("-C", repoPath, "status", "--porcelain").Output()

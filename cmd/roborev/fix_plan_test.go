@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -61,13 +62,11 @@ func TestFixPlanSingleJob(t *testing.T) {
 		t.Run(map[bool]string{false: "implement", true: "plan-only"}[only], func(t *testing.T) {
 			home := t.TempDir()
 			globalConfig := testutil.UseIsolatedGlobalGitConfig(t, home)
-			t.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
 			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			excludes := filepath.Join(home, "ignore")
 			require.NoError(t, os.WriteFile(excludes, []byte("ignored.txt\n"), 0o600))
 			repo.Run("config", "--file", globalConfig, "core.excludesFile", excludes)
 			repo.WriteFile("ignored.txt", "")
-			require.Empty(t, repo.Run("status", "--porcelain"))
 			before := repo.Run("rev-parse", "HEAD")
 			ts, state := newMockServer(t, MockServerOpts{
 				ReviewOutput: "High: cancellation not checked",
@@ -100,7 +99,7 @@ func TestFixPlanSingleJob(t *testing.T) {
 			}
 			assert.Zero(t, state.Enqueues())
 			assert.Equal(t, before, repo.Run("rev-parse", "HEAD"))
-			assert.Empty(t, repo.Run("status", "--porcelain"))
+			assert.True(t, git.IsWorkingTreeClean(repo.Dir))
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -621,8 +622,11 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		cmd.Println()
 	}
 
-	if err := validateCurrentBranch(review.Job.Branch, gitrepo.CurrentBranch(ctx, repoRoot)); err != nil {
-		return err
+	if current := gitrepo.CurrentBranch(ctx, repoRoot); current != review.Job.Branch {
+		if review.Job.Branch == "" {
+			return fmt.Errorf("analysis started with a detached HEAD (currently on %q); refusing to apply fixes", current)
+		}
+		return validateCurrentBranch(review.Job.Branch, current)
 	}
 
 	cfg, _ := loadClientConfig()
@@ -635,14 +639,8 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	fixPrompt := buildFixPromptWithMetadata(analysisType, review.Output, metadata)
 
 	// Resolve fix agent (defaults to analysis agent)
-	fixAgentName := opts.fixAgent
-	if fixAgentName == "" {
-		fixAgentName = opts.agentName
-	}
-	fixModel := opts.fixModel
-	if fixModel == "" {
-		fixModel = opts.model
-	}
+	fixAgentName := cmp.Or(opts.fixAgent, opts.agentName)
+	fixModel := cmp.Or(opts.fixModel, opts.model)
 
 	if !opts.quiet {
 		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", fixAgentName)
@@ -659,11 +657,13 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 	head, commitCreated := detectNewCommit(ctx, repoRoot, headBefore)
 	var after map[string]string
-	var snapshotErr error
 	// If no commit was created, check for uncommitted changes and retry with commit instructions
 	if !commitCreated {
-		after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
-		if changed := agentChangedFiles(before, after); snapshotErr == nil && len(changed) > 0 {
+		after, err = git.SnapshotDirtyFiles(ctx, repoRoot)
+		if err != nil {
+			return fmt.Errorf("check for uncommitted changes: %w", err)
+		}
+		if changed := agentChangedFiles(before, after); len(changed) > 0 {
 			if !opts.quiet {
 				cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
 				cmd.Println()
@@ -678,9 +678,9 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 			head, commitCreated = detectNewCommit(ctx, repoRoot, headBefore)
 			if !commitCreated {
-				after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
-				if snapshotErr != nil {
-					return fmt.Errorf("check for uncommitted changes: %w", snapshotErr)
+				after, err = git.SnapshotDirtyFiles(ctx, repoRoot)
+				if err != nil {
+					return fmt.Errorf("check for uncommitted changes: %w", err)
 				}
 				if len(agentChangedFiles(before, after)) > 0 {
 					return fmt.Errorf("no fix commit was created; review the uncommitted changes (analysis job %d stays open)", jobID)
@@ -690,16 +690,15 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	}
 
 	var unchanged bool
-	if !commitCreated && snapshotErr == nil {
-		unchanged, snapshotErr = git.DirtyFilesUnchanged(ctx, repoRoot, before, after)
+	if !commitCreated {
+		unchanged, err = git.DirtyFilesUnchanged(ctx, repoRoot, before, after)
+		if err != nil {
+			return fmt.Errorf("check for uncommitted changes: %w", err)
+		}
 	}
-	if snapshotErr != nil || unchanged {
+	if unchanged {
 		if !opts.quiet {
-			if snapshotErr != nil {
-				cmd.Printf("\nWarning: snapshot after fix: %v\n", snapshotErr)
-			} else {
-				cmd.Println("\nNo changes were made by the fix agent.")
-			}
+			cmd.Println("\nNo changes were made by the fix agent.")
 			cmd.Printf("Analysis job %d left open\n", jobID)
 		}
 		return nil

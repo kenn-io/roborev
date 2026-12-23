@@ -309,6 +309,7 @@ type MockServerOpts struct {
 	DoneAfterPolls int32
 	// ReviewOutput is the review text returned by /api/review.
 	ReviewOutput string
+	ReviewBranch string
 	// JobStatusSequence is an optional sequence of job statuses to return on successive /api/jobs polls.
 	JobStatusSequence []storage.JobStatus
 	// JobError is an optional error string to return in the job response.
@@ -398,7 +399,7 @@ func (h *mockServerHandler) handleReview(w http.ResponseWriter, r *http.Request)
 	json.NewEncoder(w).Encode(storage.Review{
 		VerdictBool: testutil.ReviewFixtureVerdict(output),
 		JobID:       id,
-		Job:         &storage.ReviewJob{ID: id},
+		Job:         &storage.ReviewJob{ID: id, Branch: h.opts.ReviewBranch},
 		Agent:       h.opts.Agent,
 		Output:      output,
 	})
