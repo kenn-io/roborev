@@ -376,3 +376,32 @@ func TestACPFileOperationsPreserveLargeContent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "target\n", response.Content)
 }
+
+func TestACPWriteCreatesMissingParents(t *testing.T) {
+	root := t.TempDir()
+	client := setupTestClient("auto-approve", root)
+	_, err := client.WriteTextFile(t.Context(), acp.WriteTextFileRequest{Path: "pkg/new/file.go", Content: "package new"})
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(root, "pkg", "new", "file.go"))
+	require.NoError(t, err)
+	require.Equal(t, "package new", string(data))
+}
+
+func TestACPWriteRejectsMissingParentsOutsideRepo(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	client := setupTestClient("auto-approve", root)
+	check := func(t *testing.T, path string) {
+		t.Helper()
+		_, err := client.WriteTextFile(t.Context(), acp.WriteTextFileRequest{Path: path, Content: "x"})
+		require.ErrorIs(t, err, ErrPathTraversal)
+		require.NoDirExists(t, filepath.Join(outside, "new"))
+	}
+	check(t, filepath.Join(outside, "new", "file.txt"))
+	t.Run("symlink", func(t *testing.T) {
+		if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+		check(t, "escape/new/file.txt")
+	})
+}
