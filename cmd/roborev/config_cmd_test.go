@@ -612,6 +612,21 @@ func TestSetConfigKey(t *testing.T) {
 	})
 }
 
+func TestSetConfigKeyPreservesRepoFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".roborev.toml")
+	const original = "# Team settings\nagent = 'codex' # default\nreview_agent = 'codex'\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o640))
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NoError(t, setConfigKey(path, "agent", "opencode", false))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, strings.Replace(original, "codex", "opencode", 1), string(data))
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, before.Mode(), after.Mode())
+}
+
 func TestSetConfigKeyLocalReviewContextCount(t *testing.T) {
 	assert := assert.New(t)
 	dir := t.TempDir()

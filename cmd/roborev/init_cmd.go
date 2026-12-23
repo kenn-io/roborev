@@ -73,8 +73,12 @@ func initCmd() *cobra.Command {
 					}
 					fmt.Printf("  Created %s\n", repoConfigPath)
 				} else if err == nil {
-					fmt.Println("  .roborev.toml already exists, so --agent didn't change it")
-					fmt.Printf("  Run 'roborev config set agent %s' to set the agent for this repo\n", agent)
+					cfg, err := config.LoadRepoConfig(root)
+					if err != nil || cfg == nil || cfg.Agent != agent {
+						fmt.Println("  .roborev.toml already exists, so --agent didn't change it")
+						fmt.Printf("  Run 'roborev config set agent %s' to set the repo default\n", agent)
+						fmt.Println("  Workflow settings like review_agent in .roborev.toml take precedence")
+					}
 				}
 			}
 
