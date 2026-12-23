@@ -762,10 +762,6 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 		colFindings:          max(contentWidth[colFindings], 5), // "H/M/L" header = 5
 	}
 
-	if m.keepsVerdictColumns() {
-		fixedWidth[colStatus] = min(fixedWidth[colStatus], splitStatusWidth)
-	}
-
 	// Flexible columns absorb excess space
 	flexCols := []int{colRef, colBranch, colRepo}
 
@@ -781,11 +777,41 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	}
 
 	remaining := width - totalFixed
+	// Build visible-only flex list once. A flex column only absorbs excess
+	// space when it's both user-visible (not in hiddenColumns) and actually
+	// present in visCols — callers such as renderQueuePaneBody may pass a
+	// pane-narrowed visCols that drops colBranch/colRepo while they remain
+	// user-visible; without the visCols membership check, remaining width
+	// would be split across those phantom (unrendered) columns and starve
+	// the ones actually on screen.
+	inVisCols := make(map[int]bool, len(visCols))
+	for _, c := range visCols {
+		inVisCols[c] = true
+	}
+	var visFlex []int
+	for _, c := range flexCols {
+		if !m.hiddenColumns[c] && inVisCols[c] {
+			visFlex = append(visFlex, c)
+		}
+	}
+
+	// In the split view a long skip reason shrinks toward splitStatusWidth,
+	// by no more than the flex columns are short of their contents.
+	if m.keepsVerdictColumns() && slices.Contains(visCols, colStatus) {
+		short := -remaining
+		for _, c := range visFlex {
+			short += contentWidth[c]
+		}
+		if give := min(short, fixedWidth[colStatus]-splitStatusWidth); give > 0 {
+			fixedWidth[colStatus] -= give
+			remaining += give
+		}
+	}
 	// Where the verdict columns are forced to stay, long skip reasons and
 	// reviewer names give up width before Ref truncates the commit hash.
 	keepsVerdict := m.keepsVerdictColumns() &&
 		(slices.Contains(visCols, colStatus) || slices.Contains(visCols, colPF))
-	if keepsVerdict && slices.Contains(visCols, colRef) {
+	if keepsVerdict {
 		const treeAndHash = 3 + 7 // disclosure slot and short SHA
 		short := min(contentWidth[colRef], treeAndHash) - remaining
 		for _, limit := range []struct{ col, width int }{
@@ -805,24 +831,6 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	// inter-column spacing on top.
 	colWidths := make(map[int]int, len(visCols))
 	maps.Copy(colWidths, fixedWidth)
-
-	// Build visible-only flex list once. A flex column only absorbs excess
-	// space when it's both user-visible (not in hiddenColumns) and actually
-	// present in visCols — callers such as renderQueuePaneBody may pass a
-	// pane-narrowed visCols that drops colBranch/colRepo while they remain
-	// user-visible; without the visCols membership check, remaining width
-	// would be split across those phantom (unrendered) columns and starve
-	// the ones actually on screen.
-	inVisCols := make(map[int]bool, len(visCols))
-	for _, c := range visCols {
-		inVisCols[c] = true
-	}
-	var visFlex []int
-	for _, c := range flexCols {
-		if !m.hiddenColumns[c] && inVisCols[c] {
-			visFlex = append(visFlex, c)
-		}
-	}
 
 	if len(visFlex) > 0 && remaining > 0 {
 		// Two-phase distribution: first guarantee each flex

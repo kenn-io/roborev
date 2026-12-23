@@ -1267,6 +1267,48 @@ func TestSplitQueueCapsLongStatus(t *testing.T) {
 	assert.Contains(stripANSI(m.renderQueueView()), statusLabel(skipped))
 }
 
+// The Status cap only applies when Ref, Branch, and Repo need the room.
+func TestSplitQueueShowsFullStatusWithRoom(t *testing.T) {
+	t.Parallel()
+	skipped := makeJob(1, withRef("abc1234"), withStatus(storage.JobStatusSkipped))
+	skipped.SkipReason = strings.Repeat("trivial diff ", 4)
+	m := initTestModel(withCurrentView(viewQueue), withTestJobs(skipped), withSelection(0, 1))
+	m.layout = splitlayout.Split
+
+	queue := stripANSI(strings.Join(m.renderQueuePaneBody(160, 20), "\n"))
+	assert.Contains(t, queue, statusLabel(skipped))
+}
+
+// Hiding Ref must not leave a long skip reason clipping P/F.
+func TestSplitQueueHiddenRefKeepsVerdict(t *testing.T) {
+	t.Parallel()
+	skipped := makeJob(2, withStatus(storage.JobStatusSkipped))
+	skipped.SkipReason = strings.Repeat("trivial diff ", 4)
+	m := initTestModel(withCurrentView(viewQueue),
+		withTestJobs(skipped, makeJob(1, withVerdict("F"))),
+		withSelection(0, 2))
+	m.layout = splitlayout.Split
+	m.hiddenColumns = map[int]bool{colRef: true}
+
+	queue := stripANSI(strings.Join(m.renderQueuePaneBody(24, 20), "\n"))
+	assert.Regexp(t, `P/F`, queue)
+	assert.Regexp(t, `\bF\b`, queue)
+}
+
+// Column borders take a second cell per column, which the fit check must count.
+func TestSplitQueueBordersKeepCommitHash(t *testing.T) {
+	t.Parallel()
+	m := initTestModel(withCurrentView(viewQueue),
+		withTestJobs(makeJob(1, withRef("abc1234"), withBranch("main"),
+			withRepoName("api"), withAgent("codex"), withVerdict("F"))),
+		withSelection(0, 1))
+	m.layout = splitlayout.Split
+	m.colBordersOn = true
+
+	queue := stripANSI(strings.Join(m.renderQueuePaneBody(48, 20), "\n"))
+	assert.Regexp(t, `abc1234.*\bF\b`, queue)
+}
+
 // Reviewer names only give up width where the side-by-side view keeps verdicts.
 func TestQueueExpandedPanelKeepsReviewerNames(t *testing.T) {
 	t.Parallel()
