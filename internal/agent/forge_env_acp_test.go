@@ -22,6 +22,7 @@ echo "extra=[$ACP_EXTRA] gac=[$GOOGLE_APPLICATION_CREDENTIALS] askpass=[$GIT_ASK
 func newTerminalTestClient(t *testing.T, repoRoot string) *acpClient {
 	t.Helper()
 	agent := &ACPAgent{
+		Agentic:         true,
 		Mode:            "yolo",
 		AutoApproveMode: "yolo",
 		ReadOnlyMode:    "plan",
