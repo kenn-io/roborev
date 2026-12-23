@@ -136,7 +136,7 @@ func TestPostCommitSkipsRebase(t *testing.T) {
 				require.NoError(t, err, "%s", out)
 				return string(out)
 			}
-			assert.Equal(t, want, run(GeneratePostCommitWithBinary(fake)))
+			assert.Equal(t, want+"appended\n", run(GeneratePostCommitWithBinary(fake)+"echo appended\n"))
 			embedded := embedSnippet("#!/bin/sh\necho existing\n", generateEmbeddableWithBinary(hookPostCommit, fake))
 			assert.Equal(t, want+"existing\n", run(embedded))
 		})
@@ -427,6 +427,7 @@ func TestGenerateEmbeddableHooks(t *testing.T) {
 			assert.Contains(t, content, "return 0", "embeddable should use return, not exit")
 			assert.NotContains(t, content, "exit 0", "embeddable must not use exit 0")
 			assert.Contains(t, content, tc.marker, "embeddable should contain version marker")
+			content = strings.TrimSuffix(content, roborevHookEndMarker+"\n")
 			lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
 			assert.Equal(t, tc.funcName, strings.TrimSpace(lines[len(lines)-1]), "embeddable should end with function call")
 		})

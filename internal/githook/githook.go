@@ -422,19 +422,18 @@ type hookTemplate struct {
 }
 
 // Mirror git.IsRebaseInProgress before starting roborev for each replayed commit.
-const postCommitBody = `if _roborev_git_dir=$(git rev-parse --git-dir 2>/dev/null) &&
-    { [ -d "$_roborev_git_dir/rebase-merge" ] || [ -d "$_roborev_git_dir/rebase-apply" ]; }; then
-    %s 0
-fi
-"$ROBOREV" post-commit`
+const postCommitBody = `if ! _roborev_git_dir=$(git rev-parse --git-dir 2>/dev/null) ||
+    { [ ! -d "$_roborev_git_dir/rebase-merge" ] && [ ! -d "$_roborev_git_dir/rebase-apply" ]; }; then
+    "$ROBOREV" post-commit
+fi`
 
 var hookTemplates = map[string]hookTemplate{
 	"post-commit": {
 		marker:         PostCommitVersionMarker,
 		comment:        "auto-reviews every commit",
 		funcName:       "_roborev_hook",
-		standaloneBody: fmt.Sprintf(postCommitBody, "exit") + "\n" + roborevHookEndMarker,
-		embeddableBody: fmt.Sprintf(postCommitBody, "return"),
+		standaloneBody: postCommitBody + "\n" + roborevHookEndMarker,
+		embeddableBody: postCommitBody,
 		endMarker:      roborevHookEndMarker + "\n",
 	},
 	"post-rewrite": {
