@@ -1052,6 +1052,13 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 }
 
 func acpPromptTestServer() {
+	if scenario := os.Getenv("ROBOREV_TEST_ACP_REFUSAL"); scenario != "" {
+		server := &refusalTestAgent{scenario: scenario, ready: make(chan struct{})}
+		server.conn = acp.NewAgentSideConnection(server, os.Stdout, os.Stdin)
+		close(server.ready)
+		<-server.conn.Done()
+		return
+	}
 	conn := acp.NewAgentSideConnection(promptTestAgent{}, os.Stdout, os.Stdin)
 	<-conn.Done()
 }
@@ -1082,4 +1089,167 @@ func (promptTestAgent) Prompt(_ context.Context, request acp.PromptRequest) (acp
 		err = os.WriteFile(os.Getenv("ROBOREV_TEST_ACP_PROMPT"), data, 0o600)
 	}
 	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, err
+}
+
+type refusalTestAgent struct {
+	ready chan struct{}
+	promptTestAgent
+	scenario string
+	conn     *acp.AgentSideConnection
+}
+
+func (a *refusalTestAgent) Prompt(ctx context.Context, request acp.PromptRequest) (acp.PromptResponse, error) {
+	<-a.ready
+	file := os.Getenv("ROBOREV_TEST_ACP_PROMPT")
+	previous, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return acp.PromptResponse{}, err
+	}
+	var prompts []string
+	if len(previous) > 0 {
+		if err := json.Unmarshal(previous, &prompts); err != nil {
+			return acp.PromptResponse{}, err
+		}
+	}
+	prompts = append(prompts, request.Prompt[0].Text.Text)
+	data, err := json.Marshal(prompts)
+	if err != nil {
+		return acp.PromptResponse{}, err
+	}
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		return acp.PromptResponse{}, err
+	}
+
+	cancelled := acp.PromptResponse{StopReason: acp.StopReasonCancelled}
+	if a.scenario == "cancel" {
+		return cancelled, nil
+	}
+	send := func(text string) error {
+		return a.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: request.SessionId, Update: acp.UpdateAgentMessage(acp.TextBlock(text))})
+	}
+	done := acp.PromptResponse{StopReason: acp.StopReasonEndTurn}
+	if len(prompts) > 1 && a.scenario == "error" {
+		return acp.PromptResponse{}, fmt.Errorf("provider unavailable")
+	}
+	if len(prompts) > 1 && a.scenario == "handoff" {
+		_, task, _ := strings.Cut(prompts[1], "Read the complete task prompt from ")
+		var path string
+		if _, err := fmt.Sscanf(task, "%q", &path); err != nil {
+			return cancelled, err
+		}
+		saved, err := a.conn.ReadTextFile(ctx, acp.ReadTextFileRequest{SessionId: request.SessionId, Path: path})
+		if err != nil {
+			return cancelled, err
+		}
+		return done, send(saved.Content)
+	}
+	if len(prompts) > 1 && a.scenario == "retry" {
+		return done, send("final review")
+	}
+	if a.scenario != "finish" {
+		if err := send("partial review"); err != nil {
+			return cancelled, err
+		}
+	}
+	if a.scenario == "terminal" || a.scenario == "write" {
+		if a.scenario == "terminal" {
+			_, err = a.conn.CreateTerminal(ctx, acp.CreateTerminalRequest{SessionId: request.SessionId, Command: "git"})
+		} else {
+			_, err = a.conn.WriteTextFile(ctx, acp.WriteTextFileRequest{SessionId: request.SessionId, Path: file + ".txt", Content: "edit"})
+		}
+		if err == nil || !strings.Contains(err.Error(), "not permitted in read-only mode") {
+			return cancelled, fmt.Errorf("expected read-only refusal, got %w", err)
+		}
+		return cancelled, nil
+	}
+	title := "git show HEAD"
+	response, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+		SessionId: request.SessionId,
+		ToolCall:  acp.ToolCallUpdate{Title: &title, Kind: toolKindPtr("execute"), ToolCallId: "git"},
+		Options: []acp.PermissionOption{
+			{OptionId: "allow", Kind: acp.PermissionOptionKindAllowOnce, Name: "Allow"},
+			{OptionId: "cancel", Kind: acp.PermissionOptionKindRejectOnce, Name: "Cancel"},
+		},
+	})
+	if err != nil {
+		return cancelled, err
+	}
+	if response.Outcome.Selected == nil || response.Outcome.Selected.OptionId != "cancel" {
+		return cancelled, fmt.Errorf("expected command refusal")
+	}
+	if a.scenario == "finish" {
+		return done, send("final review")
+	}
+	return cancelled, nil
+}
+
+func TestACPReviewRefusal(t *testing.T) {
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		scenario, prompt      string
+		attempts              int
+		wantReview, permanent bool
+	}{
+		{"retry", "Read main.go and review its contents.", 2, true, false},
+		{"error", "inline diff", 2, false, false},
+		{"twice", "inline diff", 2, false, true},
+		{"terminal", "inline diff", 2, false, true},
+		{"write", "inline diff", 2, false, true},
+		{"cancel", "inline diff", 1, false, false},
+		{"finish", "inline diff", 1, true, false},
+		{"handoff", "final review", 2, true, false},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			repo := t.TempDir()
+			if tc.scenario == "handoff" {
+				path := filepath.Join(repo, "task.txt")
+				require.NoError(t, os.WriteFile(path, []byte(tc.prompt), 0o600))
+				tc.prompt = fmt.Sprintf("Read the complete task prompt from %q", path)
+			}
+			file := filepath.Join(repo, "prompts.json")
+			t.Setenv("ROBOREV_TEST_ACP_PROMPT", file)
+			t.Setenv("ROBOREV_TEST_ACP_REFUSAL", tc.scenario)
+			agent := NewACPAgent(exe)
+			agent.Mode = ""
+			agent.Timeout = 10 * time.Second
+			var live bytes.Buffer
+			review, err := agent.Review(t.Context(), repo, "HEAD", tc.prompt, &live)
+			if tc.wantReview {
+				require.NoError(t, err)
+				assert.Equal(t, "final review", review)
+			} else if tc.permanent {
+				require.ErrorContains(t, err, "job log")
+				require.ErrorContains(t, err, "\n\nDetails: agent did not complete processing: cancelled")
+				assert.NotContains(t, err.Error(), "git show HEAD")
+				require.ErrorContains(t, err, "--agent")
+				require.ErrorContains(t, err, "second attempt")
+				classification, ok := LimitClassificationFromError(err)
+				require.True(t, ok)
+				assert.Equal(t, LimitKindPermanent, classification.Kind)
+			} else if tc.scenario == "error" {
+				require.ErrorContains(t, err, "\n\nDetails: ")
+				require.ErrorContains(t, err, "provider unavailable")
+				require.ErrorContains(t, err, "refused a command or edit")
+				require.ErrorContains(t, err, "--agent")
+				require.ErrorContains(t, err, "second attempt")
+				classification, _ := LimitClassificationFromError(err)
+				assert.NotEqual(t, LimitKindPermanent, classification.Kind)
+			} else {
+				require.Error(t, err)
+				reason, _, _ := strings.Cut(err.Error(), "\nstderr: ")
+				assert.Equal(t, "agent did not complete processing: cancelled", reason)
+			}
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			var prompts []string
+			require.NoError(t, json.Unmarshal(data, &prompts))
+			require.Len(t, prompts, tc.attempts)
+			if tc.attempts == 2 {
+				assert.Contains(t, live.String(), "partial review\nThe agent stopped after roborev refused a command or edit. Asking it to try again without them.\n")
+				assert.True(t, strings.HasPrefix(prompts[1], prompts[0]+"\n\n"))
+				assert.Contains(t, prompts[1], "Do not run commands or edit files. If you can't read something the task needs, say so.")
+			}
+		})
+	}
 }

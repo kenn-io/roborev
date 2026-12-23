@@ -87,13 +87,19 @@ func TestACPAuthPermissionModes(t *testing.T) {
 		{"Empty mode allows read", "", toolKindPtr("read"), authAllowAlwaysOptionID},
 		{"Empty mode denies edit", "", toolKindPtr("edit"), authRejectAlwaysOptionID},
 		{"AutoApproveMode allows all known operations", "auto-approve", toolKindPtr("edit"), authAllowAlwaysOptionID},
+		{"Read-only denies other tools", "plan", toolKindPtr("other"), authRejectAlwaysOptionID},
+		{"Read-only denies missing kinds", "plan", nil, authRejectAlwaysOptionID},
 		{"Unknown tool kinds are always denied", "auto-approve", toolKindPtr("unknown-operation"), authRejectAlwaysOptionID},
 		{"Known destructive operations are denied outside explicit auto-approve mode", "custom-mode", toolKindPtr("edit"), authRejectAlwaysOptionID},
 		{"Nil ToolCall.Kind is denied", "auto-approve", nil, authRejectAlwaysOptionID},
 	}
 	for _, tc := range permissionCases {
 		t.Run("RequestPermission: "+tc.name, func(t *testing.T) {
-			assertPermissionOutcome(t, setupTestClient(tc.mode, ""), tc.toolKind, tc.want)
+			client := setupTestClient(tc.mode, "")
+			assertPermissionOutcome(t, client, tc.toolKind, tc.want)
+			if tc.mode == "plan" || tc.mode == "" {
+				require.Equal(t, tc.want == authRejectAlwaysOptionID, client.refusedTool)
+			}
 		})
 	}
 
