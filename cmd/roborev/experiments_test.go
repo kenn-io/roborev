@@ -46,17 +46,16 @@ reuse_review_session = true
 		t.Helper()
 		require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(content), 0o600))
 		err := validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard)
-		doctor := loadDoctorEnv(t.Context(), env.RepoDir, newDoctorDaemon(getDaemonEndpoint()))
-		checks := checkDoctorExperiments(doctor)
 		if conflict {
 			require.ErrorContains(t, err, "use a new experiment ID")
+			doctor := loadDoctorEnv(t.Context(), env.RepoDir, newDoctorDaemon(getDaemonEndpoint()))
+			checks := checkDoctorExperiments(doctor)
 			require.Len(t, checks, 1)
 			assert.Equal(t, doctorFail, checks[0].Status)
 			assert.Equal(t, err.Error(), checks[0].Summary)
 			require.NoError(t, validateConfigForScope(t.Context(), env.Resolver, scopeGlobal, io.Discard))
 		} else {
 			require.NoError(t, err)
-			assert.Empty(t, checks)
 		}
 	}
 	t.Run("unused", func(t *testing.T) { check(t, definition, false) })

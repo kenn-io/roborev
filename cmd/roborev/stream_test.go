@@ -30,32 +30,33 @@ func TestStreamReconnectWaitUsesContextAndTimer(t *testing.T) {
 	})
 }
 
-func TestStreamPreservesLargeFindingsEvent(t *testing.T) {
-	event := `{"type":"review.completed","findings":"` + strings.Repeat("x", 2*1024*1024) + `"}` + "\n"
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/stream/events", r.URL.Path)
-		_, _ = w.Write([]byte(event))
-	}))
-	var output bytes.Buffer
-	cmd := streamCmd()
-	cmd.SetOut(&output)
-	cmd.SilenceUsage = true
-	cmd.SilenceErrors = true
-	err := cmd.Execute()
-	require.ErrorContains(t, err, "daemon closed the event stream")
-	assert.Contains(t, err.Error(), "same command")
-	assert.Equal(t, event, output.String())
-}
-
-func TestStreamCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
-		cancel()
-	}))
-	cmd := streamCmd()
-	cmd.SetOut(io.Discard)
-	require.NoError(t, cmd.ExecuteContext(ctx))
+func TestStreamTermination(t *testing.T) {
+	t.Run("daemon closed after large findings event", func(t *testing.T) {
+		event := `{"type":"review.completed","findings":"` + strings.Repeat("x", 2*1024*1024) + `"}` + "\n"
+		daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/stream/events", r.URL.Path)
+			_, _ = w.Write([]byte(event))
+		}))
+		var output bytes.Buffer
+		cmd := streamCmd()
+		cmd.SetOut(&output)
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
+		err := cmd.Execute()
+		require.ErrorContains(t, err, "daemon closed the event stream")
+		assert.Contains(t, err.Error(), "same command")
+		assert.Equal(t, event, output.String())
+	})
+	t.Run("cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			cancel()
+		}))
+		cmd := streamCmd()
+		cmd.SetOut(io.Discard)
+		require.NoError(t, cmd.ExecuteContext(ctx))
+	})
 }

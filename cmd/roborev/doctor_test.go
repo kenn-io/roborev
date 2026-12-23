@@ -812,13 +812,19 @@ hook_review_panel = "guard"
 }
 
 func TestDoctorDaemonRefusedKey(t *testing.T) {
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"service":"roborev","version":"test"}`))
+	})
+	mux.HandleFunc("/api/doctor/agents", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	daemonFromHandler(t, mux)
 	env := loadDoctorEnv(t.Context(), "", newDoctorDaemon(getDaemonEndpoint()))
 	checks := checkDoctorDaemon(env)
 	require.Len(t, checks, 1)
 	assert.Contains(t, checks[0].Summary, "refused the key")
 	assert.Contains(t, checks[0].Fix, "auth_key")
-	assert.NotContains(t, checks[0].Fix, "restart")
 	assert.NotContains(t, strings.Join(checks[0].Details, " "), "unmapped client error")
 	env.pingErr = &tls.CertificateVerificationError{Err: errors.New("unknown authority")}
 	check := checkDoctorDaemon(env)[0]

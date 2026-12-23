@@ -55,6 +55,9 @@ func TestRemoteEndpointUsesNativeSignedClient(t *testing.T) {
 	_, err = ProbeDaemon(ep, time.Second)
 	require.ErrorIs(t, err, ErrDaemonAccessDenied)
 	require.ErrorContains(t, err, "[remote_client]")
+	assert.ErrorContains(t, err, "key_id")
+	assert.ErrorContains(t, err, "secret_file")
+	assert.ErrorContains(t, err, "retry")
 	assert.NotContains(t, err.Error(), "auth_key")
 	// Selecting another HTTPS origin or prefix cannot reuse these credentials.
 	_, err = ParseEndpoint("https://other.example.com/history")
