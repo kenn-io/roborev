@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // KeyValue represents a config key and its value
@@ -650,6 +651,11 @@ func setFieldByTOMLKey(v reflect.Value, key, value string) error {
 			if !fieldVal.CanSet() {
 				return fmt.Errorf("cannot set field for key %q", key)
 			}
+			switch tagName {
+			case "trigger_paths", "skip_paths", "paths":
+				fieldVal.Set(reflect.ValueOf(splitPathGlobs(value)))
+				return nil
+			}
 			return setFieldValue(fieldVal, value)
 		}
 		if fieldVal.Type() == reflect.TypeFor[BudgetAgentCosts]() {
@@ -796,6 +802,23 @@ func formatMapValue(v reflect.Value) string {
 		parts = append(parts, kv.Key+"="+kv.Value)
 	}
 	return "{" + strings.Join(parts, " ") + "}"
+}
+
+// Only split after a complete glob: commas inside alternatives and
+// character classes belong to the pattern.
+func splitPathGlobs(value string) []string {
+	parts := []string{}
+	if value == "" {
+		return parts
+	}
+	start := 0
+	for i, r := range value {
+		if r == ',' && doublestar.ValidatePattern(value[start:i]) {
+			parts = append(parts, strings.TrimSpace(value[start:i]))
+			start = i + 1
+		}
+	}
+	return append(parts, strings.TrimSpace(value[start:]))
 }
 
 // setFieldValue sets a reflect.Value from a string, handling type conversion

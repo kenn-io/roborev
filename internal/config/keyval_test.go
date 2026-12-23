@@ -882,3 +882,15 @@ func TestMergedConfigWithOriginProjectCIReasoning(t *testing.T) {
 		"ci.reasoning": {"high", "project"},
 	})
 }
+
+func TestSetConfigValuePathGlobs(t *testing.T) {
+	cfg := &RepoConfig{}
+	for _, key := range []string{"auto_design_review.trigger_paths", "auto_design_review.skip_paths", "schedule.paths"} {
+		require.NoError(t, SetConfigValue(cfg, key, "**/*.{proto,thrift}, docs/{a,b}/**"))
+	}
+	want := []string{"**/*.{proto,thrift}", "docs/{a,b}/**"}
+	assert.Equal(t, want, cfg.AutoDesignReview.TriggerPaths)
+	assert.Equal(t, want, cfg.AutoDesignReview.SkipPaths)
+	assert.Equal(t, want, cfg.Schedule.Paths)
+	require.NoError(t, cfg.Validate())
+}
