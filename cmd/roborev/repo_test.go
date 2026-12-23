@@ -620,7 +620,7 @@ func TestKnownRepoLinkedSubfolder(t *testing.T) {
 	linked, err := filepath.EvalSymlinks(linked)
 	require.NoError(t, err)
 	src := filepath.Join(linked, "src")
-	require.NoError(t, os.Mkdir(src, 0755))
+	require.NoError(t, os.Mkdir(src, 0o755))
 	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos/detail": registeredPath(linked, linked)}})
 	cmd := listCmd()
 	cmd.SetContext(t.Context())

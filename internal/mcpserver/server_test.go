@@ -865,6 +865,7 @@ func (b checkoutBackend) GetRepo(_ context.Context, path string) (*storage.Repo,
 	}
 	return &storage.Repo{RootPath: path}, nil
 }
+
 func TestResolveLinkedSubfolder(t *testing.T) {
 	repo := testutil.NewTestRepoWithCommit(t)
 	linked := filepath.Join(t.TempDir(), "linked")
@@ -872,7 +873,7 @@ func TestResolveLinkedSubfolder(t *testing.T) {
 	linked, err := filepath.EvalSymlinks(linked)
 	require.NoError(t, err)
 	src := filepath.Join(linked, "src")
-	require.NoError(t, os.Mkdir(src, 0755))
+	require.NoError(t, os.Mkdir(src, 0o755))
 	s := Server{backend: checkoutBackend{root: linked}}
 	got, err := s.resolveRepoPath(t.Context(), src)
 	require.NoError(t, err)
