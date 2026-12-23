@@ -368,9 +368,9 @@ the daemon stays unreachable for 10 minutes, they exit 1 with the job ID; the
 job may still be running.
 
 If the local queue pauses while your job is queued, these commands show how to
-resume it and keep waiting. So do `run --wait`, `analyze --wait`, `analyze --fix`,
-`compact --wait`, and `report insights`. `--quiet` hides the message.
-`job wait` also omits it for multiple jobs or a remote daemon.
+resume it and keep waiting. So do `run --wait`, `analyze --wait`,
+`analyze --fix`, `compact --wait`, and `report insights`. `--quiet` hides the
+message. `job wait` also omits it for multiple jobs or a remote daemon.
 
 See: [Reviewing Code](/docs/guides/reviewing-code/)
 
@@ -915,8 +915,8 @@ daemon with `--server`; the CLI does not open SQLite.
 To remove old logs automatically, set
 [`job_log_retention_days`](/docs/configuration/#stored-prompts-and-retention).
 If the log file is missing, `job log --raw` says so. For a running job that
-hasn't written a log yet, `job log` succeeds without printing anything.
-For other jobs with a missing log, it reports the missing file.
+hasn't written a log yet, `job log` succeeds without printing anything. For
+other jobs with a missing log, it reports the missing file.
 
 The `clean` subcommand asks the selected daemon to remove log files older than
 the specified number of days (default: 7).
