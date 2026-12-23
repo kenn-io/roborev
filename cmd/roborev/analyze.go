@@ -300,19 +300,15 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	var files map[string]string
 
 	if opts.branch != "" {
-		// Branch mode: discover changed files from git
-		var err error
+		if opts.fix && opts.branch == "HEAD" {
+			opts.branch = cmp.Or(gitrepo.CurrentBranch(ctx, repoRoot), "HEAD")
+		}
 		files, opts.analysisCommitSHA, err = getBranchFiles(ctx, cmd, repoRoot, opts)
-		if err != nil {
-			return err
-		}
 	} else {
-		// File pattern mode
-		var err error
 		files, err = expandAndReadFiles(workDir, repoRoot, filePatterns)
-		if err != nil {
-			return err
-		}
+	}
+	if err != nil {
+		return err
 	}
 
 	if len(files) == 0 {

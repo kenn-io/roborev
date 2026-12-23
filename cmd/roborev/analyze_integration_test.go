@@ -254,6 +254,14 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 }
 
 func TestAnalyzeFixBranchSwitchDuringWait(t *testing.T) {
+	for _, flag := range []string{"--branch=feature", "--branch"} {
+		t.Run(flag, func(t *testing.T) {
+			testAnalyzeFixBranchSwitchDuringWait(t, flag)
+		})
+	}
+}
+
+func testAnalyzeFixBranchSwitchDuringWait(t *testing.T, flag string) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	repo := setupBranchTestRepo(t)
 	t.Chdir(repo.Dir)
@@ -276,7 +284,7 @@ func TestAnalyzeFixBranchSwitchDuringWait(t *testing.T) {
 		return "Done", nil
 	}})
 	cmd := analyzeCmd()
-	cmd.SetArgs([]string{"refactor", "--fix", "--branch=feature", "--base", "main", "--agent", "test", "--fix-agent", "branch-fix"})
+	cmd.SetArgs([]string{"refactor", "--fix", flag, "--base", "main", "--agent", "test", "--fix-agent", "branch-fix"})
 	err := cmd.ExecuteContext(t.Context())
 	require.Equal(t, "main", repo.Run("branch", "--show-current"))
 	assert.Error(t, err)
