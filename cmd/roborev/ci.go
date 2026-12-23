@@ -692,14 +692,7 @@ func trustedCIRepoConfigRef(ctx context.Context, repoPath, gitRef string) (strin
 	if git.IsRange(gitRef) {
 		return git.GetRangeStartCtx(ctx, repoPath, gitRef)
 	}
-	parents, err := git.GetCommitParents(repoPath, gitRef)
-	if err != nil {
-		return "", err
-	}
-	if len(parents) == 0 {
-		return git.EmptyTreeSHA, nil
-	}
-	return parents[0], nil
+	return git.CommitBaseCtx(ctx, repoPath, gitRef)
 }
 
 // postForgeComment posts the synthesized review to the active forge.

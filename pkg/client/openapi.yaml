@@ -6112,6 +6112,21 @@ components:
         - failures
         - cost
       type: object
+    SuppliedPanelCheck:
+      additionalProperties: false
+      properties:
+        model:
+          description: Codex model for the check and rewrite calls
+          type: string
+        pull_request:
+          $ref: "#/components/schemas/SuppliedPanelPullRequest"
+          description: Pull request text the rewrite may use as context
+        reasoning:
+          type: string
+        rewrite:
+          description: Restate the kept findings in plain words
+          type: boolean
+      type: object
     SuppliedPanelMember:
       additionalProperties: false
       properties:
@@ -6142,6 +6157,14 @@ components:
         - review_settings
         - agent
       type: object
+    SuppliedPanelPullRequest:
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+        title:
+          type: string
+      type: object
     SuppliedPanelSynthesis:
       additionalProperties: false
       properties:
@@ -6152,7 +6175,11 @@ components:
           type: string
         backup_model:
           type: string
+        check:
+          $ref: "#/components/schemas/SuppliedPanelCheck"
         instructions:
+          type: string
+        min_severity:
           type: string
         model:
           type: string
