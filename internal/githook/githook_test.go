@@ -139,6 +139,15 @@ func TestPostCommitSkipsRebase(t *testing.T) {
 			assert.Equal(t, want+"appended\n", run(GeneratePostCommitWithBinary(fake)+"echo appended\n"))
 			embedded := embedSnippet("#!/bin/sh\necho existing\n", generateEmbeddableWithBinary(hookPostCommit, fake))
 			assert.Equal(t, want+"existing\n", run(embedded))
+			if state == "rebase-apply" {
+				standalone := generateContentWithBinary("post-applypatch", fake)
+				embedded := embedSnippet("#!/bin/sh\necho existing\n", generateEmbeddableWithBinary("post-applypatch", fake))
+				assert.Empty(t, run(standalone))
+				assert.Equal(t, "existing\n", run(embedded))
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".git", state, "applying"), nil, 0o644))
+				assert.Equal(t, "post-commit\n", run(standalone))
+				assert.Equal(t, "post-commit\nexisting\n", run(embedded))
+			}
 		})
 	}
 }

@@ -430,6 +430,10 @@ const postCommitBody = `if ! _roborev_git_dir=$(git rev-parse --git-dir 2>/dev/n
     "$ROBOREV" post-commit
 fi`
 
+const postApplypatchBody = `if [ -f "$(git rev-parse --git-dir)/rebase-apply/applying" ]; then
+    "$ROBOREV" post-commit
+fi`
+
 func replayStdin(name, args string) string {
 	return `_roborev_input=$(mktemp "${TMPDIR:-/tmp}/roborev-` + name + `.XXXXXX") || return 0
 cat > "$_roborev_input"
@@ -459,8 +463,8 @@ var hookTemplates = map[string]hookTemplate{
 		marker:         PostApplypatchVersionMarker,
 		comment:        "reviews patches applied by git am",
 		funcName:       "_roborev_applypatch",
-		standaloneBody: `"$ROBOREV" post-commit`,
-		embeddableBody: `"$ROBOREV" post-commit`,
+		standaloneBody: postApplypatchBody,
+		embeddableBody: postApplypatchBody,
 		endMarker:      roborevHookEndMarker + "\n",
 	},
 	"pre-push": {
