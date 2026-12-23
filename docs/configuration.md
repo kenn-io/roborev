@@ -78,12 +78,14 @@ Most empty values in `.roborev.toml` count as unset. `exclude_patterns`,
 `review_guidelines`, `hooks`, `experiments`, `review.types`, `review.subagents`,
 and `review.panels` combine the repo and global values.
 
-`config get` and `config list` print lists of tables such as `hooks` as inline TOML arrays.
-They print plain values directly for piping and mask sensitive values such as `auth_key` and webhook URLs.
+`config get` and `config list` print lists of tables such as `hooks` as inline
+TOML arrays. They print plain values directly for piping and mask sensitive
+values such as `auth_key` and webhook URLs.
 
 ### Set a value
 
-If the global or repository config is a symlink, `config set` updates its target and keeps the link.
+If the global or repository config is a symlink, `config set` updates its target
+and keeps the link.
 
 ```bash
 roborev config set default_agent codex --global
@@ -108,8 +110,9 @@ Values are automatically coerced to the correct type:
 | boolean | true/false, 1/0 | `true` |
 | string array | comma-separated | `"org/repo1,org/repo2"` |
 
-In `auto_design_review.trigger_paths`, `auto_design_review.skip_paths`, and `schedule.paths`, commas inside braces belong to the glob.
-For example, `**/*.{proto,thrift},docs/**` sets two patterns.
+In `auto_design_review.trigger_paths`, `auto_design_review.skip_paths`, and
+`schedule.paths`, commas inside braces belong to the glob. For example,
+`**/*.{proto,thrift},docs/**` sets two patterns.
 
 Writes are atomic (temp file + rename) and preserve file permissions: `0600` for
 global config (which may contain secrets) and `0644` for repo config.

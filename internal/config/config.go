@@ -2819,7 +2819,7 @@ func writeGlobalFile(path string, data []byte, validate bool) error {
 	if err != nil {
 		return err
 	}
-	defer f.Abort()
+	defer func() { _ = f.Abort() }()
 	if _, err := f.Write(data); err != nil {
 		return err
 	}
