@@ -1015,13 +1015,21 @@ api_key = "synthetic-secret-abcd"
 	assert.Equal("****bcd\"\n", output)
 }
 
+func TestSetConfigKeyDottedCISibling(t *testing.T) {
+	env := setupConfigEnv(t, "", "CI.agents = ['codex']\n")
+	require.NoError(t, setConfigKey(config.RepoConfigPath(env.RepoDir), "ci.reasoning", "high", false))
+	got, err := getValueForScope(t.Context(), env.Resolver, "ci.agents", scopeLocal)
+	require.NoError(t, err)
+	assert.Equal(t, "codex", got)
+}
+
 func TestGetBudgetPriceRequiresConfiguredEntry(t *testing.T) {
-	env := setupConfigEnv(t, "[budget.agent_costs]\ncodex = 12\n", "")
+	env := setupConfigEnv(t, "[Budget.Agent_Costs]\ncodex = 12\n", "")
 	for _, scope := range []configScope{scopeMerged, scopeGlobal} {
 		got, err := getValueForScope(t.Context(), env.Resolver, "budget.agent_costs.codex", scope)
 		require.NoError(t, err)
 		assert.Equal(t, "12", got)
-		for _, key := range []string{"budget.agent_costs.gemini", "budget.agent_costs.acp.reviewer"} {
+		for _, key := range []string{"budget.agent_costs.Codex", "budget.agent_costs.gemini", "budget.agent_costs.acp.reviewer"} {
 			_, err := getValueForScope(t.Context(), env.Resolver, key, scope)
 			require.ErrorContains(t, err, `key "`+key+`" is not set in global config`)
 		}

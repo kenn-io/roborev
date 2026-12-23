@@ -187,8 +187,10 @@ func rawFieldFold(raw map[string]any, key string) (any, bool) {
 // This correctly detects explicit false/0 values that IsZero would miss.
 func IsKeyInTOMLFile(raw map[string]any, key string) bool {
 	if name, ok := strings.CutPrefix(key, "budget.agent_costs."); ok {
-		budget, _ := raw["budget"].(map[string]any)
-		costs, _ := budget["agent_costs"].(map[string]any)
+		budgetField, _ := rawFieldFold(raw, "budget")
+		budget, _ := budgetField.(map[string]any)
+		costsField, _ := rawFieldFold(budget, "agent_costs")
+		costs, _ := costsField.(map[string]any)
 		_, exists := costs[name]
 		return exists
 	}

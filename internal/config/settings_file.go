@@ -455,7 +455,7 @@ func fieldPrefix(path, parts []string) bool {
 	if len(path) > len(parts) {
 		return false
 	}
-	if len(path) == 3 && parts[0] == "budget" && parts[1] == "agent_costs" && path[2] != parts[2] {
+	if len(path) == 3 && strings.EqualFold(parts[0], "budget") && strings.EqualFold(parts[1], "agent_costs") && path[2] != parts[2] {
 		return false
 	}
 	if len(path) > 1 && strings.EqualFold(parts[0], "acp") && path[1] != parts[1] {
@@ -473,6 +473,12 @@ func (m *fieldMatch) find(parser *unstable.Parser, expr *unstable.Node, table, p
 	path := append(slices.Clone(table), nodeKeys(expr)...)
 	prefix := path[:min(len(path), len(parts))]
 	if !fieldPrefix(prefix, parts) {
+		for n := len(prefix) - 1; n > 0; n-- {
+			if fieldPrefix(path[:n], parts) {
+				copy(parts, path[:n])
+				break
+			}
+		}
 		return nil
 	}
 	if len(path) == len(parts) {
