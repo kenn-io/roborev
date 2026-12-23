@@ -334,23 +334,22 @@ const TimeoutErrorPrefix = "timeout: "
 // UnreadNotice identifies parts that exceeded a reviewer's context.
 func UnreadNotice(results []ReviewResult) string {
 	var files []string
-	unread := false
+	var warning string
 	for _, r := range results {
 		if IsTooLargeFailure(r) {
-			unread = true
+			if len(r.UnreadFiles) == 0 {
+				warning = "**Not fully reviewed:** part of this change was too large for a reviewer to read.\n\n"
+			}
 			files = append(files, r.UnreadFiles...)
 		}
 	}
-	if !unread {
-		return ""
-	}
 	if len(files) == 0 {
-		return "**Not fully reviewed:** part of this change was too large for a reviewer to read.\n\n"
+		return warning
 	}
 	slices.Sort(files)
 	files = slices.Compact(files)
 	for i, name := range files {
 		files[i] = "`" + name + "`"
 	}
-	return "**Not fully reviewed:** too large for a reviewer to read: " + strings.Join(files, ", ") + "\n\n"
+	return "**Not fully reviewed:** too large for a reviewer to read: " + strings.Join(files, ", ") + "\n\n" + warning
 }
