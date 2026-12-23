@@ -30,7 +30,8 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 		cmd.Printf("Waiting for review to complete...")
 	}
 
-	job, err := pollJobStatus(ctx, cmd, quiet, pollStartInterval, pollMaxInterval, func() (*storage.ReviewJob, error) {
+	// Keep review waits responsive even after a long run.
+	job, err := pollJobStatus(ctx, cmd, quiet, pollStartInterval, pollStartInterval, func() (*storage.ReviewJob, error) {
 		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.getJob(ctx, jobID) })
 		if err != nil {
 			if _, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {

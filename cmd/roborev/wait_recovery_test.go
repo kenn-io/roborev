@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -16,6 +17,35 @@ import (
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
 )
+
+func TestWaitForJobNoticesLongReviewWithinOneSecond(t *testing.T) {
+	var finished atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Close idle connections so the fake clock can advance between polls.
+		w.Header().Set("Connection", "close")
+		switch r.URL.Path {
+		case "/api/jobs":
+			status := storage.JobStatusRunning
+			if finished.Load() {
+				status = storage.JobStatusDone
+			}
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
+		case "/api/review":
+			writeJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	ep := mustParseEndpoint(t, server.URL)
+	synctest.Test(t, func(t *testing.T) {
+		const duration = 10500 * time.Millisecond
+		finish := time.Now().Add(duration)
+		time.AfterFunc(duration, func() { finished.Store(true) })
+		require.NoError(t, waitForJob(&cobra.Command{}, ep, 7, true, false))
+		assert.LessOrEqual(t, time.Since(finish), time.Second)
+	})
+}
 
 // The daemon restarts mid-wait (an update, a crash, a service restart). Its
 // startup requeues the running job, so the review still finishes.
