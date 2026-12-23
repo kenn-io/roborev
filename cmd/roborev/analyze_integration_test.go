@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,7 +120,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	setupFastPolling(t)
-	for _, outcome := range []string{"no change", "quiet no change", "unborn no change", "restaged", "first commit", "retry", "snapshot error", "restored", "commit", "quiet commit"} {
+	for _, outcome := range []string{"no change", "quiet no change", "unborn no change", "restaged", "first commit", "retry", "snapshot error", "comparison error", "restored", "commit", "quiet commit"} {
 		t.Run(outcome, func(t *testing.T) {
 			unborn := outcome == "unborn no change" || outcome == "first commit"
 			committed := outcome == "first commit" || outcome == "commit" || outcome == "quiet commit"
@@ -145,6 +146,9 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				repo.WriteFile("main.go", "staged")
 				repo.Run("add", "main.go")
 				repo.Run("restore", "--source=HEAD", "main.go")
+			}
+			if outcome == "comparison error" {
+				repo.WriteFile("notes/draft", "draft")
 			}
 			calls := 0
 			ts, state := newMockServer(t, MockServerOpts{
@@ -183,6 +187,15 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				if outcome == "restored" {
 					repo.Run("restore", "main.go")
 				}
+				if outcome == "comparison error" {
+					// Hide the path from git status, but make the old file impossible to inspect.
+					repo.WriteFile(".git/info/exclude", "/notes\n")
+					dir := filepath.Join(repo.Dir, "notes")
+					require.NoError(t, os.RemoveAll(dir))
+					if err := os.Symlink("notes", dir); err != nil {
+						t.Skipf("symlink unavailable: %v", err)
+					}
+				}
 				if outcome == "snapshot error" {
 					repo.WriteFile(".git/index", "invalid")
 				}
@@ -203,15 +216,18 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				assert.Zero(t, state.Closes())
 				return
 			}
+			if outcome == "snapshot error" || outcome == "comparison error" {
+				require.ErrorContains(t, err, "snapshot after fix:")
+				assert.ErrorContains(t, err, "analysis job 99 stays open")
+				assert.Zero(t, state.Closes())
+				return
+			}
 			require.NoError(t, err)
 			require.Equal(t, 1, calls)
 			if outcome == "restored" {
 				assert.Contains(t, confirmation, "working tree is clean")
 				assert.NotContains(t, confirmation, "not committed")
 				assert.NotContains(t, confirmation, "No changes")
-			}
-			if outcome == "snapshot error" {
-				assert.Contains(t, confirmation, "snapshot after fix:")
 			}
 			if !committed {
 				assert.Equal(t, before, repo.Run("log", "-1", "--format=%H", "--all"))
@@ -220,7 +236,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			}
 			assert.GreaterOrEqual(t, atomic.LoadInt32(&state.JobsCount), int32(2))
 			assert.NotZero(t, atomic.LoadInt32(&state.ReviewCount))
-			if noChange || outcome == "snapshot error" {
+			if noChange {
 				assert.Zero(t, atomic.LoadInt32(&state.CloseCount))
 			} else {
 				assert.Equal(t, int32(1), atomic.LoadInt32(&state.CloseCount))
@@ -233,9 +249,6 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				if noChange {
 					assert.NotContains(t, confirmation, "Changes committed successfully.")
 					assert.Contains(t, confirmation, "No changes were made by the fix agent.\nAnalysis job 99 left open")
-				} else if outcome == "snapshot error" {
-					assert.Contains(t, confirmation, "Analysis job 99 left open")
-					assert.NotContains(t, confirmation, "No changes")
 				} else {
 					assert.Contains(t, confirmation, "Analysis job 99 closed")
 				}
@@ -280,6 +293,7 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusOK} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			var queued atomic.Pointer[daemon.EnqueueRequest]
 			ts, state := newMockServer(t, MockServerOpts{
 				ReviewOutput: "Remove duplicate code",
 				OnJobs: func(w http.ResponseWriter, r *http.Request) {
@@ -290,6 +304,9 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 					}
 				},
 				OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+					var req daemon.EnqueueRequest
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					queued.Store(&req)
 					if status == http.StatusOK {
 						w.WriteHeader(http.StatusOK)
 						return
@@ -308,7 +325,13 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 				handler.ServeHTTP(w, r)
 			})
 			patchServerAddr(t, ts.URL)
+			first := true
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "commit-fix", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				if first && status == http.StatusBadRequest {
+					first = false
+					repo.WriteFile("main.go", "package main\n// fixed\n")
+					return "Edited", nil
+				}
 				repo.CommitFile("main.go", "package main\n// fixed\n", "Apply fix")
 				return "Done", nil
 			}})
@@ -316,6 +339,8 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 			cmd.SetErr(output)
 			opts := analyzeOptions{fixAgent: "commit-fix", quiet: true, reasoning: "fast"}
 			require.NoError(t, runAnalyzeAndFix(cmd, mustParseEndpoint(t, ts.URL), repo.Dir, 99, analyze.GetType("refactor"), opts))
+			require.NotNil(t, queued.Load())
+			assert.Equal(t, repo.HeadSHA(), queued.Load().GitRef)
 			if status == http.StatusOK {
 				assert.EqualValues(t, 1, state.Closes())
 				assert.Zero(t, state.Comments())

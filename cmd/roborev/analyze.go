@@ -683,6 +683,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 			// Check again if commit was created
 			headFinal, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 			if err == nil && headFinal != headAfter {
+				headAfter = headFinal
 				commitCreated = true
 			} else {
 				after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
@@ -697,13 +698,12 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	if !commitCreated && snapshotErr == nil {
 		unchanged, snapshotErr = git.DirtyFilesUnchanged(ctx, repoRoot, before, after)
 	}
-	if snapshotErr != nil || unchanged {
+	if snapshotErr != nil {
+		return fmt.Errorf("snapshot after fix: %w (analysis job %d stays open)", snapshotErr, jobID)
+	}
+	if unchanged {
 		if !opts.quiet {
-			if snapshotErr != nil {
-				cmd.Printf("\nWarning: snapshot after fix: %v\n", snapshotErr)
-			} else {
-				cmd.Println("\nNo changes were made by the fix agent.")
-			}
+			cmd.Println("\nNo changes were made by the fix agent.")
 			cmd.Printf("Analysis job %d left open\n", jobID)
 		}
 		return nil
@@ -724,15 +724,13 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		if !opts.quiet {
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 		}
-		if head, err := gitrepo.Resolve(ctx, repoRoot, "HEAD"); err == nil {
-			if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, head); err != nil {
-				cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\nAnalysis job %d left open\n", gitrepo.ShortSHA(head), err, jobID)
-				response := buildFixOutcomeResponse(&fixJobResult{CommitCreated: true, NewCommitSHA: head}, "`roborev analyze --fix`", "")
-				if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !opts.quiet {
-					cmd.Printf("Warning: could not add comment: %v\n", err)
-				}
-				return nil
+		if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, headAfter); err != nil {
+			cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\nAnalysis job %d left open\n", gitrepo.ShortSHA(headAfter), err, jobID)
+			response := buildFixOutcomeResponse(&fixJobResult{CommitCreated: true, NewCommitSHA: headAfter}, "`roborev analyze --fix`", "")
+			if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !opts.quiet {
+				cmd.Printf("Warning: could not add comment: %v\n", err)
 			}
+			return nil
 		}
 	}
 
