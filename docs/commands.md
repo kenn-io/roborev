@@ -411,8 +411,8 @@ current branch by default. Use `--all-branches` to omit the branch filter.
 `--all-branches` and `--branch` cannot be combined.
 
 `--status` takes one of `queued`, `running`, `done`, `failed`, `canceled`,
-`applied`, `rebased` or `skipped`. An unknown status exits with code `4`. A
-repeated `--status` or a positional argument exits with code `2`. Run one
+`applied`, `rebased` or `skipped`. An unknown or empty status exits with code
+`4`. A repeated `--status` or a positional argument exits with code `2`. Run one
 command per status to check several states.
 
 Jobs created by `roborev analyze` record the analysis type and the files that
