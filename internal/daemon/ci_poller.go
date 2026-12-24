@@ -76,7 +76,7 @@ type ghPRAuthor struct {
 
 // ghPR represents an open GitHub pull request summary.
 type ghPR struct {
-	frozenBase  string     // Original merge base for a retry after merge.
+	Merged      bool       `json:"-"`
 	Number      int        `json:"number"`
 	HeadRefOid  string     `json:"headRefOid"`
 	HeadRefName string     `json:"headRefName"`
@@ -812,7 +812,7 @@ func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *c
 		return nil
 	}
 
-	if _, err := p.enqueuePanelRun(ctx, ghRepo, pr, cfg); err != nil {
+	if _, err := p.enqueuePanelRun(ctx, ghRepo, pr, cfg, ""); err != nil {
 		if nothing, ok := errors.AsType[*ciNothingToReviewError](err); ok {
 			return p.skipPR(ghRepo, pr, nothing.skip(), attempt)
 		}
@@ -838,7 +838,7 @@ func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *c
 // deferred attempt), so the two paths build identical runs. The attempt row is
 // reserved atomically inside CreateCIPanelRun; the sweep's already-claimed
 // (pending) attempt is left intact by that idempotent reserve.
-func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, cfg *config.Config) (bool, error) {
+func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, cfg *config.Config, mergeBase string) (bool, error) {
 	// Find local repo matching this GitHub repo (auto-clones if needed).
 	repo, err := p.findOrCloneRepo(ctx, ghRepo)
 	if err != nil {
@@ -853,7 +853,6 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 		return false, &ciPRHeadError{prNumber: pr.Number, headSHA: pr.HeadRefOid, err: err}
 	}
 
-	mergeBase := pr.frozenBase
 	if mergeBase == "" {
 		baseRef := "origin/" + pr.BaseRefName
 		mergeBase, err = p.callMergeBase(repo.RootPath, baseRef, pr.HeadRefOid)
@@ -3496,6 +3495,25 @@ func (p *CIPoller) retryDueReviewAttempt(
 		}
 		return false
 	}
+	// A PR can merge between listing and fetching. The synthesis job keeps
+	// the whole original range even when the panel split it across members.
+	var base string
+	if cfg.CI.CompleteMergedReviews && attempt.LastPanelRunUUID != nil {
+		synth, err := p.db.GetSynthesisJob(*attempt.LastPanelRunUUID)
+		if err != nil {
+			p.recordPollResult(ghRepo, pr.Number, pr.HeadRefOid, err)
+			return false
+		}
+		if synth != nil {
+			base, _, _ = gitpkg.ParseRange(synth.GitRef)
+		}
+	}
+	if pr.Merged && base == "" {
+		log.Printf("CI poller: dropping merged retry for %s#%d@%s without its original range", ghRepo, pr.Number, gitpkg.ShortSHA(pr.HeadRefOid))
+		err := p.db.DeleteReviewAttempt(ghRepo, pr.Number, pr.HeadRefOid)
+		p.recordPollResult(ghRepo, pr.Number, pr.HeadRefOid, err)
+		return false
+	}
 	// Own the dispatch before its durable state changes to pending. Health can
 	// observe slow clone/fetch/prompt preparation before a panel exists.
 	target := ciPollTarget{repo: ghRepo, prNumber: attempt.PRNumber, headSHA: attempt.HeadSHA}
@@ -3520,7 +3538,7 @@ func (p *CIPoller) retryDueReviewAttempt(
 	if !claimed {
 		return false // another sweep won the CAS
 	}
-	enqueued, err := p.enqueuePanelRun(ctx, ghRepo, pr, cfg)
+	enqueued, err := p.enqueuePanelRun(ctx, ghRepo, pr, cfg, base)
 	if nothing, ok := errors.AsType[*ciNothingToReviewError](err); ok {
 		// The exclusions changed after the failed run: there is nothing left
 		// to retry. Drop the attempt so it is not re-armed; the earlier run's
@@ -3600,31 +3618,8 @@ func (p *CIPoller) retryAttemptPR(
 		p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, errors.New("PR lookup missing refs"))
 		return ghPR{}, false
 	}
-	// After a merge the base branch may already contain the entire PR.
-	// The synthesis job retains the full range even when members were split.
-	var frozenBase string
-	if target.Merged && headSHA == attempt.HeadSHA {
-		if attempt.LastPanelRunUUID != nil {
-			synth, err := p.db.GetSynthesisJob(*attempt.LastPanelRunUUID)
-			if err != nil {
-				p.recordPollResult(ghRepo, attempt.PRNumber, headSHA, err)
-				return ghPR{}, false
-			}
-			if synth != nil {
-				if base, head, ok := gitpkg.ParseRange(synth.GitRef); ok && head == headSHA && base != head {
-					frozenBase = base
-				}
-			}
-		}
-		if frozenBase == "" {
-			log.Printf("CI poller: dropping merged retry for %s#%d@%s without its original range", ghRepo, attempt.PRNumber, gitpkg.ShortSHA(headSHA))
-			err := p.db.DeleteReviewAttempt(ghRepo, attempt.PRNumber, headSHA)
-			p.recordPollResult(ghRepo, attempt.PRNumber, headSHA, err)
-			return ghPR{}, false
-		}
-	}
 	return ghPR{
-		frozenBase:  frozenBase,
+		Merged:      target.Merged,
 		Number:      attempt.PRNumber,
 		HeadRefOid:  headSHA,
 		HeadRefName: target.HeadRefName,
@@ -3640,16 +3635,8 @@ func (p *CIPoller) retryAttemptPR(
 	}, true
 }
 
-// cleanupClosedPRPanels cancels and removes every still-active panel run AND
-// every unfinished or failed review attempt whose PR has closed/merged. It unions
-// the panel-PR set (un-posted active runs) and the attempt-PR set (pending/deferred
-// attempts and terminal failures). The panel set includes retired runs with
-// unfinished cleanup; the attempt set also covers attempts with no
-// panel mapping. Each PR is open-checked at most once (the union dedups), so a
-// PR present in both sets never double-calls the GitHub API. For each PR absent
-// from the open list AND ineligible after callPanelPostTarget (PR state can change
-// during a poll) it cancels the run parent-first, retires its mapping, and
-// deletes the PR's attempt rows. Per-PR errors are returned and the sweep continues.
+// cleanupClosedPRPanels checks each missing PR once. After merge, keep
+// only work that can still post when complete_merged_reviews is enabled.
 func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, openPRs map[int]bool) error {
 	prNumbers, err := p.closedPRCleanupCandidates(ghRepo)
 	if err != nil {
@@ -3665,15 +3652,15 @@ func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("check closed PR #%d: %w", prNumber, err))
 			continue
 		}
+		if target.Open {
+			continue
+		}
+		var keepHead string
 		if p.keepPanelTarget(target) {
-			continue
+			keepHead = target.HeadSHA
 		}
-		if err := p.cancelClosedPRPanelRuns(ctx, ghRepo, prNumber); err != nil {
-			cleanupErrors = append(cleanupErrors, fmt.Errorf("cancel closed PR #%d panels: %w", prNumber, err))
-			continue
-		}
-		if err := p.deleteClosedPRAttempts(ghRepo, prNumber); err != nil {
-			cleanupErrors = append(cleanupErrors, err)
+		if err := p.cleanupClosedPR(ctx, ghRepo, prNumber, keepHead); err != nil {
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("cleanup closed PR #%d: %w", prNumber, err))
 		}
 	}
 	return errors.Join(cleanupErrors...)
@@ -3741,17 +3728,21 @@ func (p *CIPoller) deleteClosedPRAttempts(ghRepo string, prNumber int) error {
 	return nil
 }
 
-// cancelClosedPRPanelRuns cancels (parent-first) and retires every unposted
-// panel run for a confirmed-closed PR, including retired runs awaiting cleanup.
-// Keep delivery mappings so an explicit rerun can still target the same PR.
-func (p *CIPoller) cancelClosedPRPanelRuns(ctx context.Context, ghRepo string, prNumber int) error {
+// cleanupClosedPR preserves deliverable panels and unfinished attempts at
+// the merged head. Retired runs may still need a failed cancellation retried.
+func (p *CIPoller) cleanupClosedPR(ctx context.Context, ghRepo string, prNumber int, keepHead string) error {
 	rows, err := p.db.GetUnpostedPanelsForPR(ghRepo, prNumber)
 	if err != nil {
 		return fmt.Errorf("list unposted panels: %w", err)
 	}
 	var cleanupErrors []error
+	kept := false
 	for i := range rows {
 		row := &rows[i]
+		if keepHead != "" && row.RetiredAt == nil && (row.AllowStalePost || strings.EqualFold(row.HeadSHA, keepHead)) {
+			kept = true
+			continue
+		}
 		synth, err := p.db.GetSynthesisJob(row.PanelRunUUID)
 		if err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("get synthesis for %s: %w", row.PanelRunUUID, err))
@@ -3772,7 +3763,19 @@ func (p *CIPoller) cancelClosedPRPanelRuns(ctx context.Context, ghRepo string, p
 		}
 		log.Printf("CI poller: canceled panel run for closed PR %s#%d", ghRepo, prNumber)
 	}
-	return errors.Join(cleanupErrors...)
+	if kept || len(cleanupErrors) > 0 {
+		return errors.Join(cleanupErrors...)
+	}
+	if keepHead != "" {
+		attempt, err := p.db.GetReviewAttempt(ghRepo, prNumber, keepHead)
+		if err != nil {
+			return err
+		}
+		if attempt != nil && attempt.State != "done" {
+			return nil
+		}
+	}
+	return p.deleteClosedPRAttempts(ghRepo, prNumber)
 }
 
 // broadcastJobEvent announces a CI-poller mutation to live clients. CI poller

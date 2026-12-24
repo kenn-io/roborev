@@ -25,7 +25,7 @@ func TestMergedPanelDelivery(t *testing.T) {
 		{"default", false, true, "head", false, false},
 		{"merged", true, true, "head", true, true},
 		{"closed", true, false, "head", false, false},
-		{"advanced", true, true, "new", true, false},
+		{"advanced", true, true, "new", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const repo = "acme/api"
@@ -57,10 +57,11 @@ func TestMergedPanelDelivery(t *testing.T) {
 
 func TestMergedPanelRetry(t *testing.T) {
 	for _, tc := range []struct {
-		name                                          string
-		enabled, merged, advanced, missing, wantRetry bool
+		name                                                  string
+		enabled, merged, advanced, missing, listed, wantRetry bool
 	}{
 		{name: "merged", enabled: true, merged: true, wantRetry: true},
+		{name: "merged after listing", enabled: true, listed: true, wantRetry: true},
 		{name: "default", merged: true},
 		{name: "closed", enabled: true},
 		{name: "advanced", enabled: true, merged: true, advanced: true},
@@ -102,7 +103,13 @@ func TestMergedPanelRetry(t *testing.T) {
 				run = &panel.PanelRunUUID
 			}
 			require.NoError(t, h.DB.DeferReviewAttempt(repo, 7, head, "transient", "unavailable", run, now.Add(-time.Minute), false))
-			require.NoError(t, h.Poller.retryDueReviewAttempts(t.Context(), repo, nil, h.Cfg))
+			var open []ghPR
+			if tc.listed {
+				open = []ghPR{{Number: 7, HeadRefOid: head, BaseRefName: "target"}}
+			} else if tc.wantRetry {
+				require.NoError(t, h.Poller.cleanupClosedPRPanels(t.Context(), repo, nil))
+			}
+			require.NoError(t, h.Poller.retryDueReviewAttempts(t.Context(), repo, open, h.Cfg))
 			attempt, err := h.DB.GetReviewAttempt(repo, 7, head)
 			require.NoError(t, err)
 			if !tc.wantRetry {
@@ -118,4 +125,26 @@ func TestMergedPanelRetry(t *testing.T) {
 			assert.Equal(t, base+".."+head, members[0].GitRef)
 		})
 	}
+}
+
+func TestMergedPanelCleanup(t *testing.T) {
+	const repo = "acme/api"
+	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	h.Cfg.CI.CompleteMergedReviews = true
+	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
+		return panelPostTarget{Merged: true, HeadSHA: "head"}, nil
+	}
+	specs := []jobSpec{{Agent: "test", ReviewType: "review"}}
+	failed, _, _ := h.seedBlockedPanelRun(t, repo, 1, "head", "base..head", specs)
+	require.NoError(t, h.DB.MarkPanelPosted(failed.ID, storage.PanelOutcomeGiveupPosted, "failure", "gave up"))
+	retired, _, old := h.seedBlockedPanelRun(t, repo, 2, "head", "base..head", specs)
+	require.NoError(t, h.DB.MarkPanelRetired(retired.ID, storage.PanelRetireReasonDeferredRetry))
+	_, _, current := h.seedBlockedPanelRun(t, repo, 2, "head", "base..head", specs)
+
+	require.NoError(t, h.Poller.cleanupClosedPRPanels(t.Context(), repo, nil))
+	attempt, err := h.DB.GetReviewAttempt(repo, 1, "head")
+	require.NoError(t, err)
+	assert.Nil(t, attempt)
+	assert.Equal(t, storage.JobStatusCanceled, h.jobStatus(t, old[0].ID))
+	assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, current[0].ID))
 }
