@@ -6,7 +6,7 @@ already use, and sends findings back while the context is fresh.
 
 ```text
 $ roborev init
-Ready! Automatic commit reviews are enabled.
+Ready! Every commit will now be automatically reviewed.
 $ git commit -m "Add retry to payment webhook"
 $ roborev job show HEAD                   # later, whenever you want it
 Review for 8f2c1a0 (job 214, by codex)
