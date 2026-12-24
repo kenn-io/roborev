@@ -1405,7 +1405,7 @@ func TestRefineInterruptedAgent(t *testing.T) {
 				err := cmd.Wait()
 				out := output.String()
 				if phase == "closed-pipe" {
-					assert.NoError(t, err, out)
+					require.NoError(t, err, out)
 				} else {
 					require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
 				}
@@ -1480,9 +1480,10 @@ func TestRefineInterruptedAgent(t *testing.T) {
 	}
 	cmd := refineCmd()
 	args := []string{"--since", base, "--agent", name}
-	if phase == "plan-only" {
+	switch phase {
+	case "plan-only":
 		args = []string{"--all-branches", "--plan-only", "--agent", name}
-	} else if phase == "plan" {
+	case "plan":
 		args = append(args, "--plan")
 	}
 	cmd.SetArgs(args)
