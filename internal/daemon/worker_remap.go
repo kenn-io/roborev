@@ -34,6 +34,11 @@ func (wp *WorkerPool) remapReviews(repoID int64, m RemapMapping, timestamp time.
 		return 0, err
 	}
 	for _, id := range running {
+		// Another branch with the same commit can be rebased too. The first
+		// move wins, as it does for finished reviews.
+		if _, ok := wp.pendingRemaps[id]; ok {
+			continue
+		}
 		wp.pendingRemaps[id] = pendingRemap{repoID: repoID, oldSHA: m.OldSHA, target: m, timestamp: timestamp}
 	}
 	return n, nil

@@ -18,7 +18,11 @@ func TestRebaseDuringReviewMovesTheFinishedReview(t *testing.T) {
 	server, db, repoDir := newTestServer(t)
 	gitRepo := testutil.InitTestGitRepo(t, repoDir)
 	oldSHA := gitRepo.HeadSHA()
-	const firstRebase, secondRebase = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	const (
+		firstRebase  = "1111111111111111111111111111111111111111"
+		secondRebase = "2222222222222222222222222222222222222222"
+		otherBranch  = "3333333333333333333333333333333333333333"
+	)
 	remap := func(from, to string) {
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", RemapRequest{
 			RepoPath: repoDir,
@@ -41,6 +45,7 @@ func TestRebaseDuringReviewMovesTheFinishedReview(t *testing.T) {
 		onPrompt: func(string, string) {
 			remap(oldSHA, firstRebase)
 			remap(firstRebase, secondRebase)
+			remap(oldSHA, otherBranch)
 			// Someone asks for the old commit again. It stays where it is.
 			later, err := db.EnqueueJob(storage.EnqueueOpts{
 				RepoID: repo.ID, CommitID: commit.ID, GitRef: oldSHA, Agent: "test", PatchID: "patch",
