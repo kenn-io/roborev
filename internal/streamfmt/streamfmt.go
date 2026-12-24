@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"unicode"
 
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
@@ -119,23 +118,13 @@ func SanitizeControlKeepNewlines(s string) string {
 }
 
 func sanitizeControlChars(s string, keepNewlines bool) string {
-	s = ansiEscapePattern.ReplaceAllString(s, "")
-	if keepNewlines {
-		s = strings.ReplaceAll(s, "\r\n", "\n")
-		s = strings.ReplaceAll(s, "\r", "\n")
-	} else {
-		s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = SanitizeBlock(s)
+	if !keepNewlines {
 		s = strings.ReplaceAll(s, "\n", " ")
-		s = strings.ReplaceAll(s, "\r", " ")
 	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '\t' || r == '\n' || !unicode.IsControl(r) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return s
 }
 
 // RenderLogWith renders a complete log with a preconfigured formatter.
