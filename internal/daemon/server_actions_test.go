@@ -1369,6 +1369,16 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	assert.Empty(t, updated.Provider)
 }
 
+func TestRerunExplicitPiUsesCurrentSettings(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.PiCmd = "go"
+	job := &storage.ReviewJob{Agent: "pi", RepoPath: t.TempDir(), Model: "old-model", Provider: "anthropic"}
+	opts, err := resolveRerunOpts(job, cfg, nil, "pi")
+	require.NoError(t, err)
+	assert.Empty(t, opts.Provider)
+	assert.NotEqual(t, "old-model", opts.Model)
+}
+
 func TestRerunSignInFailureKeepsPinnedOpenRouter(t *testing.T) {
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "rerun-backup"})
 	cfg := config.DefaultConfig()

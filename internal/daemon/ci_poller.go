@@ -1535,10 +1535,8 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
 		resolution, resolvedAgent, repoCfg, cfg,
 	)
-	if agent.CanonicalName(resolvedAgent) == "codex" {
-		if err := validateExecutionProvider(repoCfg, cfg, resolvedAgent, member.Provider, model); err != nil {
-			return "", "", "", "", err
-		}
+	if err := validateExecutionProvider(repoCfg, cfg, resolvedAgent, member.Provider, model); err != nil {
+		return "", "", "", "", err
 	}
 	return resolvedAgent, model, backupAgent, backupModel, nil
 }

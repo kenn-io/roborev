@@ -844,10 +844,8 @@ func resolvePanelMemberExecution(
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
 		resolution, selectedName, repoCfg, cfg,
 	)
-	if agent.CanonicalName(selectedName) == "codex" {
-		if err := validateExecutionProvider(repoCfg, cfg, selectedName, m.Provider, model); err != nil {
-			return "", "", "", "", err
-		}
+	if err := validateExecutionProvider(repoCfg, cfg, selectedName, m.Provider, model); err != nil {
+		return "", "", "", "", err
 	}
 	return selectedName, model, backupAgent, backupModel, nil
 }

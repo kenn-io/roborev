@@ -1066,6 +1066,25 @@ synthesis_agent = "test"
 	assert.Contains(review.Output, "bug in a.go:1")
 }
 
+func TestPanelRejectsUnsupportedMemberProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	m := config.ResolvedMember{Agent: "test", AgentExplicit: true, Provider: "openrouter"}
+	_, _, _, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+	require.ErrorContains(t, err, "does not support provider selection")
+	_, _, _, _, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, m)
+	require.ErrorContains(t, err, "does not support provider selection")
+}
+
+func TestPanelRejectsProviderOverrideWithExplicitAgent(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", panelTOML)
+	repo.CommitFile("a.txt", "a", "add a")
+	w := enqueueRaw(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Panel: "trio", Agent: "pi", Provider: "anthropic"})
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "provider overrides are not supported for panel reviews")
+}
+
 func TestPanelCodexProviderRequiresSelectedAgent(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.CodexCmd = "missing-panel-codex"

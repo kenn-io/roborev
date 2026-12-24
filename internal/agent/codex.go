@@ -90,10 +90,7 @@ func (a *CodexAgent) WithProvider(provider string, cfg config.CodexConfig) (*Cod
 	if profile.EnvKey != "" && strings.TrimSpace(os.Getenv(profile.EnvKey)) == "" {
 		return nil, fmt.Errorf("codex provider %q requires the %s environment variable", provider, profile.EnvKey)
 	}
-	overrides, err := cfg.ProviderOverrideArgs(provider)
-	if err != nil {
-		return nil, err
-	}
+	overrides := profile.ProviderOverrideArgs()
 	clone := cloneAgent(a, func(*CodexAgent) {})
 	clone.ConfigOverrides = make([]string, 0, len(a.ConfigOverrides)+len(overrides))
 	for _, override := range a.ConfigOverrides {

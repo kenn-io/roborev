@@ -459,6 +459,11 @@ func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 		{"member unknown profile", func(in *EnqueueSuppliedPanelInput) {
 			in.Body.Members[1].Agent, in.Body.Members[1].Provider = "codex", "unknown"
 		}},
+		{"unsupported checker provider", func(in *EnqueueSuppliedPanelInput) {
+			t.Setenv("OPENROUTER_API_KEY", "fixture")
+			in.Body.Synthesis.Agent, in.Body.Synthesis.Provider, in.Body.Synthesis.Model = "codex", "openrouter", "vendor/model"
+			in.Body.Synthesis.Check = &SuppliedPanelCheck{}
+		}},
 		{"synthesis missing credentials", func(in *EnqueueSuppliedPanelInput) {
 			in.Body.Synthesis.Agent, in.Body.Synthesis.Provider = "codex", "openrouter"
 		}},

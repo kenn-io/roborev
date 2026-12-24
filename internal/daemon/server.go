@@ -1308,7 +1308,7 @@ func resolveRerunOpts(
 		storageName := agent.StorageNameFromConfig(
 			agent.CanonicalName(selectedAgent), resolution.RepoConfig, cfg,
 		)
-		if storageName == job.Agent && (job.AnalysisType != "" || job.Provider != "") {
+		if storageName == job.Agent && (job.AnalysisType != "" || (job.Provider != "" && agent.CanonicalName(job.Agent) == "codex")) {
 			return storage.ReenqueueOpts{Agent: storageName, Model: job.Model, Provider: job.Provider}, nil
 		}
 		// Keep the original request as provenance, but do not carry its
@@ -3523,8 +3523,8 @@ func (s *Server) humaEnqueue(
 	}
 
 	if panelName != "" {
-		if requestedProvider != "" && (strings.TrimSpace(req.Agent) == "" || agent.CanonicalName(req.Agent) == "codex") {
-			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "Codex provider overrides are not supported for panel reviews"})
+		if requestedProvider != "" {
+			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "provider overrides are not supported for panel reviews"})
 		}
 		return s.enqueuePanelRun(ctx, panelRunInputs{
 			descriptor:     descriptor,

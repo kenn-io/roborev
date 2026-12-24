@@ -360,7 +360,7 @@ With `--local`, roborev reads the credential from your shell instead.
 
 For panel reviews, set `provider` on the
 [subagent](/docs/advanced/subagent-review-panels/#subagents). If a default panel
-is configured, add `--panel none` to use `--provider` with Codex.
+is configured, add `--panel none` to use `--provider`.
 
 Rerunning a Codex job with the same agent keeps its provider and model. If that
 provider can no longer run, the rerun is rejected and the job is left as it was.

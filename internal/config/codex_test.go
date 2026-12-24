@@ -68,7 +68,7 @@ func TestCodexProviderProfiles(t *testing.T) {
 			WireAPI: "responses", EnvKey: "OPENROUTER_API_KEY", ModelCatalog: "/catalog.json",
 		},
 	}}
-	args, err := cfg.ProviderOverrideArgs("openrouter")
+	profile, err := cfg.ProviderProfile("openrouter")
 	require.NoError(t, err)
 	assert.Equal(t, []string{
 		`model_catalog_json="/catalog.json"`, `model_provider="openrouter"`,
@@ -76,17 +76,23 @@ func TestCodexProviderProfiles(t *testing.T) {
 		`model_providers.openrouter.env_key="OPENROUTER_API_KEY"`,
 		`model_providers.openrouter.name="openrouter"`,
 		`model_providers.openrouter.wire_api="responses"`,
-	}, args)
-	args, err = cfg.ProviderOverrideArgs("openai")
+	}, profile.ProviderOverrideArgs())
+	profile, err = cfg.ProviderProfile("openai")
 	require.NoError(t, err)
-	assert.Equal(t, []string{`model_provider="openai"`}, args)
-	_, err = cfg.ProviderOverrideArgs("https://attacker.invalid")
+	assert.Equal(t, []string{`model_provider="openai"`}, profile.ProviderOverrideArgs())
+	_, err = cfg.ProviderProfile("https://attacker.invalid")
 	require.ErrorContains(t, err, "unknown Codex provider profile")
+	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad"}
+	_, err = cfg.ProviderProfile("bad")
+	require.ErrorContains(t, err, "requires base_url")
+	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad", BaseURL: "https://example.invalid", WireAPI: "chat", EnvKey: "KEY"}
+	_, err = cfg.ProviderProfile("bad")
+	require.ErrorContains(t, err, "requires wire_api responses")
 	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad", BaseURL: "https://example.invalid"}
-	_, err = cfg.ProviderOverrideArgs("bad")
+	_, err = cfg.ProviderProfile("bad")
 	require.ErrorContains(t, err, "requires base_url, wire_api, and env_key")
 	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad", BaseURL: "https://user:secret@example.invalid", WireAPI: "responses", EnvKey: "KEY"}
-	_, err = cfg.ProviderOverrideArgs("bad")
+	_, err = cfg.ProviderProfile("bad")
 	require.ErrorContains(t, err, "invalid base_url")
 	encoded, err := tomlv2.Marshal(cfg)
 	require.NoError(t, err)

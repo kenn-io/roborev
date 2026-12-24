@@ -21,6 +21,13 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+func TestResolveAgentRejectsClaudeProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ClaudeCodeCmd = "go"
+	_, _, err := ResolveAgent(t.TempDir(), cfg, AgentOptions{Agent: "claude-code", Provider: "openrouter"})
+	require.ErrorContains(t, err, "does not support provider selection")
+}
+
 func TestCheckSuperpowersPlan(t *testing.T) {
 	for _, tc := range []struct {
 		name, plan string

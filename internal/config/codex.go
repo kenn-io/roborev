@@ -49,9 +49,12 @@ func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, err
 	if !ok || strings.TrimSpace(profile.ModelProvider) == "" {
 		return CodexProviderProfile{}, fmt.Errorf("unknown Codex provider profile %q", provider)
 	}
-	if profile.BaseURL != "" || profile.WireAPI != "" || profile.EnvKey != "" {
+	if profile.ModelProvider != "openai" || profile.BaseURL != "" || profile.WireAPI != "" || profile.EnvKey != "" {
 		if profile.BaseURL == "" || profile.WireAPI == "" || profile.EnvKey == "" {
 			return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires base_url, wire_api, and env_key", provider)
+		}
+		if profile.WireAPI != "responses" {
+			return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires wire_api responses", provider)
 		}
 		endpoint, err := url.Parse(profile.BaseURL)
 		if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Host == "" ||
@@ -63,11 +66,7 @@ func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, err
 }
 
 // ProviderOverrideArgs generates Codex overrides without exposing credentials.
-func (c CodexConfig) ProviderOverrideArgs(provider string) ([]string, error) {
-	profile, err := c.ProviderProfile(provider)
-	if err != nil {
-		return nil, err
-	}
+func (profile CodexProviderProfile) ProviderOverrideArgs() []string {
 	values := map[string]any{"model_provider": profile.ModelProvider}
 	if profile.ModelCatalog != "" {
 		values["model_catalog_json"] = profile.ModelCatalog
@@ -77,7 +76,7 @@ func (c CodexConfig) ProviderOverrideArgs(provider string) ([]string, error) {
 			"name": profile.ModelProvider, "base_url": profile.BaseURL, "wire_api": profile.WireAPI, "env_key": profile.EnvKey,
 		}}
 	}
-	return (CodexConfig{Config: values}).ConfigOverrideArgs(), nil
+	return (CodexConfig{Config: values}).ConfigOverrideArgs()
 }
 
 // codexUserAuthKeys are the Codex user-config keys that describe how this

@@ -163,10 +163,10 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 		return
 	}
 	a = a.WithReasoning(agent.ParseReasoningLevel(job.Reasoning)).WithModel(job.Model)
-	a, err = applyJobProvider(a, job.Provider, cfg)
-	if err != nil {
-		fail(err)
-		return
+	if job.Provider != "" {
+		if pi, ok := a.(*agent.PiAgent); ok {
+			a = pi.WithProvider(job.Provider)
+		}
 	}
 	if err := goalreview.ValidateAgent(a); err != nil {
 		fail(err)
@@ -231,7 +231,7 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 			return
 		}
 		completed = true
-		clearSignInOnSuccess(a.Name(), job.Provider)
+		agent.ClearSignInNeeded(a.Name())
 		verdict := storage.ParseVerdict(output)
 		closed := wp.autoClosePassingReview(workerID, job, verdict)
 		event.Type = "goal_review.completed"

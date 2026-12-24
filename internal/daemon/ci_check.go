@@ -139,10 +139,17 @@ func (wp *WorkerPool) ciCheckSandbox(job *storage.ReviewJob, sandboxJob sandbox.
 	return &agent.CodexSandbox{Job: sandboxJob, Upstream: wp.ciCheckUpstream, LogDir: wp.cfgGetter.Config().CI.CheckLogDir, Label: label}
 }
 
+func validateCICheckProvider(name, provider string) error {
+	if agent.CanonicalName(name) == "codex" && provider != "" && provider != "openai" {
+		return fmt.Errorf("CI checker does not support Codex provider %q", provider)
+	}
+	return nil
+}
+
 // runCICheck owns the disposable checkout and every process used by the checker.
 func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cfg ciCheckConfig, doc structuredreview.Document, gitEnv []string, out io.Writer) (structuredreview.Document, error) {
-	if agent.CanonicalName(job.Agent) == "codex" && job.Provider != "" && job.Provider != "openai" {
-		return structuredreview.Document{}, fmt.Errorf("CI checker does not support Codex provider %q", job.Provider)
+	if err := validateCICheckProvider(job.Agent, job.Provider); err != nil {
+		return structuredreview.Document{}, err
 	}
 	baseAgent, err := agent.GetAvailableExactWithConfigFromConfig(nil, "codex", wp.cfgGetter.Config())
 	if err != nil {

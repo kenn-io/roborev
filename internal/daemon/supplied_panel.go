@@ -159,6 +159,11 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	if err != nil {
 		return errorJSON(http.StatusBadRequest, fmt.Sprintf("synthesis check: %v", err)), nil
 	}
+	if check != nil {
+		if err := validateCICheckProvider(synthesis.Agent, synthesis.Provider); err != nil {
+			return errorJSON(http.StatusBadRequest, err.Error()), nil
+		}
+	}
 	var frozen suppliedReviewSnapshot
 	if err := json.Unmarshal([]byte(synthesis.PanelMemberConfigJSON), &frozen); err != nil {
 		return nil, err
