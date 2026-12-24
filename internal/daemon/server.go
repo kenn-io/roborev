@@ -2486,7 +2486,7 @@ func (s *Server) humaResolveRepo(
 		)
 	}
 	if !resolved.Tracked {
-		return s.resolveUntrackedRepo(ctx, path)
+		return &ResolveRepoOutput{}, nil
 	}
 
 	state, err := s.db.RepoReviewState(ctx, resolved.RootPath)
@@ -2503,31 +2503,6 @@ func (s *Server) humaResolveRepo(
 	}
 	if !resolved.SnoozedUntil.IsZero() {
 		resp.Body.Repo.AgentHookSnoozedUntil = &resolved.SnoozedUntil
-	}
-	return resp, nil
-}
-
-// resolveUntrackedRepo reports the review state an unregistered clone would
-// get on its first commit.
-func (s *Server) resolveUntrackedRepo(ctx context.Context, path string) (*ResolveRepoOutput, error) {
-	resp := &ResolveRepoOutput{}
-	root, err := gitrepo.MainRoot(ctx, path)
-	if err != nil {
-		return resp, nil
-	}
-	// A registered checkout that changed identity stays plainly untracked.
-	if _, err := s.db.GetRepoByPath(root); !errors.Is(err, sql.ErrNoRows) {
-		if err != nil {
-			return nil, huma.Error500InternalServerError(err.Error())
-		}
-		return resp, nil
-	}
-	state, err := s.db.RepoReviewState(ctx, root)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(err.Error())
-	}
-	if state != "" {
-		resp.Body.Repo = &ResolvedRepo{ReviewState: state, RootPath: root}
 	}
 	return resp, nil
 }
@@ -2554,7 +2529,7 @@ func (s *Server) humaSetAgentHookSnooze(
 	resp := &AgentHookSnoozeOutput{}
 	if !req.Enabled {
 		err := s.db.ClearAgentHookSnooze(
-			req.RepoPath, req.WorktreePath, input.Body.WorktreePath, req.Branch,
+			req.RepoPath, req.WorktreePath, req.Branch,
 		)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound("repository is not tracked")
@@ -3379,7 +3354,7 @@ func (s *Server) humaEnqueue(
 		}
 	}
 	if req.ReviewSettings == nil && branchToCheck != "" &&
-		isBranchExcluded(repoCfg, branchToCheck, req.Source) {
+		isBranchExcluded(checkoutRoot, repoCfg, branchToCheck, req.Source) {
 		return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 			Skipped: true,
 			Reason: fmt.Sprintf(
@@ -3461,7 +3436,7 @@ func (s *Server) humaEnqueue(
 			ctx, checkoutRoot, descriptor.sessionSHA,
 		); inferred != "" {
 			if req.ReviewSettings == nil && isBranchExcluded(
-				repoCfg, inferred, req.Source,
+				checkoutRoot, repoCfg, inferred, req.Source,
 			) {
 				return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 					Skipped: true,
@@ -3590,13 +3565,13 @@ func (s *Server) humaEnqueue(
 // PostCommitBranchExcluded applies the same exclusions as a post-commit review.
 func PostCommitBranchExcluded(root, branch string) bool {
 	cfg, _ := config.LoadRepoConfig(root)
-	return isBranchExcluded(cfg, branch, storage.JobSourcePostCommit)
+	return isBranchExcluded(root, cfg, branch, storage.JobSourcePostCommit)
 }
 
 func isBranchExcluded(
-	repoCfg *config.RepoConfig, branch, source string,
+	repoPath string, repoCfg *config.RepoConfig, branch, source string,
 ) bool {
-	if repoCfg.IsBranchExcluded(branch) {
+	if config.IsBranchExcluded(repoPath, branch) {
 		return true
 	}
 	if source != storage.JobSourcePostCommit || repoCfg == nil ||

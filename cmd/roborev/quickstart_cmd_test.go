@@ -271,7 +271,7 @@ func TestDetectStateAutomaticReviews(t *testing.T) {
 	for _, tc := range []struct{ name, cfg, state, reason string }{
 		{"pattern", `excluded_branch_patterns = ["ma*"]`, "", "excluded"},
 		{"removed", "", "removed", "removed"},
-		{"untracked paused", "", "paused", "paused"},
+		{"paused", "", "paused", "paused"},
 		{"offline", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -283,7 +283,7 @@ func TestDetectStateAutomaticReviews(t *testing.T) {
 			if tc.name != "offline" {
 				newMockDaemonBuilder(t).WithHandler("/api/repos/resolve", func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintf(w, `{"tracked":%t,"repo":{"review_state":%q}}`, !strings.HasPrefix(tc.name, "untracked"), tc.state)
+					fmt.Fprintf(w, `{"tracked":true,"repo":{"review_state":%q}}`, tc.state)
 				}).Build()
 			}
 			got := quickstartCheckByID(t, detectState(t.Context(), repo, true), "post_commit_hook")

@@ -240,9 +240,6 @@ func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, ma
 	if err := os.MkdirAll(mainHooks, 0o755); err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
 	}
-	if current := githook.WorkingBinary(filepath.Join(mainHooks, "post-commit")); current != "" {
-		binary = current
-	}
 	if err := githook.InstallAllWithOptions(mainHooks, githook.InstallOptions{BinaryPath: binary, KeepWorking: true}); err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
 	}

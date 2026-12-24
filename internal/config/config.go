@@ -2494,9 +2494,14 @@ func mergePatterns(a, b []string) []string {
 	return merged
 }
 
-// IsBranchExcluded reports whether the exact branch name is excluded.
-func (c *RepoConfig) IsBranchExcluded(branch string) bool {
-	return c != nil && slices.Contains(c.ExcludedBranches, branch)
+// IsBranchExcluded checks if a branch should be excluded from reviews
+func IsBranchExcluded(repoPath, branch string) bool {
+	repoCfg, err := LoadRepoConfig(repoPath)
+	if err != nil || repoCfg == nil {
+		return false
+	}
+
+	return slices.Contains(repoCfg.ExcludedBranches, branch)
 }
 
 // IsCommitMessageExcluded checks if a commit should be excluded

@@ -58,7 +58,7 @@ func hooksPathCommand(goos, root, dir string) string {
 }
 
 // RepairRepoHooks rewrites roborev-managed hooks in repoPath so they invoke
-// binaryPath. With keepWorking, a hook keeps the path WorkingBinary returns.
+// binaryPath. With keepWorking, a hook keeps the path installedWorkingBinary returns.
 // Only hook files containing roborev marker comments are modified; unmanaged
 // hooks are left alone. Returns whether any managed hooks were found. A repoPath
 // that is not a git repository is not an error: it reports (false, nil) so
@@ -112,9 +112,9 @@ func repairHook(dir, name, binary string, keepWorking bool) (bool, error) {
 	return true, nil
 }
 
-// WorkingBinary returns the installed executable to keep during automatic repair.
+// installedWorkingBinary returns the installed executable to keep during automatic repair.
 // Versioned package directories should give way to a stable shim.
-func WorkingBinary(path string) string {
+func installedWorkingBinary(path string) string {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return ""

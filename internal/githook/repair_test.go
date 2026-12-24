@@ -60,7 +60,7 @@ func TestRepairRepoHooks(t *testing.T) {
 		repo.WriteHook(GeneratePostCommitWithBinary(oldBinary))
 		_, err := RepairRepoHooks(t.Context(), repo.Root, current, true)
 		require.NoError(t, err)
-		assert.Equal(t, current, WorkingBinary(repo.HookPath))
+		assert.Equal(t, current, installedWorkingBinary(repo.HookPath))
 	})
 
 	t.Run("rewrites managed hooks to new binary", func(t *testing.T) {

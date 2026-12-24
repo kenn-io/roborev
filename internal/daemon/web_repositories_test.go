@@ -273,14 +273,9 @@ func TestWebRepositoryStateFollowsOrigin(t *testing.T) {
 	response := postCommitEnqueue(t, server, clone, clone.HeadSHA())
 	require.Contains(t, response.Body.String(), "paused")
 	late := newCheckout("https://example.com/team/app")
-	resolved, err := server.humaResolveRepo(ctx, &ResolveRepoInput{Path: late.Path()})
-	require.NoError(t, err)
-	require.False(t, resolved.Body.Tracked)
-	require.NotNil(t, resolved.Body.Repo)
-	assert.Equal(t, storage.RepoReviewsPaused, resolved.Body.Repo.ReviewState)
 	response = postCommitEnqueue(t, server, late, late.HeadSHA())
 	require.Contains(t, response.Body.String(), "paused")
-	out, err = removeWebRepository(ctx, server, clone.Path())
+	out, err := removeWebRepository(ctx, server, clone.Path())
 	require.NoError(t, err)
 	require.Len(t, out.Body.Repositories, 1)
 	assert.Equal(t, filepath.ToSlash(fork.Path()), out.Body.Repositories[0].RootPath)
@@ -1061,9 +1056,9 @@ func TestWebRepositoriesPostCommitHook(t *testing.T) {
 	active.WriteNamedHook("post-commit", githook.GeneratePostCommitWithBinary(shim))
 	_, err = addWebRepository(ctx, server, active.Path())
 	require.NoError(t, err)
-	for _, name := range githook.HookNames {
-		assert.Equal(t, shim, githook.WorkingBinary(filepath.Join(active.Path(), ".git", "hooks", name)), name)
-	}
+	body, err := os.ReadFile(filepath.Join(active.Path(), ".git", "hooks", "post-commit"))
+	require.NoError(t, err)
+	assert.Equal(t, githook.GeneratePostCommitWithBinary(shim), string(body))
 
 	removed := testutil.NewGitRepo(t)
 	removed.CommitFile("a.txt", "a\n", "init")

@@ -199,7 +199,7 @@ func checkRepoRegistered(ctx context.Context, repoRoot string, inGitRepo, daemon
 	c.Status = statusMissing
 	c.Details = "repo is not registered with the daemon"
 	c.FixCommand = "roborev init"
-	return c, resolved.Repo
+	return c, nil
 }
 
 func repoTracked(ctx context.Context, repoRoot string) (*generated.ResolveRepoResponse, error) {

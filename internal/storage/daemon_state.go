@@ -224,19 +224,12 @@ func (r Repo) ReviewOrigin() string {
 func (db *DB) reviewOrigin(ctx context.Context, path string) (string, error) {
 	r, err := scanRepo(db.QueryRowContext(ctx, "SELECT "+repoColumns+" FROM repos WHERE root_path = ?", path))
 	if errors.Is(err, sql.ErrNoRows) {
-		r, err = unregisteredRepo(path), nil
+		return path, nil
 	}
 	if err != nil {
 		return "", err
 	}
 	return r.ReviewOrigin(), nil
-}
-
-// unregisteredRepo describes a checkout as registration would, so a new clone
-// shares its repository's review setting.
-func unregisteredRepo(path string) *Repo {
-	identity, source := config.ResolveRepoIdentitySource(path, nil)
-	return &Repo{RootPath: path, Identity: identity, IdentitySource: source}
 }
 
 // RepoReviewState reads the shared setting, falling back to a pre-existing

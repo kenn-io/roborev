@@ -49,7 +49,9 @@ func TestRepairRepoHooksAtStartup(t *testing.T) {
 		shim := writeFakeBinary(t, "my shim")
 		repo.WriteHook(githook.GeneratePostCommitWithBinary(shim))
 		repairRepoHooksAtStartup(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
-		assert.Equal(t, shim, githook.WorkingBinary(repo.HookPath))
+		body, err := os.ReadFile(repo.HookPath)
+		require.NoError(t, err)
+		assert.Equal(t, githook.GeneratePostCommitWithBinary(shim), string(body))
 	})
 
 	t.Run("rewrites stale managed hook to current binary", func(t *testing.T) {

@@ -62,9 +62,6 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	require.NotNil(t, otherMetadata.Body.Repo)
 	assert.Nil(otherMetadata.Body.Repo.AgentHookSnoozedUntil)
 
-	// Older versions saved the supplied directory alongside any root snooze.
-	_, err = db.SetAgentHookSnooze(mainRoot, sub, "feature/api", until)
-	require.NoError(t, err)
 	offBody, err := json.Marshal(AgentHookSnoozeRequest{
 		RepoPath:     mainRoot,
 		WorktreePath: sub,

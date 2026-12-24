@@ -165,7 +165,6 @@ func TestAutomaticHookUpgradeKeepsShim(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(body), githook.PostCommitVersionMarker)
 	assert.Contains(t, string(body), fmt.Sprintf("ROBOREV=%q", shim))
-	assert.Equal(t, shim, githook.WorkingBinary(filepath.Join(filepath.Dir(repo.HookPath), "pre-push")))
 }
 
 func TestRepairHooksGitDirOnly(t *testing.T) {

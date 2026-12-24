@@ -574,7 +574,7 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 	hookPath := filepath.Join(hooksDir, hookName)
 	versionMarker := VersionMarker(hookName)
 	if opts.KeepWorking {
-		if current := WorkingBinary(hookPath); current != "" {
+		if current := installedWorkingBinary(hookPath); current != "" {
 			opts.BinaryPath = current
 		}
 	}

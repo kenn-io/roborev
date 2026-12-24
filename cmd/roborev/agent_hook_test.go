@@ -102,11 +102,7 @@ func TestAgentHookInstallChangesBinary(t *testing.T) {
 	second := install("--binary", b)
 	assert.Contains(t, second, "second-roborev")
 	assert.NotContains(t, second, "first-roborev")
-	cmd := agentHookCmd()
-	cmd.SetErr(io.Discard)
-	cmd.SetOut(io.Discard)
-	cmd.SetArgs([]string{"install", "--agent", "claude", "--config", path, "--binary", " "})
-	require.ErrorContains(t, cmd.Execute(), "--binary needs a program name or path")
+	assert.Equal(t, second, install("--binary", " "))
 	assert.Equal(t, second, install())
 }
 

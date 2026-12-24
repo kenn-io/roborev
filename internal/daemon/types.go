@@ -516,8 +516,7 @@ type ResolveRepoInput struct {
 	Branch string `query:"branch" doc:"Current branch for agent-hook snooze lookup"`
 }
 
-// ResolvedRepo is the repo metadata returned by GET /api/repos/resolve. An
-// untracked clone gets one only to report a paused or removed review state.
+// ResolvedRepo is the tracked repo metadata returned by GET /api/repos/resolve.
 type ResolvedRepo struct {
 	ReviewState           string     `json:"review_state,omitempty"`
 	RootPath              string     `json:"root_path"`

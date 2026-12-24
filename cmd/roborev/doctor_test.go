@@ -278,10 +278,6 @@ func TestDoctorHookToolsUseDaemonView(t *testing.T) {
 	require.Len(t, got.Details, 1)
 	assert.Contains(t, got.Details[0], `hook 2 (event "goal_review.*"): event never fires`)
 	assert.Contains(t, got.Details[0], "review.remapped, or review.*")
-	env.global.Hooks = []config.HookConfig{{Event: "job.*", Command: "true"}}
-	got = findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.hooks")
-	require.Len(t, got.Details, 1)
-	assert.Contains(t, got.Details[0], "goal_review.watch_error, review.*, or goal_review.*")
 }
 
 func TestDoctorHooksReportSourceThatMatchesNoReview(t *testing.T) {
