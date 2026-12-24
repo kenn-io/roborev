@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testenv"
@@ -26,18 +27,18 @@ import (
 func isolateDaemonSelection(t *testing.T) {
 	t.Helper()
 	testenv.SetDataDir(t)
-	oldAddr, oldParsed := serverAddr, parsedServerEndpoint
-	oldDiscover, oldProbe := getAnyRunningDaemon, probeDaemonForEnsure
-	oldCleanup, oldStart := cleanupZombieDaemons, startDaemonForEnsure
-	oldService, oldCgroup := findDaemonService, daemonCgroupUnit
-	serverAddr, parsedServerEndpoint = "", nil
-	findDaemonService = func(context.Context, int) (*daemonService, error) { return nil, nil }
-	daemonCgroupUnit = func(int) (string, error) { return "", nil }
+	oldAddr, oldParsed := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	oldDiscover, oldProbe := lifecycle.GetAnyRunningDaemon, lifecycle.ProbeDaemonForEnsure
+	oldCleanup, oldStart := lifecycle.CleanupZombieDaemons, lifecycle.StartDaemonForEnsure
+	oldService, oldCgroup := lifecycle.FindDaemonService, lifecycle.DaemonCgroupUnit
+	lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = "", nil
+	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { return nil, nil }
+	lifecycle.DaemonCgroupUnit = func(int) (string, error) { return "", nil }
 	t.Cleanup(func() {
-		serverAddr, parsedServerEndpoint = oldAddr, oldParsed
-		getAnyRunningDaemon, probeDaemonForEnsure = oldDiscover, oldProbe
-		cleanupZombieDaemons, startDaemonForEnsure = oldCleanup, oldStart
-		findDaemonService, daemonCgroupUnit = oldService, oldCgroup
+		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldParsed
+		lifecycle.GetAnyRunningDaemon, lifecycle.ProbeDaemonForEnsure = oldDiscover, oldProbe
+		lifecycle.CleanupZombieDaemons, lifecycle.StartDaemonForEnsure = oldCleanup, oldStart
+		lifecycle.FindDaemonService, lifecycle.DaemonCgroupUnit = oldService, oldCgroup
 	})
 }
 
@@ -46,16 +47,16 @@ func TestEnsureDaemonDoesNotAdoptUnpublishedDefaultDaemon(t *testing.T) {
 		t.Run("skip-version="+skip, func(t *testing.T) {
 			isolateDaemonSelection(t)
 			t.Setenv("ROBOREV_SKIP_VERSION_CHECK", skip)
-			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
 			var probes, starts int
 			var events []string
-			probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+			lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
 				probes++
 				return &daemon.PingInfo{OK: true, Service: "roborev", Version: version.Version}, nil
 			}
-			cleanupZombieDaemons = func(ep daemon.DaemonEndpoint) int { events = append(events, "cleanup:"+ep.Address); return 1 }
-			startDaemonForEnsure = func() error { starts++; events = append(events, "start"); return nil }
-			require.NoError(t, ensureDaemon())
+			lifecycle.CleanupZombieDaemons = func(ep daemon.DaemonEndpoint) int { events = append(events, "cleanup:"+ep.Address); return 1 }
+			lifecycle.StartDaemonForEnsure = func() error { starts++; events = append(events, "start"); return nil }
+			require.NoError(t, lifecycle.EnsureDaemon())
 			assert.Zero(t, probes)
 			assert.Equal(t, 1, starts)
 			assert.Equal(t, []string{"cleanup:127.0.0.1:1", "start"}, events)
@@ -66,16 +67,16 @@ func TestEnsureDaemonDoesNotAdoptUnpublishedDefaultDaemon(t *testing.T) {
 func TestEnsureDaemonPropagatesDiscoveryIOError(t *testing.T) {
 	discoveryErr := errors.New("runtime directory read failed")
 	isolateDaemonSelection(t)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, discoveryErr }
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, discoveryErr }
 	var starts, probes, cleanups, services int
-	probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+	lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
 		probes++
 		return nil, os.ErrNotExist
 	}
-	startDaemonForEnsure = func() error { starts++; return nil }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { cleanups++; return 0 }
-	findDaemonService = func(context.Context, int) (*daemonService, error) { services++; return nil, nil }
-	require.ErrorIs(t, ensureDaemon(), discoveryErr)
+	lifecycle.StartDaemonForEnsure = func() error { starts++; return nil }
+	lifecycle.CleanupZombieDaemons = func(daemon.DaemonEndpoint) int { cleanups++; return 0 }
+	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { services++; return nil, nil }
+	require.ErrorIs(t, lifecycle.EnsureDaemon(), discoveryErr)
 	assert.Zero(t, starts)
 	assert.Zero(t, probes)
 	assert.Zero(t, cleanups)
@@ -87,19 +88,19 @@ func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
 		t.Run(ownership, func(t *testing.T) {
 			isolateDaemonSelection(t)
 			stubServiceRecovery(t)
-			getAnyRunningDaemon = daemon.GetAnyRunningDaemon
-			unitRunsRoborev = func(unit string) bool { return unit == "roborev.service" }
+			lifecycle.GetAnyRunningDaemon = daemon.GetAnyRunningDaemon
+			lifecycle.UnitRunsRoborev = func(unit string) bool { return unit == "roborev.service" }
 			require.NoError(t, daemon.WriteRuntime(daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, nil, version.Version, nil))
 			info, err := daemon.ReadRuntime()
 			require.NoError(t, err)
 			require.False(t, info.Stale())
-			oldList := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = oldList })
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
+			oldList := lifecycle.ListAllRuntimes
+			t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
+			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
 			service := ownedDaemonService(t)
-			getAnyRunningDaemonForStart = daemon.GetAnyRunningDaemonContext
+			lifecycle.GetAnyRunningDaemonForStart = daemon.GetAnyRunningDaemonContext
 			lookups := 0
-			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 				assert.Equal(t, info.PID, pid)
 				lookups++
 				if ownership == "vanished outside service" {
@@ -109,18 +110,18 @@ func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
 					return nil, nil
 				}
 				if ownership == "unrelated wrapper child" {
-					service.unit, service.mainPID = "foot-server.service", pid+1
+					service.Unit, service.MainPID = "foot-server.service", pid+1
 					return service, nil
 				}
-				service.mainPID = pid
+				service.MainPID = pid
 				return service, nil
 			}
 			var mutations []string
-			cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { mutations = append(mutations, "cleanup"); return 0 }
-			startDaemonForEnsure = func() error { mutations = append(mutations, "detached start"); return nil }
-			drainManagedDaemon = func(*daemon.RuntimeInfo) error { mutations = append(mutations, "drain"); return nil }
-			startDaemonService = func(context.Context, string) error { mutations = append(mutations, "service start"); return nil }
-			err = ensureDaemon()
+			lifecycle.CleanupZombieDaemons = func(daemon.DaemonEndpoint) int { mutations = append(mutations, "cleanup"); return 0 }
+			lifecycle.StartDaemonForEnsure = func() error { mutations = append(mutations, "detached start"); return nil }
+			lifecycle.DrainManagedDaemon = func(*daemon.RuntimeInfo) error { mutations = append(mutations, "drain"); return nil }
+			lifecycle.StartDaemonService = func(context.Context, string) error { mutations = append(mutations, "service start"); return nil }
+			err = lifecycle.EnsureDaemon()
 			if ownership == "unmanaged" || ownership == "vanished outside service" || ownership == "unrelated wrapper child" {
 				require.NoError(t, err)
 				assert.Equal(t, 1, lookups)
@@ -128,9 +129,9 @@ func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
 				return
 			}
 			assert.Equal(t, []string{"cleanup"}, mutations)
-			var managed *managedRecoveryError
+			var managed *lifecycle.ManagedRecoveryError
 			require.ErrorAs(t, err, &managed)
-			require.EqualError(t, err, fmt.Sprintf("%s %s: daemon is unreachable; run %s %s", serviceDescription, service.unit, serviceRestartCommand, service.unit))
+			require.EqualError(t, err, fmt.Sprintf("%s %s: daemon is unreachable; run %s %s", lifecycle.ServiceDescription, service.Unit, lifecycle.ServiceRestartCommand, service.Unit))
 		})
 	}
 }
@@ -140,7 +141,7 @@ func setupBadGlobalConfig(t *testing.T, body string) string {
 	isolateDaemonSelection(t)
 	path := config.GlobalConfigPath()
 	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-	startDaemonForEnsure = func() error { return errors.New("unexpected daemon start") }
+	lifecycle.StartDaemonForEnsure = func() error { return errors.New("unexpected daemon start") }
 	return path
 }
 
@@ -168,7 +169,7 @@ func TestInitBadGlobalConfigHint(t *testing.T) {
 
 func TestEnsureDaemonBadGlobalConfigHint(t *testing.T) {
 	path := setupBadGlobalConfig(t, "[broken")
-	err := ensureDaemon()
+	err := lifecycle.EnsureDaemon()
 	require.ErrorIs(t, err, daemon.ErrClientConfig)
 	var exit *cli.ExitError
 	require.ErrorAs(t, err, &exit)
@@ -189,14 +190,14 @@ func TestEnsureDaemonPropagatesDiscoveryTLSConfigError(t *testing.T) {
 	require.NoError(t, daemon.WriteRuntime(endpoint, nil, version.Version, nil))
 
 	var starts, cleanups int
-	startDaemonForEnsure = func() error { starts++; return nil }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { cleanups++; return 0 }
+	lifecycle.StartDaemonForEnsure = func() error { starts++; return nil }
+	lifecycle.CleanupZombieDaemons = func(daemon.DaemonEndpoint) int { cleanups++; return 0 }
 
-	_, resolveErr := resolveDaemonEndpoint()
+	_, resolveErr := lifecycle.ResolveDaemonEndpoint()
 	require.ErrorIs(t, resolveErr, daemon.ErrClientConfig)
 	require.ErrorIs(t, resolveErr, os.ErrNotExist)
 
-	err := ensureDaemon()
+	err := lifecycle.EnsureDaemon()
 	require.ErrorIs(t, err, daemon.ErrClientConfig)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	assert.Zero(t, starts)
@@ -205,23 +206,23 @@ func TestEnsureDaemonPropagatesDiscoveryTLSConfigError(t *testing.T) {
 
 func TestDaemonSelectionMissingRuntimeRejectsRequests(t *testing.T) {
 	isolateDaemonSelection(t)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	ep := getDaemonEndpoint()
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	ep := lifecycle.GetDaemonEndpoint()
 	getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/api/jobs", nil)
 	require.NoError(t, err)
 	resp, err := ep.HTTPClient(time.Second).Do(getRequest)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
-	require.ErrorIs(t, err, ErrDaemonNotRunning)
+	require.ErrorIs(t, err, lifecycle.ErrDaemonNotRunning)
 	require.ErrorContains(t, err, "no responsive daemon found")
 }
 
 func TestDaemonSelectionDiscoveryIOErrorRejectsRequests(t *testing.T) {
 	isolateDaemonSelection(t)
 	wantErr := errors.New("runtime directory read failed")
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, wantErr }
-	ep := getDaemonEndpoint()
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, wantErr }
+	ep := lifecycle.GetDaemonEndpoint()
 	getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/api/jobs", nil)
 	require.NoError(t, err)
 	resp, err := ep.HTTPClient(time.Second).Do(getRequest)
@@ -233,29 +234,29 @@ func TestDaemonSelectionDiscoveryIOErrorRejectsRequests(t *testing.T) {
 
 func TestDaemonURLHelperDoesNotPromoteMissingRuntimeAddress(t *testing.T) {
 	isolateDaemonSelection(t)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	baseURL := getDaemonEndpoint().BaseURL()
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	baseURL := lifecycle.GetDaemonEndpoint().BaseURL()
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{Network: "tcp", Address: "127.0.0.1:2"}, nil
 	}
-	client := getDaemonHTTPClientForURL(baseURL, time.Second)
+	client := lifecycle.GetDaemonHTTPClientForURL(baseURL, time.Second)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/api/jobs", nil)
 	require.NoError(t, err)
 	resp, err := client.Do(req)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
-	require.ErrorIs(t, err, errDaemonEndpointChanged)
+	require.ErrorIs(t, err, lifecycle.ErrDaemonEndpointChanged)
 }
 
 func TestDaemonURLHelperPreservesDiscoveryErrorForPreviousAddress(t *testing.T) {
 	isolateDaemonSelection(t)
 	wantErr := errors.New("runtime directory read failed")
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, wantErr }
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, wantErr }
 	baseURL := "http://127.0.0.1:2"
 	getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/api/jobs", nil)
 	require.NoError(t, err)
-	resp, err := getDaemonHTTPClientForURL(baseURL, time.Second).Do(getRequest)
+	resp, err := lifecycle.GetDaemonHTTPClientForURL(baseURL, time.Second).Do(getRequest)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
@@ -271,14 +272,14 @@ func TestDaemonURLHelperDoesNotDialUnselectedURL(t *testing.T) {
 		{
 			name:     "no runtime",
 			discover: func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist },
-			wantErr:  ErrDaemonNotRunning,
+			wantErr:  lifecycle.ErrDaemonNotRunning,
 		},
 		{
 			name: "daemon moved",
 			discover: func() (*daemon.RuntimeInfo, error) {
 				return &daemon.RuntimeInfo{Network: "tcp", Address: "127.0.0.1:2"}, nil
 			},
-			wantErr: errDaemonEndpointChanged,
+			wantErr: lifecycle.ErrDaemonEndpointChanged,
 		},
 	}
 	// Each URL may now belong to another local account: the shared default
@@ -288,7 +289,7 @@ func TestDaemonURLHelperDoesNotDialUnselectedURL(t *testing.T) {
 		for _, baseURL := range urls {
 			t.Run(discovery.name+"/"+baseURL, func(t *testing.T) {
 				isolateDaemonSelection(t)
-				getAnyRunningDaemon = discovery.discover
+				lifecycle.GetAnyRunningDaemon = discovery.discover
 				oldTransport := http.DefaultTransport
 				transport := &http.Transport{}
 				dials := 0
@@ -300,7 +301,7 @@ func TestDaemonURLHelperDoesNotDialUnselectedURL(t *testing.T) {
 				t.Cleanup(func() { http.DefaultTransport = oldTransport; transport.CloseIdleConnections() })
 				getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/api/jobs", nil)
 				require.NoError(t, err)
-				resp, err := getDaemonHTTPClientForURL(baseURL, time.Second).Do(getRequest)
+				resp, err := lifecycle.GetDaemonHTTPClientForURL(baseURL, time.Second).Do(getRequest)
 				if resp != nil {
 					_ = resp.Body.Close()
 				}
@@ -321,7 +322,7 @@ func TestDaemonURLHelperAcceptsOtherEndpointOfSelectedDaemon(t *testing.T) {
 	defer server.Close()
 	// The daemon publishes TCP and a Unix socket. A command saved the TCP URL
 	// while the socket probe failed; discovery now answers on the socket.
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{
 			Network:          "unix",
 			Address:          filepath.Join(t.TempDir(), "daemon.sock"),
@@ -331,7 +332,7 @@ func TestDaemonURLHelperAcceptsOtherEndpointOfSelectedDaemon(t *testing.T) {
 	}
 	getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/jobs", nil)
 	require.NoError(t, err)
-	resp, err := getDaemonHTTPClientForURL(server.URL, time.Second).Do(getRequest)
+	resp, err := lifecycle.GetDaemonHTTPClientForURL(server.URL, time.Second).Do(getRequest)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	assert.Equal(t, http.StatusOK, resp.StatusCode)

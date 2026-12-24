@@ -1,4 +1,4 @@
-package main
+package lifecycle
 
 import (
 	"errors"
@@ -39,9 +39,9 @@ func parseLaunchctlDomain(output []byte) (map[int]string, error) {
 	return nil, errors.New("cannot read launchd jobs")
 }
 
-// parseLaunchctlService reads job fields indented by exactly one tab followed by a non-whitespace character.
-func parseLaunchctlService(output []byte) (*daemonService, string, error) {
-	service := &daemonService{serviceType: "simple"}
+// ParseLaunchctlService reads job fields indented by exactly one tab followed by a non-whitespace character.
+func ParseLaunchctlService(output []byte) (*DaemonService, string, error) {
+	service := &DaemonService{ServiceType: "simple"}
 	jobType := ""
 	for line := range strings.SplitSeq(string(output), "\n") {
 		field, ok := strings.CutPrefix(line, "\t")
@@ -53,9 +53,9 @@ func parseLaunchctlService(output []byte) (*daemonService, string, error) {
 		case "type":
 			jobType = value
 		case "program":
-			service.executable = value
+			service.Executable = value
 		case "pid":
-			service.mainPID, _ = strconv.Atoi(value)
+			service.MainPID, _ = strconv.Atoi(value)
 		}
 	}
 	if jobType == "" {

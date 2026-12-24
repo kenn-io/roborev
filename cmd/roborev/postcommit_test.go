@@ -1338,7 +1338,7 @@ func TestPostCommitLogsDaemonFailure(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial")
 
-	// Point serverAddr at nothing so ensureDaemon fails.
+	// Point ServerAddr at nothing so EnsureDaemon fails.
 	patchServerAddr(t, "http://127.0.0.1:1")
 
 	runPostCommit(t, "--repo", repo.Dir)
@@ -1380,7 +1380,7 @@ func (s *stallingRoundTripper) RoundTrip(
 
 func TestPostCommitTimesOutOnSlowDaemon(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	// Register a handler so ensureDaemon succeeds, but the
+	// Register a handler so EnsureDaemon succeeds, but the
 	// actual POST will go through the stalling RoundTripper.
 	realHandlerCalled := false
 	mux.HandleFunc("/api/enqueue", func(

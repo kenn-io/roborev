@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -85,16 +86,16 @@ func NewMockDaemon(t *testing.T, hooks MockRefineHooks) *MockDaemon {
 		daemon.WriteRuntime(daemon.DaemonEndpoint{Network: "tcp", Address: mockAddr}, nil, version.Version, nil),
 		"failed to write daemon runtime")
 
-	origServerAddr, origParsedServerEndpoint := serverAddr, parsedServerEndpoint
-	origGetAnyRunningDaemon := getAnyRunningDaemon
+	origServerAddr, origParsedServerEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	origGetAnyRunningDaemon := lifecycle.GetAnyRunningDaemon
 	// An endpoint parsed from an earlier test's --server flag would take
 	// precedence over this address, so drop it with the address it parsed.
-	serverAddr, parsedServerEndpoint = ts.URL, nil
+	lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = ts.URL, nil
 
 	t.Cleanup(func() {
 		ts.Close()
-		serverAddr, parsedServerEndpoint = origServerAddr, origParsedServerEndpoint
-		getAnyRunningDaemon = origGetAnyRunningDaemon
+		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = origServerAddr, origParsedServerEndpoint
+		lifecycle.GetAnyRunningDaemon = origGetAnyRunningDaemon
 	})
 
 	m := &MockDaemon{
@@ -375,7 +376,7 @@ func daemonFromHandler(t *testing.T, handler http.Handler) *MockDaemon {
 
 // removeAllDaemonFiles removes all daemon runtime files from the runtime
 // directory. Tests use this to simulate daemon death: once the runtime
-// files are gone, getDaemonEndpoint falls back to the serverAddr global,
+// files are gone, GetDaemonEndpoint falls back to the ServerAddr global,
 // which can be pointed at a dead address.
 func removeAllDaemonFiles(t *testing.T) {
 	t.Helper()

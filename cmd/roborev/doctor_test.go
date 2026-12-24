@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -821,7 +822,7 @@ func TestDoctorDaemonRefusedKey(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})
 	daemonFromHandler(t, mux)
-	env := loadDoctorEnv(t.Context(), "", newDoctorDaemon(getDaemonEndpoint()))
+	env := loadDoctorEnv(t.Context(), "", newDoctorDaemon(lifecycle.GetDaemonEndpoint()))
 	checks := checkDoctorDaemon(env)
 	require.Len(t, checks, 1)
 	assert.Contains(t, checks[0].Summary, "refused the key")

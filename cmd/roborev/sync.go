@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -31,10 +32,10 @@ func syncStatusCmd() *cobra.Command {
 		Use:   "status",
 		Short: "Show sync status",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return err
 			}
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			status, err := ep.APIClient(0).GetSyncStatus(cmd.Context())
 			if err != nil {
 				return daemonRequestError("fetch sync status", err)
@@ -94,11 +95,11 @@ func syncNowCmd() *cobra.Command {
 		Long:  "Triggers an immediate sync cycle. Requires the daemon to be running with sync enabled.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Check daemon is running
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			addr := ep.BaseURL()
 			// Use longer timeout since sync operations can take up to 5 minutes
 			client := ep.HTTPClient(6 * time.Minute)

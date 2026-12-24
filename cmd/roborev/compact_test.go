@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -349,9 +350,9 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 }
 
 func TestCompactWaitAndPartialEnqueue(t *testing.T) {
-	oldInterval := pollStartInterval
-	pollStartInterval = time.Millisecond
-	t.Cleanup(func() { pollStartInterval = oldInterval })
+	oldInterval := lifecycle.PollStartInterval
+	lifecycle.PollStartInterval = time.Millisecond
+	t.Cleanup(func() { lifecycle.PollStartInterval = oldInterval })
 	for _, tc := range []struct {
 		name        string
 		failEnqueue bool

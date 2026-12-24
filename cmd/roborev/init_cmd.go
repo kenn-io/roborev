@@ -13,6 +13,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
@@ -123,12 +124,12 @@ func initCmd() *cobra.Command {
 			// 6. Start daemon (or just register if --no-daemon)
 			var registered daemon.RegisterRepoResponse
 			if !noDaemon {
-				if err = ensureDaemon(); err == nil {
+				if err = lifecycle.EnsureDaemon(); err == nil {
 					fmt.Println("  Daemon is running")
 				}
 			}
 			if err == nil {
-				registered, err = registerRepo(root)
+				registered, err = lifecycle.RegisterRepo(root)
 				if err != nil {
 					err = fmt.Errorf("failed to register repo: %w", err)
 				} else if noDaemon {
@@ -236,8 +237,8 @@ func ensureSnapshotDirIgnored(root string) error {
 
 func printInitWarning(err error, noDaemon bool) {
 	if errors.Is(err, daemon.ErrClientConfig) {
-		err = cli.WithHint(err, clientConfigHint())
-	} else if noDaemon && (isTransportError(err) || errors.Is(err, ErrDaemonNotRunning)) {
+		err = cli.WithHint(err, lifecycle.ClientConfigHint())
+	} else if noDaemon && (lifecycle.IsTransportError(err) || errors.Is(err, lifecycle.ErrDaemonNotRunning)) {
 		fmt.Println("  Daemon not running (use 'roborev daemon start' or systemctl)")
 		return
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -82,8 +83,8 @@ func TestShowOpenFailedReviewHint(t *testing.T) {
 					VerdictBool: new(0),
 					Job:         &storage.ReviewJob{ID: 7, JobType: storage.JobTypeReview},
 				})
-				ep := getDaemonEndpoint()
-				getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+				ep := lifecycle.GetDaemonEndpoint()
+				lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 					return &daemon.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
 				}
 				args := []string{"job", "show", "--job", "7"}
@@ -134,8 +135,8 @@ func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	daemonFromHandler(t, server.Handler())
-	ep := getDaemonEndpoint()
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	ep := lifecycle.GetDaemonEndpoint()
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
 	}
 
@@ -285,7 +286,7 @@ func TestShowHintFollowupTargetsSelectedDaemon(t *testing.T) {
 			}
 			defaultServer := httptest.NewServer(handler("unrelated review", defaultWrites))
 			t.Cleanup(defaultServer.Close)
-			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 				return &daemon.RuntimeInfo{Network: "tcp", Address: strings.TrimPrefix(defaultServer.URL, "http://"), Version: version.Version}, nil
 			}
 			selected := httptest.NewUnstartedServer(handler("selected review", selectedWrites))
@@ -1042,14 +1043,14 @@ func TestFoldedReviewFollowupServer(t *testing.T) {
 	var structured storage.StructuredOutput
 	require.NoError(t, json.Unmarshal(raw, &structured))
 	review := &storage.Review{JobID: 7, Job: &storage.ReviewJob{ID: 7}, Output: doc.Markdown(""), StructuredOutput: structured}
-	oldAddr, oldSkill := serverAddr, fromSkill
-	t.Cleanup(func() { serverAddr, fromSkill = oldAddr, oldSkill })
+	oldAddr, oldSkill := lifecycle.ServerAddr, fromSkill
+	t.Cleanup(func() { lifecycle.ServerAddr, fromSkill = oldAddr, oldSkill })
 	fromSkill = false
 	for _, addr := range []string{"127.0.0.1:7374", "unix:///tmp/review's socket", "https://example.org/history"} {
 		t.Run(addr, func(t *testing.T) {
 			ep, err := daemon.ParseEndpoint(addr)
 			require.NoError(t, err)
-			serverAddr = addr
+			lifecycle.ServerAddr = addr
 			_, command, found := strings.Cut(reviewText(review, false, ep), "\n  ")
 			require.True(t, found)
 			out, err := exec.CommandContext(t.Context(), "sh", "-c", "roborev() { printf '%s\\n' \"$@\"; }; "+command).Output()
@@ -1067,13 +1068,13 @@ func TestActiveJobWaitHintServer(t *testing.T) {
 	}
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://example.org/history'\n"), 0o600))
-	oldAddr := serverAddr
-	t.Cleanup(func() { serverAddr = oldAddr })
+	oldAddr := lifecycle.ServerAddr
+	t.Cleanup(func() { lifecycle.ServerAddr = oldAddr })
 	for _, addr := range []string{"127.0.0.1:7374", "unix:///tmp/review's socket", "https://example.org/history"} {
 		t.Run(addr, func(t *testing.T) {
 			ep, err := daemon.ParseEndpoint(addr)
 			require.NoError(t, err)
-			serverAddr = addr
+			lifecycle.ServerAddr = addr
 			exit, ok := errors.AsType[*cli.ExitError](jobWithoutReviewError(&storage.ReviewJob{ID: 7, Status: storage.JobStatusRunning}, followupCommand(ep)))
 			require.True(t, ok)
 			_, command, found := strings.Cut(exit.Hint, "wait for the review: ")

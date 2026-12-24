@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/kata"
@@ -286,7 +287,7 @@ func TestFetchKataDiscussionPromptForJobRejectsMismatchedReviewUUID(t *testing.T
 		}},
 	})
 
-	addr := getDaemonEndpoint().BaseURL()
+	addr := lifecycle.GetDaemonEndpoint().BaseURL()
 	job := &storage.ReviewJob{ID: 42}
 	review := &storage.Review{JobID: 42, UUID: &wantUUID}
 

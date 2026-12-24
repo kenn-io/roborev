@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
@@ -203,7 +204,7 @@ func fetchJobBatch(ctx context.Context, ids []int64) (map[int64]storage.JobWithR
 		return nil, fmt.Errorf("marshal batch request: %w", err)
 	}
 
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 	resp, err := ep.APIClient(30*time.Second).BatchJobsRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {
 		return nil, fmt.Errorf("batch fetch: %w", err)
@@ -290,7 +291,7 @@ func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, 
 		output = cmd.OutOrStdout()
 	}
 
-	review, err := waitForJobCompletion(ctx, getDaemonEndpoint().BaseURL(), jobID, output)
+	review, err := waitForJobCompletion(ctx, lifecycle.GetDaemonEndpoint().BaseURL(), jobID, output)
 	if err != nil {
 		return fmt.Errorf("verification failed: %w", err)
 	}
@@ -305,7 +306,7 @@ func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, 
 // runCompact verifies and consolidates open review findings.
 func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	// Setup
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return err
 	}
 	ctx := cmd.Context()
@@ -565,7 +566,7 @@ func enqueueCompactJob(ctx context.Context, repoRoot, prompt, outputPrefix, labe
 		return nil, fmt.Errorf("marshal enqueue request: %w", err)
 	}
 
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {
 		return nil, fmt.Errorf("connect to daemon: %w", err)
@@ -599,7 +600,7 @@ func cancelJob(serverAddr string, jobID int64) error {
 	if err != nil {
 		return fmt.Errorf("marshal cancel request: %w", err)
 	}
-	resp, err := newDaemonAPI(serverAddr, getDaemonHTTPClientForURL(serverAddr, 10*time.Second)).CancelJobRaw(context.Background(), nil, roborevclient.WithBody(reqBody))
+	resp, err := newDaemonAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 10*time.Second)).CancelJobRaw(context.Background(), nil, roborevclient.WithBody(reqBody))
 	if err != nil {
 		return fmt.Errorf("connect to daemon: %w", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -44,11 +45,11 @@ Examples:
 			if err := validateReportSince(cmd, since); err != nil {
 				return err
 			}
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 
 			currentCheckout := !allRepos && repoPath == ""
 			if currentCheckout {

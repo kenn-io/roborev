@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/pkg/client/generated"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -49,10 +50,10 @@ the report describes conversions still remaining.
 counts the rest by refusal reason. The selected daemon owns the database
 throughout conversion.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return err
 			}
-			report, err := getDaemonEndpoint().APIClient(0).ConvertLegacyReviews(cmd.Context(), &generated.ConvertLegacyReviewsRequestOptions{
+			report, err := lifecycle.GetDaemonEndpoint().APIClient(0).ConvertLegacyReviews(cmd.Context(), &generated.ConvertLegacyReviewsRequestOptions{
 				Body: &generated.ConvertLegacyReviewsBody{DB: &dbPath, PostgresURL: &postgresURL, DryRun: dryRun},
 			})
 			if err != nil {
@@ -68,10 +69,10 @@ throughout conversion.`),
 		Use: "export", Args: cobra.NoArgs,
 		Short: "Export unresolved records and the JSON schema for an AI agent",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return err
 			}
-			result, err := getDaemonEndpoint().APIClient(0).ExportLegacyReviews(cmd.Context(), &generated.ExportLegacyReviewsRequestOptions{
+			result, err := lifecycle.GetDaemonEndpoint().APIClient(0).ExportLegacyReviews(cmd.Context(), &generated.ExportLegacyReviewsRequestOptions{
 				Body: &generated.LegacyMaintenanceTarget{DB: &dbPath, PostgresURL: &postgresURL},
 			})
 			if err != nil {
@@ -118,10 +119,10 @@ throughout conversion.`),
 				}
 				request.ID = &id
 			}
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return err
 			}
-			_, err = getDaemonEndpoint().APIClient(0).ImportLegacyReview(cmd.Context(), &generated.ImportLegacyReviewRequestOptions{Body: &request})
+			_, err = lifecycle.GetDaemonEndpoint().APIClient(0).ImportLegacyReview(cmd.Context(), &generated.ImportLegacyReviewRequestOptions{Body: &request})
 			if err != nil {
 				return daemonRequestError("import legacy review", err)
 			}

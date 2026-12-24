@@ -16,6 +16,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -66,15 +67,15 @@ Examples:
 			}
 
 			ctx := cmd.Context()
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			if ep.IsRemote() && (repoPath != "" || len(analysisFiles) > 0) {
 				return cli.UsageError(cmd, fmt.Errorf("remote list uses server repository grants; local path filters are unavailable"))
 			}
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
 			// Local startup or restart may select a new daemon address.
-			ep = getDaemonEndpoint()
+			ep = lifecycle.GetDaemonEndpoint()
 
 			// Auto-resolve repo from cwd when not specified.
 			// Use worktree root for branch detection, main repo root for API queries
@@ -292,7 +293,7 @@ func listEmptyHint(ctx context.Context, cmd *cobra.Command, params generated.Lis
 func queryHintJobs(ctx context.Context, params generated.ListJobsQuery) (int, generated.JobStats) {
 	params.Limit = new(int64(1))
 	params.OmitPrompt = new(generated.ListJobsQueryOmitPromptTrue)
-	resp, err := getDaemonEndpoint().APIClient(5*time.Second).ListJobs(ctx, &generated.ListJobsRequestOptions{Query: &params})
+	resp, err := lifecycle.GetDaemonEndpoint().APIClient(5*time.Second).ListJobs(ctx, &generated.ListJobsRequestOptions{Query: &params})
 	if err != nil {
 		return 0, generated.JobStats{}
 	}

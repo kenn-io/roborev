@@ -1,4 +1,4 @@
-package main
+package lifecycle
 
 import (
 	"os"
@@ -20,7 +20,7 @@ func TestExtendDaemonPATHFindsAgentsInstalledLaterOnWindows(t *testing.T) {
 	t.Setenv("ProgramFiles", programs)
 	t.Setenv("PATH", t.TempDir())
 
-	extendDaemonPATH()
+	ExtendDaemonPATH()
 
 	path := filepath.SplitList(os.Getenv("PATH"))
 	for _, dir := range []string{

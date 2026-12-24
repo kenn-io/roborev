@@ -10,6 +10,7 @@ import (
 	gitworktree "go.kenn.io/kit/git/worktree"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
@@ -87,7 +88,7 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 			return err
 		}
 	}
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return err
 	}
 	agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
@@ -140,13 +141,13 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 				continue
 			}
 		}
-		review, e := fetchReview(ctx, getDaemonEndpoint().BaseURL(), job.ID)
+		review, e := fetchReview(ctx, lifecycle.GetDaemonEndpoint().BaseURL(), job.ID)
 		if e != nil {
 			return e
 		}
 		review.Job = &job
 		commitID, lookupRef := job.LegacyCommentLookupTarget()
-		comments, e := fetchComments(ctx, getDaemonEndpoint().BaseURL(), job.ID, commitID, lookupRef)
+		comments, e := fetchComments(ctx, lifecycle.GetDaemonEndpoint().BaseURL(), job.ID, commitID, lookupRef)
 		if e != nil {
 			return e
 		}
@@ -229,7 +230,7 @@ func planRefineReviewAtTarget(
 			a = backup
 		}
 	}
-	kataDiscussion := fetchKataDiscussionPromptForJob(ctx, getDaemonEndpoint().BaseURL(), &job, review)
+	kataDiscussion := fetchKataDiscussionPromptForJob(ctx, lifecycle.GetDaemonEndpoint().BaseURL(), &job, review)
 	planningPrompt, err := prompt.NewBuilderWithConfig(nil, cfg).
 		ForRepo(planningRepoPath, 0).
 		WithPlanSkillRoot(repoPath).

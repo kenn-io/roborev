@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -155,11 +156,11 @@ func TestCommandGrammarErrorsAndRemote(t *testing.T) {
 		assert.Empty(t, output.String())
 	}
 	root := newRootCmd()
-	oldAddr := serverAddr
+	oldAddr := lifecycle.ServerAddr
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://reviews.example.com/history'\n"), 0o600))
-	serverAddr = "https://reviews.example.com/history"
-	t.Cleanup(func() { serverAddr = oldAddr })
+	lifecycle.ServerAddr = "https://reviews.example.com/history"
+	t.Cleanup(func() { lifecycle.ServerAddr = oldAddr })
 	for _, path := range []string{"job list", "job show", "job wait", "job stream"} {
 		require.NoError(t, validateRemoteCommandFor(grammarCommand(t, root, path)))
 	}

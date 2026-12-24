@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -291,7 +292,7 @@ func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 		_, _ = io.Copy(w, f)
 	}}})
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
-	return newDaemonAPI(md.Server.URL, getDaemonEndpoint().HTTPClient(5*time.Second))
+	return newDaemonAPI(md.Server.URL, lifecycle.GetDaemonEndpoint().HTTPClient(5*time.Second))
 }
 
 func TestLogCommandDownloadsWithoutTotalDeadline(t *testing.T) {

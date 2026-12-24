@@ -1,4 +1,4 @@
-package main
+package lifecycle
 
 import (
 	"errors"
@@ -12,12 +12,12 @@ import (
 
 var errDaemonDatabaseOwned = errors.New("database is already owned by a daemon")
 
-type daemonDatabaseOwner struct {
+type DaemonDatabaseOwner struct {
 	*flock.Flock
-	path string
+	Path string
 }
 
-func checkDaemonDatabasePath(path string) error {
+func CheckDaemonDatabasePath(path string) error {
 	info, err := os.Stat(path)
 	if err == nil {
 		if info.IsDir() {
@@ -60,9 +60,9 @@ func checkDatabaseDirectoryWritable(dir string) error {
 	return nil
 }
 
-// lockDaemonDatabase excludes other daemon processes before SQLite is opened
+// LockDaemonDatabase excludes other daemon processes before SQLite is opened
 // or migrated. The owner holds the lock until its database is closed.
-func lockDaemonDatabase(dbPath string) (*daemonDatabaseOwner, error) {
+func LockDaemonDatabase(dbPath string) (*DaemonDatabaseOwner, error) {
 	path, err := filepath.Abs(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
@@ -117,13 +117,13 @@ func lockDaemonDatabase(dbPath string) (*daemonDatabaseOwner, error) {
 		_ = lock.Close()
 		return nil, fmt.Errorf("%w: %s", errDaemonDatabaseOwned, resolved)
 	}
-	return &daemonDatabaseOwner{Flock: lock, path: resolved}, nil
+	return &DaemonDatabaseOwner{Flock: lock, Path: resolved}, nil
 }
 
 // daemonDatabaseOwnerExists checks whether another daemon currently owns the
 // database lock without changing the user-visible ownership error.
 func daemonDatabaseOwnerExists(dbPath string) (bool, error) {
-	owner, err := lockDaemonDatabase(dbPath)
+	owner, err := LockDaemonDatabase(dbPath)
 	if errors.Is(err, errDaemonDatabaseOwned) {
 		return true, nil
 	}

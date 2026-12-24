@@ -1,7 +1,7 @@
 package main
 
-// NOTE: Tests in this package mutate package-level variables (serverAddr,
-// pollStartInterval, pollMaxInterval) and environment variables (ROBOREV_DATA_DIR).
+// NOTE: Tests in this package mutate package-level variables (ServerAddr,
+// PollStartInterval, PollMaxInterval) and environment variables (ROBOREV_DATA_DIR).
 // Do not use t.Parallel() in this package as it will cause race conditions.
 
 import (
@@ -25,9 +25,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
-	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/skills"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -74,26 +74,26 @@ func captureStdout(t *testing.T, fn func()) string {
 func setupFastPolling(t *testing.T) {
 	t.Helper()
 
-	origPollStart := pollStartInterval
-	origPollMax := pollMaxInterval
+	origPollStart := lifecycle.PollStartInterval
+	origPollMax := lifecycle.PollMaxInterval
 	origPostCommitWait := postCommitWaitDelay
 	origDaemonPoll := daemon.DefaultPollInterval
-	origProbeRetry := ensureProbeRetryDelay
+	origProbeRetry := lifecycle.EnsureProbeRetryDelay
 	origEnqueueProbe := enqueueIfNeededProbeDelay
 
-	pollStartInterval = 1 * time.Millisecond
-	pollMaxInterval = 1 * time.Millisecond
+	lifecycle.PollStartInterval = 1 * time.Millisecond
+	lifecycle.PollMaxInterval = 1 * time.Millisecond
 	postCommitWaitDelay = 1 * time.Millisecond
 	daemon.DefaultPollInterval = 1 * time.Millisecond
-	ensureProbeRetryDelay = 1 * time.Millisecond
+	lifecycle.EnsureProbeRetryDelay = 1 * time.Millisecond
 	enqueueIfNeededProbeDelay = 1 * time.Millisecond
 
 	t.Cleanup(func() {
-		pollStartInterval = origPollStart
-		pollMaxInterval = origPollMax
+		lifecycle.PollStartInterval = origPollStart
+		lifecycle.PollMaxInterval = origPollMax
 		postCommitWaitDelay = origPostCommitWait
 		daemon.DefaultPollInterval = origDaemonPoll
-		ensureProbeRetryDelay = origProbeRetry
+		lifecycle.EnsureProbeRetryDelay = origProbeRetry
 		enqueueIfNeededProbeDelay = origEnqueueProbe
 	})
 }
@@ -190,13 +190,13 @@ func TestRunRefineFailsOnInvalidGlobalConfigBeforeDaemonStartup(t *testing.T) {
 		0o644)
 	require.NoError(t, err, "write invalid config: %v", err)
 
-	origGetAnyRunningDaemon := getAnyRunningDaemon
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	origGetAnyRunningDaemon := lifecycle.GetAnyRunningDaemon
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		require.FailNow(t, "ensureDaemon should not run when global config is invalid")
-		return nil, ErrDaemonNotRunning
+		return nil, lifecycle.ErrDaemonNotRunning
 	}
 	t.Cleanup(func() {
-		getAnyRunningDaemon = origGetAnyRunningDaemon
+		lifecycle.GetAnyRunningDaemon = origGetAnyRunningDaemon
 	})
 
 	ctx := newFastRunContext(t, repoDir)
@@ -224,13 +224,13 @@ func TestRunRefineFailsOnInvalidRepoConfigBeforeDaemonStartup(t *testing.T) {
 	out, err = gitCommit.CombinedOutput()
 	require.NoError(t, err, "git commit failed: %s", out)
 
-	origGetAnyRunningDaemon := getAnyRunningDaemon
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	origGetAnyRunningDaemon := lifecycle.GetAnyRunningDaemon
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		require.FailNow(t, "ensureDaemon should not run when repo config is invalid")
-		return nil, ErrDaemonNotRunning
+		return nil, lifecycle.ErrDaemonNotRunning
 	}
 	t.Cleanup(func() {
-		getAnyRunningDaemon = origGetAnyRunningDaemon
+		lifecycle.GetAnyRunningDaemon = origGetAnyRunningDaemon
 	})
 
 	ctx := newFastRunContext(t, repoDir)
@@ -448,22 +448,6 @@ func TestShowJobFlagRequiresArgument(t *testing.T) {
 	assert.Contains(t, err.Error(), "--job requires a job ID argument")
 }
 
-func TestStartDaemonRefusesFromGoTestBinary(t *testing.T) {
-	exe, err := os.Executable()
-	require.NoError(t, err, "os.Executable failed: %v")
-
-	if !procutil.IsGoTestBinaryPath(exe) {
-		t.Skipf("expected go test binary path, got %q", exe)
-	}
-
-	t.Setenv("ROBOREV_TEST_ALLOW_AUTOSTART", "")
-	err = startDaemon()
-	require.Error(t, err, "expected startDaemon to refuse go test binary auto-start")
-	if !strings.Contains(err.Error(), "refusing to auto-start daemon from ephemeral binary") {
-		require.NoError(t, err)
-	}
-}
-
 func setupIsolatedDataDir(t *testing.T) string {
 	t.Helper()
 	tmpDir := t.TempDir()
@@ -475,8 +459,8 @@ func setupIsolatedDataDir(t *testing.T) string {
 func TestDaemonStopNotRunning(t *testing.T) {
 	_ = setupIsolatedDataDir(t)
 
-	err := stopDaemon()
-	assert.Equal(t, err, ErrDaemonNotRunning)
+	err := lifecycle.StopDaemon()
+	assert.Equal(t, err, lifecycle.ErrDaemonNotRunning)
 }
 
 func TestInstalledSkillsNeedUpdateForAgentOnlyInstall(t *testing.T) {
@@ -537,7 +521,7 @@ func TestRepairHooksAfterUpdateUsesNewBinary(t *testing.T) {
 	require.NoError(t, os.MkdirAll(binDir, 0o755))
 
 	argsPath := filepath.Join(tmpDir, "args.txt")
-	newBinary := updatedRoborevBinary(binDir)
+	newBinary := lifecycle.UpdatedRoborevBinary(binDir)
 	writeRoborev(t, binDir, filepath.Base(newBinary), "")
 	newBinary, err := filepath.EvalSymlinks(newBinary)
 	require.NoError(t, err)
@@ -566,39 +550,39 @@ type restartStubs struct {
 
 func stubRestartVars(t *testing.T) *restartStubs {
 	t.Helper()
-	origGet := getAnyRunningDaemon
-	origList := listAllRuntimes
-	origPIDAlive := isPIDAliveForUpdate
-	origStop := stopDaemonForUpdate
-	origStart := startUpdatedDaemon
-	origWait := updateRestartWaitTimeout
-	origPoll := updateRestartPollInterval
+	origGet := lifecycle.GetAnyRunningDaemon
+	origList := lifecycle.ListAllRuntimes
+	origPIDAlive := lifecycle.IsPIDAliveForUpdate
+	origStop := lifecycle.StopDaemonForUpdate
+	origStart := lifecycle.StartUpdatedDaemon
+	origWait := lifecycle.UpdateRestartWaitTimeout
+	origPoll := lifecycle.UpdateRestartPollInterval
 	t.Cleanup(func() {
-		getAnyRunningDaemon = origGet
-		listAllRuntimes = origList
-		isPIDAliveForUpdate = origPIDAlive
-		stopDaemonForUpdate = origStop
-		startUpdatedDaemon = origStart
-		updateRestartWaitTimeout = origWait
-		updateRestartPollInterval = origPoll
+		lifecycle.GetAnyRunningDaemon = origGet
+		lifecycle.ListAllRuntimes = origList
+		lifecycle.IsPIDAliveForUpdate = origPIDAlive
+		lifecycle.StopDaemonForUpdate = origStop
+		lifecycle.StartUpdatedDaemon = origStart
+		lifecycle.UpdateRestartWaitTimeout = origWait
+		lifecycle.UpdateRestartPollInterval = origPoll
 	})
-	updateRestartWaitTimeout = 5 * time.Millisecond
-	updateRestartPollInterval = 1 * time.Millisecond
+	lifecycle.UpdateRestartWaitTimeout = 5 * time.Millisecond
+	lifecycle.UpdateRestartPollInterval = 1 * time.Millisecond
 
 	// Default: no runtimes on disk.
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return nil, nil
 	}
-	isPIDAliveForUpdate = func(int) bool {
+	lifecycle.IsPIDAliveForUpdate = func(int) bool {
 		return false
 	}
 
 	s := &restartStubs{}
-	stopDaemonForUpdate = func() error {
+	lifecycle.StopDaemonForUpdate = func() error {
 		s.stopCalls++
 		return nil
 	}
-	startUpdatedDaemon = func(string) error {
+	lifecycle.StartUpdatedDaemon = func(string) error {
 		s.startCalls++
 		return nil
 	}
@@ -608,14 +592,14 @@ func stubRestartVars(t *testing.T) *restartStubs {
 func TestWaitForDaemonExitProbeErrorWithStaleRuntimeExits(t *testing.T) {
 	stubRestartVars(t)
 
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return nil, os.ErrNotExist
 	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return []*daemon.RuntimeInfo{{PID: 100, Address: "127.0.0.1:7373"}}, nil
 	}
 	// PID is dead; runtime entry is stale.
-	isPIDAliveForUpdate = func(int) bool {
+	lifecycle.IsPIDAliveForUpdate = func(int) bool {
 		return false
 	}
 
@@ -628,13 +612,13 @@ func TestWaitForDaemonExitRuntimeGoneButPIDAliveTimesOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stubRestartVars(t)
 
-		getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 			return nil, os.ErrNotExist
 		}
-		listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+		lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 			return nil, nil
 		}
-		isPIDAliveForUpdate = func(pid int) bool {
+		lifecycle.IsPIDAliveForUpdate = func(pid int) bool {
 			return pid == 100
 		}
 
@@ -649,15 +633,15 @@ func TestWaitForDaemonExitRuntimeGoneButPIDAliveTimesOut(t *testing.T) {
 func TestWaitForDaemonExitRuntimeGonePIDReusedAsNonDaemonExits(t *testing.T) {
 	stubRestartVars(t)
 
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return nil, os.ErrNotExist
 	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return nil, nil
 	}
 	// Simulate PID reuse: old daemon runtime is gone and PID now belongs
 	// to a non-daemon process, so daemon liveness should not block exit.
-	isPIDAliveForUpdate = func(pid int) bool {
+	lifecycle.IsPIDAliveForUpdate = func(pid int) bool {
 		return false
 	}
 
@@ -669,15 +653,15 @@ func TestWaitForDaemonExitRuntimeGonePIDReusedAsNonDaemonExits(t *testing.T) {
 func TestWaitForDaemonExitDetectsUnresponsiveManagerHandoffFromRuntimePID(t *testing.T) {
 	stubRestartVars(t)
 
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return nil, os.ErrNotExist
 	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return []*daemon.RuntimeInfo{
 			{PID: 200, Address: "127.0.0.1:7373"},
 		}, nil
 	}
-	isPIDAliveForUpdate = func(pid int) bool {
+	lifecycle.IsPIDAliveForUpdate = func(pid int) bool {
 		return pid == 200
 	}
 
@@ -708,11 +692,11 @@ func TestReplacementRuntimePID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubRestartVars(t)
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 				return tc.runtimes, tc.listErr
 			}
 			// 150 is a stale runtime file whose process is gone.
-			isPIDAliveForUpdate = func(pid int) bool {
+			lifecycle.IsPIDAliveForUpdate = func(pid int) bool {
 				return pid == 100 || pid == 200 || pid == 300
 			}
 

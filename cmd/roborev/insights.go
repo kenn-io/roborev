@@ -16,6 +16,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -133,7 +134,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 	}
 
 	// Ensure daemon is running
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return err
 	}
 
@@ -155,7 +156,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 		return err
 	}
 
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 	resp, err := ep.APIClient(30*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {
 		return fmt.Errorf("failed to connect to daemon: %w", err)

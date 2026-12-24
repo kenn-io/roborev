@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
 )
@@ -107,7 +108,7 @@ new commits. Called automatically by the post-rewrite hook.`,
 				return nil
 			}
 
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			client := daemon.NewHTTPClient(ep)
 
 			result, err := client.Remap(cmd.Context(), daemon.RemapRequest{

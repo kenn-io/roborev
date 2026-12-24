@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -16,9 +17,9 @@ import (
 // waitForJobCompletion polls a job until it completes, streaming output if provided.
 // This consolidates polling logic used across compact, analyze, fix, and run commands.
 func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, output io.Writer) (*storage.Review, error) {
-	api := newDaemonReviewAPI(serverAddr, getDaemonHTTPClientForURL(serverAddr, 30*time.Second))
-	pollInterval := pollStartInterval
-	maxInterval := pollMaxInterval
+	api := newDaemonReviewAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second))
+	pollInterval := lifecycle.PollStartInterval
+	maxInterval := lifecycle.PollMaxInterval
 	lastOutputLen := 0
 	lastStatus := ""
 	waitDots := 0
@@ -32,14 +33,14 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 
 		job, err := api.getJob(ctx, jobID)
 		if err != nil {
-			if _, ok := errors.AsType[*daemonEndpointSelectionError](err); ok {
-				if errors.Is(err, ErrDaemonNotRunning) {
-					api = newDaemonReviewAPI(serverAddr, getDaemonHTTPClientForURL(serverAddr, 30*time.Second))
+			if _, ok := errors.AsType[*lifecycle.DaemonEndpointSelectionError](err); ok {
+				if errors.Is(err, lifecycle.ErrDaemonNotRunning) {
+					api = newDaemonReviewAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second))
 					continue
 				}
 				return nil, err
 			}
-			if errors.Is(err, ErrJobNotFound) || daemon.IsDaemonAccessError(err) {
+			if errors.Is(err, lifecycle.ErrJobNotFound) || daemon.IsDaemonAccessError(err) {
 				return nil, err
 			}
 			continue

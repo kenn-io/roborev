@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -28,43 +27,14 @@ import (
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
-	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/version"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
-
-func TestGetDaemonEndpointIgnoresCachedDefaultFromEmptyServerFlagInTests(t *testing.T) {
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	if !procutil.IsGoTestBinaryPath(exe) {
-		t.Skipf("expected go test binary path, got %q", exe)
-	}
-
-	origServerAddr := serverAddr
-	origParsed := parsedServerEndpoint
-	origGetAnyRunningDaemon := getAnyRunningDaemon
-	serverAddr = ""
-	parsedServerEndpoint = nil
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return nil, os.ErrNotExist
-	}
-	t.Cleanup(func() {
-		serverAddr = origServerAddr
-		parsedServerEndpoint = origParsed
-		getAnyRunningDaemon = origGetAnyRunningDaemon
-	})
-
-	require.NoError(t, validateServerFlag())
-
-	got := getDaemonEndpoint()
-	assert.Equal(t, "tcp", got.Network)
-	assert.Equal(t, "127.0.0.1:1", got.Address)
-}
 
 func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 	for _, tc := range []struct {
@@ -87,34 +57,34 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateDaemonSelection(t)
 			t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "")
-			var service *daemonService
+			var service *lifecycle.DaemonService
 			if tc.managed {
 				stubServiceRecovery(t)
 				service = ownedDaemonService(t)
 			}
-			oldDiscovery, oldStatus, oldOut := getAnyRunningDaemonForStart, fetchStatusForEnsure, cli.LifecycleOut
+			oldDiscovery, oldStatus, oldOut := lifecycle.GetAnyRunningDaemonForStart, lifecycle.FetchStatusForEnsure, cli.LifecycleOut
 			t.Cleanup(func() {
-				getAnyRunningDaemonForStart, fetchStatusForEnsure, cli.LifecycleOut = oldDiscovery, oldStatus, oldOut
+				lifecycle.GetAnyRunningDaemonForStart, lifecycle.FetchStatusForEnsure, cli.LifecycleOut = oldDiscovery, oldStatus, oldOut
 			})
 			var out bytes.Buffer
 			cli.LifecycleOut = &out
 			current := &daemon.RuntimeInfo{PID: os.Getpid(), Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
-			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return current, nil }
-			getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return current, nil }
-			probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return current, nil }
+			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return current, nil }
+			lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
 				if tc.probeErr != nil {
 					return nil, tc.probeErr
 				}
 				return &daemon.PingInfo{OK: true, Service: "roborev", Version: "v-other-daemon"}, nil
 			}
 			starts := 0
-			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 				assert.Equal(t, current.PID, pid)
 				return service, nil
 			}
-			startDaemonForEnsure = func() error { starts++; return nil }
+			lifecycle.StartDaemonForEnsure = func() error { starts++; return nil }
 			reads := 0
-			fetchStatusForEnsure = func(ctx context.Context, _ daemon.DaemonEndpoint) (*generated.DaemonStatus, error) {
+			lifecycle.FetchStatusForEnsure = func(ctx context.Context, _ daemon.DaemonEndpoint) (*generated.DaemonStatus, error) {
 				reads++
 				if tc.statusTimeout {
 					<-ctx.Done()
@@ -126,16 +96,16 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 			if tc.statusTimeout {
 				synctest.Test(t, func(t *testing.T) {
 					start := time.Now()
-					err = ensureDaemonForHook()
+					err = lifecycle.EnsureDaemonForHook()
 					assert.Equal(t, 2*time.Second, time.Since(start))
 				})
 			} else if tc.hook {
-				err = ensureDaemonForHook()
+				err = lifecycle.EnsureDaemonForHook()
 			} else {
-				err = ensureDaemon()
+				err = lifecycle.EnsureDaemon()
 			}
 			if tc.managed {
-				var managed *managedRecoveryError
+				var managed *lifecycle.ManagedRecoveryError
 				require.ErrorAs(t, err, &managed)
 				var exit *cli.ExitError
 				require.ErrorAs(t, err, &exit)
@@ -160,179 +130,6 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 					assert.NotContains(t, out.String(), "Daemon upgrade deferred")
 				}
 			}
-		})
-	}
-}
-
-func TestStartDaemonUsesAlternateAwareDiscoveryInsideStartLock(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix sockets are not supported on Windows")
-	}
-	testenv.SetDataDir(t)
-
-	primary := daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}
-	alternate := daemon.DaemonEndpoint{
-		Network: "unix",
-		Address: filepath.Join(t.TempDir(), "daemon.sock"),
-	}
-	require.NoError(t, daemon.WriteRuntime(primary, &alternate, version.Version, nil))
-
-	origGet := getAnyRunningDaemonForStart
-	getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{
-			PID:     os.Getpid(),
-			Network: alternate.Network,
-			Address: alternate.Address,
-			Version: version.Version,
-		}, nil
-	}
-	t.Cleanup(func() { getAnyRunningDaemonForStart = origGet })
-
-	require.NoError(t, startDaemon())
-}
-
-func TestStartDaemonDoesNotSpawnAfterAccessDeniedDiscoveryInsideStartLock(t *testing.T) {
-	testenv.SetDataDir(t)
-
-	origGet := getAnyRunningDaemonForStart
-	origStart := startDaemonDetached
-	spawnCalls := 0
-	getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-		return nil, daemon.ErrDaemonAccessDenied
-	}
-	startDaemonDetached = func(context.Context, detachedDaemonOptions) error {
-		spawnCalls++
-		return nil
-	}
-	t.Cleanup(func() {
-		getAnyRunningDaemonForStart = origGet
-		startDaemonDetached = origStart
-	})
-
-	err := startDaemon()
-	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
-	assert.Zero(t, spawnCalls)
-}
-
-func TestStartDaemonUsesAlternateAwareDiscoveryWhileWaiting(t *testing.T) {
-	testenv.SetDataDir(t)
-
-	origGet := getAnyRunningDaemonForStart
-	origStart := startDaemonDetached
-	discoveryCalls := 0
-	spawnCalls := 0
-	getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-		discoveryCalls++
-		if discoveryCalls <= 2 {
-			return nil, os.ErrNotExist
-		}
-		return &daemon.RuntimeInfo{
-			PID:     os.Getpid(),
-			Network: "unix",
-			Address: filepath.Join(t.TempDir(), "daemon.sock"),
-			Version: version.Version,
-		}, nil
-	}
-	startDaemonDetached = func(context.Context, detachedDaemonOptions) error {
-		spawnCalls++
-		return nil
-	}
-	t.Cleanup(func() {
-		getAnyRunningDaemonForStart = origGet
-		startDaemonDetached = origStart
-	})
-
-	require.NoError(t, startDaemon())
-	assert.Equal(t, 1, spawnCalls)
-}
-
-func TestFindDaemonForStartHonorsCanceledContext(t *testing.T) {
-	testenv.SetDataDir(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	ready, err := findDaemonForStart(ctx)
-
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Nil(t, ready)
-}
-
-func TestStartDaemonReportsStartupProgress(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		readyAfter  time.Duration
-		startupLog  string
-		wantMessage string
-		wantTimeout bool
-	}{
-		{name: "fast startup", readyAfter: time.Second},
-		{
-			name: "database initialization", readyAfter: 30 * time.Second,
-			startupLog:  "Opening database\nRestoring archived reviews\n",
-			wantMessage: "Restoring archived reviews",
-		},
-		{
-			name: "startup failure", readyAfter: 3 * time.Minute,
-			startupLog:  "Opening database\nError: invalid daemon configuration\n",
-			wantMessage: "Error: invalid daemon configuration", wantTimeout: true,
-		},
-		{name: "timeout without new logs", readyAfter: 3 * time.Minute, wantTimeout: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dataDir := testenv.SetDataDir(t)
-			logPath := filepath.Join(dataDir, "logs", "daemon.stderr.log")
-			require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-			require.NoError(t, os.WriteFile(logPath, []byte("Error: previous startup failure\n"), 0o600))
-			origGet, origStart, origOut := getAnyRunningDaemonForStart, startDaemonDetached, cli.LifecycleOut
-			t.Cleanup(func() {
-				getAnyRunningDaemonForStart, startDaemonDetached, cli.LifecycleOut = origGet, origStart, origOut
-			})
-
-			synctest.Test(t, func(t *testing.T) {
-				assert := assert.New(t)
-				var progress bytes.Buffer
-				cli.LifecycleOut = &progress
-				var readyAt time.Time
-				getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-					if readyAt.IsZero() || time.Now().Before(readyAt) {
-						return nil, os.ErrNotExist
-					}
-					return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
-				}
-				spawnCalls := 0
-				startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
-					spawnCalls++
-					// Database initialization may consume SQLite's 30-second busy
-					// wait before the daemon can publish its runtime.
-					readyAt = time.Now().Add(tc.readyAfter)
-					_, err := io.WriteString(opts.Stderr, tc.startupLog)
-					return err
-				}
-
-				err := startDaemon()
-				if tc.wantTimeout {
-					require.ErrorIs(t, err, context.DeadlineExceeded)
-					assert.Contains(err.Error(), "2m0s")
-					assert.Contains(err.Error(), logPath)
-					assert.NotContains(err.Error(), "previous startup failure")
-					if tc.wantMessage != "" {
-						assert.Contains(err.Error(), tc.wantMessage)
-					}
-				} else {
-					require.NoError(t, err)
-				}
-				assert.Equal(1, spawnCalls)
-				if tc.readyAfter == time.Second {
-					assert.Empty(progress.String())
-				} else {
-					assert.Contains(progress.String(), "Still waiting for daemon startup")
-					assert.Contains(progress.String(), logPath)
-					assert.NotContains(progress.String(), "previous startup failure")
-					if tc.wantMessage != "" {
-						assert.Contains(progress.String(), tc.wantMessage)
-					}
-				}
-			})
 		})
 	}
 }
@@ -569,194 +366,6 @@ func TestDaemonSearchCredentialFiles(t *testing.T) {
 	}
 }
 
-func TestStartDaemonChildExitRecovery(t *testing.T) {
-	for _, takeover := range []bool{false, true} {
-		t.Run(fmt.Sprint(takeover), func(t *testing.T) {
-			testenv.SetDataDir(t)
-			oldGet, oldStart, oldOut := getAnyRunningDaemonForStart, startDaemonDetached, cli.LifecycleOut
-			t.Cleanup(func() { getAnyRunningDaemonForStart, startDaemonDetached, cli.LifecycleOut = oldGet, oldStart, oldOut })
-			synctest.Test(t, func(t *testing.T) {
-				var output bytes.Buffer
-				cli.LifecycleOut = &output
-				var exited atomic.Bool
-				failure := errors.New("synthetic child failure")
-				getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-					if exited.Load() && takeover {
-						return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
-					}
-					return nil, os.ErrNotExist
-				}
-				startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
-					require.NotNil(t, opts.Exited)
-					_, err := io.WriteString(opts.Stderr, "synthetic startup failure\n")
-					require.NoError(t, err)
-					go func() {
-						time.Sleep(time.Second)
-						exited.Store(true)
-						opts.Exited(failure)
-					}()
-					return nil
-				}
-				err := startDaemon()
-				if takeover {
-					require.NoError(t, err)
-				} else {
-					require.ErrorIs(t, err, failure)
-					assert.Contains(t, err.Error(), "synthetic startup failure")
-					assert.Contains(t, err.Error(), "Startup log:")
-					var exit *cli.ExitError
-					require.ErrorAs(t, err, &exit)
-					assert.Contains(t, exit.Hint, "roborev doctor")
-				}
-				assert.Empty(t, output.String(), "child exit completes before a progress report")
-			})
-		})
-	}
-}
-
-func TestStartDaemonWaitsForDatabaseOwnerAfterChildExit(t *testing.T) {
-	testenv.SetDataDir(t)
-	owner, err := lockDaemonDatabase(storage.DefaultDBPath())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, owner.Close()) })
-
-	oldGet, oldStart := getAnyRunningDaemonForStart, startDaemonDetached
-	t.Cleanup(func() { getAnyRunningDaemonForStart, startDaemonDetached = oldGet, oldStart })
-	synctest.Test(t, func(t *testing.T) {
-		readyAt := time.Now().Add(time.Second)
-		getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-			if !time.Now().Before(readyAt) {
-				return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
-			}
-			return nil, os.ErrNotExist
-		}
-		startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
-			require.NotNil(t, opts.Exited)
-			opts.Exited(errors.New("synthetic duplicate daemon could not acquire database ownership"))
-			return nil
-		}
-
-		require.NoError(t, startDaemon())
-	})
-}
-
-func TestStartDaemonWaitsForLogOwnerAfterChildExit(t *testing.T) {
-	testenv.SetDataDir(t)
-	closeLogs, err := setupDaemonLogging(config.DataDir(), io.Discard, maxDaemonLogBytes)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, closeLogs()) })
-
-	oldGet, oldStart, oldList := getAnyRunningDaemonForStart, startDaemonDetached, listAllRuntimes
-	t.Cleanup(func() {
-		getAnyRunningDaemonForStart, startDaemonDetached, listAllRuntimes = oldGet, oldStart, oldList
-	})
-	synctest.Test(t, func(t *testing.T) {
-		readyAt := time.Now().Add(time.Second)
-		getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-			if !time.Now().Before(readyAt) {
-				return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
-			}
-			return nil, os.ErrNotExist
-		}
-		listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return nil, nil }
-		startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
-			require.NotNil(t, opts.Exited)
-			opts.Exited(errors.New("synthetic duplicate daemon could not acquire logging ownership"))
-			return nil
-		}
-
-		require.NoError(t, startDaemon())
-		_, err := os.Stat(storage.DefaultDBPath() + ".daemon.lock")
-		require.ErrorIs(t, err, os.ErrNotExist, "a held log lock must be checked before probing database ownership")
-	})
-}
-
-func TestStartDaemonReportsChildExitWithLegacyRuntime(t *testing.T) {
-	dataDir := testenv.SetDataDir(t)
-	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "daemon.legacy.json"),
-		fmt.Appendf(nil, `{"pid":%d,"addr":"127.0.0.1:7373","version":"0.56.0"}`, os.Getpid()), 0o600))
-
-	oldGet, oldStart := getAnyRunningDaemonForStart, startDaemonDetached
-	t.Cleanup(func() {
-		getAnyRunningDaemonForStart, startDaemonDetached = oldGet, oldStart
-	})
-	synctest.Test(t, func(t *testing.T) {
-		getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-			return nil, os.ErrNotExist
-		}
-		failure := errors.New("replacement could not bind the legacy daemon endpoint")
-		startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
-			require.NotNil(t, opts.Exited)
-			opts.Exited(failure)
-			return nil
-		}
-
-		require.ErrorIs(t, startDaemon(), failure)
-	})
-}
-
-func TestStartDaemonExitAfterTransientReady(t *testing.T) {
-	testenv.SetDataDir(t)
-	oldGet, oldStart := getAnyRunningDaemonForStart, startDaemonDetached
-	t.Cleanup(func() { getAnyRunningDaemonForStart, startDaemonDetached = oldGet, oldStart })
-	synctest.Test(t, func(t *testing.T) {
-		var options *detachedDaemonOptions
-		sawReady := false
-		failure := errors.New("synthetic child exited after readiness")
-		getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-			if options != nil && !sawReady {
-				sawReady = true
-				options.Exited(failure)
-				return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
-			}
-			return nil, os.ErrNotExist
-		}
-		startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error { options = &opts; return nil }
-		err := startDaemon()
-		require.ErrorIs(t, err, failure)
-		assert.NotErrorIs(t, err, context.DeadlineExceeded)
-	})
-}
-
-func TestFindDaemonForStartPreservesMissingCredentialError(t *testing.T) {
-	oldGet := getAnyRunningDaemonForStart
-	t.Cleanup(func() { getAnyRunningDaemonForStart = oldGet })
-	failure := fmt.Errorf("%w: %w", daemon.ErrClientConfig, os.ErrNotExist)
-	getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return nil, failure }
-	ready, err := findDaemonForStart(t.Context())
-	assert.Nil(t, ready)
-	require.ErrorIs(t, err, daemon.ErrClientConfig)
-	assert.ErrorIs(t, err, os.ErrNotExist)
-}
-
-func TestStartDaemonTakeoverAfterTransientReady(t *testing.T) {
-	testenv.SetDataDir(t)
-	oldGet, oldStart := getAnyRunningDaemonForStart, startDaemonDetached
-	t.Cleanup(func() { getAnyRunningDaemonForStart, startDaemonDetached = oldGet, oldStart })
-	synctest.Test(t, func(t *testing.T) {
-		var options *detachedDaemonOptions
-		probes := 0
-		getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-			if options == nil {
-				return nil, os.ErrNotExist
-			}
-			probes++
-			switch probes {
-			case 1:
-				return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
-			case 2:
-				options.Exited(errors.New("synthetic losing starter"))
-				return nil, os.ErrNotExist
-			default:
-				return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
-			}
-		}
-		startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error { options = &opts; return nil }
-		require.NoError(t, startDaemon())
-		assert.Equal(t, 3, probes)
-	})
-}
-
 func TestDaemonSearchLegacyAPIKeyEnvMissingCredentialStartsLexical(t *testing.T) {
 	for _, tc := range []struct {
 		name, envName, wantSource, wantReason string
@@ -867,24 +476,24 @@ func TestStartDaemonSetsNeutralWorkingDirectory(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
 	t.Setenv("GIT_DIR", filepath.Join(callerDir, ".git"))
 
-	oldGet, oldStart := getAnyRunningDaemonForStart, startDaemonDetached
-	t.Cleanup(func() { getAnyRunningDaemonForStart, startDaemonDetached = oldGet, oldStart })
+	oldGet, oldStart := lifecycle.GetAnyRunningDaemonForStart, lifecycle.StartDaemonDetached
+	t.Cleanup(func() { lifecycle.GetAnyRunningDaemonForStart, lifecycle.StartDaemonDetached = oldGet, oldStart })
 
-	var captured detachedDaemonOptions
+	var captured lifecycle.DetachedDaemonOptions
 	spawned := false
-	getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
 		if spawned {
 			return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
 		}
 		return nil, os.ErrNotExist
 	}
-	startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
+	lifecycle.StartDaemonDetached = func(_ context.Context, opts lifecycle.DetachedDaemonOptions) error {
 		captured = opts
 		spawned = true
 		return nil
 	}
 
-	require.NoError(t, startDaemon())
+	require.NoError(t, lifecycle.StartDaemon())
 	assert := assert.New(t)
 	assert.True(filepath.IsAbs(captured.Dir), "daemon working dir %q must be absolute", captured.Dir)
 	assertSameDirectory(t, dataDir, captured.Dir)
@@ -906,15 +515,15 @@ func TestStartUpdatedDaemonSetsNeutralWorkingDirectory(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", filepath.Join("..", "data"))
 	t.Setenv("GIT_WORK_TREE", callerDir)
 
-	oldStart := startDaemonDetached
-	t.Cleanup(func() { startDaemonDetached = oldStart })
-	var captured detachedDaemonOptions
-	startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
+	oldStart := lifecycle.StartDaemonDetached
+	t.Cleanup(func() { lifecycle.StartDaemonDetached = oldStart })
+	var captured lifecycle.DetachedDaemonOptions
+	lifecycle.StartDaemonDetached = func(_ context.Context, opts lifecycle.DetachedDaemonOptions) error {
 		captured = opts
 		return nil
 	}
 
-	require.NoError(t, startUpdatedDaemon(binDir))
+	require.NoError(t, lifecycle.StartUpdatedDaemon(binDir))
 	wantExe := filepath.Join(binDir, "roborev")
 	if runtime.GOOS == "windows" {
 		wantExe += ".exe"
@@ -952,7 +561,7 @@ func TestStartDetachedDaemonUsesRequestedWorkingDirectory(t *testing.T) {
 
 	exited := make(chan error, 1)
 	env := append(os.Environ(), "ROBOREV_TEST_DETACHED_CWD_ADDR="+ln.Addr().String())
-	err = startDetachedDaemon(t.Context(), detachedDaemonOptions{
+	err = lifecycle.StartDetachedDaemon(t.Context(), lifecycle.DetachedDaemonOptions{
 		Executable: exe,
 		Dir:        targetDir,
 		Env:        env,

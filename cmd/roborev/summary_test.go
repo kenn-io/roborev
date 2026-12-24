@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -151,9 +152,9 @@ func TestSummaryFindingValidationBeforeDaemon(t *testing.T) {
 	}))
 	defer server.Close()
 	patchServerAddr(t, server.URL)
-	old := parsedServerEndpoint
-	parsedServerEndpoint = nil
-	t.Cleanup(func() { parsedServerEndpoint = old })
+	old := lifecycle.ParsedServerEndpoint
+	lifecycle.ParsedServerEndpoint = nil
+	t.Cleanup(func() { lifecycle.ParsedServerEndpoint = old })
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -279,9 +280,9 @@ func TestSummaryFindingRequest(t *testing.T) {
 	}))
 	defer server.Close()
 	patchServerAddr(t, server.URL)
-	old := parsedServerEndpoint
-	parsedServerEndpoint = nil
-	t.Cleanup(func() { parsedServerEndpoint = old })
+	old := lifecycle.ParsedServerEndpoint
+	lifecycle.ParsedServerEndpoint = nil
+	t.Cleanup(func() { lifecycle.ParsedServerEndpoint = old })
 	cmd := summaryCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)

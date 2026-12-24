@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -67,11 +68,11 @@ Legacy cursors cannot be resumed against a regular export, or vice versa.`),
 			if err := validateExportCICostOpts(opts, limitSet); err != nil {
 				return cli.UsageError(cmd, err)
 			}
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
-			doc, err := fetchAllExportCICosts(getDaemonEndpoint(), opts, limitSet)
+			doc, err := fetchAllExportCICosts(lifecycle.GetDaemonEndpoint(), opts, limitSet)
 			if err != nil {
 				return exportCommandError(err)
 			}

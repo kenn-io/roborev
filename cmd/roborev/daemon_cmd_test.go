@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/secretref"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -140,12 +141,12 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("ROBOREV_DATA_DIR", dir)
 
-			oldList := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = oldList })
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+			oldList := lifecycle.ListAllRuntimes
+			t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
+			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 				return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil
 			}
-			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 				if pid == os.Getpid() {
 					return ownedDaemonService(t), nil
 				}
@@ -247,7 +248,7 @@ func TestDaemonRestartExplainsWebDisabledReason(t *testing.T) {
 func stubDaemonRestartOutput(t *testing.T) {
 	t.Helper()
 	stubServiceRecovery(t)
-	restartThroughService = false
+	lifecycle.RestartThroughService = false
 }
 
 func withDaemonCommandDependencies(
@@ -281,17 +282,17 @@ func TestDaemonRestartThroughLaunchdJob(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)
-			restartThroughService = true
-			serviceRestartCommand = "launchctl kickstart -k"
+			lifecycle.RestartThroughService = true
+			lifecycle.ServiceRestartCommand = "launchctl kickstart -k"
 			owner := ownedDaemonService(t)
 			runtimeInfo := &daemon.RuntimeInfo{PID: os.Getpid()}
 			if tc.stale {
 				runtimeInfo.PID = 1 << 30
 			}
-			oldList := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = oldList })
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{runtimeInfo}, nil }
-			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+			oldList := lifecycle.ListAllRuntimes
+			t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
+			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{runtimeInfo}, nil }
+			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 				assert.Equal(t, os.Getpid(), pid)
 				if tc.unmanaged {
 					return nil, nil
@@ -299,23 +300,23 @@ func TestDaemonRestartThroughLaunchdJob(t *testing.T) {
 				return owner, nil
 			}
 			var calls []string
-			drainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+			lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
 				assert.Same(t, runtimeInfo, info)
 				assertRecoveryLock(t, tc.unmanaged || tc.stale)
 				calls = append(calls, "drain")
 				return nil
 			}
-			startDaemonService = func(_ context.Context, unit string) error {
-				assert.Equal(t, owner.unit, unit)
+			lifecycle.StartDaemonService = func(_ context.Context, unit string) error {
+				assert.Equal(t, owner.Unit, unit)
 				assertRecoveryLock(t, false)
 				calls = append(calls, "kickstart")
 				return nil
 			}
-			serviceMainPID = func(_ context.Context, unit string) (int, error) {
-				assert.Equal(t, owner.unit, unit)
+			lifecycle.ServiceMainPID = func(_ context.Context, unit string) (int, error) {
+				assert.Equal(t, owner.Unit, unit)
 				return 200, nil
 			}
-			getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
+			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
 			withDaemonCommandDependencies(t,
 				func() error { calls = append(calls, "ensure"); return nil },
 				func() error {
@@ -363,39 +364,39 @@ func TestDaemonRestartChecksEveryRuntime(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)
-			restartThroughService = true
-			serviceRestartCommand = "launchctl kickstart -k"
+			lifecycle.RestartThroughService = true
+			lifecycle.ServiceRestartCommand = "launchctl kickstart -k"
 			// Simulate launchd, which owns every process of a job.
-			serviceDescription = "launchd job"
-			unitRunsRoborev = func(string) bool { return true }
+			lifecycle.ServiceDescription = "launchd job"
+			lifecycle.UnitRunsRoborev = func(string) bool { return true }
 			first := ownedDaemonService(t)
 			second := *first
-			second.mainPID = secondPID
+			second.MainPID = secondPID
 			if tc.single {
-				second.mainPID = os.Getpid()
+				second.MainPID = os.Getpid()
 			} else {
-				second.unit = "gui/501/com.example.second"
+				second.Unit = "gui/501/com.example.second"
 			}
-			runtimes := []*daemon.RuntimeInfo{{PID: second.mainPID}}
+			runtimes := []*daemon.RuntimeInfo{{PID: second.MainPID}}
 			if !tc.single {
-				runtimes = append([]*daemon.RuntimeInfo{{PID: first.mainPID}}, runtimes...)
+				runtimes = append([]*daemon.RuntimeInfo{{PID: first.MainPID}}, runtimes...)
 			}
 			switch tc.secondKind {
 			case "wrapper":
 				if tc.single {
-					second.mainPID = secondPID
+					second.MainPID = secondPID
 				} else {
-					second.mainPID = first.mainPID
+					second.MainPID = first.MainPID
 				}
 			case "foreign":
-				second.executable = filepath.Join(t.TempDir(), "roborev")
-				require.NoError(t, os.WriteFile(second.executable, nil, 0o600))
+				second.Executable = filepath.Join(t.TempDir(), "roborev")
+				require.NoError(t, os.WriteFile(second.Executable, nil, 0o600))
 			}
-			oldList := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = oldList })
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return runtimes, nil }
-			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
-				if !tc.single && pid == first.mainPID {
+			oldList := lifecycle.ListAllRuntimes
+			t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
+			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return runtimes, nil }
+			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
+				if !tc.single && pid == first.MainPID {
 					if tc.firstUnmanaged {
 						return nil, nil
 					}
@@ -414,16 +415,16 @@ func TestDaemonRestartChecksEveryRuntime(t *testing.T) {
 				}
 			}
 			// Keep accidental restarts observable without waiting for a real daemon.
-			getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
-			serviceMainPID = func(context.Context, string) (int, error) { return 200, nil }
+			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
+			lifecycle.ServiceMainPID = func(context.Context, string) (int, error) { return 200, nil }
 			var stopped []*daemon.RuntimeInfo
 			var calls []string
-			drainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+			lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
 				stopped = append(stopped, info)
 				calls = append(calls, "drain")
 				return nil
 			}
-			startDaemonService = func(context.Context, string) error { calls = append(calls, "job start"); return nil }
+			lifecycle.StartDaemonService = func(context.Context, string) error { calls = append(calls, "job start"); return nil }
 			withDaemonCommandDependencies(t,
 				func() error {
 					assert.Equal(t, runtimes, stopped)
@@ -441,7 +442,7 @@ func TestDaemonRestartChecksEveryRuntime(t *testing.T) {
 				assert.Empty(t, stopped)
 				assert.Empty(t, calls)
 				if tc.secondKind == "wrapper" || tc.secondKind == "foreign" {
-					assert.Equal(t, 1, strings.Count(err.Error(), "run launchctl kickstart -k "+second.unit))
+					assert.Equal(t, 1, strings.Count(err.Error(), "run launchctl kickstart -k "+second.Unit))
 				}
 				if tc.wantError == "2 live daemons" {
 					require.ErrorContains(t, err, "stop the others or restart through each launchd job")
@@ -474,35 +475,37 @@ func controlledDaemonPID(t *testing.T) int {
 
 func TestDaemonRestartOnlyStopsValidatedRuntimes(t *testing.T) {
 	stubServiceRecovery(t)
-	restartThroughService = true
+	lifecycle.RestartThroughService = true
 	owner := ownedDaemonService(t)
 	validated := &daemon.RuntimeInfo{PID: os.Getpid()}
 	late := &daemon.RuntimeInfo{PID: controlledDaemonPID(t)}
-	oldList := listAllRuntimes
-	t.Cleanup(func() { listAllRuntimes = oldList })
+	oldList := lifecycle.ListAllRuntimes
+	t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
 	listCalls := 0
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		listCalls++
 		if listCalls == 1 {
 			return []*daemon.RuntimeInfo{validated}, nil
 		}
 		return []*daemon.RuntimeInfo{late}, nil
 	}
-	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+	lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 		assert.Equal(t, validated.PID, pid)
 		return owner, nil
 	}
 	var stopped []*daemon.RuntimeInfo
-	drainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+	lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
 		stopped = append(stopped, info)
 		return nil
 	}
-	startDaemonService = func(context.Context, string) error { return nil }
-	serviceMainPID = func(context.Context, string) (int, error) { return 200, nil }
-	getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
+	lifecycle.StartDaemonService = func(context.Context, string) error { return nil }
+	lifecycle.ServiceMainPID = func(context.Context, string) (int, error) { return 200, nil }
+	lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
 	withDaemonCommandDependencies(t,
 		func() error { return errors.New("unexpected detached start") },
-		func() error { return stopDaemonRuntimes(listAllRuntimes, drainManagedDaemon, os.Stderr) },
+		func() error {
+			return lifecycle.StopDaemonRuntimes(lifecycle.ListAllRuntimes, lifecycle.DrainManagedDaemon, os.Stderr)
+		},
 		func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist },
 	)
 	cmd := daemonCmd()
@@ -524,19 +527,19 @@ func TestDaemonRestartRunningPolicy(t *testing.T) {
 	for _, service := range []bool{false, true} {
 		t.Run(fmt.Sprintf("service=%t", service), func(t *testing.T) {
 			stubDaemonRestartOutput(t)
-			restartThroughService = service
+			lifecycle.RestartThroughService = service
 			info := &daemon.RuntimeInfo{PID: os.Getpid()}
-			oldList, oldInterrupt := listAllRuntimes, interruptDaemon
-			t.Cleanup(func() { listAllRuntimes, interruptDaemon = oldList, oldInterrupt })
+			oldList, oldInterrupt := lifecycle.ListAllRuntimes, interruptDaemon
+			t.Cleanup(func() { lifecycle.ListAllRuntimes, interruptDaemon = oldList, oldInterrupt })
 			interruptCalls, stopCalls := 0, 0
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
+			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
 			interruptDaemon = func(got *daemon.RuntimeInfo) error { assert.Same(t, info, got); interruptCalls++; return nil }
 			if service {
 				owner := ownedDaemonService(t)
-				findDaemonService = func(context.Context, int) (*daemonService, error) { return owner, nil }
-				startDaemonService = func(context.Context, string) error { return nil }
-				serviceMainPID = func(context.Context, string) (int, error) { return 200, nil }
-				getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
+				lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { return owner, nil }
+				lifecycle.StartDaemonService = func(context.Context, string) error { return nil }
+				lifecycle.ServiceMainPID = func(context.Context, string) (int, error) { return 200, nil }
+				lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
 			}
 			withDaemonCommandDependencies(t, func() error { return nil }, func() error { stopCalls++; return nil }, func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist })
 			cmd := daemonCmd()

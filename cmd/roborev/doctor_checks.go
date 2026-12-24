@@ -9,6 +9,7 @@ import (
 
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -71,7 +72,7 @@ func loadDoctorEnv(ctx context.Context, repoPath string, d doctorDaemon) *doctor
 	_, env.initialPingErr = d.Ping()
 	env.agentReach = checkDoctorAgentReach(env)
 	if _, live := d.(liveDoctorDaemon); live {
-		d = newDoctorDaemon(getDaemonEndpoint())
+		d = newDoctorDaemon(lifecycle.GetDaemonEndpoint())
 		env.daemon = d
 	}
 	env.ping, env.pingErr = d.Ping()

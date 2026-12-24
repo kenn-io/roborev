@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/procutil"
@@ -28,8 +29,8 @@ import (
 )
 
 var (
-	daemonEnsure   = ensureDaemon
-	daemonStop     = stopDaemon
+	daemonEnsure   = lifecycle.EnsureDaemon
+	daemonStop     = lifecycle.StopDaemon
 	daemonDiscover = uiRuntimeInfo
 )
 
@@ -47,9 +48,9 @@ type daemonSearch struct {
 	closeErr   error
 }
 
-func newDaemonTelemetry(owner *daemonDatabaseOwner, opts telemetry.Options) *telemetry.Reporter {
+func newDaemonTelemetry(owner *lifecycle.DaemonDatabaseOwner, opts telemetry.Options) *telemetry.Reporter {
 	opts.Version = version.Version
-	opts.DailyClaimsPath = telemetry.DailyClaimsPath(owner.path)
+	opts.DailyClaimsPath = telemetry.DailyClaimsPath(owner.Path)
 	return telemetry.NewReporterOrDisabled(opts)
 }
 
@@ -201,7 +202,7 @@ func daemonCmd() *cobra.Command {
 		Use:   "stop",
 		Short: "Stop the daemon",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := daemonStop(); errors.Is(err, ErrDaemonNotRunning) {
+			if err := daemonStop(); errors.Is(err, lifecycle.ErrDaemonNotRunning) {
 				fmt.Println("Daemon was not running")
 				return nil
 			} else if err != nil {
@@ -221,22 +222,22 @@ func daemonCmd() *cobra.Command {
 			if runningPolicy != "wait" && runningPolicy != "interrupt" {
 				return fmt.Errorf("invalid --running value %q (use wait or interrupt)", runningPolicy)
 			}
-			var owner *daemonService
+			var owner *lifecycle.DaemonService
 			var runtimes []*daemon.RuntimeInfo
 			stop := daemonStop
-			drain := drainManagedDaemon
-			message := daemonShutdownWaitMessage
+			drain := lifecycle.DrainManagedDaemon
+			message := lifecycle.DaemonShutdownWaitMessage
 			if runningPolicy == "interrupt" {
 				drain = interruptDaemon
 				message = "Interrupting running jobs and waiting for daemon shutdown..."
 				stop = func() error {
-					return stopDaemonRuntimesWithMessage(listAllRuntimes, drain, os.Stderr, message)
+					return lifecycle.StopDaemonRuntimesWithMessage(lifecycle.ListAllRuntimes, drain, os.Stderr, message)
 				}
 			}
 			var release func()
-			if restartThroughService {
+			if lifecycle.RestartThroughService {
 				var err error
-				owner, runtimes, release, err = restartService(cmd.Context(), listAllRuntimes)
+				owner, runtimes, release, err = lifecycle.RestartService(cmd.Context(), lifecycle.ListAllRuntimes)
 				if err != nil {
 					return err
 				}
@@ -244,17 +245,17 @@ func daemonCmd() *cobra.Command {
 					defer release()
 				}
 				stop = func() error {
-					return stopDaemonSnapshotWithMessage(runtimes, drain, os.Stderr, message)
+					return lifecycle.StopDaemonSnapshotWithMessage(runtimes, drain, os.Stderr, message)
 				}
 			}
 			wasRunning := true
-			if err := stop(); errors.Is(err, ErrDaemonNotRunning) {
+			if err := stop(); errors.Is(err, lifecycle.ErrDaemonNotRunning) {
 				wasRunning = false
 			} else if err != nil {
 				return err
 			}
 			if owner != nil {
-				if _, err := startServiceReplacement(cmd.Context(), owner); err != nil {
+				if _, err := lifecycle.StartServiceReplacement(cmd.Context(), owner); err != nil {
 					return err
 				}
 			} else if err := daemonEnsure(); err != nil {
@@ -336,7 +337,7 @@ func daemonRunCmd() *cobra.Command {
 		Long:  "Run the daemon in the foreground. Usually invoked by 'daemon start' in the background.",
 		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 			// Defense-in-depth: clear git repo-context env vars that hooks may set.
-			// The spawn sites (startDaemon, upgrade) filter these out, but
+			// The spawn sites (StartDaemon, upgrade) filter these out, but
 			// clear them here too in case the daemon is started manually.
 			for _, e := range os.Environ() {
 				if procutil.IsGitRepoEnvKey(e) {
@@ -395,17 +396,17 @@ func daemonRunCmd() *cobra.Command {
 				return fmt.Errorf("prepare daemon startup: %w", err)
 			}
 			defer func() { runErr = errors.Join(runErr, preparedStartup.Close()) }()
-			if err := checkDaemonDatabasePath(dbPath); err != nil {
+			if err := lifecycle.CheckDaemonDatabasePath(dbPath); err != nil {
 				return fmt.Errorf("check database path: %w", err)
 			}
 			clientAuth := config.ClientAuth{Key: cfg.EffectiveAuthKey(), TLS: cfg.DaemonTLS}
-			if err := takeOverUnmanagedDaemons(cmd.Context(), func(info *daemon.RuntimeInfo) error {
+			if err := lifecycle.TakeOverUnmanagedDaemons(cmd.Context(), func(info *daemon.RuntimeInfo) error {
 				return killDaemonWithAuth(info, clientAuth)
 			}); err != nil {
 				return err
 			}
 
-			closeLogs, err := setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
+			closeLogs, err := lifecycle.SetupDaemonLogging(config.DataDir(), os.Stderr, lifecycle.MaxDaemonLogBytes)
 			if err != nil {
 				return err
 			}
@@ -414,7 +415,7 @@ func daemonRunCmd() *cobra.Command {
 				log.Printf("Warning: could not change daemon working directory to %s: %v", config.DataDir(), chdirErr)
 			}
 			log.Printf("Starting roborev daemon (version %s)...", version.Version)
-			extendDaemonPATH()
+			lifecycle.ExtendDaemonPATH()
 
 			// Silently clean up old roborevd binary if it exists (consolidated into roborev)
 			if exePath, err := os.Executable(); err == nil {
@@ -432,7 +433,7 @@ func daemonRunCmd() *cobra.Command {
 			}
 
 			// Establish database ownership before opening or migrating SQLite.
-			owner, err := lockDaemonDatabase(dbPath)
+			owner, err := lifecycle.LockDaemonDatabase(dbPath)
 			if err != nil {
 				return err
 			}
@@ -528,7 +529,7 @@ func daemonRunCmd() *cobra.Command {
 			}
 
 			// Handle shutdown signals
-			sigCh, stopSignals := setupSignalHandler()
+			sigCh, stopSignals := lifecycle.SetupSignalHandler()
 			defer stopSignals()
 
 			go func() {

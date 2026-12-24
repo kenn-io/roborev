@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package main
+package lifecycle
 
 import (
 	"context"
@@ -21,12 +21,12 @@ func TestDaemonServiceReplacedCLIIsAnotherInstallation(t *testing.T) {
 	path, err := os.Executable()
 	require.NoError(t, err)
 	if os.Getenv("ROBOREV_TEST_EXECUTABLE_REPLACEMENT") == "1" {
-		same, err := (&daemonService{executable: path}).sameInstallation()
+		same, err := (&DaemonService{Executable: path}).sameInstallation()
 		require.NoError(t, err)
 		require.True(t, same)
 		require.NoError(t, os.WriteFile(path+".next", []byte("replacement executable"), 0o700))
 		require.NoError(t, os.Rename(path+".next", path))
-		same, err = (&daemonService{executable: path}).sameInstallation()
+		same, err = (&DaemonService{Executable: path}).sameInstallation()
 		require.NoError(t, err)
 		assert.False(t, same)
 		return
@@ -110,7 +110,7 @@ func TestLookupLaunchdService(t *testing.T) {
 			}}
 			owner, err := lookupLaunchdService(t.Context(), tc.chain[0], deps)
 			if tc.wantErr {
-				var managed *managedRecoveryError
+				var managed *ManagedRecoveryError
 				require.ErrorAs(t, err, &managed)
 				if tc.ancestryErr != nil {
 					require.ErrorIs(t, err, os.ErrNotExist)
@@ -124,10 +124,10 @@ func TestLookupLaunchdService(t *testing.T) {
 				return
 			}
 			require.NotNil(t, owner)
-			check.Equal(tc.unit, owner.unit)
-			check.Equal(42, owner.mainPID)
-			check.Equal("/example/roborev", owner.executable)
-			check.Equal("simple", owner.serviceType)
+			check.Equal(tc.unit, owner.Unit)
+			check.Equal(42, owner.MainPID)
+			check.Equal("/example/roborev", owner.Executable)
+			check.Equal("simple", owner.ServiceType)
 			check.Equal([]string{"print", tc.unit}, calls[len(calls)-1])
 		})
 	}

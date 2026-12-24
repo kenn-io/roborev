@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -176,7 +177,7 @@ func withStatusWebRuntime(t *testing.T, discover func() (*daemon.RuntimeInfo, er
 func TestStatusCmdReturnsRuntimeReadError(t *testing.T) {
 	isolateDaemonSelection(t)
 	readErr := &os.PathError{Op: "readdir", Path: "runtime", Err: os.ErrInvalid}
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, readErr }
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, readErr }
 	cmd := statusCmd()
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	var err error
@@ -187,7 +188,7 @@ func TestStatusCmdReturnsRuntimeReadError(t *testing.T) {
 
 func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
 	isolateDaemonSelection(t)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
 	output := captureStdout(t, func() {
 		cmd := statusCmd()
 		err := cmd.Execute()
@@ -204,7 +205,7 @@ func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
 
 func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {
 	isolateDaemonSelection(t)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
 	output := captureStdout(t, func() {
 		cmd := statusCmd()
 		cmd.SetArgs([]string{"--json"})
@@ -220,9 +221,9 @@ func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {
 }
 
 func TestStatusCmdDoesNotReportNotRunningWhenStatusRequestTimesOut(t *testing.T) {
-	oldTimeout := statusRequestTimeout
-	statusRequestTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { statusRequestTimeout = oldTimeout })
+	oldTimeout := lifecycle.StatusRequestTimeout
+	lifecycle.StatusRequestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { lifecycle.StatusRequestTimeout = oldTimeout })
 	md := NewMockDaemon(t, MockRefineHooks{
 		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
 			<-r.Context().Done()
@@ -472,10 +473,10 @@ func TestStatusLeavesOldDaemonRunning(t *testing.T) {
 	ep, err := daemon.ParseEndpoint(md.Server.URL)
 	require.NoError(t, err)
 	isolateDaemonSelection(t)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: os.Getpid(), Network: ep.Network, Address: ep.Address, Version: "v-old"}, nil
 	}
-	probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+	lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
 		t.Fatal("status entered upgrade path")
 		return nil, nil
 	}
@@ -487,13 +488,13 @@ func TestStatusWithoutResponsiveDaemon(t *testing.T) {
 	for _, live := range []bool{false, true} {
 		t.Run(fmt.Sprint(live), func(t *testing.T) {
 			starts, units := managedNoRuntime(t, "example.service")
-			old := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = old })
+			old := lifecycle.ListAllRuntimes
+			t.Cleanup(func() { lifecycle.ListAllRuntimes = old })
 			pid := os.Getpid()
 			if !live {
 				pid = exitedDaemonPID(t)
 			}
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 				return []*daemon.RuntimeInfo{{PID: pid, Network: "tcp", Address: "127.0.0.1:1"}}, nil
 			}
 			output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })

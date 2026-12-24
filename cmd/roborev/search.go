@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -136,11 +137,11 @@ func boolCount(values ...bool) int {
 }
 
 func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
 
-	endpoint := getDaemonEndpoint()
+	endpoint := lifecycle.GetDaemonEndpoint()
 	api, err := roborevclient.NewWithHTTPClient(
 		endpoint.BaseURL(), endpoint.HTTPClient(30*time.Second),
 	)

@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
@@ -173,7 +174,7 @@ func postCommitCmd() *cobra.Command {
 				if err := schedulePostCommitBatch(ctx, root, batch); err == nil {
 					return nil
 				} else {
-					upgradeDeferred = errors.Is(err, errUpgradeDeferred)
+					upgradeDeferred = errors.Is(err, lifecycle.ErrUpgradeDeferred)
 					// If the timer cannot be registered, enqueue the accumulated range
 					// now. The checkpoint still advances only after a successful enqueue.
 					if !upgradeDeferred {
@@ -248,7 +249,7 @@ func postCommitCmd() *cobra.Command {
 			}
 
 			if !upgradeDeferred {
-				if err := ensureDaemonForHook(); err != nil {
+				if err := lifecycle.EnsureDaemonForHook(); err != nil {
 					reason := fmt.Sprintf("daemon unavailable: %v", err)
 					return failed(reason, reason, !batch.Enabled)
 				}
@@ -300,7 +301,7 @@ func postCommitCmd() *cobra.Command {
 			globalCfg, _ := config.LoadGlobal()
 			timeout := config.ResolveHookTimeout(root, globalCfg)
 
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			resp, err := newDaemonAPI(ep.BaseURL(), hookHTTPClient(ep, timeout)).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(reqBody))
 			if err != nil {
 				reason := fmt.Sprintf("enqueue request failed: %v", err)
@@ -525,7 +526,7 @@ func truncateBytes(b []byte, max int) string {
 }
 
 func schedulePostCommitBatch(ctx context.Context, root string, batch postcommit.Decision) error {
-	if err := ensureDaemonWith(true); err != nil {
+	if err := lifecycle.EnsureDaemonWith(true); err != nil {
 		return err
 	}
 	body, err := json.Marshal(daemon.PostCommitScheduleRequest{RepoPath: root, Branch: batch.Branch, Head: batch.Head})
@@ -533,7 +534,7 @@ func schedulePostCommitBatch(ctx context.Context, root string, batch postcommit.
 		return fmt.Errorf("encode schedule request: %w", err)
 	}
 	global, _ := config.LoadGlobal()
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 	response, err := newDaemonAPI(ep.BaseURL(), hookHTTPClient(ep, config.ResolveHookTimeout(root, global))).SchedulePostCommitRaw(ctx, nil, roborevclient.WithBody(body))
 	if err != nil {
 		return err

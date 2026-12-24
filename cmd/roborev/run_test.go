@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -58,7 +59,7 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 		case "/api/ping":
 			writeJSON(w, daemon.PingInfo{OK: true, Service: "roborev", Version: version.Version})
 		case "/api/status":
-			// Required for ensureDaemon()
+			// Required for EnsureDaemon()
 			writeJSON(w, map[string]string{"version": version.Version})
 		case "/api/jobs":
 			writeJSON(w, map[string][]storage.ReviewJob{"jobs": cfg.jobs})
@@ -227,9 +228,9 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 	}
 
 	t.Run("json rejects global verbose mode", func(t *testing.T) {
-		oldVerbose := verbose
-		verbose = true
-		t.Cleanup(func() { verbose = oldVerbose })
+		oldVerbose := cli.Verbose
+		cli.Verbose = true
+		t.Cleanup(func() { cli.Verbose = oldVerbose })
 
 		cmd := runCmd()
 		var out strings.Builder

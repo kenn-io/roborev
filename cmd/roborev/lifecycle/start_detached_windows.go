@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package lifecycle
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 
 const detachedProcess = 0x00000008
 
-func startDetachedDaemon(ctx context.Context, opts detachedDaemonOptions) error {
+func StartDetachedDaemon(ctx context.Context, opts DetachedDaemonOptions) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
