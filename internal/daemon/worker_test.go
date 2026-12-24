@@ -4717,7 +4717,7 @@ func TestWorkerPassesClaimedProviderToCodex(t *testing.T) {
 case "$*" in *--help*) echo "usage --sandbox"; exit 0;; esac
 printf '%s\n' "$@" > "$ARGS_FILE"
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"Done."}}'
-`), 0700))
+`), 0o700))
 	c.reconfigurePool(cfg)
 	_, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, Agent: "codex", Provider: "openrouter", RequestedProvider: "openrouter", Model: "vendor/model", JobType: storage.JobTypeTask, GitRef: "task", Prompt: "Explain the project.", PromptPrebuilt: true})
 	require.NoError(t, err)

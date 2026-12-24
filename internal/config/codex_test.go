@@ -64,7 +64,7 @@ func TestCodexConfigOverrideArgsEmpty(t *testing.T) {
 
 func TestCodexProviderProfiles(t *testing.T) {
 	catalog := filepath.Join(t.TempDir(), "catalog.json")
-	require.NoError(t, os.WriteFile(catalog, []byte("{}"), 0600))
+	require.NoError(t, os.WriteFile(catalog, []byte("{}"), 0o600))
 	cfg := CodexConfig{Providers: map[string]CodexProviderProfile{
 		"openrouter": {
 			ModelProvider: "openrouter", BaseURL: "https://openrouter.ai/api/v1",
@@ -232,22 +232,22 @@ func TestCodexHomeDir(t *testing.T) {
 func TestProviderProfileRejectsUnusableSettings(t *testing.T) {
 	cfg := CodexConfig{Providers: map[string]CodexProviderProfile{}}
 	_, err := cfg.ProviderProfile("openrouter")
-	assert.ErrorContains(t, err, "unknown Codex provider")
+	require.ErrorContains(t, err, "unknown Codex provider")
 	cfg.Providers["openai"] = CodexProviderProfile{ModelProvider: "openrouter", BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "KEY"}
 	_, err = cfg.ProviderProfile("openai")
-	assert.ErrorContains(t, err, "reserved")
+	require.ErrorContains(t, err, "reserved")
 	cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: "custom", BaseURL: "https://:443/v1", WireAPI: "responses", EnvKey: "KEY"}
 	_, err = cfg.ProviderProfile("custom")
-	assert.ErrorContains(t, err, "invalid base_url")
+	require.ErrorContains(t, err, "invalid base_url")
 	for _, id := range []string{"openai", "ollama", "lmstudio"} {
 		cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: id, BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "KEY"}
 		_, err = cfg.ProviderProfile("custom")
-		assert.ErrorContains(t, err, "reserved", id)
+		require.ErrorContains(t, err, "reserved", id)
 	}
 	for _, path := range []string{"codex_test.go", t.TempDir(), filepath.Join(t.TempDir(), "missing.json")} {
 		cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: "openai", ModelCatalog: path}
 		_, err = cfg.ProviderProfile("custom")
-		assert.ErrorContains(t, err, "model_catalog_json", path)
+		require.ErrorContains(t, err, "model_catalog_json", path)
 	}
 }
 

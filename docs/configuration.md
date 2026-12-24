@@ -2953,8 +2953,8 @@ your overrides, so they take precedence if a key collides.
 
 The daemon recognizes `openai` by default. To select OpenRouter for a job,
 define this profile in the daemon's global config. If you include
-`model_catalog_json`, use an absolute path to an existing file.
-Custom endpoints can't use the reserved IDs `openai`, `ollama`, or `lmstudio`.
+`model_catalog_json`, use an absolute path to an existing file. Custom endpoints
+can't use the reserved IDs `openai`, `ollama`, or `lmstudio`.
 
 ```toml
 [agent.codex.providers.openrouter]
