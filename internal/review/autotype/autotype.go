@@ -178,7 +178,7 @@ func Classify(ctx context.Context, in Input, h Heuristics, cls Classifier) (Deci
 		return Decision{}, err
 	}
 	// The classifier path also runs through sanitization, even though
-	// reviewplan/classifier.go already sanitizes — defense in depth so any future
+	// workerpool/classifier.go already sanitizes — defense in depth so any future
 	// Classifier implementation that bypasses that path is still safe.
 	return Decision{
 		Run:    yes,
