@@ -37,6 +37,7 @@ import (
 	"go.kenn.io/roborev/internal/kata/katatest"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -182,7 +183,7 @@ func (h *branchReviewHarness) runJobs(t *testing.T) {
 
 func (h *branchReviewHarness) synthesisJobs(t *testing.T) []storage.ReviewJob {
 	t.Helper()
-	jobs, err := h.db.ListJobs("", "", 100, 0)
+	jobs, err := listing.ListJobs(h.db, "", "", 100, 0)
 	require.NoError(t, err)
 	var synth []storage.ReviewJob
 	for _, job := range jobs {
@@ -279,7 +280,7 @@ func TestCIDefaultBranchReviewsSkipRewrittenHistory(t *testing.T) {
 
 	h.poll(t)
 	assert.Empty(t, h.synthesisJobs(t), "commits after a rewrite cannot be told apart from reviewed ones")
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
 	assert.Equal(t, rewritten, cursor.HeadSHA)
@@ -322,7 +323,7 @@ func TestCIDefaultBranchReviewsRecordInvalidConfiguration(t *testing.T) {
 				SHA: landed, State: "error",
 				Description: "Review could not be queued; run roborev config validate",
 			}}, h.takeStatuses())
-			cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+			cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 			require.NoError(t, err)
 			assert.Equal(t, landed, cursor.HeadSHA, "a commit that cannot be reviewed does not block later commits")
 
@@ -474,7 +475,7 @@ func TestCIDefaultBranchReviewsResetWhenLastReviewIsOnlyMerged(t *testing.T) {
 
 	h.poll(t)
 	assert.Empty(t, h.synthesisJobs(t), "a merge's second parent is not a review base")
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	assert.Equal(t, merged, cursor.HeadSHA)
 }
@@ -498,7 +499,7 @@ func TestCIDefaultBranchCursorSurvivesCanceledHistoryCheck(t *testing.T) {
 		return loadCIRepoConfig(repoPath)
 	}
 	require.Error(t, h.poller.PollRepo(ctx, branchReviewRepo, h.cfg))
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	assert.Equal(t, reviewed, cursor.HeadSHA, "the landed commit is still waiting for review")
 	assert.Empty(t, h.synthesisJobs(t))
@@ -513,7 +514,7 @@ func TestCIDefaultBranchReviewsHonorUncommittedOptOut(t *testing.T) {
 	h.poll(t)
 
 	assert.Empty(t, h.synthesisJobs(t), "the poller checkout's configuration opts the repository out")
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	assert.Equal(t, landed, cursor.HeadSHA, "the skipped commit is accounted for")
 }
@@ -550,7 +551,7 @@ func TestCIDefaultBranchPendingStatusPrecedesReviewJobs(t *testing.T) {
 	var jobsAtPending []int
 	h.poller.SetBranchStatusFn = func(_, _, state, _ string) error {
 		if state == "pending" {
-			jobs, err := h.db.ListJobs("", "", 100, 0)
+			jobs, err := listing.ListJobs(h.db, "", "", 100, 0)
 			require.NoError(t, err)
 			jobsAtPending = append(jobsAtPending, len(jobs))
 		}
@@ -621,13 +622,13 @@ func TestCIDefaultBranchReviewsRestartWhenLastReviewedCommitIsMissing(t *testing
 	h.poll(t)
 	// A clone that was replaced no longer has the commit the poller reviewed
 	// last. No repository contains this one.
-	require.NoError(t, h.db.SetCIBranchCursor(t.Context(), branchReviewRepo, "main",
+	require.NoError(t, storage.SetCIBranchCursor(t.Context(), h.db, branchReviewRepo, "main",
 		"0123456789012345678901234567890123456789"))
 	head := h.origin.CommitFile("app.txt", "changed\n", "change")
 
 	h.poll(t)
 	assert.Empty(t, h.synthesisJobs(t), "commits after an unknown position cannot be told apart from reviewed ones")
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
 	assert.Equal(t, head, cursor.HeadSHA)
@@ -646,7 +647,7 @@ func TestCIDefaultBranchReviewsFollowRenamedDefaultBranch(t *testing.T) {
 	renamed := h.origin.CommitFile("app.txt", "renamed\n", "landed after the rename")
 
 	h.poll(t)
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
 	assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "trunk", HeadSHA: renamed}, *cursor)
@@ -669,7 +670,7 @@ func TestCIDefaultBranchReviewsFollowNewDefaultBranchWhenOldOneRemains(t *testin
 
 	h.poll(t)
 	assert.Empty(h.synthesisJobs(t), "a new default branch starts from its head")
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
 	assert.Equal(storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "develop", HeadSHA: switched}, *cursor)
@@ -705,7 +706,7 @@ func TestCIDefaultBranchReviewsFollowMovedDefaultBranchInSingleBranchCheckout(t 
 			moved := h.origin.CommitFile("app.txt", "moved\n", "first commit on the new default")
 
 			h.poll(t)
-			cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+			cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 			require.NoError(t, err)
 			require.NotNil(t, cursor)
 			assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: tc.branch, HeadSHA: moved}, *cursor)
@@ -976,7 +977,7 @@ func TestCIDefaultBranchReviewsIgnoreLocalBranchNamedLikeOrigin(t *testing.T) {
 	runs := h.synthesisJobs(t)
 	require.Len(t, runs, 1, "a local branch named origin/main does not hide the fetched branch")
 	assert.Equal(t, start+".."+landed, runs[0].GitRef)
-	jobs, err := h.db.ListJobs("", "", 100, 0)
+	jobs, err := listing.ListJobs(h.db, "", "", 100, 0)
 	require.NoError(t, err)
 	var reviewTypes []string
 	for _, job := range jobs {

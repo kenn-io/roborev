@@ -63,5 +63,5 @@ func (db *DB) EnqueuePanelRunRequest(ctx context.Context, members []EnqueueOpts,
 	if request.ID == uuid.Nil() || request.Hash == "" {
 		return nil, nil, false, errors.New("panel request ID and hash are required")
 	}
-	return db.enqueuePanelRun(ctx, members, synthesis, false, uuid.Nil(), 0, &request)
+	return db.enqueuePanelRun(ctx, members, synthesis, false, uuid.Nil(), 0, nil, &request)
 }

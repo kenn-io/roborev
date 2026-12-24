@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -621,7 +622,7 @@ command = "goose-canonical-acp"
 	}))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 
-	jobs, err := db.ListJobs("", "", 0, 0)
+	jobs, err := listing.ListJobs(db, "", "", 0, 0)
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
 }
@@ -690,7 +691,7 @@ synthesis_agent = "test"
 				assert.Contains(t, w.Body.String(), `panel member \"only\":`)
 				assert.NotContains(t, w.Body.String(), "no review agent available")
 			}
-			jobs, err := db.ListJobs("", "", 0, 0)
+			jobs, err := listing.ListJobs(db, "", "", 0, 0)
 			require.NoError(t, err)
 			assert.Empty(t, jobs)
 		})
@@ -897,7 +898,7 @@ func TestEnqueuePanelUndefinedIsHardError(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 
-	jobs, err := db.ListJobs("", "", 100, 0)
+	jobs, err := listing.ListJobs(db, "", "", 100, 0)
 	require.NoError(t, err)
 	assert.Empty(jobs, "undefined panel must not create a job")
 }

@@ -879,6 +879,19 @@ func TestFindCompatibleReusableSessionCandidatesMatchesBranchSourceAndCLI(t *tes
 	assert.Equal(t, "agy", candidates[0].SessionCLI)
 }
 
+func setJobSession(t *testing.T, db *DB, jobID int64, sessionID string) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, sessionID, jobID)
+	require.NoError(t, err)
+}
+
+// verifyComment helper checks if a comment matches expected values.
+func verifyComment(t *testing.T, actual Response, expectedUser, expectedMsg string) {
+	t.Helper()
+	assert.Equal(t, expectedUser, actual.Responder)
+	assert.Equal(t, expectedMsg, actual.Response)
+}
+
 func TestFindCompatibleReusableSessionCandidatesMatchesCIPRNumber(t *testing.T) {
 	t.Parallel()
 	db, repo := setupDBAndRepo(t, "compatible-session-ci-pr")
@@ -886,7 +899,7 @@ func TestFindCompatibleReusableSessionCandidatesMatchesCIPRNumber(t *testing.T) 
 	require.NoError(t, err)
 
 	const prNumber = 42
-	created, members, _, err := db.CreateCIPanelRun(
+	created, members, _, err := CreateCIPanelRun(db,
 		"owner/repo", prNumber, "abc123",
 		[]EnqueueOpts{{
 			RepoID: repo.ID, GitRef: "abc123", Branch: "feature/session",
@@ -919,17 +932,4 @@ func TestFindCompatibleReusableSessionCandidatesMatchesCIPRNumber(t *testing.T) 
 	candidates, err = db.FindCompatibleReusableSessionCandidates(query)
 	require.NoError(t, err)
 	assert.Empty(t, candidates)
-}
-
-func setJobSession(t *testing.T, db *DB, jobID int64, sessionID string) {
-	t.Helper()
-	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, sessionID, jobID)
-	require.NoError(t, err)
-}
-
-// verifyComment helper checks if a comment matches expected values.
-func verifyComment(t *testing.T, actual Response, expectedUser, expectedMsg string) {
-	t.Helper()
-	assert.Equal(t, expectedUser, actual.Responder)
-	assert.Equal(t, expectedMsg, actual.Response)
 }

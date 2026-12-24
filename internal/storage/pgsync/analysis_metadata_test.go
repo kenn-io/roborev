@@ -9,11 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 func TestAnalysisMetadataLocalOnlySyncBoundary(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "analysis-metadata-sync")
+	db, repo := storagetest.SetupDBAndRepo(t, "analysis-metadata-sync")
 
 	pulledUUID := uuid.New()
 	pulledMachine := uuid.New()

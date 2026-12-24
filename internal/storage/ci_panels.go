@@ -19,85 +19,6 @@ var ErrCIPanelTargetMissing = errors.New("CI panel delivery target is missing")
 // PanelPostingStaleWindow allows recovery of a crashed GitHub publisher's claim.
 const PanelPostingStaleWindow = 5 * time.Minute
 
-// rerunCIPanelTx transfers CI ownership to an explicit rerun in the same
-// transaction as its jobs and request ledger. The original PR HEAD stays frozen;
-// the poster still verifies that target before publishing the new result.
-func rerunCIPanelTx(ctx context.Context, conn *sql.Conn, sourceJobID int64, synth *ReviewJob, now time.Time) error {
-	source, err := scanCIPanel(conn.QueryRowContext(ctx, `SELECT `+ciPanelColumns+`
-		FROM ci_pr_panels WHERE synthesis_job_id = ?`, sourceJobID))
-	if errors.Is(err, sql.ErrNoRows) {
-		found, err := rerunCIBranchReviewTx(ctx, conn, sourceJobID, synth, now)
-		if err != nil || found {
-			return err
-		}
-		if synth.Source == JobSourceCI || synth.Source == JobSourceCIBranch {
-			return ErrCIPanelTargetMissing
-		}
-		return nil // local panel, not a CI rerun
-	}
-	if err != nil {
-		return err
-	}
-	// Skip publication can own a retired retry or a posted failure. Check the
-	// latest mapping as well as the active one before transferring its HEAD.
-	var claimedAt sql.NullString
-	if err := conn.QueryRowContext(ctx, `SELECT posting_claimed_at FROM ci_pr_panels
-		WHERE github_repo = ? AND pr_number = ? AND head_sha = ? ORDER BY id DESC LIMIT 1`,
-		source.GithubRepo, source.PRNumber, source.HeadSHA).Scan(&claimedAt); err != nil {
-		return err
-	}
-	if claimedAt.Valid && !ParseSQLiteTime(claimedAt.String).Before(now.Add(-PanelPostingStaleWindow)) {
-		return ErrCIPanelActive
-	}
-	active, err := scanCIPanel(conn.QueryRowContext(ctx, `SELECT `+ciPanelColumns+`
-		FROM ci_pr_panels WHERE github_repo = ? AND pr_number = ? AND head_sha = ? AND retired_at IS NULL`,
-		source.GithubRepo, source.PRNumber, source.HeadSHA))
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if active != nil && active.PostedAt == nil &&
-		(active.ID != source.ID || active.PostingClaimedAt != nil) {
-		return ErrCIPanelActive
-	}
-	if _, err := conn.ExecContext(ctx, `UPDATE ci_pr_panels
-		SET retired_at = ?, posting_claimed_at = NULL,
-		    retire_reason = CASE WHEN posted_at IS NULL THEN ? ELSE retire_reason END
-		WHERE github_repo = ? AND pr_number = ? AND head_sha = ? AND retired_at IS NULL`,
-		now.Format(time.RFC3339), PanelRetireReasonSuperseded, source.GithubRepo, source.PRNumber, source.HeadSHA); err != nil {
-		return err
-	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO ci_pr_panels
-		(github_repo, pr_number, head_sha, panel_run_uuid, synthesis_job_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, source.GithubRepo, source.PRNumber, source.HeadSHA,
-		synth.PanelRunUUID, synth.ID, now.Format(time.RFC3339)); err != nil {
-		return err
-	}
-	if err := reserveReviewAttemptTx(ctx, conn, source.GithubRepo, source.PRNumber, source.HeadSHA, now); err != nil {
-		return err
-	}
-	succeeded := active != nil && active.Outcome != nil && (*active.Outcome == PanelOutcomeReviewPosted || *active.Outcome == PanelOutcomeReviewSuppressed)
-	unresolved := ""
-	if active != nil && active.Outcome != nil {
-		switch *active.Outcome {
-		case PanelOutcomeNoReviewPosted, PanelOutcomeGiveupPosted, PanelOutcomeAbandoned:
-			// Timeouts and permanent delivery failures may have no attempt error.
-			// Keep their failure visible while the replacement review runs.
-			unresolved = "Previous CI review did not deliver usable output"
-		}
-	}
-	_, err = conn.ExecContext(ctx, `UPDATE ci_pr_review_attempts
-		SET state = 'pending', attempt = 1, consecutive_genuine_attempts = 0,
-		    first_attempt_at = ?, next_attempt_at = NULL, updated_at = ?,
-		    last_panel_run_uuid = ?,
-		    last_error_class = CASE WHEN ? THEN '' ELSE last_error_class END,
-		    last_error_excerpt = CASE WHEN ? THEN ''
-		      WHEN last_error_excerpt = '' THEN ? ELSE last_error_excerpt END
-		WHERE github_repo = ? AND pr_number = ? AND head_sha = ?`,
-		now.Format(time.RFC3339), now.Format(time.RFC3339), synth.PanelRunUUID, succeeded, succeeded, unresolved,
-		source.GithubRepo, source.PRNumber, source.HeadSHA)
-	return err
-}
-
 // Panel retirement reasons describe the first decision to discard an unposted
 // run. Historical rows and posted history retired only to release ownership
 // keep a NULL reason.
@@ -158,17 +79,10 @@ type CIPanel struct {
 	AllowStalePost bool `json:"allow_stale_post,omitempty"`
 }
 
-// ciPanelColumns is the canonical SELECT column list for scanCIPanel. Kept in
-// one place so every Get* query and the scanner stay in lockstep.
-const ciPanelColumns = `id, github_repo, pr_number, head_sha, panel_run_uuid,
-	synthesis_job_id, created_at, posting_claimed_at, posted_at, retired_at,
-	outcome, first_attempt_at, attempt_count, synthesis_agent, synthesis_model,
-	allow_stale_post`
-
 // scanCIPanel hydrates a CIPanel from a row selecting ciPanelColumns. Nullable
 // columns are scanned through sql.Null* and the timestamps parsed with
 // ParseSQLiteTime, mirroring how review_jobs nullable timestamps are hydrated
-// in applyReviewJobScan.
+// in ApplyReviewJobScan.
 func scanCIPanel(row sqlScanner) (*CIPanel, error) {
 	var p CIPanel
 	var synthesisJobID sql.NullInt64
@@ -232,7 +146,7 @@ const getCIPanelByPRSHAQuery = `SELECT ` + ciPanelColumns + `
 
 // GetCIPanelByPRSHA returns the latest panel mapping for a PR at a specific HEAD SHA.
 // Returns sql.ErrNoRows when no mapping exists.
-func (db *DB) GetCIPanelByPRSHA(githubRepo string, prNumber int, headSHA string) (*CIPanel, error) {
+func GetCIPanelByPRSHA(db *DB, githubRepo string, prNumber int, headSHA string) (*CIPanel, error) {
 	row := db.QueryRow(getCIPanelByPRSHAQuery,
 		githubRepo, prNumber, headSHA)
 	return scanCIPanel(row)
@@ -242,7 +156,7 @@ func (db *DB) GetCIPanelByPRSHA(githubRepo string, prNumber int, headSHA string)
 // specific HEAD SHA. Posted rows are still active for this lookup: a posted
 // same-HEAD mapping means the head was already reviewed and must not be
 // throttled back to pending.
-func (db *DB) GetActiveCIPanelByPRSHA(githubRepo string, prNumber int, headSHA string) (*CIPanel, error) {
+func GetActiveCIPanelByPRSHA(db *DB, githubRepo string, prNumber int, headSHA string) (*CIPanel, error) {
 	return getActiveCIPanelByPRSHA(db, githubRepo, prNumber, headSHA)
 }
 
@@ -261,7 +175,7 @@ const hasPostedCIReviewQuery = `SELECT EXISTS (SELECT 1 FROM ci_pr_panels
 // HasPostedCIReview includes retired history so canceling a rerun cannot make
 // the normal poll forget a review already delivered or intentionally suppressed
 // for this commit.
-func (db *DB) HasPostedCIReview(githubRepo string, prNumber int, headSHA string) (bool, error) {
+func HasPostedCIReview(db *DB, githubRepo string, prNumber int, headSHA string) (bool, error) {
 	var posted bool
 	err := db.QueryRow(hasPostedCIReviewQuery,
 		githubRepo, prNumber, headSHA, PanelOutcomeReviewPosted, PanelOutcomeReviewSuppressed).Scan(&posted)
@@ -270,7 +184,7 @@ func (db *DB) HasPostedCIReview(githubRepo string, prNumber int, headSHA string)
 
 // GetCIPanelBySynthesisJobID returns the panel mapping whose run is finalized
 // by the given synthesis job. Returns sql.ErrNoRows when no mapping exists.
-func (db *DB) GetCIPanelBySynthesisJobID(jobID int64) (*CIPanel, error) {
+func GetCIPanelBySynthesisJobID(db *DB, jobID int64) (*CIPanel, error) {
 	row := db.QueryRow(`SELECT `+ciPanelColumns+`
 		FROM ci_pr_panels
 		WHERE synthesis_job_id = ?`, jobID)
@@ -279,7 +193,7 @@ func (db *DB) GetCIPanelBySynthesisJobID(jobID int64) (*CIPanel, error) {
 
 // GetCIPanelByRunUUID returns the CI panel mapping for a panel run UUID.
 // Returns sql.ErrNoRows when the panel run is not CI-owned.
-func (db *DB) GetCIPanelByRunUUID(panelRunUUID uuid.UUID) (*CIPanel, error) {
+func GetCIPanelByRunUUID(db *DB, panelRunUUID uuid.UUID) (*CIPanel, error) {
 	row := db.QueryRow(`SELECT `+ciPanelColumns+`
 		FROM ci_pr_panels
 		WHERE panel_run_uuid = ?`, panelRunUUID)
@@ -291,7 +205,7 @@ func (db *DB) GetCIPanelByRunUUID(panelRunUUID uuid.UUID) (*CIPanel, error) {
 // synthesis_job_id — all in one BEGIN IMMEDIATE transaction. Returns
 // created=false (and rolls back) when another caller already owns this
 // (repo, pr, sha). F2, F9.
-func (db *DB) CreateCIPanelRun(githubRepo string, prNumber int, headSHA string,
+func CreateCIPanelRun(db *DB, githubRepo string, prNumber int, headSHA string,
 	members []EnqueueOpts, synthesis EnqueueOpts,
 ) (bool, []*ReviewJob, *ReviewJob, error) {
 	machineID, _ := db.GetMachineID() // WRITES on a pooled conn — must precede BEGIN
@@ -315,7 +229,7 @@ func (db *DB) CreateCIPanelRun(githubRepo string, prNumber int, headSHA string,
 		}
 	}()
 
-	created, mems, syn, err := db.createCIPanelRunTx(ctx, conn, githubRepo, prNumber, headSHA, members, synthesis, machineID, now)
+	created, mems, syn, err := createCIPanelRunTx(ctx, db, conn, githubRepo, prNumber, headSHA, members, synthesis, machineID, now)
 	if err != nil {
 		return false, nil, nil, err // deferred rollback fires
 	}
@@ -336,7 +250,7 @@ func (db *DB) CreateCIPanelRun(githubRepo string, prNumber int, headSHA string,
 // synthesis_job_id via exec. The caller owns the transaction (BEGIN/COMMIT/
 // ROLLBACK) exactly like enqueuePanelRunTx. Returns created=false (no rows
 // inserted) when the INSERT OR IGNORE reservation loses to a concurrent caller.
-func (db *DB) createCIPanelRunTx(ctx context.Context, exec execer, githubRepo string, prNumber int, headSHA string,
+func createCIPanelRunTx(ctx context.Context, db *DB, exec execer, githubRepo string, prNumber int, headSHA string,
 	members []EnqueueOpts, synthesis EnqueueOpts, machineID uuid.UUID, now time.Time,
 ) (bool, []*ReviewJob, *ReviewJob, error) {
 	runUUID := uuid.New()
@@ -390,7 +304,7 @@ func (db *DB) createCIPanelRunTx(ctx context.Context, exec execer, githubRepo st
 // to the single caller whose UPDATE matched: posted_at is NULL and the claim is
 // either unset or older than staleWindow (a crashed poster's lease is reclaimable).
 // F3 — guarantees one PR comment per run.
-func (db *DB) ClaimPanelForPosting(id int64, staleWindow time.Duration) (bool, error) {
+func ClaimPanelForPosting(db *DB, id int64, staleWindow time.Duration) (bool, error) {
 	staleArg := fmt.Sprintf("-%d seconds", int64(staleWindow.Seconds()))
 	res, err := db.Exec(`
 		UPDATE ci_pr_panels SET posting_claimed_at = datetime('now')
@@ -409,8 +323,8 @@ func (db *DB) ClaimPanelForPosting(id int64, staleWindow time.Duration) (bool, e
 // the skip decision. Skips also publish for retired retries and posted failures.
 // A rerun changes last_panel_run_uuid, even if it finishes before this claim.
 // A zero ID means no panel exists, so there is no historical CI run to rerun.
-func (db *DB) ClaimPanelForSkip(repo string, pr int, sha string, expected *ReviewAttempt) (int64, error) {
-	panel, err := db.GetCIPanelByPRSHA(repo, pr, sha)
+func ClaimPanelForSkip(db *DB, repo string, pr int, sha string, expected *ReviewAttempt) (int64, error) {
+	panel, err := GetCIPanelByPRSHA(db, repo, pr, sha)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -450,7 +364,7 @@ func (db *DB) ClaimPanelForSkip(repo string, pr int, sha string, expected *Revie
 
 // ReleasePanelPostClaim clears a publication lease, including a skip lease on
 // a posted or retired row, after completion or a failed GitHub request.
-func (db *DB) ReleasePanelPostClaim(id int64) error {
+func ReleasePanelPostClaim(db *DB, id int64) error {
 	_, err := db.Exec(`UPDATE ci_pr_panels SET posting_claimed_at = NULL WHERE id = ?`, id)
 	return err
 }
@@ -471,7 +385,7 @@ func (db *DB) ReleasePanelPostClaim(id int64) error {
 // of terminal metrics. The final status is queued atomically with finalization;
 // an empty status means no delivery is needed. The attempt row may already be
 // gone (deleted by closed-PR cleanup); zero rows affected there is not an error.
-func (db *DB) MarkPanelPosted(id int64, outcome, status, description string) error {
+func MarkPanelPosted(db *DB, id int64, outcome, status, description string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("mark panel posted: begin: %w", err)
@@ -535,7 +449,7 @@ type CIPanelFinalStatus struct {
 }
 
 // GetCIPanelFinalStatuses includes posted panels but excludes superseded runs.
-func (db *DB) GetCIPanelFinalStatuses(githubRepo string) ([]CIPanelFinalStatus, error) {
+func GetCIPanelFinalStatuses(db *DB, githubRepo string) ([]CIPanelFinalStatus, error) {
 	rows, err := db.Query(`SELECT id, github_repo, head_sha, final_status_state, final_status_description
 		FROM ci_pr_panels WHERE github_repo = ? AND posted_at IS NOT NULL
 		  AND retired_at IS NULL AND final_status_state != ''`, githubRepo)
@@ -556,7 +470,7 @@ func (db *DB) GetCIPanelFinalStatuses(githubRepo string) ([]CIPanelFinalStatus, 
 
 // ClaimPanelFinalStatus orders final delivery against explicit reruns. A stale
 // claim is recoverable after the prior publisher exits without acknowledging it.
-func (db *DB) ClaimPanelFinalStatus(id int64, staleWindow time.Duration) (bool, error) {
+func ClaimPanelFinalStatus(db *DB, id int64, staleWindow time.Duration) (bool, error) {
 	res, err := db.Exec(`UPDATE ci_pr_panels SET posting_claimed_at = datetime('now')
 		WHERE id = ? AND posted_at IS NOT NULL AND retired_at IS NULL AND final_status_state != ''
 		  AND (posting_claimed_at IS NULL OR datetime(posting_claimed_at) < datetime('now', ?))`,
@@ -570,7 +484,7 @@ func (db *DB) ClaimPanelFinalStatus(id int64, staleWindow time.Duration) (bool, 
 
 // MarkCIPanelFinalStatusSent acknowledges delivery while retaining the caller's
 // publication lease. The caller releases it once, after finishing its cleanup.
-func (db *DB) MarkCIPanelFinalStatusSent(id int64) error {
+func MarkCIPanelFinalStatusSent(db *DB, id int64) error {
 	_, err := db.Exec(`UPDATE ci_pr_panels
 		SET final_status_state = '', final_status_description = ''
 		WHERE id = ?`, id)
@@ -580,7 +494,7 @@ func (db *DB) MarkCIPanelFinalStatusSent(id int64) error {
 // MarkPanelRetired makes an abandoned panel row non-postable while retaining its
 // created_at timestamp for throttle calculations. The first retirement reason
 // is recorded atomically; subsequent cleanup leaves it unchanged.
-func (db *DB) MarkPanelRetired(id int64, reason string) error {
+func MarkPanelRetired(db *DB, id int64, reason string) error {
 	_, err := db.Exec(`
 		UPDATE ci_pr_panels
 		SET retired_at = datetime('now'), retire_reason = ?, posting_claimed_at = NULL
@@ -592,7 +506,7 @@ func (db *DB) MarkPanelRetired(id int64, reason string) error {
 // only while that run still owns the HEAD. Historical cancellation events can
 // arrive after a successor starts, so retirement and ownership-checked deletion
 // must share a transaction with respect to rerun creation.
-func (db *DB) RetirePanelAndDeleteAttempt(id int64, reason string) error {
+func RetirePanelAndDeleteAttempt(db *DB, id int64, reason string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -622,7 +536,7 @@ func (db *DB) RetirePanelAndDeleteAttempt(id int64, reason string) error {
 // NULL predicate then skips the row) or the marking lands first (the
 // allow_stale_post = 0 predicate here affects zero rows and the caller posts
 // the retained snapshot). Returns whether the row was retired.
-func (db *DB) MarkPanelRetiredIfStalePostDisallowed(id int64, reason string) (bool, error) {
+func MarkPanelRetiredIfStalePostDisallowed(db *DB, id int64, reason string) (bool, error) {
 	res, err := db.Exec(`
 		UPDATE ci_pr_panels
 		SET retired_at = datetime('now'), retire_reason = ?, posting_claimed_at = NULL
@@ -646,7 +560,7 @@ type PanelPRRef struct {
 // advances. Quiet-hours-only deferrals use this to retain the in-flight
 // panel as an interval snapshot instead of superseding it. Returns the
 // number of rows flagged.
-func (db *DB) MarkPanelsAllowStalePost(githubRepo string, prNumber int, newHeadSHA string) (int64, error) {
+func MarkPanelsAllowStalePost(db *DB, githubRepo string, prNumber int, newHeadSHA string) (int64, error) {
 	res, err := db.Exec(`
 		UPDATE ci_pr_panels
 		SET allow_stale_post = 1
@@ -662,7 +576,7 @@ func (db *DB) MarkPanelsAllowStalePost(githubRepo string, prNumber int, newHeadS
 
 // GetActivePanelsForPR returns the un-posted, non-retired panel runs for a
 // (github_repo, pr_number), across HEAD SHAs.
-func (db *DB) GetActivePanelsForPR(githubRepo string, prNumber int) ([]CIPanel, error) {
+func GetActivePanelsForPR(db *DB, githubRepo string, prNumber int) ([]CIPanel, error) {
 	rows, err := db.Query(`SELECT `+ciPanelColumns+`
 		FROM ci_pr_panels
 		WHERE github_repo = ? AND pr_number = ? AND posted_at IS NULL AND retired_at IS NULL`,
@@ -689,7 +603,7 @@ const getUnpostedPanelsForPRQuery = `SELECT ` + ciPanelColumns + `
 
 // GetUnpostedPanelsForPR includes retired runs so cleanup can retry failed
 // cancellations after retirement.
-func (db *DB) GetUnpostedPanelsForPR(githubRepo string, prNumber int) ([]CIPanel, error) {
+func GetUnpostedPanelsForPR(db *DB, githubRepo string, prNumber int) ([]CIPanel, error) {
 	rows, err := db.Query(getUnpostedPanelsForPRQuery,
 		githubRepo, prNumber)
 	if err != nil {
@@ -715,7 +629,7 @@ func (db *DB) GetUnpostedPanelsForPR(githubRepo string, prNumber int) ([]CIPanel
 // mismatch at offset 10 would otherwise make fresh timestamps sort as timed out.
 // Panel created_at remains the immutable CI throttle clock, so restart recovery
 // must not use it as runtime state.
-func (db *DB) GetTimedOutPanels(githubRepo string, maxAge time.Duration) ([]CIPanel, error) {
+func GetTimedOutPanels(db *DB, githubRepo string, maxAge time.Duration) ([]CIPanel, error) {
 	cutoff := fmt.Sprintf("-%d seconds", int64(maxAge.Seconds()))
 	rows, err := db.Query(`SELECT `+ciPanelColumns+`
 		FROM ci_pr_panels
@@ -749,7 +663,7 @@ func (db *DB) GetTimedOutPanels(githubRepo string, maxAge time.Duration) ([]CIPa
 // GetUnpostedTerminalPanels returns panel rows whose synthesis job is terminal
 // (done or failed) but that were never posted — the dropped-event / crash
 // recovery set for the spec §10 posting reconcile.
-func (db *DB) GetUnpostedTerminalPanels(githubRepo string) ([]CIPanel, error) {
+func GetUnpostedTerminalPanels(db *DB, githubRepo string) ([]CIPanel, error) {
 	rows, err := db.Query(`
 		SELECT `+ciPanelColumns+`
 		FROM ci_pr_panels
@@ -778,7 +692,7 @@ func (db *DB) GetUnpostedTerminalPanels(githubRepo string) ([]CIPanel, error) {
 // have an un-posted panel run, so the poll loop can check whether those PRs are
 // still open (closed-PR cleanup). Retired runs remain candidates only while
 // they have jobs to cancel; completed cleanup retains the delivery mapping.
-func (db *DB) GetPendingPanelPRs(githubRepo string) ([]PanelPRRef, error) {
+func GetPendingPanelPRs(db *DB, githubRepo string) ([]PanelPRRef, error) {
 	rows, err := db.Query(`
 		SELECT DISTINCT github_repo, pr_number
 		FROM ci_pr_panels
@@ -807,7 +721,7 @@ func (db *DB) GetPendingPanelPRs(githubRepo string) ([]PanelPRRef, error) {
 // panel-based successor to LatestBatchTimeForPR, used by the CI poller's
 // throttle check. Timestamps are parsed with ParseSQLiteTime, matching the
 // other ci_pr_panels scanners.
-func (db *DB) LatestPanelTimeForPR(githubRepo string, prNumber int) (time.Time, error) {
+func LatestPanelTimeForPR(db *DB, githubRepo string, prNumber int) (time.Time, error) {
 	var createdAt sql.NullString
 	err := db.QueryRow(`SELECT created_at FROM ci_pr_panels
 		WHERE github_repo = ? AND pr_number = ?
@@ -835,8 +749,8 @@ var ErrPanelRunCanceled = errors.New("panel run is canceled")
 // queued before the member turns terminal, so the panel's synthesis stays
 // blocked until they finish too. It returns false when the worker no longer
 // owns the job, and ErrPanelRunCanceled when the run was canceled or retired.
-func (db *DB) SplitPanelMemberJob(
-	ctx context.Context, job *ReviewJob, workerID string, parts []string, reason string,
+func SplitPanelMemberJob(
+	ctx context.Context, db *DB, job *ReviewJob, workerID string, parts []string, reason string,
 ) (bool, []*ReviewJob, error) {
 	if job.PanelRole != PanelRoleMember || job.PanelRunUUID == nil {
 		return false, nil, fmt.Errorf("job %d is not a panel member", job.ID)
@@ -937,4 +851,93 @@ func (db *DB) SplitPanelMemberJob(
 	}
 	committed = true
 	return true, jobs, nil
+}
+
+// EnqueuePanelRerun atomically creates one replacement for a source panel and
+// records the result. Repeating a request ID always returns its original
+// result. A different request returns an existing successor only while that
+// panel is active; once it finishes, the source may be rerun again.
+func EnqueuePanelRerun(
+	db *DB, members []EnqueueOpts, synthesis EnqueueOpts, requestID uuid.UUID, sourceJobID int64,
+) ([]*ReviewJob, *ReviewJob, bool, error) {
+	return db.EnqueuePanelRerunWith(members, synthesis, requestID, sourceJobID, rerunCIPanelTx)
+}
+
+// rerunCIPanelTx transfers CI ownership to an explicit rerun in the same
+// transaction as its jobs and request ledger. The original PR HEAD stays frozen;
+// the poster still verifies that target before publishing the new result.
+func rerunCIPanelTx(ctx context.Context, conn *sql.Conn, sourceJobID int64, synth *ReviewJob, now time.Time) error {
+	source, err := scanCIPanel(conn.QueryRowContext(ctx, `SELECT `+ciPanelColumns+`
+		FROM ci_pr_panels WHERE synthesis_job_id = ?`, sourceJobID))
+	if errors.Is(err, sql.ErrNoRows) {
+		found, err := rerunCIBranchReviewTx(ctx, conn, sourceJobID, synth, now)
+		if err != nil || found {
+			return err
+		}
+		if synth.Source == JobSourceCI || synth.Source == JobSourceCIBranch {
+			return ErrCIPanelTargetMissing
+		}
+		return nil // local panel, not a CI rerun
+	}
+	if err != nil {
+		return err
+	}
+	// Skip publication can own a retired retry or a posted failure. Check the
+	// latest mapping as well as the active one before transferring its HEAD.
+	var claimedAt sql.NullString
+	if err := conn.QueryRowContext(ctx, `SELECT posting_claimed_at FROM ci_pr_panels
+		WHERE github_repo = ? AND pr_number = ? AND head_sha = ? ORDER BY id DESC LIMIT 1`,
+		source.GithubRepo, source.PRNumber, source.HeadSHA).Scan(&claimedAt); err != nil {
+		return err
+	}
+	if claimedAt.Valid && !ParseSQLiteTime(claimedAt.String).Before(now.Add(-PanelPostingStaleWindow)) {
+		return ErrCIPanelActive
+	}
+	active, err := scanCIPanel(conn.QueryRowContext(ctx, `SELECT `+ciPanelColumns+`
+		FROM ci_pr_panels WHERE github_repo = ? AND pr_number = ? AND head_sha = ? AND retired_at IS NULL`,
+		source.GithubRepo, source.PRNumber, source.HeadSHA))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if active != nil && active.PostedAt == nil &&
+		(active.ID != source.ID || active.PostingClaimedAt != nil) {
+		return ErrCIPanelActive
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE ci_pr_panels
+		SET retired_at = ?, posting_claimed_at = NULL,
+		    retire_reason = CASE WHEN posted_at IS NULL THEN ? ELSE retire_reason END
+		WHERE github_repo = ? AND pr_number = ? AND head_sha = ? AND retired_at IS NULL`,
+		now.Format(time.RFC3339), PanelRetireReasonSuperseded, source.GithubRepo, source.PRNumber, source.HeadSHA); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO ci_pr_panels
+		(github_repo, pr_number, head_sha, panel_run_uuid, synthesis_job_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, source.GithubRepo, source.PRNumber, source.HeadSHA,
+		synth.PanelRunUUID, synth.ID, now.Format(time.RFC3339)); err != nil {
+		return err
+	}
+	if err := reserveReviewAttemptTx(ctx, conn, source.GithubRepo, source.PRNumber, source.HeadSHA, now); err != nil {
+		return err
+	}
+	succeeded := active != nil && active.Outcome != nil && (*active.Outcome == PanelOutcomeReviewPosted || *active.Outcome == PanelOutcomeReviewSuppressed)
+	unresolved := ""
+	if active != nil && active.Outcome != nil {
+		switch *active.Outcome {
+		case PanelOutcomeNoReviewPosted, PanelOutcomeGiveupPosted, PanelOutcomeAbandoned:
+			// Timeouts and permanent delivery failures may have no attempt error.
+			// Keep their failure visible while the replacement review runs.
+			unresolved = "Previous CI review did not deliver usable output"
+		}
+	}
+	_, err = conn.ExecContext(ctx, `UPDATE ci_pr_review_attempts
+		SET state = 'pending', attempt = 1, consecutive_genuine_attempts = 0,
+		    first_attempt_at = ?, next_attempt_at = NULL, updated_at = ?,
+		    last_panel_run_uuid = ?,
+		    last_error_class = CASE WHEN ? THEN '' ELSE last_error_class END,
+		    last_error_excerpt = CASE WHEN ? THEN ''
+		      WHEN last_error_excerpt = '' THEN ? ELSE last_error_excerpt END
+		WHERE github_repo = ? AND pr_number = ? AND head_sha = ?`,
+		now.Format(time.RFC3339), now.Format(time.RFC3339), synth.PanelRunUUID, succeeded, succeeded, unresolved,
+		source.GithubRepo, source.PRNumber, source.HeadSHA)
+	return err
 }

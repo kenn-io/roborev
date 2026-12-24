@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 const legacyFindingsMarkdown = "## Review Findings\n\n" +
@@ -41,7 +42,7 @@ func seedLegacyMarkdownReview(t *testing.T, db *storage.DB, repoID int64, name, 
 	t.Helper()
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
-	tx := beginSeedTx(t, db)
+	tx := storagetest.BeginSeedTx(t, db)
 	fixture := seedLegacyMarkdownReviewTx(t, db, tx, machineID, repoID, name, markdown, verdict, closed)
 	require.NoError(t, tx.Commit())
 	return fixture
@@ -56,7 +57,7 @@ func seedLegacyMarkdownReviewTx(t *testing.T, db *storage.DB, tx *sql.Tx, machin
 	fixture := legacyFixture{jobID: job.ID, markdown: markdown, verdict: verdict, closed: closed, createdAt: "2026-01-05 00:00:00"}
 	_, err = tx.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, created_at, updated_at, closed, verdict_bool, uuid, synced_at)
  VALUES (?, 'test', ?, ?, ?, ?, ?, ?, '2026-01-06T00:00:00Z')`,
-		job.ID, markdown, fixture.createdAt, "2026-01-05T00:00:00Z", closed, verdict, testUUID("legacy-"+name))
+		job.ID, markdown, fixture.createdAt, "2026-01-05T00:00:00Z", closed, verdict, storagetest.TestUUID("legacy-"+name))
 	require.NoError(t, err)
 	return fixture
 }

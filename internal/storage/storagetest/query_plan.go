@@ -1,4 +1,4 @@
-package reports
+package storagetest
 
 import (
 	"strings"
@@ -9,7 +9,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func queryPlan(t *testing.T, q storage.Querier, query string, args ...any) string {
+func QueryPlan(t *testing.T, q storage.Querier, query string, args ...any) string {
 	t.Helper()
 	rows, err := q.Query("EXPLAIN QUERY PLAN "+query, args...)
 	require.NoError(t, err)

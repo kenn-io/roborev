@@ -206,7 +206,8 @@ func NewWorkerPool(db *storage.DB, cfgGetter events.ConfigGetter, numWorkers int
 			broadcaster.Broadcast(event)
 		})
 	}
-	pool.BudgetRouter = NewBudgetRouter(db, pool.isAgentCoolingDown)
+	spend := func(day time.Time) (storage.CostAggregate, error) { return storage.GetBudgetSpend(db, day) }
+	pool.BudgetRouter = NewBudgetRouter(spend, pool.isAgentCoolingDown)
 	return pool
 }
 
@@ -1010,7 +1011,7 @@ func (wp *WorkerPool) JobRequiresCIExactCheckout(job *storage.ReviewJob) (bool, 
 	if wp.db == nil {
 		return false, nil
 	}
-	if _, err := wp.db.GetCIPanelByRunUUID(*job.PanelRunUUID); err != nil {
+	if _, err := storage.GetCIPanelByRunUUID(wp.db, *job.PanelRunUUID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}

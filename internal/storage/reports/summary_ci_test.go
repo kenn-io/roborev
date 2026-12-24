@@ -11,13 +11,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 var ciSummarySince = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 
 func summaryPanel(t *testing.T, db *storage.DB, repo string, pr int, key string, synthesis any) int64 {
 	t.Helper()
-	result, err := db.ExecContext(t.Context(), `INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, synthesis_job_id, created_at) VALUES (?, ?, ?, ?, ?, '2026-01-03T00:00:00Z')`, repo, pr, key, testUUID(key), synthesis)
+	result, err := db.ExecContext(t.Context(), `INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, synthesis_job_id, created_at) VALUES (?, ?, ?, ?, ?, '2026-01-03T00:00:00Z')`, repo, pr, key, storagetest.TestUUID(key), synthesis)
 	require.NoError(t, err)
 	id, err := result.LastInsertId()
 	require.NoError(t, err)
@@ -26,7 +28,7 @@ func summaryPanel(t *testing.T, db *storage.DB, repo string, pr int, key string,
 
 func TestGetSummary_CI(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	s, err := GetSummary(db, SummaryOptions{Since: ciSummarySince})
 	require.NoError(t, err)
 	assert.Nil(t, s.CI)
@@ -71,13 +73,13 @@ func TestGetSummary_CI(t *testing.T) {
 
 func TestGetSummary_CIFiltersAndCost(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/ci-summary")
-	other := createRepo(t, db, "/tmp/ci-summary-other")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/ci-summary")
+	other := storagetest.CreateRepo(t, db, "/tmp/ci-summary-other")
 	addJob := func(repoID int64, branch, key, status, usage string, invoked bool) int64 {
 		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repoID, GitRef: key, Agent: "test", Branch: branch})
 		require.NoError(t, err)
-		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET panel_run_uuid=?, status=?, token_usage=?, agent_invoked=?, started_at='2025-12-01', finished_at='2025-12-02', enqueued_at='2025-12-01' WHERE id=?`, testUUID(key), status, usage, invoked, job.ID)
+		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET panel_run_uuid=?, status=?, token_usage=?, agent_invoked=?, started_at='2025-12-01', finished_at='2025-12-02', enqueued_at='2025-12-01' WHERE id=?`, storagetest.TestUUID(key), status, usage, invoked, job.ID)
 		require.NoError(t, err)
 		return job.ID
 	}
@@ -127,7 +129,7 @@ func TestGetSummary_CIFiltersAndCost(t *testing.T) {
 
 func TestGetSummary_CITurnaroundUnavailable(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	for i, stamp := range []string{"", "invalid", "2026-01-04"} {
 		id := summaryPanel(t, db, "acme/api", i+1, fmt.Sprint(i), nil)
 		_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_panels SET posted_at='2026-01-03',first_attempt_at=NULLIF(?, '') WHERE id=?`, stamp, id)
@@ -206,7 +208,7 @@ func TestAggregateCIPanels_PRTies(t *testing.T) {
 // started within one hour of each other form a peak.
 func TestGetSummary_CIPeakHourRuns(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	stamps := map[int][]string{
 		// Twelve runs, one per day or more apart: no burst.
 		1: {
@@ -246,12 +248,12 @@ func TestGetSummary_CIPeakHourRuns(t *testing.T) {
 
 func TestGetSummary_CIPostedRetirementAndOldCosts(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/ci-cost-history")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/ci-cost-history")
 	for _, key := range []string{"finalized", "outside"} {
 		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: key, Agent: "test"})
 		require.NoError(t, err)
-		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET panel_run_uuid=?,status='done',agent_invoked=1,token_usage='{"has_cost":true,"cost_usd":2}',started_at='2026-01-04',finished_at='2026-01-04' WHERE id=?`, testUUID(key), job.ID)
+		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET panel_run_uuid=?,status='done',agent_invoked=1,token_usage='{"has_cost":true,"cost_usd":2}',started_at='2026-01-04',finished_at='2026-01-04' WHERE id=?`, storagetest.TestUUID(key), job.ID)
 		require.NoError(t, err)
 		id := summaryPanel(t, db, "acme/api", 1, key, job.ID)
 		if key == "outside" {

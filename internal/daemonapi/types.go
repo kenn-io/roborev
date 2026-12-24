@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/tokens"
 )
@@ -149,8 +150,8 @@ type ListJobsOutput struct {
 		Jobs          []storage.ReviewJob `json:"jobs"`
 		HasMore       bool                `json:"has_more"`
 		NextCursor    *string             `json:"next_cursor" doc:"Opaque resume cursor when more jobs are available"`
-		Stats         *storage.JobStats   `json:"stats,omitempty"`
-		FilteredStats *storage.JobStats   `json:"filtered_stats,omitempty"`
+		Stats         *listing.JobStats   `json:"stats,omitempty"`
+		FilteredStats *listing.JobStats   `json:"filtered_stats,omitempty"`
 	}
 }
 
@@ -509,7 +510,7 @@ type ListReposInput struct {
 // ListReposOutput is the response for GET /api/repos.
 type ListReposOutput struct {
 	Body struct {
-		Repos      []storage.RepoWithCount `json:"repos"`
+		Repos      []listing.RepoWithCount `json:"repos"`
 		TotalCount int                     `json:"total_count"`
 	}
 }
@@ -615,7 +616,7 @@ type ListBranchesInput struct {
 // ListBranchesOutput is the response for GET /api/branches.
 type ListBranchesOutput struct {
 	Body struct {
-		Branches       []storage.BranchWithCount `json:"branches"`
+		Branches       []listing.BranchWithCount `json:"branches"`
 		TotalCount     int                       `json:"total_count"`
 		NullsRemaining int                       `json:"nulls_remaining"`
 	}

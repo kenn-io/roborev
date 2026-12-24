@@ -17,13 +17,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 type fakeBackend struct {
 	Backend
 	statusFn       func(context.Context) (*storage.DaemonStatus, error)
-	listReposFn    func(context.Context, ReposQuery) ([]storage.RepoWithCount, error)
-	listBranchesFn func(context.Context, string) ([]storage.BranchWithCount, error)
+	listReposFn    func(context.Context, ReposQuery) ([]listing.RepoWithCount, error)
+	listBranchesFn func(context.Context, string) ([]listing.BranchWithCount, error)
 	listJobsFn     func(context.Context, JobsQuery) (JobsPage, error)
 	getReviewFn    func(context.Context, ReviewRef) (*storage.Review, error)
 	listCommentsFn func(context.Context, CommentRef) ([]storage.Response, error)
@@ -38,14 +39,14 @@ func (f *fakeBackend) Status(ctx context.Context) (*storage.DaemonStatus, error)
 	return f.statusFn(ctx)
 }
 
-func (f *fakeBackend) ListRepos(ctx context.Context, q ReposQuery) ([]storage.RepoWithCount, error) {
+func (f *fakeBackend) ListRepos(ctx context.Context, q ReposQuery) ([]listing.RepoWithCount, error) {
 	if f.listReposFn == nil {
 		return nil, nil
 	}
 	return f.listReposFn(ctx, q)
 }
 
-func (f *fakeBackend) ListBranches(ctx context.Context, repoPath string) ([]storage.BranchWithCount, error) {
+func (f *fakeBackend) ListBranches(ctx context.Context, repoPath string) ([]listing.BranchWithCount, error) {
 	if f.listBranchesFn == nil {
 		return nil, nil
 	}
@@ -669,7 +670,7 @@ func TestGetReviewGivesPanelMemberItsSynthesisParent(t *testing.T) {
 func TestBackendErrorsCarryStableCodes(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	backend := &fakeBackend{listReposFn: func(context.Context, ReposQuery) ([]storage.RepoWithCount, error) {
+	backend := &fakeBackend{listReposFn: func(context.Context, ReposQuery) ([]listing.RepoWithCount, error) {
 		return nil, NewError(ErrorCodeUnavailable, "daemon is restarting")
 	}}
 	session := connectSession(t, backend)

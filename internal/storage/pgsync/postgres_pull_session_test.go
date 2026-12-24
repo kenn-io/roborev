@@ -10,12 +10,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestIntegration_PullFailureKeepsCursorAndRetries(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	env := newIntegrationEnv(t)
 	seedPullHistory(t, env.Pool, 101)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	_, pageCursor, err := env.Pool.PullJobs(t.Context(), machineID, "", 100)
@@ -52,15 +54,15 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 	require.NoError(t, err)
 	var identity string
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT identity FROM repos LIMIT 1`).Scan(&identity))
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/synthetic/repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/synthetic/repo")
 	require.NoError(t, SetRepoIdentity(db, repo.ID, identity))
 	id, err := db.EnqueueAutoDesignJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "main", ReviewType: "design"})
 	require.NoError(t, err)
 	require.NotZero(t, id)
 	_, err = db.ClaimJob("worker")
 	require.NoError(t, err)
-	require.NoError(t, db.CompleteJob(id, "test", string(reviewFixtureJSON("No issues found."))))
+	require.NoError(t, db.CompleteJob(id, "test", string(testutil.ReviewFixtureJSON("No issues found."))))
 	worker := startSyncWorkerNoSync(t, db, env.pgURL, "local", "1h")
 	cur := pushCursor{}
 	require.NoError(t, worker.syncPass(time.Minute, &cur))

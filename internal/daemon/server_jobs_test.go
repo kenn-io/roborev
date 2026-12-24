@@ -26,6 +26,7 @@ import (
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
@@ -37,8 +38,8 @@ import (
 type listJobsResponse struct {
 	Jobs          []storage.ReviewJob `json:"jobs"`
 	HasMore       bool                `json:"has_more"`
-	Stats         storage.JobStats    `json:"stats"`
-	FilteredStats *storage.JobStats   `json:"filtered_stats"`
+	Stats         listing.JobStats    `json:"stats"`
+	FilteredStats *listing.JobStats   `json:"filtered_stats"`
 }
 
 // fetchJobs calls GET /api/jobs via the mux, asserts HTTP 200,
@@ -284,7 +285,7 @@ func TestListJobsWithSearch(t *testing.T) {
 	require.NoError(t, err)
 	members := []storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test", PanelMemberIndex: 0}}
 	synthesis := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test"}
-	_, _, synth, err := db.CreateCIPanelRun("o/r", 4242, "cafe000", members, synthesis)
+	_, _, synth, err := storage.CreateCIPanelRun(db, "o/r", 4242, "cafe000", members, synthesis)
 	require.NoError(t, err)
 
 	t.Run("ref prefix", func(t *testing.T) {
@@ -1670,7 +1671,7 @@ func TestHandleListJobsJobTypeFilter(t *testing.T) {
 
 		var resp struct {
 			Jobs  []storage.ReviewJob `json:"jobs"`
-			Stats storage.JobStats    `json:"stats"`
+			Stats listing.JobStats    `json:"stats"`
 		}
 		testutil.DecodeJSON(t, w, &resp)
 
@@ -1685,7 +1686,7 @@ func TestHandleListJobsJobTypeFilter(t *testing.T) {
 
 		var resp struct {
 			Jobs  []storage.ReviewJob `json:"jobs"`
-			Stats storage.JobStats    `json:"stats"`
+			Stats listing.JobStats    `json:"stats"`
 		}
 		testutil.DecodeJSON(t, w, &resp)
 
@@ -1699,13 +1700,13 @@ func TestHandleListJobsJobTypeFilter(t *testing.T) {
 
 		var resp struct {
 			Jobs  []storage.ReviewJob `json:"jobs"`
-			Stats storage.JobStats    `json:"stats"`
+			Stats listing.JobStats    `json:"stats"`
 		}
 		testutil.DecodeJSON(t, w, &resp)
 
 		require.Len(t, resp.Jobs, 1, "Expected 1 non-fix job, got %d", len(resp.Jobs))
 		assert.NotEqual(t, storage.JobTypeFix, resp.Jobs[0].JobType)
-		assert.Equal(t, storage.JobStats{
+		assert.Equal(t, listing.JobStats{
 			Done:   1,
 			Closed: 0,
 			Open:   1,
@@ -1770,7 +1771,7 @@ func TestHandleListJobsRepoPrefixFilter(t *testing.T) {
 
 		var resp struct {
 			Jobs  []storage.ReviewJob `json:"jobs"`
-			Stats storage.JobStats    `json:"stats"`
+			Stats listing.JobStats    `json:"stats"`
 		}
 		testutil.DecodeJSON(t, w, &resp)
 
@@ -2183,7 +2184,7 @@ func TestHandleEnqueueMinSeverity(t *testing.T) {
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 		require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
 
-		jobs, err := db.ListJobs("", "", 0, 0)
+		jobs, err := listing.ListJobs(db, "", "", 0, 0)
 		require.NoError(t, err)
 		require.Len(t, jobs, 1)
 		assert.Equal(t, "high", jobs[0].MinSeverity)

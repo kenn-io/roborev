@@ -135,7 +135,7 @@ func stubCIPollerGitHubSideEffects(p *CIPoller) {
 // It fails the test if no panel mapping exists.
 func (h *ciPollerHarness) panelMembers(t *testing.T, ghRepo string, pr int, headSHA string) []storage.ReviewJob {
 	t.Helper()
-	panel, err := h.DB.GetCIPanelByPRSHA(ghRepo, pr, headSHA)
+	panel, err := storage.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
 	require.NoError(t, err, "GetCIPanelByPRSHA(%s,%d,%s)", ghRepo, pr, headSHA)
 	require.NotNil(t, panel)
 	members, err := h.DB.GetPanelMembers(panel.PanelRunUUID)
@@ -146,7 +146,7 @@ func (h *ciPollerHarness) panelMembers(t *testing.T, ghRepo string, pr int, head
 // hasPanel reports whether a panel run exists for a PR at a HEAD SHA.
 func (h *ciPollerHarness) hasPanel(t *testing.T, ghRepo string, pr int, headSHA string) bool {
 	t.Helper()
-	_, err := h.DB.GetCIPanelByPRSHA(ghRepo, pr, headSHA)
+	_, err := storage.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
 	if err == nil {
 		return true
 	}
@@ -896,9 +896,9 @@ func TestCIPollerProcessPR_SkipsConfiguredLabel(t *testing.T) {
 				reason = "Review skipped: draft"
 			}
 			if tc.backoff {
-				_, err := h.DB.ReserveReviewAttempt("acme/api", pr.Number, pr.HeadRefOid, time.Now())
+				_, err := storage.ReserveReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid, time.Now())
 				require.NoError(t, err)
-				require.NoError(t, h.DB.DeferReviewAttempt("acme/api", pr.Number, pr.HeadRefOid,
+				require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
 					"transient", "provider unavailable", nil, time.Now().Add(time.Hour), false))
 			}
 			require.NoError(t, h.Poller.ProcessPR(t.Context(), "acme/api", pr, h.Cfg))
@@ -908,7 +908,7 @@ func TestCIPollerProcessPR_SkipsConfiguredLabel(t *testing.T) {
 				assert.Zero(fetches, "skip before fetching or preparing agent work")
 				assert.Equal([]jobtest.CapturedStatus{{Repo: "acme/api", SHA: pr.HeadRefOid, State: "success", Desc: reason}}, *statuses)
 				assert.Equal([]jobtest.CapturedSkippedCheck{{Repo: "acme/api", SHA: pr.HeadRefOid, Summary: reason}}, *checks)
-				attempt, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
+				attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				assert.Nil(attempt)
 			} else {
@@ -1172,7 +1172,7 @@ func TestCIPollerAllowCodeowners(t *testing.T) {
 // synthesis job ID so the caller can fire its review.completed/failed event.
 func (h *ciPollerHarness) drivePanelOutcome(t *testing.T, ghRepo string, pr int, headSHA, outcome string) int64 {
 	t.Helper()
-	panel, err := h.DB.GetCIPanelByPRSHA(ghRepo, pr, headSHA)
+	panel, err := storage.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
 	require.NoError(t, err)
 	members, err := h.DB.GetPanelMembers(panel.PanelRunUUID)
 	require.NoError(t, err)
@@ -1225,9 +1225,9 @@ func TestRetrySweepReenqueuesAfterTransient(t *testing.T) {
 
 	// First run: reserve-on-enqueue creates the attempt row (pending).
 	require.NoError(t, h.Poller.ProcessPR(t.Context(), "acme/api", pr, h.Cfg))
-	first, err := h.DB.GetCIPanelByPRSHA("acme/api", 90, headSHA)
+	first, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 90, headSHA)
 	require.NoError(t, err)
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 90, headSHA)
+	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 90, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, attempt, "reserve-on-enqueue created the attempt row")
 	assert.Equal("pending", attempt.State, "attempt starts pending")
@@ -1238,7 +1238,7 @@ func TestRetrySweepReenqueuesAfterTransient(t *testing.T) {
 
 	assert.Empty(*comments, "all-transient first run posts no comment")
 	assert.True(h.panelRetiredAt(t, first.ID), "first run retired after defer")
-	attempt, err = h.DB.GetReviewAttempt("acme/api", 90, headSHA)
+	attempt, err = storage.GetReviewAttempt(h.DB, "acme/api", 90, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	assert.Equal("deferred", attempt.State, "attempt deferred for retry")
@@ -1252,13 +1252,13 @@ func TestRetrySweepReenqueuesAfterTransient(t *testing.T) {
 	// Retry sweep re-enqueues a fresh panel run for the same (repo, pr, sha).
 	require.NoError(t, h.Poller.RetryDueReviewAttempts(t.Context(), "acme/api", []GhPR{pr}, h.Cfg))
 
-	attempt, err = h.DB.GetReviewAttempt("acme/api", 90, headSHA)
+	attempt, err = storage.GetReviewAttempt(h.DB, "acme/api", 90, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	assert.Equal("pending", attempt.State, "claimed due attempt flips back to pending")
 	assert.Equal(2, attempt.Attempt, "retry sweep bumps the attempt count")
 
-	second, err := h.DB.GetActiveCIPanelByPRSHA("acme/api", 90, headSHA)
+	second, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 90, headSHA)
 	require.NoError(t, err)
 	assert.NotEqual(first.PanelRunUUID, second.PanelRunUUID, "sweep created a fresh panel run")
 
@@ -1271,7 +1271,7 @@ func TestRetrySweepReenqueuesAfterTransient(t *testing.T) {
 	assert.True(h.panelPostedAt(t, second.ID), "re-run panel finalized")
 	assert.Equal("success", (*statuses)[len(*statuses)-1].State, "successful re-run sets success status")
 
-	attempt, err = h.DB.GetReviewAttempt("acme/api", 90, headSHA)
+	attempt, err = storage.GetReviewAttempt(h.DB, "acme/api", 90, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	assert.Equal("done", attempt.State, "attempt ends done after a successful re-run")
@@ -1396,10 +1396,10 @@ func TestCIPollerStartMakesTransientAttemptsDue(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 	now := time.Now()
 
-	created, err := db.ReserveReviewAttempt("acme/api", 42, "head-startup", now)
+	created, err := storage.ReserveReviewAttempt(db, "acme/api", 42, "head-startup", now)
 	require.NoError(t, err)
 	require.True(t, created)
-	require.NoError(t, db.DeferReviewAttempt("acme/api", 42, "head-startup", "transient", "quota", daemontest.UUIDPtr("run"),
+	require.NoError(t, storage.DeferReviewAttempt(db, "acme/api", 42, "head-startup", "transient", "quota", daemontest.UUIDPtr("run"),
 		now.Add(time.Hour), false))
 
 	cfg := config.DefaultConfig()
@@ -1410,7 +1410,7 @@ func TestCIPollerStartMakesTransientAttemptsDue(t *testing.T) {
 	require.NoError(t, p.Start())
 	p.Stop()
 
-	due, err := db.GetDueReviewAttempts("acme/api", time.Now())
+	due, err := storage.GetDueReviewAttempts(db, "acme/api", time.Now())
 	require.NoError(t, err)
 	require.Len(t, due, 1)
 	assert.Equal(t, "head-startup", due[0].HeadSHA)
@@ -2419,7 +2419,7 @@ func TestCIPollerProcessPR_AutoClonesUnknownRepo(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("org/newrepo", 1, "abc123")
+	panel, err := storage.GetCIPanelByPRSHA(db, "org/newrepo", 1, "abc123")
 	require.NoError(t, err, "expected CI panel run created via auto-clone")
 	require.NotNil(t, panel)
 }
@@ -2595,7 +2595,7 @@ func TestCIPollerProcessPR_ThrottlesRecentPR(t *testing.T) {
 	require.NoError(t, err, "first processPR")
 	assert.True(h.hasPanel(t, "acme/api", 70, "first-sha"), "expected panel for first push")
 
-	firstPanel, err := h.DB.GetCIPanelByPRSHA("acme/api", 70, "first-sha")
+	firstPanel, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 70, "first-sha")
 	require.NoError(t, err)
 	firstSynth, err := h.DB.GetSynthesisJob(firstPanel.PanelRunUUID)
 	require.NoError(t, err)
@@ -2614,7 +2614,7 @@ func TestCIPollerProcessPR_ThrottlesRecentPR(t *testing.T) {
 
 	assert.False(h.hasPanel(t, "acme/api", 70, "second-sha"),
 		"throttled second push must not create a run")
-	active, err := h.DB.GetActivePanelsForPR("acme/api", 70)
+	active, err := storage.GetActivePanelsForPR(h.DB, "acme/api", 70)
 	require.NoError(t, err)
 	assert.Empty(active, "first-sha run must be retired on throttled new HEAD")
 	assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, firstSynth.ID), "first synthesis canceled")
@@ -2657,9 +2657,9 @@ func TestCIPollerProcessPR_DistinguishesSameHeadReplayFromCrossHeadThrottle(t *t
 		t.Context(), "acme/api",
 		GhPR{Number: 73, HeadRefOid: "reviewed-sha", BaseRefName: "main"}, h.Cfg)
 	require.NoError(t, err, "first processPR")
-	panel, err := h.DB.GetCIPanelByPRSHA("acme/api", 73, "reviewed-sha")
+	panel, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 73, "reviewed-sha")
 	require.NoError(t, err)
-	require.NoError(t, h.DB.MarkPanelPosted(panel.ID, storage.PanelOutcomeReviewPosted, "", ""))
+	require.NoError(t, storage.MarkPanelPosted(h.DB, panel.ID, storage.PanelOutcomeReviewPosted, "", ""))
 
 	captured := h.CaptureCommitStatuses()
 	err = h.Poller.ProcessPR(
@@ -2697,7 +2697,7 @@ func TestCIPollerProcessPR_LegacyCIReviewDoesNotSuppressPanel(t *testing.T) {
 		Agent:  "codex",
 	})
 	require.NoError(t, err)
-	require.NoError(t, h.DB.RecordCIReview("acme/api", 73, "legacy-sha", legacyJob.ID))
+	require.NoError(t, storage.RecordCIReview(h.DB, "acme/api", 73, "legacy-sha", legacyJob.ID))
 
 	err = h.Poller.ProcessPR(
 		t.Context(), "acme/api",
@@ -3408,7 +3408,7 @@ func TestCIPollerProcessPR_NoAgentStillSupersedes(t *testing.T) {
 	assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, priorSynth.ID), "prior synthesis canceled")
 	assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, priorMembers[0].ID), "prior member canceled")
 	assert.Contains(canceled, priorSynth.ID, "prior synthesis worker killed")
-	rows, err := h.DB.GetActivePanelsForPR("acme/api", 92)
+	rows, err := storage.GetActivePanelsForPR(h.DB, "acme/api", 92)
 	require.NoError(t, err)
 	assert.Empty(rows, "stale prior mapping deleted")
 
@@ -3487,7 +3487,7 @@ func TestProcessPRCreatesPanelRunWithFrozenDesignBinaryEvidence(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 5, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 5, head)
 	require.NoError(t, err)
 	require.NotNil(t, panel)
 	require.NotNil(t, panel.SynthesisJobID, "synthesis job backfilled")
@@ -3543,7 +3543,7 @@ func TestProcessPRAutoDesignUsesConfiguredBackupModel(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 14, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 14, head)
 	require.NoError(t, err)
 	require.NotNil(t, panel)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
@@ -3585,7 +3585,7 @@ func TestProcessPRAutoDesignPersistsNamedACPBackupSnapshot(t *testing.T) {
 		Number: 16, HeadRefOid: head, BaseRefName: "main",
 	}, cfg)
 	require.NoError(t, err)
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 16, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 16, head)
 	require.NoError(t, err)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
 	require.NoError(t, err)
@@ -3627,7 +3627,7 @@ func TestProcessPRAutoDesignUsesCIModelOverride(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 15, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 15, head)
 	require.NoError(t, err)
 	require.NotNil(t, panel)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
@@ -3710,7 +3710,7 @@ func TestProcessPRSynthesisAndMembersUseSeparateMinSeverity(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 12, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 12, head)
 	require.NoError(t, err)
 	require.NotNil(t, panel)
 
@@ -3781,7 +3781,7 @@ func TestProcessPRNamedPanelMembers(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 6, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 6, head)
 	require.NoError(t, err)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
 	require.NoError(t, err)
@@ -3822,7 +3822,7 @@ func TestProcessPRNamedPanelACPMemberReplacesInheritedWorkflowModel(t *testing.T
 	}, cfg)
 	require.NoError(t, err)
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 17, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 17, head)
 	require.NoError(t, err)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
 	require.NoError(t, err)
@@ -3871,7 +3871,7 @@ func TestProcessPRNamedPanelMemberUsesBackupModelWhenPreferredUnavailable(t *tes
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 15, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 15, head)
 	require.NoError(t, err)
 	require.NotNil(t, panel)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
@@ -3913,7 +3913,7 @@ func TestProcessPRNamedPanelOmittedAgentAutoDetectsAvailableAgent(t *testing.T) 
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 16, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 16, head)
 	require.NoError(t, err)
 	require.NotNil(t, panel)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
@@ -3945,7 +3945,7 @@ func TestProcessPRAutoDesignAppendsNoneWhenNotWarranted(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 7, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 7, head)
 	require.NoError(t, err)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
 	require.NoError(t, err)
@@ -3986,7 +3986,7 @@ func TestProcessPRAutoDesignIgnoresNonVotingDesignMember(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 9, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 9, head)
 	require.NoError(t, err)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
 	require.NoError(t, err)
@@ -4030,7 +4030,7 @@ func TestProcessPRAutoDesignFailsOpenOnAmbiguous(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 8, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 8, head)
 	require.NoError(t, err)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
 	require.NoError(t, err)
@@ -4067,7 +4067,7 @@ func TestProcessPRAutoDesignMultiCommitEarlierWarrants(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 30, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 30, head)
 	require.NoError(t, err)
 	require.NotNil(t, panel)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
@@ -4131,7 +4131,7 @@ func TestProcessPRIgnoresWorkingTreeAutoDesignConfig(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err, "processPR")
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 9, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 9, head)
 	require.NoError(t, err)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
 	require.NoError(t, err)
@@ -4192,7 +4192,7 @@ func TestClosedPRCleansUpDeferredAttempt(t *testing.T) {
 
 	const headSHA = "closeddefer00001"
 	const prNum = 5
-	created, err := h.DB.ReserveReviewAttempt("acme/api", prNum, headSHA, time.Now())
+	created, err := storage.ReserveReviewAttempt(h.DB, "acme/api", prNum, headSHA, time.Now())
 	require.NoError(t, err)
 	require.True(t, created, "attempt row reserved")
 
@@ -4205,7 +4205,7 @@ func TestClosedPRCleansUpDeferredAttempt(t *testing.T) {
 	h.Poller.HandleReviewFailed(jobtest.CiEvent(synth.ID, "review.failed"))
 
 	require.True(t, h.panelRetiredAt(t, panel.ID), "panel retired after transient defer")
-	attempt, err := h.DB.GetReviewAttempt("acme/api", prNum, headSHA)
+	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", prNum, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	require.Equal(t, "deferred", attempt.State, "attempt deferred with no active panel")
@@ -4214,7 +4214,7 @@ func TestClosedPRCleansUpDeferredAttempt(t *testing.T) {
 	h.Poller.IsPROpenFn = func(string, int) bool { return false }
 	require.NoError(t, h.Poller.CleanupClosedPRPanels(t.Context(), "acme/api", map[int]bool{}))
 
-	attempt, err = h.DB.GetReviewAttempt("acme/api", prNum, headSHA)
+	attempt, err = storage.GetReviewAttempt(h.DB, "acme/api", prNum, headSHA)
 	require.NoError(t, err)
 	assert.Nil(attempt, "closed-PR cleanup deletes the deferred attempt for a fresh reopen")
 }
@@ -4227,16 +4227,16 @@ func TestRetryDueReviewAttemptDeletesAdvancedHead(t *testing.T) {
 	const newSHA = "newdeferred0001"
 	const prNum = 31
 	now := time.Now()
-	created, err := h.DB.ReserveReviewAttempt("acme/api", prNum, oldSHA, now.Add(-time.Hour))
+	created, err := storage.ReserveReviewAttempt(h.DB, "acme/api", prNum, oldSHA, now.Add(-time.Hour))
 	require.NoError(t, err)
 	require.True(t, created, "attempt row reserved")
-	require.NoError(t, h.DB.DeferReviewAttempt("acme/api", prNum, oldSHA,
+	require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", prNum, oldSHA,
 		"transient", "provider unavailable", daemontest.UUIDPtr("old-run"), now.Add(-time.Minute), false))
 
 	require.NoError(t, h.Poller.RetryDueReviewAttempts(t.Context(), "acme/api",
 		[]GhPR{{Number: prNum, HeadRefOid: newSHA, BaseRefName: "main"}}, h.Cfg))
 
-	attempt, err := h.DB.GetReviewAttempt("acme/api", prNum, oldSHA)
+	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", prNum, oldSHA)
 	require.NoError(t, err)
 	assert.Nil(attempt, "advanced PR head deletes the stale deferred attempt")
 }
@@ -4250,10 +4250,10 @@ func TestRetryDueReviewAttemptFetchesPRMissingFromOpenPage(t *testing.T) {
 	const baseBranch = "release/3.1"
 	const prNum = 132
 	now := time.Now()
-	created, err := h.DB.ReserveReviewAttempt("acme/api", prNum, headSHA, now.Add(-time.Hour))
+	created, err := storage.ReserveReviewAttempt(h.DB, "acme/api", prNum, headSHA, now.Add(-time.Hour))
 	require.NoError(t, err)
 	require.True(t, created, "attempt row reserved")
-	require.NoError(t, h.DB.DeferReviewAttempt("acme/api", prNum, headSHA,
+	require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", prNum, headSHA,
 		"transient", "provider unavailable", daemontest.UUIDPtr("old-run"), now.Add(-time.Minute), false))
 
 	var lookedUp []int
@@ -4267,13 +4267,13 @@ func TestRetryDueReviewAttemptFetchesPRMissingFromOpenPage(t *testing.T) {
 		[]GhPR{{Number: 1, HeadRefOid: "other-head", BaseRefName: "main"}}, h.Cfg))
 
 	assert.Equal([]int{prNum}, lookedUp, "missing PR is checked directly before skipping")
-	attempt, err := h.DB.GetReviewAttempt("acme/api", prNum, headSHA)
+	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", prNum, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	assert.Equal("pending", attempt.State, "directly confirmed open attempt is claimed for retry")
 	assert.Equal(2, attempt.Attempt, "retry sweep bumps the attempt count")
 
-	panel, err := h.DB.GetActiveCIPanelByPRSHA("acme/api", prNum, headSHA)
+	panel, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", prNum, headSHA)
 	require.NoError(t, err)
 	assert.Equal(headSHA, panel.HeadSHA)
 	members := h.panelMembers(t, "acme/api", prNum, headSHA)
@@ -4300,11 +4300,11 @@ func TestRetryDueReviewAttemptSkipsConfiguredLabel(t *testing.T) {
 	const headSHA = "labeleddeferred01"
 	const prNum = 133
 	now := time.Now()
-	created, err := h.DB.ReserveReviewAttempt(
+	created, err := storage.ReserveReviewAttempt(h.DB,
 		"acme/api", prNum, headSHA, now.Add(-time.Hour))
 	require.NoError(t, err)
 	require.True(t, created)
-	require.NoError(t, h.DB.DeferReviewAttempt(
+	require.NoError(t, storage.DeferReviewAttempt(h.DB,
 		"acme/api", prNum, headSHA, "transient", "provider unavailable",
 		daemontest.UUIDPtr("old-run"), now.Add(-time.Minute), false))
 
@@ -4319,7 +4319,7 @@ func TestRetryDueReviewAttemptSkipsConfiguredLabel(t *testing.T) {
 	require.NoError(t, h.Poller.RetryDueReviewAttempts(
 		t.Context(), "acme/api", nil, h.Cfg))
 
-	attempt, err := h.DB.GetReviewAttempt("acme/api", prNum, headSHA)
+	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", prNum, headSHA)
 	require.NoError(t, err)
 	assert.Nil(t, attempt)
 	assert.False(t, h.hasPanel(t, "acme/api", prNum, headSHA))
@@ -4370,10 +4370,10 @@ func TestRetryDueReviewAttemptAppliesPRFilters(t *testing.T) {
 			const headSHA = "filtereddeferred1"
 			const prNum = 134
 			now := time.Now()
-			created, err := h.DB.ReserveReviewAttempt("acme/api", prNum, headSHA, now.Add(-time.Hour))
+			created, err := storage.ReserveReviewAttempt(h.DB, "acme/api", prNum, headSHA, now.Add(-time.Hour))
 			require.NoError(t, err)
 			require.True(t, created)
-			require.NoError(t, h.DB.DeferReviewAttempt(
+			require.NoError(t, storage.DeferReviewAttempt(h.DB,
 				"acme/api", prNum, headSHA, "transient", "provider unavailable",
 				daemontest.UUIDPtr("old-run"), now.Add(-time.Minute), false))
 
@@ -4387,7 +4387,7 @@ func TestRetryDueReviewAttemptAppliesPRFilters(t *testing.T) {
 			require.NoError(t, h.Poller.RetryDueReviewAttempts(
 				t.Context(), "acme/api", nil, h.Cfg))
 
-			attempt, err := h.DB.GetReviewAttempt("acme/api", prNum, headSHA)
+			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", prNum, headSHA)
 			require.NoError(t, err)
 			if tt.wantSkip == "" {
 				require.NotNil(t, attempt)
@@ -4423,14 +4423,14 @@ func TestReconcileStuckAttempt(t *testing.T) {
 	// terminal-synthesis, unposted panel and no live run.
 	const stuckSHA = "stuckpending0001"
 	const stuckPR = 11
-	_, err := h.DB.ReserveReviewAttempt("acme/api", stuckPR, stuckSHA, time.Now())
+	_, err := storage.ReserveReviewAttempt(h.DB, "acme/api", stuckPR, stuckSHA, time.Now())
 	require.NoError(t, err)
 	outage := review.OutageErrorPrefix + "429 Too Many Requests"
 	_, synth, _ := h.seedCIPanelRun(t, "acme/api", stuckPR, stuckSHA, "base.."+stuckSHA,
 		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: outage}})
 	h.markJobFailed(t, synth.ID, "synthesis released after all members failed")
 	h.Poller.HandleReviewFailed(jobtest.CiEvent(synth.ID, "review.failed"))
-	stuck, err := h.DB.GetReviewAttempt("acme/api", stuckPR, stuckSHA)
+	stuck, err := storage.GetReviewAttempt(h.DB, "acme/api", stuckPR, stuckSHA)
 	require.NoError(t, err)
 	require.Equal(t, "deferred", stuck.State)
 	require.NotEmpty(t, stuck.LastPanelRunUUID, "deferral recorded the retired run uuid")
@@ -4446,14 +4446,14 @@ func TestReconcileStuckAttempt(t *testing.T) {
 	// Live case: a pending attempt with an in-flight (queued synthesis) panel.
 	const liveSHA = "livepending00001"
 	const livePR = 12
-	_, err = h.DB.ReserveReviewAttempt("acme/api", livePR, liveSHA, time.Now())
+	_, err = storage.ReserveReviewAttempt(h.DB, "acme/api", livePR, liveSHA, time.Now())
 	require.NoError(t, err)
 	_, _, _ = h.seedCIPanelRun(t, "acme/api", livePR, liveSHA, "base.."+liveSHA,
 		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "running"}})
 
 	h.Poller.reconcileStuckAttempts("acme/api")
 
-	stuck, err = h.DB.GetReviewAttempt("acme/api", stuckPR, stuckSHA)
+	stuck, err = storage.GetReviewAttempt(h.DB, "acme/api", stuckPR, stuckSHA)
 	require.NoError(t, err)
 	require.NotNil(t, stuck)
 	assert.Equal("deferred", stuck.State, "stuck pending attempt is re-deferred")
@@ -4461,7 +4461,7 @@ func TestReconcileStuckAttempt(t *testing.T) {
 	assert.Equal(2, stuck.ConsecutiveGenuineAttempts,
 		"re-arm preserves the genuine streak instead of resetting it")
 
-	live, err := h.DB.GetReviewAttempt("acme/api", livePR, liveSHA)
+	live, err := storage.GetReviewAttempt(h.DB, "acme/api", livePR, liveSHA)
 	require.NoError(t, err)
 	require.NotNil(t, live)
 	assert.Equal("pending", live.State, "live in-flight attempt is left untouched")

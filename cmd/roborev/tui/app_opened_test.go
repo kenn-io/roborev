@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -291,7 +292,7 @@ func (d *appOpenedTestDaemon) serve(t *testing.T, telemetryHandler http.HandlerF
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jobs":     []any{},
 				"has_more": false,
-				"stats":    storage.JobStats{},
+				"stats":    listing.JobStats{},
 			})
 		case r.URL.Path == "/api/status":
 			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{Version: "test"})

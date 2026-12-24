@@ -14,7 +14,7 @@ type sqlScanner interface {
 	Scan(dest ...any) error
 }
 
-type reviewJobScanFields struct {
+type ReviewJobScanFields struct {
 	EnqueuedAt        string
 	StartedAt         sql.NullString
 	FinishedAt        sql.NullString
@@ -65,7 +65,7 @@ type reviewJobScanFields struct {
 	Source            sql.NullString
 }
 
-func applyReviewJobScan(job *ReviewJob, fields reviewJobScanFields) {
+func ApplyReviewJobScan(job *ReviewJob, fields ReviewJobScanFields) {
 	if fields.CommitID.Valid {
 		job.CommitID = &fields.CommitID.Int64
 	}

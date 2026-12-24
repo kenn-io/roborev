@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // TestGetCostAggregateCountsPulledUnpricedJob verifies the agent_invoked marker
@@ -18,7 +20,7 @@ import (
 func TestGetCostAggregateCountsPulledUnpricedJob(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	repo, err := db.GetOrCreateRepo("/test/repo-pulled-unpriced")
 	require.NoError(t, err)
@@ -28,7 +30,7 @@ func TestGetCostAggregateCountsPulledUnpricedJob(t *testing.T) {
 	// A terminal row pulled from another machine that ran an agent but reported
 	// no cost. UpsertPulledJob writes the synced agent_invoked marker.
 	invoked := PulledJob{
-		UUID:            testUUID("pulled-invoked-uuid"),
+		UUID:            storagetest.TestUUID("pulled-invoked-uuid"),
 		RepoIdentity:    "/test/repo-pulled-unpriced",
 		GitRef:          "HEAD",
 		Agent:           "codex",
@@ -36,7 +38,7 @@ func TestGetCostAggregateCountsPulledUnpricedJob(t *testing.T) {
 		AgentInvoked:    true,
 		StartedAt:       &ran,
 		FinishedAt:      &ran,
-		SourceMachineID: testUUID("machine-a"),
+		SourceMachineID: storagetest.TestUUID("machine-a"),
 		EnqueuedAt:      ran,
 		UpdatedAt:       ran,
 	}
@@ -45,11 +47,11 @@ func TestGetCostAggregateCountsPulledUnpricedJob(t *testing.T) {
 	// A terminal row that never ran an agent (no marker, no usage) stays out of
 	// the denominator even though it synced from the same machine.
 	noAgent := invoked
-	noAgent.UUID = testUUID("pulled-no-agent-uuid")
+	noAgent.UUID = storagetest.TestUUID("pulled-no-agent-uuid")
 	noAgent.AgentInvoked = false
 	require.NoError(t, UpsertPulledJob(db, noAgent, repo.ID, nil))
 
-	got, err := db.GetCostAggregate(storage.CostOptions{RepoPaths: []string{repo.RootPath}})
+	got, err := storage.GetCostAggregate(db, storage.CostOptions{RepoPaths: []string{repo.RootPath}})
 	require.NoError(t, err)
 	assert.Equal(1, got.JobsTotal, "pulled agent-invoked row counts; no-agent row excluded")
 	assert.Equal(0, got.JobsWithCost, "row ran an agent but reported no cost")

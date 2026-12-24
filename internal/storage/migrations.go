@@ -63,7 +63,7 @@ var SchemaMigrations = []schemaMigration{
 	{23, "repository identity source", migrateRepoIdentitySource},
 	{24, "resume token cost lookups", migrateResumeTokenCostLookups},
 	{25, "rubric digest", migrateRubricDigest},
-	{26, "job sort keys", migrateJobSortKeys},
+	{26, "job sort keys", MigrateJobSortKeys},
 	{27, "local kata publication state", migrateKataPublication},
 	{28, "pending experiment assignments index", migratePendingExperimentAssignmentsIndex},
 	{29, "CI metrics export posted index", migrateCIPanelPostedIndex},
@@ -466,8 +466,8 @@ func migrateRubricDigest(ctx context.Context, db *DB) error {
 	return err
 }
 
-// migrateJobSortKeys stores local listing keys and marks them stale on writes.
-func migrateJobSortKeys(ctx context.Context, db *DB) error {
+// MigrateJobSortKeys stores local listing keys and marks them stale on writes.
+func MigrateJobSortKeys(ctx context.Context, db *DB) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -485,7 +485,7 @@ func migrateJobSortKeys(ctx context.Context, db *DB) error {
 			}
 		}
 	}
-	if _, err := tx.ExecContext(ctx, v26SortRefreshSQL("1")); err != nil {
+	if _, err := tx.ExecContext(ctx, V26SortRefreshSQL("1")); err != nil {
 		return err
 	}
 	for _, column := range []string{"verdict", "closed", "cost", "findings", "elapsed", "elapsed_from"} {
@@ -531,6 +531,55 @@ func migrateKataPublication(ctx context.Context, db *DB) error {
 			continue
 		}
 		if _, err := db.ExecContext(ctx, `ALTER TABLE reviews ADD COLUMN `+col+` TEXT`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateTokenCostLookups(ctx context.Context, db *DB) error {
+	_, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS token_cost_lookups (
+  job_id INTEGER PRIMARY KEY REFERENCES review_jobs(id) ON DELETE CASCADE,
+  started_at TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  misses INTEGER NOT NULL,
+  no_usage_session_id TEXT NOT NULL,
+  next_check_at TEXT
+ )`)
+	return err
+}
+
+func migrateCIBranchReviews(ctx context.Context, db *DB) error {
+	for _, statement := range []string{
+		`CREATE TABLE IF NOT EXISTS ci_branch_cursors (
+  github_repo TEXT PRIMARY KEY,
+  branch TEXT NOT NULL,
+  head_sha TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)`,
+		`CREATE TABLE IF NOT EXISTS ci_branch_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  github_repo TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  sha TEXT NOT NULL,
+  panel_run_uuid TEXT,
+  synthesis_job_id INTEGER,
+  final_state TEXT NOT NULL DEFAULT '',
+  final_description TEXT NOT NULL DEFAULT '',
+  status_claimed_at TEXT,
+  status_sent_at TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(github_repo, sha)
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_ci_branch_reviews_synthesis ON ci_branch_reviews(synthesis_job_id)`,
+		// Every synthesis job that ever reviewed a commit, so an explicit rerun
+		// of an earlier run still finds its commit after a newer rerun.
+		`CREATE TABLE IF NOT EXISTS ci_branch_review_runs (
+  synthesis_job_id INTEGER PRIMARY KEY,
+  review_id INTEGER NOT NULL REFERENCES ci_branch_reviews(id)
+)`,
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
 			return err
 		}
 	}

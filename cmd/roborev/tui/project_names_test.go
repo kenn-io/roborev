@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -22,13 +23,13 @@ func TestProjectDisplayNameGroupsBareWorktrees(t *testing.T) {
 	bare := filepath.Join(t.TempDir(), "project.git")
 	repo.Run("clone", "--bare", repo.Path(), bare)
 	repo.Run("-C", bare, "remote", "set-url", "origin", "git@example.com:team/project-a.git")
-	var repos []storage.RepoWithCount
+	var repos []listing.RepoWithCount
 	var paths []string
 	for _, branch := range []string{"feature-a", "feature-b"} {
 		wt := filepath.Join(t.TempDir(), branch)
 		repo.Run("-C", bare, "worktree", "add", "-b", branch, wt)
 		paths = append(paths, wt)
-		repos = append(repos, storage.RepoWithCount{Name: branch, RootPath: wt, Count: 1})
+		repos = append(repos, listing.RepoWithCount{Name: branch, RootPath: wt, Count: 1})
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -70,7 +71,7 @@ func TestRepositoryNamesGroupWorktreesWithoutDisplayOverride(t *testing.T) {
 		jobs = append(jobs, *job)
 		paths = append(paths, repo.RootPath)
 	}
-	repos, _, err := db.ListReposWithReviewCounts()
+	repos, _, err := listing.ListReposWithReviewCounts(db)
 	require.NoError(t, err)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

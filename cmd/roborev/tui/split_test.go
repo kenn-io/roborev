@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -1965,7 +1966,7 @@ func TestSplitReconcileDetailOnJobsUpdate(t *testing.T) {
 
 	doneJobs := testQueueJobs()
 	doneJobs[0].Status = storage.JobStatusDone // job 3 finished
-	res, cmd := m.handleJobsMsg(jobsMsg{jobs: doneJobs, stats: storage.JobStats{}})
+	res, cmd := m.handleJobsMsg(jobsMsg{jobs: doneJobs, stats: listing.JobStats{}})
 	got := res.(model)
 	assert.Equal(int64(3), got.selectedJobID)
 	assert.NotNil(cmd)
@@ -2038,7 +2039,7 @@ func TestSplitReconcileDetailRestartsTailAfterRerunReusesJobID(t *testing.T) {
 
 	// Rerun reuses job ID 3, back to running.
 	m.jobs[0].Status = storage.JobStatusRunning
-	res2, cmd := m.handleJobsMsg(jobsMsg{jobs: m.jobs, stats: storage.JobStats{}})
+	res2, cmd := m.handleJobsMsg(jobsMsg{jobs: m.jobs, stats: listing.JobStats{}})
 	got := res2.(model)
 	assert.NotNil(cmd)
 	assert.True(got.paneLog.streaming)
@@ -2062,7 +2063,7 @@ func TestSplitReconcileDetailSynthesizesFailedReviewAndStopsTail(t *testing.T) {
 	failedJobs[0].Status = storage.JobStatusFailed
 	failedJobs[0].Error = "agent crashed"
 
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: failedJobs, stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: failedJobs, stats: listing.JobStats{}})
 	got := res.(model)
 
 	require.NotNil(t, got.currentReview)
@@ -2088,7 +2089,7 @@ func TestFailedReviewFromReconcileRendersThroughReviewPaneBody(t *testing.T) {
 	failedJobs[0].Status = storage.JobStatusFailed
 	failedJobs[0].Error = "agent crashed"
 	failedJobs[0].FinishedAt = &failedAt
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: failedJobs, stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: failedJobs, stats: listing.JobStats{}})
 	got := res.(model)
 
 	lines := strings.Join(got.renderDetailPane(88, 25), "\n")
@@ -2735,7 +2736,7 @@ func TestSplitReconcileDetailRestartsStalledRunningTail(t *testing.T) {
 	m := splitModel(withSelection(0, 3)) // job 3: running, selected
 	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, false
 
-	res, cmd := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res, cmd := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	got := res.(model)
 	assert.NotNil(cmd)
 	assert.True(got.paneLog.streaming)
@@ -3775,7 +3776,7 @@ func TestRerunResultThenJobDoneTriggersFollowFetch(t *testing.T) {
 
 	// The job later reports done again (rerun completed).
 	jobs := testQueueJobs()
-	res2, cmd := m.handleJobsMsg(jobsMsg{jobs: jobs, stats: storage.JobStats{}})
+	res2, cmd := m.handleJobsMsg(jobsMsg{jobs: jobs, stats: listing.JobStats{}})
 	got := res2.(model)
 	assert.Equal(int64(2), got.selectedJobID)
 	assert.NotNil(cmd, "splitReconcileDetail must issue a follow fetch to reload the review after rerun")
@@ -3980,7 +3981,7 @@ func TestFollowRejectsPreRerunAttemptAfterRerunClear(t *testing.T) {
 	// The job later reports done again (rerun completed): splitReconcileDetail
 	// must issue a fresh follow fetch, not skip it thinking the (correctly
 	// nil) currentReview is already loaded.
-	res3, cmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res3, cmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	got2 := res3.(model)
 	assert.Equal(int64(2), got2.selectedJobID)
 	assert.NotNil(cmd, "must fetch the fresh review instead of leaving the stale one cleared forever")
@@ -4164,7 +4165,7 @@ func TestSelectedJobRerunInvalidatesFetchEvenWhileReviewLoading(t *testing.T) {
 	// thinking a nil currentReview is somehow already the answer.
 	doneJobs := testQueueJobs()
 	doneJobs[0].Status = storage.JobStatusDone // job 3
-	res3, cmd := got2.handleJobsMsg(jobsMsg{jobs: doneJobs, stats: storage.JobStats{}})
+	res3, cmd := got2.handleJobsMsg(jobsMsg{jobs: doneJobs, stats: listing.JobStats{}})
 	got3 := res3.(model)
 	require.Equal(int64(3), got3.selectedJobID)
 	assert.NotNil(cmd, "must fetch the fresh review instead of leaving currentReview nil forever")
@@ -4391,7 +4392,7 @@ func TestFailedJobViaJobsMsgArrivalFocusableThroughReviewPaneBody(t *testing.T) 
 	m := splitModel(withSelection(2, 1))
 	m.currentReview = nil
 
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	got := res.(model)
 	require.NotNil(got.currentReview, "splitReconcileDetail's Failed branch must synthesize the review on a jobsMsg-driven arrival, not just a cursor move")
 	assert.Equal(int64(1), got.currentReview.JobID)
@@ -5048,7 +5049,7 @@ func TestReconcilePassLeavesFixPanelAloneWhenJobUnchanged(t *testing.T) {
 	m.reviewFixPanelFocused = true
 	m.fixPromptJobID = 2
 
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	got := res.(model)
 	assert.True(got.reviewFixPanelOpen, "an open panel on the still-selected job must survive an unrelated reconcile pass")
 	assert.Equal(int64(2), got.fixPromptJobID)
@@ -5072,7 +5073,7 @@ func TestPaneLogOutputRejectsLateResponseAfterVanishedSelectionReassignment(t *t
 	newJobs := []storage.ReviewJob{
 		{ID: 2, GitRef: "bbbb222", RepoName: "repoA", Agent: "codex", Status: storage.JobStatusDone},
 	}
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: newJobs, stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: newJobs, stats: listing.JobStats{}})
 	got := res.(model)
 	require.NotEqual(int64(3), got.selectedJobID, "selection must have moved off job 3")
 	require.Equal(uint64(5), got.paneLog.seq, "seq must NOT have been bumped by this bypass path -- that's the gap")
@@ -6229,7 +6230,7 @@ func TestNormalizationDisarmsPendingOpenForDeselectedJob(t *testing.T) {
 	// request, and it is exactly what the test does NOT deliver.
 	res2, _ := m.handleJobsMsg(jobsMsg{
 		jobs:  []storage.ReviewJob{testQueueJobs()[0]}, // job 3 only
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	m = res2.(model)
 	require.NotEqual(int64(2), m.selectedJobID, "sanity: normalization moved the selection off job 2")
@@ -6240,7 +6241,7 @@ func TestNormalizationDisarmsPendingOpenForDeselectedJob(t *testing.T) {
 	// reselects it.
 	res3, _ := m.handleJobsMsg(jobsMsg{
 		jobs:  []storage.ReviewJob{testQueueJobs()[1]}, // job 2 only
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	m = res3.(model)
 	require.Equal(int64(2), m.selectedJobID, "sanity: the selection came back to job 2")
@@ -6277,7 +6278,7 @@ func TestNormalizationKeepsIntentWhenSelectionUnchanged(t *testing.T) {
 	require.Equal(int64(2), m.pendingReviewOpenJobID)
 
 	// A perfectly ordinary refresh: job 2 is still there and still selected.
-	res2, _ := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res2, _ := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	m = res2.(model)
 	require.Equal(int64(2), m.selectedJobID)
 	assert.Equal(int64(2), m.pendingReviewOpenJobID,
@@ -6310,7 +6311,7 @@ func TestNormalizationLeavesForeignIntentArmed(t *testing.T) {
 
 	res, _ := m.handleJobsMsg(jobsMsg{
 		jobs:  []storage.ReviewJob{testQueueJobs()[0]}, // job 3 only: selection moves off 2
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	got := res.(model)
 
@@ -6351,7 +6352,7 @@ func TestFilterResetDisarmsPendingOpenForDeselectedJob(t *testing.T) {
 	res2, _ := m.handleJobsMsg(jobsMsg{
 		seq:   m.fetchSeq,
 		jobs:  []storage.ReviewJob{testQueueJobs()[1]},
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	m2 := res2.(model)
 	require.Equal(int64(2), m2.selectedJobID, "sanity: the filtered list reselects job 2")
@@ -6697,7 +6698,7 @@ func TestRunningTaskPromptNotOverwrittenByReconcile(t *testing.T) {
 		"the selection must follow the task job so reconcile has nothing stale to follow")
 
 	// A jobs refresh lands while the prompt is displayed.
-	res, _ = m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res, _ = m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	got := res.(model)
 	assert.Equal(viewKindPrompt, got.currentView)
 	require.NotNil(got.currentReview)
@@ -6721,7 +6722,7 @@ func TestAnchoredClosedReviewSurvivesHideClosedPruning(t *testing.T) {
 
 	// The refresh omits the just-closed job 2 entirely.
 	pruned := []storage.ReviewJob{testQueueJobs()[0], testQueueJobs()[2]}
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: pruned, stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: pruned, stats: listing.JobStats{}})
 	got := res.(model)
 	require.Equal(int64(2), got.selectedJobID, "sanity: the anchored selection is preserved")
 	_, ok := got.selectedJob()
@@ -6995,7 +6996,7 @@ func TestJobsNormalizationAbandonsPromptAndReconcileSlot(t *testing.T) {
 
 	// A refresh without job 2 normalizes the selection off it.
 	remaining := []storage.ReviewJob{testQueueJobs()[0], testQueueJobs()[2]}
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: remaining, stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: remaining, stats: listing.JobStats{}})
 	got := res.(model)
 	require.NotEqual(int64(2), got.selectedJobID, "sanity: normalization moved the selection")
 
@@ -7863,7 +7864,7 @@ func TestFailedPanelRerunKeepsInterleavedRowState(t *testing.T) {
 	refreshed := synthesisParentJobs()
 	refreshed[1].Closed = &newClosed
 	refreshed[1].Verdict = &newVerdict
-	res2, _ := m.handleJobsMsg(jobsMsg{jobs: refreshed, stats: storage.JobStats{}})
+	res2, _ := m.handleJobsMsg(jobsMsg{jobs: refreshed, stats: listing.JobStats{}})
 	m = res2.(model)
 	require.Equal("F", *m.jobs[1].Verdict, "sanity: the refresh landed")
 
@@ -8025,7 +8026,7 @@ func TestStackedNormalizationDisarmsPendingFixPanel(t *testing.T) {
 	// nothing is in flight for job 2 that could clear the intent reactively.
 	res2, _ := m.handleJobsMsg(jobsMsg{
 		jobs:  []storage.ReviewJob{testQueueJobs()[0]}, // job 3 only
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	m = res2.(model)
 	require.NotEqual(int64(2), m.selectedJobID,
@@ -8037,7 +8038,7 @@ func TestStackedNormalizationDisarmsPendingFixPanel(t *testing.T) {
 	// A later refresh brings job 2 back as the only row and reselects it.
 	res3, _ := m.handleJobsMsg(jobsMsg{
 		jobs:  []storage.ReviewJob{testQueueJobs()[1]}, // job 2 only
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	m = res3.(model)
 	require.Equal(int64(2), m.selectedJobID,
@@ -8075,7 +8076,7 @@ func TestStackedOpenFixPanelSurvivesRefreshNormalization(t *testing.T) {
 
 	res, _ := m.handleJobsMsg(jobsMsg{
 		jobs:  []storage.ReviewJob{testQueueJobs()[0]}, // job 3 only
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	got := res.(model)
 	assert.Equal(int64(2), got.selectedJobID,
@@ -8117,7 +8118,7 @@ func TestFilterResetDoomsArmedEraDispatch(t *testing.T) {
 	res2, _ := m.handleJobsMsg(jobsMsg{
 		jobs:  []storage.ReviewJob{testQueueJobs()[1]}, // job 2 only
 		seq:   m.fetchSeq,
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	m = res2.(model)
 	require.Equal(int64(2), m.selectedJobID, "sanity: the refetch re-selected job 2")

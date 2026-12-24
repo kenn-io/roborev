@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 func TestConvertedReviewIsNotOverwrittenByAMarkdownOnlyPeer(t *testing.T) {
@@ -25,8 +27,8 @@ func TestConvertedReviewIsNotOverwrittenByAMarkdownOnlyPeer(t *testing.T) {
 	// with a newer timestamp.
 	require.NoError(t, UpsertPulledReview(env.db, PulledReview{
 		JobEnqueuedAt: storedJobEnqueuedAt(t, env.db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, env.db, job.ID),
-		UUID: testUUID("legacy-peer"), JobUUID: *job.UUID, Agent: "test",
-		Output: strings.ReplaceAll(legacyFindingsMarkdown, "High", "Low"), UpdatedByMachineID: testUUID("old-peer"),
+		UUID: storagetest.TestUUID("legacy-peer"), JobUUID: *job.UUID, Agent: "test",
+		Output: strings.ReplaceAll(legacyFindingsMarkdown, "High", "Low"), UpdatedByMachineID: storagetest.TestUUID("old-peer"),
 		CreatedAt: time.Now(), UpdatedAt: time.Now().Add(time.Hour),
 	}))
 

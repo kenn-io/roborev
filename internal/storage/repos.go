@@ -173,185 +173,31 @@ func (db *DB) GetRepoByPath(rootPath string) (*Repo, error) {
 	return ScanRepo(db.QueryRow("SELECT "+RepoColumns+" FROM repos WHERE root_path = ?", absPath))
 }
 
-// RepoWithCount represents a repo with its total job count
-type RepoWithCount struct {
-	Name        string `json:"name"`
-	RootPath    string `json:"root_path"`
-	Identity    string `json:"identity,omitempty"`
-	Count       int    `json:"count"`
-	ReviewCount *int   `json:"review_count,omitempty"`
-}
-
 // ListReposOption configures filtering for ListReposWithReviewCounts.
-type ListReposOption func(*listReposOptions)
+type ListReposOption func(*ListReposOptions)
 
-type listReposOptions struct {
-	prefix       string
-	branch       string
-	reviewCounts bool
+type ListReposOptions struct {
+	Prefix       string
+	Branch       string
+	ReviewCounts bool
 }
 
 // WithRepoReviewCounts includes completed review counts in the result.
 func WithRepoReviewCounts() ListReposOption {
-	return func(o *listReposOptions) { o.reviewCounts = true }
+	return func(o *ListReposOptions) { o.ReviewCounts = true }
 }
 
 // WithRepoPathPrefix filters repos whose root_path starts with the given prefix.
 func WithRepoPathPrefix(prefix string) ListReposOption {
-	return func(o *listReposOptions) {
-		o.prefix = normalizeRepoPathPrefix(prefix)
+	return func(o *ListReposOptions) {
+		o.Prefix = normalizeRepoPathPrefix(prefix)
 	}
 }
 
 // WithRepoBranch filters repos to those having jobs on the given branch.
 // Use "(none)" to filter for jobs without a branch.
 func WithRepoBranch(branch string) ListReposOption {
-	return func(o *listReposOptions) { o.branch = branch }
-}
-
-// ListReposWithReviewCounts returns repos with their total job counts.
-// Options can filter by path prefix, branch, or both.
-func (db *DB) ListReposWithReviewCounts(opts ...ListReposOption) ([]RepoWithCount, int, error) {
-	var o listReposOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
-
-	// Branch filtering requires INNER JOIN + HAVING to exclude repos
-	// with no matching jobs. Without branch filter, LEFT JOIN shows all repos.
-	joinType := "LEFT"
-	if o.branch != "" {
-		joinType = "INNER"
-	}
-
-	reviewCount := "0"
-	reviewJoin := ""
-	if o.reviewCounts {
-		reviewCount = "SUM(CASE WHEN " + ExportableReviewExpr + " THEN 1 ELSE 0 END)"
-		reviewJoin = "LEFT JOIN reviews rv ON rv.job_id = j.id"
-	}
-	query := fmt.Sprintf(`
-		SELECT r.name, r.root_path, COALESCE(r.identity, ''), COUNT(j.id) as job_count, %s
-		FROM repos r
-		%s JOIN review_jobs j ON j.repo_id = r.id
-		%s
-	`, reviewCount, joinType, reviewJoin)
-
-	var args []any
-	var conditions []string
-
-	if o.prefix != "" {
-		conditions = append(
-			conditions,
-			"r.root_path LIKE ? || '/%' ESCAPE '!'",
-		)
-		args = append(args, escapeLike(o.prefix))
-	}
-
-	if o.branch != "" {
-		branchFilter := o.branch
-		if o.branch == "(none)" {
-			branchFilter = ""
-		}
-		conditions = append(
-			conditions, "COALESCE(j.branch, '') = ?",
-		)
-		args = append(args, branchFilter)
-	}
-
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
-	}
-
-	query += `
-		GROUP BY r.id, r.name, r.root_path
-	`
-	if o.branch != "" {
-		query += " HAVING job_count > 0"
-	}
-	query += " ORDER BY r.name"
-
-	rows, err := db.Query(query, args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-
-	var repos []RepoWithCount
-	totalCount := 0
-	for rows.Next() {
-		var rc RepoWithCount
-		var reviewCount int
-		if err := rows.Scan(&rc.Name, &rc.RootPath, &rc.Identity, &rc.Count, &reviewCount); err != nil {
-			return nil, 0, err
-		}
-		if o.reviewCounts {
-			rc.ReviewCount = &reviewCount
-		}
-		repos = append(repos, rc)
-		totalCount += rc.Count
-	}
-	return repos, totalCount, rows.Err()
-}
-
-// BranchWithCount represents a branch with its total job count
-type BranchWithCount struct {
-	Name  string `json:"name"`
-	Count int    `json:"count"`
-}
-
-// BranchListResult contains branches with counts and metadata
-type BranchListResult struct {
-	Branches       []BranchWithCount
-	TotalCount     int
-	NullsRemaining int // Number of jobs with NULL/empty branch (for backfill tracking)
-}
-
-// ListBranchesWithCounts returns all branches with their job counts
-// If repoPaths is non-empty, filters to jobs in those repos only
-func (db *DB) ListBranchesWithCounts(ctx context.Context, repoPaths []string, history *CheckoutHistory) (*BranchListResult, error) {
-	scope := ""
-	var args []any
-	if history != nil {
-		clause, values := history.Filter()
-		scope, args = " WHERE "+clause, values
-	} else if len(repoPaths) > 0 {
-		placeholders := make([]string, len(repoPaths))
-		for i, path := range repoPaths {
-			placeholders[i] = "?"
-			args = append(args, path)
-		}
-		scope = " JOIN repos r ON j.repo_id = r.id WHERE r.root_path IN (" + strings.Join(placeholders, ",") + ")"
-	}
-	rows, err := db.QueryContext(ctx, `
-		SELECT COALESCE(NULLIF(j.branch, ''), '(none)') as branch_name, COUNT(*) as job_count
-		FROM review_jobs j`+scope+`
-		GROUP BY branch_name
-		ORDER BY job_count DESC, branch_name`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	result := &BranchListResult{}
-	for rows.Next() {
-		var bc BranchWithCount
-		if err := rows.Scan(&bc.Name, &bc.Count); err != nil {
-			return nil, err
-		}
-		result.Branches = append(result.Branches, bc)
-		result.TotalCount += bc.Count
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	// Count actual NULL branches (not empty string or "(none)" sentinel)
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM review_jobs WHERE branch IS NULL").Scan(&result.NullsRemaining); err != nil {
-		return nil, err
-	}
-
-	return result, nil
+	return func(o *ListReposOptions) { o.Branch = branch }
 }
 
 // RenameRepo updates the display name of a repository identified by its path.
@@ -551,106 +397,6 @@ func readRepoByName(rows *sql.Rows, name string) (*Repo, error) {
 		return nil, sql.ErrNoRows
 	}
 	return found, nil
-}
-
-// RepoStats contains statistics for a single repo
-type RepoStats struct {
-	ReviewCounts  *bool `json:"review_counts,omitempty"`
-	Repo          *Repo `json:"repo"`
-	TotalJobs     int   `json:"total_jobs"`
-	QueuedJobs    int   `json:"queued_jobs"`
-	RunningJobs   int   `json:"running_jobs"`
-	CompletedJobs int   `json:"completed_jobs"`
-	FailedJobs    int   `json:"failed_jobs"`
-	PassedReviews int   `json:"passed_reviews"`
-	FailedReviews int   `json:"failed_reviews"`
-	ClosedReviews int   `json:"closed_reviews"`
-	OpenReviews   int   `json:"open_reviews"`
-}
-
-// GetRepoStats returns detailed statistics for a repo
-func (db *DB) GetRepoStats(repoID int64) (*RepoStats, error) {
-	repo, err := db.GetRepoByID(repoID)
-	if err != nil {
-		return nil, err
-	}
-
-	stats := &RepoStats{Repo: repo, ReviewCounts: new(true)}
-
-	// Get job counts by status
-	rows, err := db.Query(`
-		SELECT status, COUNT(*) FROM review_jobs WHERE repo_id = ? GROUP BY status
-	`, repoID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var status string
-		var count int
-		if err := rows.Scan(&status, &count); err != nil {
-			return nil, err
-		}
-		stats.TotalJobs += count
-		switch JobStatus(status) {
-		case JobStatusQueued:
-			stats.QueuedJobs = count
-		case JobStatusRunning:
-			stats.RunningJobs = count
-		case JobStatusDone:
-			stats.CompletedJobs = count
-		case JobStatusFailed:
-			stats.FailedJobs = count
-		}
-	}
-
-	// Get review verdict counts (P/F from output).
-	reviewRows, err := db.Query(`
-		SELECT rv.output, rv.closed, rv.verdict_bool, j.commit_id, j.git_ref, j.job_type
-		FROM reviews rv
-		JOIN review_jobs j ON rv.job_id = j.id
-		WHERE j.repo_id = ? AND `+ExportableReviewExpr+`
-	`, repoID)
-	if err != nil {
-		return nil, err
-	}
-	defer reviewRows.Close()
-
-	for reviewRows.Next() {
-		var output string
-		var closed int
-		var gitRef string
-		var verdictBool sql.NullInt64
-		var fields reviewJobScanFields
-
-		if err := reviewRows.Scan(&output, &closed, &verdictBool, &fields.CommitID, &gitRef, &fields.JobType); err != nil {
-			return nil, err
-		}
-
-		job := ReviewJob{GitRef: gitRef}
-		applyReviewJobScan(&job, fields)
-
-		applyJobVerdict(&job, verdictBool, output, output != "" || verdictBool.Valid)
-		if job.Verdict != nil {
-			if *job.Verdict == string(VerdictPass) {
-				stats.PassedReviews++
-			} else {
-				stats.FailedReviews++
-			}
-		}
-
-		if closed != 0 {
-			stats.ClosedReviews++
-		} else {
-			stats.OpenReviews++
-		}
-	}
-	if err := reviewRows.Err(); err != nil {
-		return nil, err
-	}
-
-	return stats, nil
 }
 
 // ErrRepoHasJobs is returned when trying to delete a repo with jobs without cascade

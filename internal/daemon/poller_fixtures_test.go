@@ -92,7 +92,7 @@ func stubCIPollerGitHubSideEffects(p *cipoll.CIPoller) {
 // It fails the test if no panel mapping exists.
 func (h *ciPollerHarness) panelMembers(t *testing.T, ghRepo string, pr int, headSHA string) []storage.ReviewJob {
 	t.Helper()
-	panel, err := h.DB.GetCIPanelByPRSHA(ghRepo, pr, headSHA)
+	panel, err := storage.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
 	require.NoError(t, err, "GetCIPanelByPRSHA(%s,%d,%s)", ghRepo, pr, headSHA)
 	require.NotNil(t, panel)
 	members, err := h.DB.GetPanelMembers(panel.PanelRunUUID)
@@ -103,7 +103,7 @@ func (h *ciPollerHarness) panelMembers(t *testing.T, ghRepo string, pr int, head
 // hasPanel reports whether a panel run exists for a PR at a HEAD SHA.
 func (h *ciPollerHarness) hasPanel(t *testing.T, ghRepo string, pr int, headSHA string) bool {
 	t.Helper()
-	_, err := h.DB.GetCIPanelByPRSHA(ghRepo, pr, headSHA)
+	_, err := storage.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
 	if err == nil {
 		return true
 	}
@@ -176,7 +176,7 @@ func (h *ciPollerHarness) markJobRunning(t *testing.T, jobID int64) {
 // synthesis job ID so the caller can fire its review.completed/failed event.
 func (h *ciPollerHarness) drivePanelOutcome(t *testing.T, ghRepo string, pr int, headSHA, outcome string) int64 {
 	t.Helper()
-	panel, err := h.DB.GetCIPanelByPRSHA(ghRepo, pr, headSHA)
+	panel, err := storage.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
 	require.NoError(t, err)
 	members, err := h.DB.GetPanelMembers(panel.PanelRunUUID)
 	require.NoError(t, err)

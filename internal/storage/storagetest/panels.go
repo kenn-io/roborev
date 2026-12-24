@@ -1,4 +1,4 @@
-package reports
+package storagetest
 
 import (
 	"testing"
@@ -8,11 +8,11 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// enqueuePanelRun seeds a synthesis job (claim_blocked=1) plus n members
+// EnqueuePanelRun seeds a synthesis job (claim_blocked=1) plus n members
 // for a run, returning the synthesis job and the member jobs.
-func enqueuePanelRun(t *testing.T, db *storage.DB, repoID int64, runUUID string, n int) (*storage.ReviewJob, []*storage.ReviewJob) {
+func EnqueuePanelRun(t *testing.T, db *storage.DB, repoID int64, runUUID string, n int) (*storage.ReviewJob, []*storage.ReviewJob) {
 	t.Helper()
-	runID := testUUID(runUUID)
+	runID := TestUUID(runUUID)
 	synth, err := db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: repoID, GitRef: "base..head", Agent: "test",
 		JobType: storage.JobTypeSynthesis, PanelRunUUID: &runID, PanelRole: "synthesis",
@@ -32,7 +32,7 @@ func enqueuePanelRun(t *testing.T, db *storage.DB, repoID int64, runUUID string,
 	return synth, members
 }
 
-func setStatus(t *testing.T, db *storage.DB, jobID int64, status storage.JobStatus) {
+func SetStatus(t *testing.T, db *storage.DB, jobID int64, status storage.JobStatus) {
 	t.Helper()
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = ? WHERE id = ?`, string(status), jobID)
 	require.NoError(t, err)

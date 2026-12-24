@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -102,12 +103,12 @@ func TestListJobsPanelRunScopesStats(t *testing.T) {
 		name  string
 		query string
 		jobs  int
-		stats storage.JobStats
+		stats listing.JobStats
 	}{
-		{"queue", "", 2, storage.JobStats{Queued: 2}},
-		{"panel", "?panel_run=" + runUUID.String(), 4, storage.JobStats{Queued: 1}},                       //nolint:forbidigo // HTTP query text boundary.
-		{"unknown panel", "?panel_run=" + uuid.New().String(), 0, storage.JobStats{}},                     //nolint:forbidigo // HTTP query text boundary.
-		{"filtered panel", "?closed=false&panel_run=" + runUUID.String(), 4, storage.JobStats{Queued: 1}}, //nolint:forbidigo // HTTP query text boundary.
+		{"queue", "", 2, listing.JobStats{Queued: 2}},
+		{"panel", "?panel_run=" + runUUID.String(), 4, listing.JobStats{Queued: 1}},                       //nolint:forbidigo // HTTP query text boundary.
+		{"unknown panel", "?panel_run=" + uuid.New().String(), 0, listing.JobStats{}},                     //nolint:forbidigo // HTTP query text boundary.
+		{"filtered panel", "?closed=false&panel_run=" + runUUID.String(), 4, listing.JobStats{Queued: 1}}, //nolint:forbidigo // HTTP query text boundary.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -115,8 +116,8 @@ func TestListJobsPanelRunScopesStats(t *testing.T) {
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			var body struct {
 				Jobs          []storage.ReviewJob `json:"jobs"`
-				Stats         *storage.JobStats   `json:"stats"`
-				FilteredStats *storage.JobStats   `json:"filtered_stats"`
+				Stats         *listing.JobStats   `json:"stats"`
+				FilteredStats *listing.JobStats   `json:"filtered_stats"`
 			}
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
 			assert.Len(t, body.Jobs, tc.jobs)
@@ -243,7 +244,7 @@ func TestListJobsStatsExcludeMembers(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	var body struct {
-		Stats *storage.JobStats `json:"stats"`
+		Stats *listing.JobStats `json:"stats"`
 	}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
 	require.NotNil(t, body.Stats)

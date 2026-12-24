@@ -35,6 +35,7 @@ import (
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -4416,13 +4417,13 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 					assert.Equal(t, "false", q.Get("closed"))
 					assert.Equal(t, "1", q.Get("limit"))
 					resp["jobs"] = []storage.ReviewJob{{ID: 1, Status: storage.JobStatusDone}}
-					resp["stats"], resp["filtered_stats"] = storage.JobStats{Total: new(8), RepoCount: new(8)}, storage.JobStats{Total: new(3), RepoCount: new(3)}
+					resp["stats"], resp["filtered_stats"] = listing.JobStats{Total: new(8), RepoCount: new(8)}, listing.JobStats{Total: new(3), RepoCount: new(3)}
 					if tc.state == "singular" {
-						resp["filtered_stats"] = storage.JobStats{Total: new(1), RepoCount: new(1)}
+						resp["filtered_stats"] = listing.JobStats{Total: new(1), RepoCount: new(1)}
 					}
 					if tc.state == "empty" {
 						resp["jobs"] = []storage.ReviewJob{}
-						resp["filtered_stats"] = storage.JobStats{Total: new(0), RepoCount: new(0)}
+						resp["filtered_stats"] = listing.JobStats{Total: new(0), RepoCount: new(0)}
 					}
 				}
 				clitest.WriteJSON(w, resp)

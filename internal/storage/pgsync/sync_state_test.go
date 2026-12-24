@@ -7,13 +7,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestSyncWorker_StartStopStart(t *testing.T) {
 	t.Parallel()
 	// This test verifies that SyncWorker can be started, stopped, and restarted
 	// without issues (channel reinitialization on restart).
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	// Note: Sync is disabled by default, so Start() will fail with "sync is not enabled"
 	// which is expected. We're testing that the worker handles restarts correctly
@@ -71,7 +72,7 @@ func TestSyncWorker_StartStopStart(t *testing.T) {
 // nothing to push.
 func TestSyncWorker_NotRunning(t *testing.T) {
 	t.Parallel()
-	worker := NewSyncWorker(openTestDB(t), config.SyncConfig{Enabled: true})
+	worker := NewSyncWorker(testutil.OpenTestDB(t), config.SyncConfig{Enabled: true})
 
 	_, err := worker.SyncNow()
 	require.Error(t, err, "Expected error from SyncNow when worker not running")

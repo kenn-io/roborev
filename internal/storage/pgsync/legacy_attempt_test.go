@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestNewAttemptRetiresLegacyReview(t *testing.T) {
@@ -20,7 +22,7 @@ func TestNewAttemptRetiresLegacyReview(t *testing.T) {
 			env := setupJobEnv(t, t.TempDir(), "legacy-attempt")
 			_, err := env.db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, env.job.ID)
 			require.NoError(t, err)
-			_, err = env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, uuid, agent, output) VALUES (?, ?, 'test', 'Historical review to preserve.')`, env.job.ID, testUUID("archived-attempt"))
+			_, err = env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, uuid, agent, output) VALUES (?, ?, 'test', 'Historical review to preserve.')`, env.job.ID, storagetest.TestUUID("archived-attempt"))
 			require.NoError(t, err)
 			require.NoError(t, env.db.MigrateLegacyReviews())
 			records, err := env.db.UnresolvedLegacyReviews()
@@ -48,7 +50,7 @@ func TestNewAttemptRetiresLegacyReview(t *testing.T) {
 					attempt = env.job.EnqueuedAt.Add(-time.Hour)
 				}
 				changed, err := upsertPulledJob(env.db, PulledJob{
-					UUID: *env.job.UUID, SourceMachineID: testUUID("remote"),
+					UUID: *env.job.UUID, SourceMachineID: storagetest.TestUUID("remote"),
 					GitRef: "legacy-attempt", Agent: "test", JobType: storage.JobTypeReview,
 					Status: "failed", EnqueuedAt: attempt, UpdatedAt: attempt,
 				}, env.repo.ID, nil)
@@ -58,7 +60,7 @@ func TestNewAttemptRetiresLegacyReview(t *testing.T) {
 			var original string
 			require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT output FROM legacy_reviews WHERE archive_id = ?`, records[0].ID).Scan(&original))
 			assert.Equal("Historical review to preserve.", original)
-			err = env.db.ResolveLegacyReview(records[0].ID, reviewFixtureJSON("Converted historical review."))
+			err = env.db.ResolveLegacyReview(records[0].ID, testutil.ReviewFixtureJSON("Converted historical review."))
 			if accepted {
 				require.ErrorIs(t, err, sql.ErrNoRows)
 				require.NoError(t, env.db.RestoreLegacyReviews())

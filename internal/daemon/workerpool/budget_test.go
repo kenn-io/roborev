@@ -55,7 +55,7 @@ func TestBudgetRoutingZones(t *testing.T) {
 			}
 			cfg.Budget = config.BudgetConfig{Enabled: true, DailyLimitCents: 500, ReserveFloorCents: 100, AgentCosts: tc.costs}
 			source := &budgetSpendStub{spend: storage.CostAggregate{TotalUSD: tc.usd, JobsWithCost: 1}}
-			router := NewBudgetRouter(source, nil)
+			router := NewBudgetRouter(source.GetBudgetSpend, nil)
 			got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got.Name())
@@ -69,7 +69,7 @@ func TestBudgetCacheReloadAndRollover(t *testing.T) {
 	cfg.GeminiCmd = "go"
 	cfg.Budget = config.BudgetConfig{Enabled: true, DailyLimitCents: 500, ReserveFloorCents: 100, AgentCosts: config.BudgetAgentCosts{"codex": 15, "gemini": 5}}
 	source := &budgetSpendStub{spend: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1}}
-	router := NewBudgetRouter(source, nil)
+	router := NewBudgetRouter(source.GetBudgetSpend, nil)
 	now := time.Date(2026, 1, 2, 23, 59, 55, 0, time.UTC)
 	router.Now = func() time.Time { return now }
 	got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
@@ -119,7 +119,7 @@ func TestBudgetFallbacksAndConcurrentCache(t *testing.T) {
 			local := *cfg
 			local.Budget.Enabled = !tc.disabled
 			source := &budgetSpendStub{spend: tc.spend, err: tc.err}
-			router := NewBudgetRouter(source, func(name string) bool { return tc.cooldown && name == "gemini" })
+			router := NewBudgetRouter(source.GetBudgetSpend, func(name string) bool { return tc.cooldown && name == "gemini" })
 			got, err := router.ResolveAgent("codex", nil, &local, config.ReviewTypeDefault, nil)
 			require.NoError(t, err)
 			assert.Equal(t, "codex", got.Name())
@@ -129,7 +129,7 @@ func TestBudgetFallbacksAndConcurrentCache(t *testing.T) {
 		})
 	}
 	source := &budgetSpendStub{spend: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1}}
-	router := NewBudgetRouter(source, nil)
+	router := NewBudgetRouter(source.GetBudgetSpend, nil)
 	type outcome struct {
 		selected agent.Agent
 		err      error
@@ -177,7 +177,7 @@ func TestBudgetFractionalBoundaries(t *testing.T) {
 				costs["codex"] = 15
 			}
 			cfg.Budget = config.BudgetConfig{Enabled: true, DailyLimitCents: tc.limit, ReserveFloorCents: tc.reserve, AgentCosts: costs}
-			router := NewBudgetRouter(&budgetSpendStub{spend: storage.CostAggregate{TotalUSD: tc.usd, JobsWithCost: 1}}, nil)
+			router := NewBudgetRouter((&budgetSpendStub{spend: storage.CostAggregate{TotalUSD: tc.usd, JobsWithCost: 1}}).GetBudgetSpend, nil)
 			cfg.GeminiCmd = "go"
 			got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
 			require.NoError(t, err)
@@ -210,7 +210,7 @@ func TestBudgetRoutingCheapAgent(t *testing.T) {
 				ReserveFloorCents: 100,
 				AgentCosts:        config.BudgetAgentCosts{"codex": 15, tc.cheap: tc.cheapCost},
 			}
-			router := NewBudgetRouter(&budgetSpendStub{spend: tc.spend}, nil)
+			router := NewBudgetRouter((&budgetSpendStub{spend: tc.spend}).GetBudgetSpend, nil)
 
 			got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
 			require.NoError(t, err)

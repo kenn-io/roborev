@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -422,7 +423,7 @@ func TestFixWithoutLocalCheckoutDoesNotQueueJob(t *testing.T) {
 	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", fixJobRequest{ParentJobID: id}))
 	assertHandlerStatus(t, w, http.StatusBadRequest)
 	assert.Contains(t, w.Body.String(), noLocalCheckout)
-	jobs, err := db.ListJobs("", "", 10, 0)
+	jobs, err := listing.ListJobs(db, "", "", 10, 0)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, id, jobs[0].ID)

@@ -80,7 +80,7 @@ func scanReviewAttempt(row sqlScanner) (*ReviewAttempt, error) {
 // a no-op (created=false); this is what makes reserve-on-enqueue safe against
 // double-enqueue. The initial row is attempt=1, state='pending',
 // next_attempt_at=NULL, with empty error fields and a zero genuine streak.
-func (db *DB) ReserveReviewAttempt(repo string, pr int, sha string, now time.Time) (bool, error) {
+func ReserveReviewAttempt(db *DB, repo string, pr int, sha string, now time.Time) (bool, error) {
 	res, err := reserveReviewAttemptExec(context.Background(), db, repo, pr, sha, now)
 	if err != nil {
 		return false, err
@@ -126,7 +126,7 @@ func reserveReviewAttemptExec(ctx context.Context, exec execer, repo string, pr 
 
 // GetReviewAttempt returns the attempt row for a (repo, pr, sha), or nil when
 // no row exists.
-func (db *DB) GetReviewAttempt(repo string, pr int, sha string) (*ReviewAttempt, error) {
+func GetReviewAttempt(db *DB, repo string, pr int, sha string) (*ReviewAttempt, error) {
 	row := db.QueryRow(`SELECT `+reviewAttemptColumns+`
 		FROM ci_pr_review_attempts
 		WHERE github_repo = ? AND pr_number = ? AND head_sha = ?`,
@@ -146,7 +146,7 @@ func (db *DB) GetReviewAttempt(repo string, pr int, sha string) (*ReviewAttempt,
 // on it. bumpGenuine increments consecutive_genuine_attempts (a genuine
 // failure that recurs) or resets it to zero (a transient outage), matching the
 // give-up threshold semantics.
-func (db *DB) DeferReviewAttempt(repo string, pr int, sha, errClass, excerpt string, lastRunUUID *uuid.UUID,
+func DeferReviewAttempt(db *DB, repo string, pr int, sha, errClass, excerpt string, lastRunUUID *uuid.UUID,
 	nextAttemptAt time.Time, bumpGenuine bool,
 ) error {
 	_, err := db.Exec(`
@@ -174,7 +174,7 @@ func (db *DB) DeferReviewAttempt(repo string, pr int, sha, errClass, excerpt str
 // recorded as transient at the CI-attempt layer, so a daemon restart after the
 // provider recovers should let the retry sweep run immediately. Genuine
 // deterministic failures keep their scheduled backoff.
-func (db *DB) MakeTransientReviewAttemptsDue(now time.Time) (int64, error) {
+func MakeTransientReviewAttemptsDue(db *DB, now time.Time) (int64, error) {
 	nowTS := now.Format(time.RFC3339)
 	res, err := db.Exec(`
 		UPDATE ci_pr_review_attempts
@@ -200,7 +200,7 @@ func (db *DB) MakeTransientReviewAttemptsDue(now time.Time) (int64, error) {
 // budget. Retain error details until a review is delivered so restart alone
 // does not clear failure health. Empty results and permanent GitHub failures
 // are not agent failures and remain terminal.
-func (db *DB) RearmFailedReviewAttempts(now time.Time) (int64, error) {
+func RearmFailedReviewAttempts(db *DB, now time.Time) (int64, error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return 0, err
@@ -269,7 +269,7 @@ func (db *DB) RearmFailedReviewAttempts(now time.Time) (int64, error) {
 // WHERE state='pending' guard is a compare-and-swap — if a concurrent writer
 // already moved the row out of 'pending' (e.g. a late finalization), this is a
 // no-op. Returns whether the row was re-armed.
-func (db *DB) RearmStuckReviewAttempt(repo string, pr int, sha string, nextAttemptAt time.Time) (bool, error) {
+func RearmStuckReviewAttempt(db *DB, repo string, pr int, sha string, nextAttemptAt time.Time) (bool, error) {
 	res, err := db.Exec(`
 		UPDATE ci_pr_review_attempts
 		SET state = 'deferred', next_attempt_at = ?, updated_at = ?
@@ -295,7 +295,7 @@ func (db *DB) RearmStuckReviewAttempt(repo string, pr int, sha string, nextAttem
 // row to return the new attempt and first_attempt_at. The due comparison uses
 // SQLite datetime() on both sides — like GetTimedOutPanels — so a 'T'-vs-space
 // formatting mismatch can never make a row read as due.
-func (db *DB) ClaimDueReviewAttempt(repo string, pr int, sha string, now time.Time) (bool, int, time.Time, error) {
+func ClaimDueReviewAttempt(db *DB, repo string, pr int, sha string, now time.Time) (bool, int, time.Time, error) {
 	nowTS := now.Format(time.RFC3339)
 	res, err := db.Exec(`
 		UPDATE ci_pr_review_attempts
@@ -316,7 +316,7 @@ func (db *DB) ClaimDueReviewAttempt(repo string, pr int, sha string, now time.Ti
 	if n != 1 {
 		return false, 0, time.Time{}, nil
 	}
-	a, err := db.GetReviewAttempt(repo, pr, sha)
+	a, err := GetReviewAttempt(db, repo, pr, sha)
 	if err != nil {
 		return false, 0, time.Time{}, err
 	}
@@ -328,7 +328,7 @@ func (db *DB) ClaimDueReviewAttempt(repo string, pr int, sha string, now time.Ti
 
 // MarkReviewAttemptDone marks a HEAD's attempt terminal (state='done') so the
 // retry sweep and non-terminal scans skip it.
-func (db *DB) MarkReviewAttemptDone(repo string, pr int, sha string) error {
+func MarkReviewAttemptDone(db *DB, repo string, pr int, sha string) error {
 	_, err := db.Exec(`
 		UPDATE ci_pr_review_attempts
 		SET state = 'done', next_attempt_at = NULL, updated_at = ?
@@ -342,8 +342,8 @@ func (db *DB) MarkReviewAttemptDone(repo string, pr int, sha string) error {
 
 // DeleteReviewAttempt removes a single attempt and retires its failed terminal
 // panel so that a reopened or unskipped PR can review the same HEAD again.
-func (db *DB) DeleteReviewAttempt(repo string, pr int, sha string) error {
-	_, err := db.deleteReviewAttempts(repo, pr, &sha)
+func DeleteReviewAttempt(db *DB, repo string, pr int, sha string) error {
+	_, err := deleteReviewAttempts(db, repo, pr, &sha)
 	if err != nil {
 		return fmt.Errorf("delete review attempt: %w", err)
 	}
@@ -352,8 +352,8 @@ func (db *DB) DeleteReviewAttempt(repo string, pr int, sha string) error {
 
 // DeleteReviewAttemptsForPR removes every attempt row for a PR (across HEAD
 // SHAs) and returns the number deleted. Used by closed-PR cleanup.
-func (db *DB) DeleteReviewAttemptsForPR(repo string, pr int) (int64, error) {
-	n, err := db.deleteReviewAttempts(repo, pr, nil)
+func DeleteReviewAttemptsForPR(db *DB, repo string, pr int) (int64, error) {
+	n, err := deleteReviewAttempts(db, repo, pr, nil)
 	if err != nil {
 		return 0, fmt.Errorf("delete review attempts for PR: %w", err)
 	}
@@ -364,7 +364,7 @@ func (db *DB) DeleteReviewAttemptsForPR(repo string, pr int) (int64, error) {
 // behind can suppress the next review or lose the health failure on cleanup errors.
 // Retain any publication lease until its owner finishes skip or status delivery.
 // These posted rows are ownership cleanup, so retire_reason stays unspecified.
-func (db *DB) deleteReviewAttempts(repo string, pr int, sha *string) (int64, error) {
+func deleteReviewAttempts(db *DB, repo string, pr int, sha *string) (int64, error) {
 	where := "github_repo = ? AND pr_number = ?"
 	args := []any{repo, pr}
 	if sha != nil {
@@ -402,7 +402,7 @@ func (db *DB) deleteReviewAttempts(repo string, pr int, sha *string) (int64, err
 // that still have a non-terminal attempt (pending or deferred), so the poll
 // loop can check whether those PRs are still open for closed-PR cleanup.
 // Reuses PanelPRRef, the same repo+pr pair type GetPendingPanelPRs returns.
-func (db *DB) GetNonTerminalAttemptPRs(repo string) ([]PanelPRRef, error) {
+func GetNonTerminalAttemptPRs(db *DB, repo string) ([]PanelPRRef, error) {
 	rows, err := db.Query(`
 		SELECT DISTINCT github_repo, pr_number
 		FROM ci_pr_review_attempts
@@ -429,7 +429,7 @@ func (db *DB) GetNonTerminalAttemptPRs(repo string) ([]PanelPRRef, error) {
 // 'pending' with no live panel (the retry sweep only selects 'deferred', so a
 // pending row whose CreateCIPanelRun failed after the claim has nothing to
 // re-arm it). Repo-scoped to match the per-repo poll loop.
-func (db *DB) GetPendingReviewAttempts(repo string) ([]ReviewAttempt, error) {
+func GetPendingReviewAttempts(db *DB, repo string) ([]ReviewAttempt, error) {
 	rows, err := db.Query(`SELECT `+reviewAttemptColumns+`
 		FROM ci_pr_review_attempts
 		WHERE github_repo = ? AND state = 'pending'`, repo)
@@ -452,7 +452,7 @@ func (db *DB) GetPendingReviewAttempts(repo string) ([]ReviewAttempt, error) {
 // GetFailedReviewAttempts returns unresolved review failures, including queued
 // retries and attempts finalized without delivering a review. Successful posted
 // reviews retain their historical error fields but are no longer failures.
-func (db *DB) GetFailedReviewAttempts(repo string) ([]ReviewAttempt, error) {
+func GetFailedReviewAttempts(db *DB, repo string) ([]ReviewAttempt, error) {
 	return getFailedReviewAttempts(db, repo)
 }
 
@@ -490,7 +490,7 @@ func getFailedReviewAttempts(q Querier, repo string) ([]ReviewAttempt, error) {
 // due (<= now) — the retry sweep's candidate set. The due comparison uses
 // SQLite datetime() arithmetic on both sides, mirroring GetTimedOutPanels, so
 // a 'T'-vs-space formatting mismatch can never make a fresh row read as due.
-func (db *DB) GetDueReviewAttempts(repo string, now time.Time) ([]ReviewAttempt, error) {
+func GetDueReviewAttempts(db *DB, repo string, now time.Time) ([]ReviewAttempt, error) {
 	rows, err := db.Query(`SELECT `+reviewAttemptColumns+`
 		FROM ci_pr_review_attempts
 		WHERE github_repo = ? AND state = 'deferred'

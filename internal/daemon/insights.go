@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/reports"
 )
 
@@ -78,7 +79,7 @@ func (s *Server) fetchInsightsReviews(
 		listOpts = append(listOpts, storage.WithBranch(branch))
 	}
 
-	jobs, err := s.db.ListJobs(string(storage.JobStatusDone), repoFilter, maxInsightsReviews, 0, listOpts...)
+	jobs, err := listing.ListJobs(s.db, string(storage.JobStatusDone), repoFilter, maxInsightsReviews, 0, listOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("list jobs: %w", err)
 	}
@@ -129,7 +130,7 @@ func (s *Server) fetchPriorInsightsWithBudget(
 	repoRoot, branch string, since, asOf time.Time,
 ) (*prompt.InsightsPrior, error) {
 	repoPath := filepath.ToSlash(repoRoot)
-	jobs, err := s.db.ListJobs(
+	jobs, err := listing.ListJobs(s.db,
 		string(storage.JobStatusDone), repoPath, 0, 0,
 		storage.WithoutPrompt(), storage.WithJobType(storage.JobTypeInsights),
 	)

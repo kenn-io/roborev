@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 type routeKey struct {
@@ -268,8 +269,8 @@ type browserJobsResponse struct {
 	Jobs          []browserReviewJob `json:"jobs"`
 	HasMore       bool               `json:"has_more"`
 	NextCursor    *string            `json:"next_cursor"`
-	Stats         *storage.JobStats  `json:"stats,omitempty"`
-	FilteredStats *storage.JobStats  `json:"filtered_stats,omitempty"`
+	Stats         *listing.JobStats  `json:"stats,omitempty"`
+	FilteredStats *listing.JobStats  `json:"filtered_stats,omitempty"`
 }
 
 type browserReviewResponse struct {
@@ -349,8 +350,8 @@ func serveBrowserJobs(w http.ResponseWriter, request *http.Request, core http.Ha
 			Jobs          []storage.ReviewJob `json:"jobs"`
 			HasMore       bool                `json:"has_more"`
 			NextCursor    *string             `json:"next_cursor"`
-			Stats         *storage.JobStats   `json:"stats,omitempty"`
-			FilteredStats *storage.JobStats   `json:"filtered_stats,omitempty"`
+			Stats         *listing.JobStats   `json:"stats,omitempty"`
+			FilteredStats *listing.JobStats   `json:"filtered_stats,omitempty"`
 		}
 		if err := json.Unmarshal(data, &source); err != nil {
 			return nil, err

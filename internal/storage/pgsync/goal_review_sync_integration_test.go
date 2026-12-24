@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 func TestIntegrationGoalReviewSyncRoundTrip(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
@@ -46,7 +47,7 @@ func TestIntegrationGoalReviewSyncRoundTrip(t *testing.T) { //nolint:paralleltes
 	require.NoError(t, err)
 	assert.Equal(1, stats.PulledReviews)
 
-	jobs, err := target.ListJobs("", "", 10, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err := listing.ListJobs(target, "", "", 10, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(new("F"), jobs[0].Verdict)

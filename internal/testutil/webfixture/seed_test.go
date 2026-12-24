@@ -45,7 +45,7 @@ func TestSeedCreatesRepresentativeDatabase(t *testing.T) {
 	assert.Equal(1, scalarInt(t, db.DB, `
 		SELECT COUNT(*) FROM review_jobs
 		WHERE agent_invoked = 1 AND token_usage IS NULL`))
-	cost, err := db.GetCostAggregate(storage.CostOptions{})
+	cost, err := storage.GetCostAggregate(db, storage.CostOptions{})
 	require.NoError(t, err)
 	assert.InEpsilon(1.25, cost.TotalUSD, 0.0001)
 	assert.Equal(2, cost.JobsWithCost)

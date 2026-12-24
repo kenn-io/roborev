@@ -65,53 +65,6 @@ func TestCIPanelHistoryMigration(t *testing.T) {
 	}
 }
 
-func TestCIPanelFinalStatusMigration(t *testing.T) {
-	t.Parallel()
-	dbPath := filepath.Join(t.TempDir(), "reviews.db")
-	// The preceding panel-history migration has already run. This table has
-	// active-row uniqueness and preserved history, but no final-status columns.
-	setupOldSchemaDB(t, dbPath, `CREATE TABLE ci_pr_panels (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		github_repo TEXT NOT NULL, pr_number INTEGER NOT NULL, head_sha TEXT NOT NULL,
-		panel_run_uuid TEXT NOT NULL, synthesis_job_id INTEGER,
-		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, posting_claimed_at TIMESTAMP,
-		posted_at TIMESTAMP, retired_at TIMESTAMP, outcome TEXT,
-		first_attempt_at TEXT, attempt_count INTEGER, synthesis_agent TEXT, synthesis_model TEXT,
-		allow_stale_post INTEGER NOT NULL DEFAULT 0
-	);
-	CREATE UNIQUE INDEX idx_ci_panels_active_head
-		ON ci_pr_panels(github_repo, pr_number, head_sha) WHERE retired_at IS NULL`,
-		`INSERT INTO ci_pr_panels
-		(github_repo, pr_number, head_sha, panel_run_uuid, posted_at, retired_at, outcome, attempt_count)
-		VALUES ('acme/api', 7, 'head-a', '00000000-0000-4000-8000-000000000001',
-		  datetime('now'), datetime('now'), 'no_review_posted', 3)`)
-
-	db, err := Open(dbPath)
-	require.NoError(t, err)
-	statuses, err := db.GetCIPanelFinalStatuses("acme/api")
-	require.NoError(t, err)
-	assert.Empty(t, statuses, "historical delivery must not be replayed")
-	_, err = db.ExecContext(t.Context(), `INSERT INTO ci_pr_panels
-		(github_repo, pr_number, head_sha, panel_run_uuid)
-		VALUES ('acme/api', 7, 'head-a', '00000000-0000-4000-8000-000000000002')`)
-	require.NoError(t, err)
-	require.NoError(t, db.MarkPanelPosted(2, PanelOutcomeReviewPosted, "success", "Review complete"))
-	require.NoError(t, db.Close())
-
-	db, err = Open(dbPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	statuses, err = db.GetCIPanelFinalStatuses("acme/api")
-	require.NoError(t, err)
-	assert.Equal(t, []CIPanelFinalStatus{{PanelID: 2, GithubRepo: "acme/api", HeadSHA: "head-a", State: "success", Description: "Review complete"}}, statuses)
-	history, err := db.GetCIPanelByRunUUID(uuid.MustParse("00000000-0000-4000-8000-000000000001"))
-	require.NoError(t, err)
-	require.NotNil(t, history.Outcome)
-	assert.Equal(t, PanelOutcomeNoReviewPosted, *history.Outcome)
-	require.NotNil(t, history.AttemptCount)
-	assert.Equal(t, int64(3), *history.AttemptCount)
-}
-
 func TestOpenReadOnly(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "reviews.db")
@@ -1161,60 +1114,49 @@ func TestDrainAndDropOldCIBatchTablesHandlesMissingJoinTable(t *testing.T) {
 	assert.False(t, legacyTableExists(t, db, "ci_pr_batch_jobs"))
 }
 
-func TestRepoNameMigration(t *testing.T) {
+func TestCIPanelFinalStatusMigration(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-	dbPath := ""
-	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&dbPath))
-	// Seed the names stored by released versions, without requiring any checkout.
-	_, err := db.ExecContext(t.Context(), "DELETE FROM sync_state WHERE key = 'repo_names_from_identity'")
+	dbPath := filepath.Join(t.TempDir(), "reviews.db")
+	// The preceding panel-history migration has already run. This table has
+	// active-row uniqueness and preserved history, but no final-status columns.
+	setupOldSchemaDB(t, dbPath, `CREATE TABLE ci_pr_panels (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		github_repo TEXT NOT NULL, pr_number INTEGER NOT NULL, head_sha TEXT NOT NULL,
+		panel_run_uuid TEXT NOT NULL, synthesis_job_id INTEGER,
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, posting_claimed_at TIMESTAMP,
+		posted_at TIMESTAMP, retired_at TIMESTAMP, outcome TEXT,
+		first_attempt_at TEXT, attempt_count INTEGER, synthesis_agent TEXT, synthesis_model TEXT,
+		allow_stale_post INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE UNIQUE INDEX idx_ci_panels_active_head
+		ON ci_pr_panels(github_repo, pr_number, head_sha) WHERE retired_at IS NULL`,
+		`INSERT INTO ci_pr_panels
+		(github_repo, pr_number, head_sha, panel_run_uuid, posted_at, retired_at, outcome, attempt_count)
+		VALUES ('acme/api', 7, 'head-a', '00000000-0000-4000-8000-000000000001',
+		  datetime('now'), datetime('now'), 'no_review_posted', 3)`)
+
+	db, err := Open(dbPath)
 	require.NoError(t, err)
-	root := filepath.ToSlash(t.TempDir())
-	fixtures := []struct{ root, name, identity, want string }{
-		{root + "/worktree-a", "worktree-a", "https://example.com/team/project-a.git", "project-a"},
-		{root + "/worktree-b", "worktree-b", "git@example.com:team/project-a.git", "project-a"},
-		{root + "/custom", "Custom Project", "https://example.com/team/project-a.git", "Custom Project"},
-		{root + "/local", "local", "local://" + root + "/local", "local"},
-		{root + "/no-identity", "no-identity", "", "no-identity"},
-	}
-	var jobIDs []int64
-	for _, f := range fixtures {
-		result, err := db.ExecContext(t.Context(), "INSERT INTO repos (root_path, name, identity) VALUES (?, ?, ?)", f.root, f.name, f.identity)
-		require.NoError(t, err)
-		id, err := result.LastInsertId()
-		require.NoError(t, err)
-		job, err := db.EnqueueJob(EnqueueOpts{RepoID: id, GitRef: "abc123", Agent: "test"})
-		require.NoError(t, err)
-		jobIDs = append(jobIDs, job.ID)
-	}
-	forgetSchemaVersion(t, db)
+	statuses, err := GetCIPanelFinalStatuses(db, "acme/api")
+	require.NoError(t, err)
+	assert.Empty(t, statuses, "historical delivery must not be replayed")
+	_, err = db.ExecContext(t.Context(), `INSERT INTO ci_pr_panels
+		(github_repo, pr_number, head_sha, panel_run_uuid)
+		VALUES ('acme/api', 7, 'head-a', '00000000-0000-4000-8000-000000000002')`)
+	require.NoError(t, err)
+	require.NoError(t, MarkPanelPosted(db, 2, PanelOutcomeReviewPosted, "success", "Review complete"))
 	require.NoError(t, db.Close())
+
 	db, err = Open(dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	for i, f := range fixtures {
-		repo, err := db.GetRepoByPath(f.root)
-		require.NoError(t, err)
-		assert.Equal(f.want, repo.Name)
-		assert.Equal(f.root, repo.RootPath)
-		assert.Equal(f.identity, repo.Identity)
-		job, err := db.GetJobByID(jobIDs[i])
-		require.NoError(t, err)
-		assert.Equal(f.want, job.RepoName)
-		assert.Equal(f.root, job.RepoPath)
-	}
-	repos, count, err := db.ListReposWithReviewCounts()
+	statuses, err = GetCIPanelFinalStatuses(db, "acme/api")
 	require.NoError(t, err)
-	assert.Len(repos, len(fixtures))
-	assert.Equal(len(fixtures), count)
-	// A later explicit rename must survive subsequent database opens.
-	_, err = db.RenameRepo(fixtures[0].root, fixtures[0].name)
+	assert.Equal(t, []CIPanelFinalStatus{{PanelID: 2, GithubRepo: "acme/api", HeadSHA: "head-a", State: "success", Description: "Review complete"}}, statuses)
+	history, err := GetCIPanelByRunUUID(db, uuid.MustParse("00000000-0000-4000-8000-000000000001"))
 	require.NoError(t, err)
-	require.NoError(t, db.Close())
-	db, err = Open(dbPath)
-	require.NoError(t, err)
-	repo, err := db.GetRepoByPath(fixtures[0].root)
-	require.NoError(t, err)
-	assert.Equal(fixtures[0].name, repo.Name)
+	require.NotNil(t, history.Outcome)
+	assert.Equal(t, PanelOutcomeNoReviewPosted, *history.Outcome)
+	require.NotNil(t, history.AttemptCount)
+	assert.Equal(t, int64(3), *history.AttemptCount)
 }

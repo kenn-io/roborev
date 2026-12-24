@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPostgresMigrationReviewAttempts(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
@@ -29,7 +31,7 @@ func TestPostgresMigrationReviewAttempts(t *testing.T) { //nolint:paralleltest /
 	for i, row := range []struct{ review, job uuid.UUID }{{oldReview, completed}, {currentReview, completed}, {failedReview, failed}} {
 		_, err := pool.Pool().Exec(ctx, `INSERT INTO reviews (uuid, job_uuid, agent, prompt, output, structured_output, updated_by_machine_id, created_at)
 			VALUES ($1, $2, 'test', 'historical prompt', '', $3, $4, $5)`, row.review, row.job,
-			string(reviewFixtureJSON("No issues found.")), defaultTestMachineID, attempt.Add(time.Duration(i)*time.Second))
+			string(testutil.ReviewFixtureJSON("No issues found.")), defaultTestMachineID, attempt.Add(time.Duration(i)*time.Second))
 		require.NoError(t, err)
 	}
 	_, err := pool.Pool().Exec(ctx, `INSERT INTO legacy_reviews (uuid, record, migration_error)

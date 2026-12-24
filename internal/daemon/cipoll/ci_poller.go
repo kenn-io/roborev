@@ -340,13 +340,13 @@ func (p *CIPoller) Start() error {
 	stopCh := p.stopCh
 	doneCh := p.doneCh
 
-	if rearmed, err := p.Db.RearmFailedReviewAttempts(time.Now()); err != nil {
+	if rearmed, err := storage.RearmFailedReviewAttempts(p.Db, time.Now()); err != nil {
 		log.Printf("CI poller: error rearming failed review attempts on startup: %v", err)
 	} else if rearmed > 0 {
 		log.Printf("CI poller: rearmed %d failed review attempt(s) on startup", rearmed)
 	}
 
-	if woke, err := p.Db.MakeTransientReviewAttemptsDue(time.Now()); err != nil {
+	if woke, err := storage.MakeTransientReviewAttemptsDue(p.Db, time.Now()); err != nil {
 		log.Printf("CI poller: error making transient review attempts due on startup: %v", err)
 	} else if woke > 0 {
 		log.Printf("CI poller: made %d transient review attempt(s) due on startup", woke)
@@ -528,7 +528,7 @@ func (p *CIPoller) Poll(ctx context.Context) {
 		// Forget every default-branch review position before anything that
 		// can fail, so turning the reviews back on starts from each branch
 		// head instead of reviewing what landed in between.
-		if err := p.Db.DeleteCIBranchCursorsExcept(ctx, nil); err != nil {
+		if err := storage.DeleteCIBranchCursorsExcept(ctx, p.Db, nil); err != nil {
 			log.Printf("CI poller: error forgetting default-branch review positions: %v", err)
 		}
 	}
@@ -563,7 +563,7 @@ func (p *CIPoller) Poll(ctx context.Context) {
 		p.Mu.Unlock()
 		// A repository the poller no longer covers loses its default-branch
 		// review position, as it does when the reviews are turned off.
-		if err := p.Db.DeleteCIBranchCursorsExcept(ctx, repos); err != nil {
+		if err := storage.DeleteCIBranchCursorsExcept(ctx, p.Db, repos); err != nil {
 			log.Printf("CI poller: error forgetting default-branch review positions: %v", err)
 		}
 	}
@@ -675,7 +675,7 @@ func (p *CIPoller) PollRepo(ctx context.Context, ghRepo string, cfg *config.Conf
 func (p *CIPoller) ReconcileRetryHealth(
 	ctx context.Context, ghRepo string, prs []GhPR, cfg *config.Config, unavailableHeads map[ciPollTarget]bool,
 ) error {
-	attempts, err := p.Db.GetFailedReviewAttempts(ghRepo)
+	attempts, err := storage.GetFailedReviewAttempts(p.Db, ghRepo)
 	if err != nil {
 		return err
 	}
@@ -707,7 +707,7 @@ func (p *CIPoller) ReconcileRetryHealth(
 				if pr.HeadRefOid == attempt.HeadSHA {
 					err = p.SkipPR(ghRepo, pr, reason, &attempt)
 				} else {
-					err = p.Db.DeleteReviewAttempt(ghRepo, attempt.PRNumber, attempt.HeadSHA)
+					err = storage.DeleteReviewAttempt(p.Db, ghRepo, attempt.PRNumber, attempt.HeadSHA)
 				}
 				if err != nil {
 					lookupErrors = append(lookupErrors, fmt.Errorf(
@@ -743,7 +743,7 @@ func (p *CIPoller) ReconcileRetryHealth(
 		}
 		// No unresolved review failure remains. An active panel can resolve
 		// an enqueue error, but never a failed review waiting for output.
-		attempt, err := p.Db.GetReviewAttempt(ghRepo, target.prNumber, target.headSHA)
+		attempt, err := storage.GetReviewAttempt(p.Db, ghRepo, target.prNumber, target.headSHA)
 		if err != nil {
 			lookupErrors = append(lookupErrors, fmt.Errorf("check failed retry for PR #%d: %w", target.prNumber, err))
 			continue
@@ -752,7 +752,7 @@ func (p *CIPoller) ReconcileRetryHealth(
 			p.recordPollResult(ghRepo, target.prNumber, target.headSHA, nil)
 			continue
 		}
-		if _, err := p.Db.GetActiveCIPanelByPRSHA(ghRepo, target.prNumber, target.headSHA); err == nil {
+		if _, err := storage.GetActiveCIPanelByPRSHA(p.Db, ghRepo, target.prNumber, target.headSHA); err == nil {
 			p.recordPollResult(ghRepo, target.prNumber, target.headSHA, nil)
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			lookupErrors = append(lookupErrors, fmt.Errorf("check failed retry panel for PR #%d: %w", target.prNumber, err))
@@ -953,7 +953,7 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr GhPR, 
 	if len(plan.memberOpts) == 0 {
 		// An empty matrix intentionally disables reviews. Remove a claimed retry
 		// so reconciliation cannot re-arm work that has been explicitly skipped.
-		if err := p.Db.DeleteReviewAttempt(ghRepo, pr.Number, pr.HeadRefOid); err != nil {
+		if err := storage.DeleteReviewAttempt(p.Db, ghRepo, pr.Number, pr.HeadRefOid); err != nil {
 			return false, fmt.Errorf("remove disabled review attempt: %w", err)
 		}
 		p.recordPollResult(ghRepo, pr.Number, pr.HeadRefOid, nil)
@@ -969,7 +969,7 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr GhPR, 
 		)
 	}
 
-	created, _, synthJob, err := p.Db.CreateCIPanelRun(ghRepo, pr.Number, pr.HeadRefOid, memberOpts, synthOpts)
+	created, _, synthJob, err := storage.CreateCIPanelRun(p.Db, ghRepo, pr.Number, pr.HeadRefOid, memberOpts, synthOpts)
 	if err != nil {
 		return false, fmt.Errorf("create CI panel run: %w", err)
 	}
@@ -1101,7 +1101,7 @@ func (p *CIPoller) planCIPanel(
 // Reruns and their retries keep a delivered result visible. Canceling a retry
 // must not leave pending behind when the prior review suppresses further work.
 func (p *CIPoller) setPendingReviewStatus(ghRepo string, prNumber int, sha, description string) error {
-	posted, err := p.Db.HasPostedCIReview(ghRepo, prNumber, sha)
+	posted, err := storage.HasPostedCIReview(p.Db, ghRepo, prNumber, sha)
 	if err != nil {
 		return err
 	}
@@ -1215,7 +1215,7 @@ func (p *CIPoller) readCodeowners(ctx context.Context, ghRepo, ref string) (map[
 // does not coordinate status publication across PRs that share a commit. Do not
 // add a shared-commit guard here without the maintainers asking for one.
 func (p *CIPoller) SkipPR(ghRepo string, pr GhPR, skip CiSkip, expected *storage.ReviewAttempt) error {
-	panelID, err := p.Db.ClaimPanelForSkip(ghRepo, pr.Number, pr.HeadRefOid, expected)
+	panelID, err := storage.ClaimPanelForSkip(p.Db, ghRepo, pr.Number, pr.HeadRefOid, expected)
 	if err != nil {
 		return fmt.Errorf("claim skipped review: %w", err)
 	}
@@ -1231,11 +1231,11 @@ func (p *CIPoller) SkipPR(ghRepo string, pr GhPR, skip CiSkip, expected *storage
 	if err := p.callSetSkippedCommitStatus(ghRepo, pr.HeadRefOid, description); err != nil {
 		return fmt.Errorf("set skipped commit status: %w", err)
 	}
-	if err := p.Db.DeleteReviewAttempt(ghRepo, pr.Number, pr.HeadRefOid); err != nil {
+	if err := storage.DeleteReviewAttempt(p.Db, ghRepo, pr.Number, pr.HeadRefOid); err != nil {
 		return fmt.Errorf("delete skipped review attempt: %w", err)
 	}
 	if panelID != 0 {
-		if err := p.Db.MarkCIPanelFinalStatusSent(panelID); err != nil {
+		if err := storage.MarkCIPanelFinalStatusSent(p.Db, panelID); err != nil {
 			return fmt.Errorf("supersede panel final status: %w", err)
 		}
 	}
@@ -1286,19 +1286,19 @@ func (p *CIPoller) loadCIRepoConfigFor(ctx context.Context, repoPath, ghRepo str
 // cannot be allowed to suppress panel creation for in-flight upgrade leftovers.
 // A delivered panel review still counts after an explicit rerun retires it.
 func (p *CIPoller) AlreadyReviewedPR(ghRepo string, pr GhPR) (bool, *storage.ReviewAttempt, error) {
-	attempt, err := p.Db.GetReviewAttempt(ghRepo, pr.Number, pr.HeadRefOid)
+	attempt, err := storage.GetReviewAttempt(p.Db, ghRepo, pr.Number, pr.HeadRefOid)
 	if err != nil {
 		return false, nil, fmt.Errorf("check review attempt: %w", err)
 	}
 	if attempt != nil {
 		return true, attempt, nil
 	}
-	if _, err := p.Db.GetActiveCIPanelByPRSHA(ghRepo, pr.Number, pr.HeadRefOid); err == nil {
+	if _, err := storage.GetActiveCIPanelByPRSHA(p.Db, ghRepo, pr.Number, pr.HeadRefOid); err == nil {
 		return true, nil, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return false, nil, fmt.Errorf("check CI panel: %w", err)
 	}
-	posted, err := p.Db.HasPostedCIReview(ghRepo, pr.Number, pr.HeadRefOid)
+	posted, err := storage.HasPostedCIReview(p.Db, ghRepo, pr.Number, pr.HeadRefOid)
 	if err != nil {
 		return false, nil, fmt.Errorf("check posted CI review: %w", err)
 	}
@@ -1309,7 +1309,7 @@ func (p *CIPoller) AlreadyReviewedPR(ghRepo string, pr GhPR) (bool, *storage.Rev
 // a HEAD advance. Best-effort: on error the panel keeps running and may be
 // retired as stale-head at posting time.
 func (p *CIPoller) markPanelsForStalePost(ghRepo string, pr GhPR) {
-	marked, err := p.Db.MarkPanelsAllowStalePost(ghRepo, pr.Number, pr.HeadRefOid)
+	marked, err := storage.MarkPanelsAllowStalePost(p.Db, ghRepo, pr.Number, pr.HeadRefOid)
 	if err != nil {
 		log.Printf("CI poller: error marking panels for stale post for %s#%d: %v",
 			ghRepo, pr.Number, err)
@@ -1364,7 +1364,7 @@ func (p *CIPoller) throttlePR(ghRepo string, pr GhPR, cfg *config.Config) (throt
 	if throttle <= 0 {
 		return throttleDecision{}, nil
 	}
-	lastReview, err := p.Db.LatestPanelTimeForPR(ghRepo, pr.Number)
+	lastReview, err := storage.LatestPanelTimeForPR(p.Db, ghRepo, pr.Number)
 	if err != nil {
 		return throttleDecision{}, fmt.Errorf("check PR throttle: %w", err)
 	}
@@ -2727,7 +2727,7 @@ func (p *CIPoller) HandleReviewCanceled(event daemonapi.Event) {
 		return
 	}
 	p.routeBranchReviewEvent(event.JobID)
-	row, err := p.Db.GetCIPanelBySynthesisJobID(event.JobID)
+	row, err := storage.GetCIPanelBySynthesisJobID(p.Db, event.JobID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return
 	}
@@ -2743,7 +2743,7 @@ func (p *CIPoller) HandleReviewCanceled(event daemonapi.Event) {
 // are ignored without logging — they are not errors, just events CI listens to
 // but takes no action on.
 func (p *CIPoller) routePanelEvent(jobID int64) {
-	row, err := p.Db.GetCIPanelBySynthesisJobID(jobID)
+	row, err := storage.GetCIPanelBySynthesisJobID(p.Db, jobID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return // member completion or non-CI job: nothing to post
 	}
@@ -2755,7 +2755,7 @@ func (p *CIPoller) routePanelEvent(jobID int64) {
 }
 
 func (p *CIPoller) retryFinalPanelStatuses(ghRepo string) {
-	statuses, err := p.Db.GetCIPanelFinalStatuses(ghRepo)
+	statuses, err := storage.GetCIPanelFinalStatuses(p.Db, ghRepo)
 	if err != nil {
 		log.Printf("CI poller: error listing final status deliveries for %s: %v", ghRepo, err)
 		return
@@ -2766,7 +2766,7 @@ func (p *CIPoller) retryFinalPanelStatuses(ghRepo string) {
 }
 
 func (p *CIPoller) deliverPanelFinalStatus(status storage.CIPanelFinalStatus) {
-	won, err := p.Db.ClaimPanelFinalStatus(status.PanelID, panelPostingStaleWindow)
+	won, err := storage.ClaimPanelFinalStatus(p.Db, status.PanelID, panelPostingStaleWindow)
 	if err != nil {
 		log.Printf("CI poller: error claiming panel %d final status: %v", status.PanelID, err)
 		return
@@ -2779,7 +2779,7 @@ func (p *CIPoller) deliverPanelFinalStatus(status storage.CIPanelFinalStatus) {
 		log.Printf("CI poller: failed to set final status for %s@%s: %v", status.GithubRepo, gitpkg.ShortSHA(status.HeadSHA), err)
 		return
 	}
-	if err := p.Db.MarkCIPanelFinalStatusSent(status.PanelID); err != nil {
+	if err := storage.MarkCIPanelFinalStatusSent(p.Db, status.PanelID); err != nil {
 		log.Printf("CI poller: error acknowledging panel %d final status: %v", status.PanelID, err)
 	}
 }
@@ -2791,7 +2791,7 @@ func (p *CIPoller) finalizePanelStatus(row *storage.CIPanel, outcome, state, des
 }
 
 func (p *CIPoller) finalizePanelStatusWithFailure(row *storage.CIPanel, outcome, state, description string, onFailure func()) bool {
-	if err := p.Db.MarkPanelPosted(row.ID, outcome, state, description); err != nil {
+	if err := storage.MarkPanelPosted(p.Db, row.ID, outcome, state, description); err != nil {
 		log.Printf("CI poller: error finalizing panel %d: %v", row.ID, err)
 		if onFailure != nil {
 			onFailure()
@@ -2807,7 +2807,7 @@ func (p *CIPoller) finalizePanelStatusWithFailure(row *storage.CIPanel, outcome,
 }
 
 func (p *CIPoller) postPanelRun(ctx context.Context, row *storage.CIPanel) {
-	won, err := p.Db.ClaimPanelForPosting(row.ID, panelPostingStaleWindow)
+	won, err := storage.ClaimPanelForPosting(p.Db, row.ID, panelPostingStaleWindow)
 	if err != nil {
 		log.Printf("CI poller: error claiming panel %d for posting: %v", row.ID, err)
 		return
@@ -2870,7 +2870,7 @@ func (p *CIPoller) guardPanelPostTarget(ctx context.Context, row *storage.CIPane
 		// marking the panel during the target lookup above; the database
 		// serializes this against MarkPanelsAllowStalePost so exactly one
 		// side wins.
-		retired, err := p.Db.MarkPanelRetiredIfStalePostDisallowed(row.ID, storage.PanelRetireReasonStaleHead)
+		retired, err := storage.MarkPanelRetiredIfStalePostDisallowed(p.Db, row.ID, storage.PanelRetireReasonStaleHead)
 		if err != nil {
 			log.Printf("CI poller: error retiring stale-head panel %d: %v", row.ID, err)
 			p.releasePanelClaim(row.ID)
@@ -2879,7 +2879,7 @@ func (p *CIPoller) guardPanelPostTarget(ctx context.Context, row *storage.CIPane
 		if retired {
 			log.Printf("CI poller: PR %s#%d advanced from reviewed HEAD %s to %s, retiring panel %d without posting",
 				row.GithubRepo, row.PRNumber, gitpkg.ShortSHA(row.HeadSHA), gitpkg.ShortSHA(target.HeadSHA), row.ID)
-			if err := p.Db.RetirePanelAndDeleteAttempt(row.ID, storage.PanelRetireReasonStaleHead); err != nil {
+			if err := storage.RetirePanelAndDeleteAttempt(p.Db, row.ID, storage.PanelRetireReasonStaleHead); err != nil {
 				log.Printf("CI poller: error deleting stale-head review attempt for %s#%d@%s: %v",
 					row.GithubRepo, row.PRNumber, gitpkg.ShortSHA(row.HeadSHA), err)
 			}
@@ -2887,7 +2887,7 @@ func (p *CIPoller) guardPanelPostTarget(ctx context.Context, row *storage.CIPane
 		}
 		// Zero rows: either the quiet-hours flag won the race or the row
 		// went terminal through another path. Reload to tell them apart.
-		fresh, err := p.Db.GetCIPanelByRunUUID(row.PanelRunUUID)
+		fresh, err := storage.GetCIPanelByRunUUID(p.Db, row.PanelRunUUID)
 		if err != nil {
 			log.Printf("CI poller: error reloading panel %d after stale-head check: %v", row.ID, err)
 			p.releasePanelClaim(row.ID)
@@ -2958,7 +2958,7 @@ func (p *CIPoller) jobMatchesGithubRepo(job *storage.ReviewJob, ghRepo string) (
 }
 
 func (p *CIPoller) retirePanelAndDeleteAttempt(row *storage.CIPanel, reason string) {
-	if err := p.Db.RetirePanelAndDeleteAttempt(row.ID, reason); err != nil {
+	if err := storage.RetirePanelAndDeleteAttempt(p.Db, row.ID, reason); err != nil {
 		log.Printf("CI poller: error retiring %s panel %d: %v", reason, row.ID, err)
 	}
 }
@@ -3019,7 +3019,7 @@ func (p *CIPoller) synthesisFailureResult(row *storage.CIPanel) *reviewpkg.Revie
 // upgrade be posted by the next event/reconcile pass instead of remaining
 // active forever.
 func (p *CIPoller) ensureReviewAttempt(row *storage.CIPanel) (*storage.ReviewAttempt, error) {
-	attempt, err := p.Db.GetReviewAttempt(row.GithubRepo, row.PRNumber, row.HeadSHA)
+	attempt, err := storage.GetReviewAttempt(p.Db, row.GithubRepo, row.PRNumber, row.HeadSHA)
 	if err != nil || attempt != nil {
 		return attempt, err
 	}
@@ -3028,10 +3028,10 @@ func (p *CIPoller) ensureReviewAttempt(row *storage.CIPanel) (*storage.ReviewAtt
 	if firstAt.IsZero() {
 		firstAt = time.Now()
 	}
-	if _, err := p.Db.ReserveReviewAttempt(row.GithubRepo, row.PRNumber, row.HeadSHA, firstAt); err != nil {
+	if _, err := storage.ReserveReviewAttempt(p.Db, row.GithubRepo, row.PRNumber, row.HeadSHA, firstAt); err != nil {
 		return nil, err
 	}
-	attempt, err = p.Db.GetReviewAttempt(row.GithubRepo, row.PRNumber, row.HeadSHA)
+	attempt, err = storage.GetReviewAttempt(p.Db, row.GithubRepo, row.PRNumber, row.HeadSHA)
 	if err != nil {
 		return nil, err
 	}
@@ -3114,7 +3114,7 @@ func (p *CIPoller) recordDeferral(
 	row *storage.CIPanel, attempt *storage.ReviewAttempt, errClass, excerpt string, now time.Time, bumpGenuine bool,
 ) {
 	nextAt := now.Add(reviewpkg.DefaultRetrySchedule.NextDelay(attempt.Attempt))
-	if err := p.Db.DeferReviewAttempt(row.GithubRepo, row.PRNumber, row.HeadSHA,
+	if err := storage.DeferReviewAttempt(p.Db, row.GithubRepo, row.PRNumber, row.HeadSHA,
 		errClass, excerpt, &row.PanelRunUUID, nextAt, bumpGenuine); err != nil {
 		log.Printf("CI poller: error deferring %s attempt for %s#%d@%s: %v",
 			errClass, row.GithubRepo, row.PRNumber, gitpkg.ShortSHA(row.HeadSHA), err)
@@ -3127,7 +3127,7 @@ func (p *CIPoller) recordDeferral(
 		log.Printf("CI poller: failed to set pending status for %s@%s: %v",
 			row.GithubRepo, gitpkg.ShortSHA(row.HeadSHA), err)
 	}
-	if err := p.Db.MarkPanelRetired(row.ID, storage.PanelRetireReasonDeferredRetry); err != nil {
+	if err := storage.MarkPanelRetired(p.Db, row.ID, storage.PanelRetireReasonDeferredRetry); err != nil {
 		log.Printf("CI poller: error retiring deferred panel %d: %v", row.ID, err)
 	}
 	log.Printf("CI poller: deferred %s panel run for %s#%d@%s (panel %d, run %s, attempt %d, next_attempt_at %s, last_error=%q)",
@@ -3246,7 +3246,7 @@ func (p *CIPoller) AbandonPanelPost(row *storage.CIPanel, statusDesc, reason str
 
 // releasePanelClaim clears a panel's posting lease so a later sweep retries.
 func (p *CIPoller) releasePanelClaim(id int64) {
-	if err := p.Db.ReleasePanelPostClaim(id); err != nil {
+	if err := storage.ReleasePanelPostClaim(p.Db, id); err != nil {
 		log.Printf("CI poller: error releasing panel %d post claim: %v", id, err)
 	}
 }
@@ -3296,7 +3296,7 @@ func countRequiredTooLarge(results []reviewpkg.ReviewResult) int {
 // failures remain eligible for later polls. Current-head attempts retain their
 // retry backoff.
 func (p *CIPoller) supersedePriorPanelsContext(ctx context.Context, ghRepo string, prNumber int, newHeadSHA string, includeActive bool) error {
-	rows, err := p.Db.GetUnpostedPanelsForPR(ghRepo, prNumber)
+	rows, err := storage.GetUnpostedPanelsForPR(p.Db, ghRepo, prNumber)
 	if err != nil {
 		return fmt.Errorf("list panels for supersede cleanup: %w", err)
 	}
@@ -3311,7 +3311,7 @@ func (p *CIPoller) supersedePriorPanelsContext(ctx context.Context, ghRepo strin
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("supersede: get synthesis for %s: %w", row.PanelRunUUID, err))
 			continue
 		}
-		if err := p.Db.MarkPanelRetired(row.ID, storage.PanelRetireReasonSuperseded); err != nil {
+		if err := storage.MarkPanelRetired(p.Db, row.ID, storage.PanelRetireReasonSuperseded); err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("supersede: retire mapping %s: %w", row.PanelRunUUID, err))
 			continue
 		}
@@ -3323,7 +3323,7 @@ func (p *CIPoller) supersedePriorPanelsContext(ctx context.Context, ghRepo strin
 			continue
 		}
 		if row.HeadSHA != newHeadSHA {
-			if err := p.Db.DeleteReviewAttempt(ghRepo, prNumber, row.HeadSHA); err != nil {
+			if err := storage.DeleteReviewAttempt(p.Db, ghRepo, prNumber, row.HeadSHA); err != nil {
 				cleanupErrors = append(cleanupErrors, fmt.Errorf("supersede: delete attempt for PR #%d@%s: %w",
 					prNumber, gitpkg.ShortSHA(row.HeadSHA), err))
 				continue
@@ -3363,7 +3363,7 @@ func (p *CIPoller) expireTimedOutPanels(ghRepo string, cfg *config.Config) {
 	if timeout <= 0 {
 		return
 	}
-	rows, err := p.Db.GetTimedOutPanels(ghRepo, timeout)
+	rows, err := storage.GetTimedOutPanels(p.Db, ghRepo, timeout)
 	if err != nil {
 		log.Printf("CI poller: error listing timed-out panels for %s: %v", ghRepo, err)
 		return
@@ -3443,7 +3443,7 @@ func (p *CIPoller) expirePanelMembers(members []storage.BatchReviewResult, timeo
 		if !panelMemberRuntimeTimedOut(*m, timeout, now) {
 			continue
 		}
-		if err := p.Db.CancelJobWithError(m.JobID, errMsg); err != nil {
+		if err := storage.CancelJobWithError(p.Db, m.JobID, errMsg); err != nil {
 			if !errors.Is(err, sql.ErrNoRows) {
 				log.Printf("CI poller: timeout: cancel member %d: %v", m.JobID, err)
 			}
@@ -3494,7 +3494,7 @@ func parseBatchReviewTime(value string) (time.Time, bool) {
 // attempt done, another outage defers again with the next backoff.
 func (p *CIPoller) RetryDueReviewAttempts(ctx context.Context, ghRepo string, prs []GhPR, cfg *config.Config) error {
 	now := time.Now()
-	due, err := p.Db.GetDueReviewAttempts(ghRepo, now)
+	due, err := storage.GetDueReviewAttempts(p.Db, ghRepo, now)
 	if err != nil {
 		return fmt.Errorf("list due review attempts: %w", err)
 	}
@@ -3533,7 +3533,7 @@ func (p *CIPoller) retryDueReviewAttempt(
 		return false
 	}
 	if pr.HeadRefOid != attempt.HeadSHA {
-		if err := p.Db.DeleteReviewAttempt(ghRepo, attempt.PRNumber, attempt.HeadSHA); err != nil {
+		if err := storage.DeleteReviewAttempt(p.Db, ghRepo, attempt.PRNumber, attempt.HeadSHA); err != nil {
 			log.Printf("CI poller: error deleting stale deferred attempt for %s#%d@%s after PR advanced to %s: %v",
 				ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), gitpkg.ShortSHA(pr.HeadRefOid), err)
 			p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, err)
@@ -3571,7 +3571,7 @@ func (p *CIPoller) retryDueReviewAttempt(
 		}
 		p.Mu.Unlock()
 	}()
-	claimed, attemptNumber, firstAttemptAt, err := p.Db.ClaimDueReviewAttempt(ghRepo, attempt.PRNumber, attempt.HeadSHA, now)
+	claimed, attemptNumber, firstAttemptAt, err := storage.ClaimDueReviewAttempt(p.Db, ghRepo, attempt.PRNumber, attempt.HeadSHA, now)
 	if err != nil {
 		log.Printf("CI poller: error claiming due review attempt for %s#%d@%s: %v",
 			ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), err)
@@ -3588,7 +3588,7 @@ func (p *CIPoller) retryDueReviewAttempt(
 		// status stays on the PR.
 		log.Printf("CI poller: dropping retry for %s#%d@%s: %s",
 			ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), nothing.reason)
-		err = p.Db.DeleteReviewAttempt(ghRepo, attempt.PRNumber, attempt.HeadSHA)
+		err = storage.DeleteReviewAttempt(p.Db, ghRepo, attempt.PRNumber, attempt.HeadSHA)
 		p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, err)
 		return false
 	}
@@ -3710,15 +3710,15 @@ func (p *CIPoller) CleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 // ClosedPRCleanupCandidates maps each PR needing cleanup to whether it
 // still has a pending panel or unfinished attempt at any commit.
 func (p *CIPoller) ClosedPRCleanupCandidates(ghRepo string) (map[int]bool, error) {
-	panelRefs, err := p.Db.GetPendingPanelPRs(ghRepo)
+	panelRefs, err := storage.GetPendingPanelPRs(p.Db, ghRepo)
 	if err != nil {
 		return nil, fmt.Errorf("list pending panel PRs: %w", err)
 	}
-	attemptRefs, err := p.Db.GetNonTerminalAttemptPRs(ghRepo)
+	attemptRefs, err := storage.GetNonTerminalAttemptPRs(p.Db, ghRepo)
 	if err != nil {
 		return nil, fmt.Errorf("list non-terminal attempt PRs: %w", err)
 	}
-	failed, err := p.Db.GetFailedReviewAttempts(ghRepo)
+	failed, err := storage.GetFailedReviewAttempts(p.Db, ghRepo)
 	if err != nil {
 		return nil, fmt.Errorf("list failed review attempts: %w", err)
 	}
@@ -3741,7 +3741,7 @@ func (p *CIPoller) ClosedPRCleanupCandidates(ghRepo string) (map[int]bool, error
 // reopen at the same HEAD enqueues a fresh review (the attempt row would
 // otherwise keep AlreadyReviewedPR returning true).
 func (p *CIPoller) deleteClosedPRAttempts(ghRepo string, prNumber int) error {
-	n, err := p.Db.DeleteReviewAttemptsForPR(ghRepo, prNumber)
+	n, err := storage.DeleteReviewAttemptsForPR(p.Db, ghRepo, prNumber)
 	if err != nil {
 		return fmt.Errorf("delete attempts for closed PR #%d: %w", prNumber, err)
 	}
@@ -3762,7 +3762,7 @@ func (p *CIPoller) deleteClosedPRAttempts(ghRepo string, prNumber int) error {
 // panel run for a confirmed-closed PR, including retired runs awaiting cleanup.
 // Keep delivery mappings so an explicit rerun can still target the same PR.
 func (p *CIPoller) cancelClosedPRPanelRuns(ctx context.Context, ghRepo string, prNumber int) error {
-	rows, err := p.Db.GetUnpostedPanelsForPR(ghRepo, prNumber)
+	rows, err := storage.GetUnpostedPanelsForPR(p.Db, ghRepo, prNumber)
 	if err != nil {
 		return fmt.Errorf("list unposted panels: %w", err)
 	}
@@ -3776,7 +3776,7 @@ func (p *CIPoller) cancelClosedPRPanelRuns(ctx context.Context, ghRepo string, p
 		}
 		// Retire before worker cancellation events can fire. The mapping
 		// remains available for cleanup retries and explicit review reruns.
-		if err := p.Db.MarkPanelRetired(row.ID, storage.PanelRetireReasonClosedPR); err != nil {
+		if err := storage.MarkPanelRetired(p.Db, row.ID, storage.PanelRetireReasonClosedPR); err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("retire panel %s: %w", row.PanelRunUUID, err))
 			continue
 		}
@@ -3822,7 +3822,7 @@ func (p *CIPoller) broadcastCanceledJobs(jobs []storage.ReviewJob) {
 // untouched, as is any 'deferred'/'done' row. Per-attempt errors are returned and the
 // sweep continues; an indeterminate lookup leaves the attempt alone.
 func (p *CIPoller) reconcileStuckAttempts(ghRepo string) error {
-	pending, err := p.Db.GetPendingReviewAttempts(ghRepo)
+	pending, err := storage.GetPendingReviewAttempts(p.Db, ghRepo)
 	if err != nil {
 		return fmt.Errorf("list pending review attempts: %w", err)
 	}
@@ -3844,7 +3844,7 @@ func (p *CIPoller) reconcileStuckAttempts(ghRepo string) error {
 		// preserves consecutive_genuine_attempts: a failed enqueue is an
 		// infrastructure hiccup, not a fresh review failure, so the genuine
 		// give-up streak must survive (DeferReviewAttempt would reset it).
-		ok, err := p.Db.RearmStuckReviewAttempt(ghRepo, attempt.PRNumber, attempt.HeadSHA, nextAt)
+		ok, err := storage.RearmStuckReviewAttempt(p.Db, ghRepo, attempt.PRNumber, attempt.HeadSHA, nextAt)
 		if err != nil {
 			reconcileErrors = append(reconcileErrors, fmt.Errorf("re-arm stuck attempt for PR #%d@%s: %w",
 				attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), err))
@@ -3876,7 +3876,7 @@ func (p *CIPoller) reconcileStuckAttempts(ghRepo string) error {
 // Any lookup error returns false so an indeterminate state never re-defers a
 // possibly-live attempt.
 func (p *CIPoller) attemptStuck(attempt *storage.ReviewAttempt) (bool, error) {
-	panel, err := p.Db.GetCIPanelByPRSHA(attempt.GithubRepo, attempt.PRNumber, attempt.HeadSHA)
+	panel, err := storage.GetCIPanelByPRSHA(p.Db, attempt.GithubRepo, attempt.PRNumber, attempt.HeadSHA)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true, nil // no run for this HEAD: missing/absent
 	}
@@ -3905,7 +3905,7 @@ func (p *CIPoller) attemptStuck(attempt *storage.ReviewAttempt) (bool, error) {
 // postPanelRun, so the posting CAS makes it idempotent with the event-driven
 // path and it also reclaims a claim whose holder crashed mid-post.
 func (p *CIPoller) reconcilePanelPosting(ctx context.Context, ghRepo string) {
-	rows, err := p.Db.GetUnpostedTerminalPanels(ghRepo)
+	rows, err := storage.GetUnpostedTerminalPanels(p.Db, ghRepo)
 	if err != nil {
 		log.Printf("CI poller: error listing unposted terminal panels for %s: %v", ghRepo, err)
 		return

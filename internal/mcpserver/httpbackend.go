@@ -15,6 +15,7 @@ import (
 	"uuid"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -45,7 +46,7 @@ func (b *HTTPBackend) Status(ctx context.Context) (*storage.DaemonStatus, error)
 	return &status, nil
 }
 
-func (b *HTTPBackend) ListRepos(ctx context.Context, q ReposQuery) ([]storage.RepoWithCount, error) {
+func (b *HTTPBackend) ListRepos(ctx context.Context, q ReposQuery) ([]listing.RepoWithCount, error) {
 	params := url.Values{}
 	if q.Prefix != "" {
 		params.Set("prefix", q.Prefix)
@@ -54,7 +55,7 @@ func (b *HTTPBackend) ListRepos(ctx context.Context, q ReposQuery) ([]storage.Re
 		params.Set("branch", q.Branch)
 	}
 	var body struct {
-		Repos []storage.RepoWithCount `json:"repos"`
+		Repos []listing.RepoWithCount `json:"repos"`
 	}
 	if err := b.getJSON(func(api *roborevclient.Client) (*http.Response, error) {
 		return api.ListReposRaw(ctx, nil, roborevclient.WithQuery(params))
@@ -64,10 +65,10 @@ func (b *HTTPBackend) ListRepos(ctx context.Context, q ReposQuery) ([]storage.Re
 	return body.Repos, nil
 }
 
-func (b *HTTPBackend) ListBranches(ctx context.Context, repoPath string) ([]storage.BranchWithCount, error) {
+func (b *HTTPBackend) ListBranches(ctx context.Context, repoPath string) ([]listing.BranchWithCount, error) {
 	params := url.Values{"repo": {repoPath}}
 	var body struct {
-		Branches []storage.BranchWithCount `json:"branches"`
+		Branches []listing.BranchWithCount `json:"branches"`
 	}
 	if err := b.getJSON(func(api *roborevclient.Client) (*http.Response, error) {
 		return api.ListBranchesRaw(ctx, nil, roborevclient.WithQuery(params))

@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
@@ -478,7 +479,7 @@ func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 			w := httptest.NewRecorder()
 			server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/panel/enqueue", in.Body))
 			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-			jobs, err := db.ListJobs("", "", 10, 0)
+			jobs, err := listing.ListJobs(db, "", "", 10, 0)
 			require.NoError(t, err)
 			assert.Empty(t, jobs)
 		})
@@ -560,7 +561,7 @@ func TestSuppliedPanelRecordsStrictClaudeSynthesisUsage(t *testing.T) {
 			assert.Zero(t, sessionLookups, "restricted Claude must not need a saved session for usage")
 			assert.Empty(t, stored.SessionID)
 			assert.Empty(t, tokens.ParseJSON(stored.TokenUsage).ThreadID)
-			spend, err := db.GetBudgetSpend(time.Now())
+			spend, err := storage.GetBudgetSpend(db, time.Now())
 			require.NoError(t, err)
 			assert.InDelta(t, 0.25, spend.TotalUSD, 1e-9)
 		})

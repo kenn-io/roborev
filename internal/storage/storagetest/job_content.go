@@ -1,4 +1,4 @@
-package pgsync
+package storagetest
 
 import (
 	"database/sql"
@@ -10,11 +10,11 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// openLegacyContentDB creates a database at schema version 1, the layout
+// OpenLegacyContentDB creates a database at schema version 1, the layout
 // before job_content: payloads in review_jobs, a second prompt copy in
 // reviews, and a third in the legacy_reviews archive that earlier releases
 // created.
-func openLegacyContentDB(t *testing.T) (string, *storage.DB) {
+func OpenLegacyContentDB(t *testing.T) (string, *storage.DB) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "reviews.db")
 	raw, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)")

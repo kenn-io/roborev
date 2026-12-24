@@ -65,7 +65,7 @@ func TestCIPollerProcessPR_QuietHoursThrottlesBypassUser(t *testing.T) {
 	require.NoError(t, err, "first processPR")
 	assert.True(h.hasPanel(t, "acme/api", 90, "first-sha"), "first review is never blocked")
 
-	firstPanel, err := h.DB.GetCIPanelByPRSHA("acme/api", 90, "first-sha")
+	firstPanel, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 90, "first-sha")
 	require.NoError(t, err)
 	firstSynth, err := h.DB.GetSynthesisJob(firstPanel.PanelRunUUID)
 	require.NoError(t, err)
@@ -86,7 +86,7 @@ func TestCIPollerProcessPR_QuietHoursThrottlesBypassUser(t *testing.T) {
 	// A quiet-hours-only deferral must not supersede the in-flight panel:
 	// with frequent overnight pushes, canceling on every push could kill
 	// each panel before it completes and produce no reviews at all.
-	active, err := h.DB.GetActivePanelsForPR("acme/api", 90)
+	active, err := storage.GetActivePanelsForPR(h.DB, "acme/api", 90)
 	require.NoError(t, err)
 	assert.Len(active, 1, "in-flight panel must survive a quiet-hours deferral")
 	assert.NotEqual(storage.JobStatusCanceled, h.jobStatus(t, firstSynth.ID),
@@ -152,7 +152,7 @@ func TestCIPollerProcessPR_QuietHoursBypassPreservesBaseThrottle(t *testing.T) {
 	assert.False(t, h.hasPanel(t, "acme/api", 99, "second-sha"),
 		"quiet-hours bypass must not bypass the ordinary throttle")
 
-	active, err := h.DB.GetActivePanelsForPR("acme/api", 99)
+	active, err := storage.GetActivePanelsForPR(h.DB, "acme/api", 99)
 	require.NoError(t, err)
 	assert.Empty(t, active, "ordinary throttle must supersede the stale panel")
 }
@@ -182,7 +182,7 @@ func TestCIPollerProcessPR_QuietHoursElapsedBaseKeepsPanel(t *testing.T) {
 	assert.False(h.hasPanel(t, "acme/api", 93, "second-sha"),
 		"quiet-hours interval must still throttle after the base interval elapses")
 
-	active, err := h.DB.GetActivePanelsForPR("acme/api", 93)
+	active, err := storage.GetActivePanelsForPR(h.DB, "acme/api", 93)
 	require.NoError(t, err)
 	assert.Len(active, 1, "in-flight panel must survive a quiet-hours-only deferral")
 }
@@ -214,7 +214,7 @@ func TestCIPollerProcessPR_QuietHoursBaseThrottleWins(t *testing.T) {
 
 	// The base throttle drove this deferral, so ordinary supersede semantics
 	// apply: the stale in-flight panel is canceled.
-	active, err := h.DB.GetActivePanelsForPR("acme/api", 92)
+	active, err := storage.GetActivePanelsForPR(h.DB, "acme/api", 92)
 	require.NoError(t, err)
 	assert.Empty(active, "base-throttle deferral must supersede the stale panel")
 }
@@ -240,7 +240,7 @@ func TestCIPollerProcessPR_QuietHoursSnapshotPostsAfterHeadAdvance(t *testing.T)
 	err = h.Poller.ProcessPR(t.Context(), "acme/api", pr("second-sha"), h.Cfg)
 	require.NoError(t, err, "second processPR")
 
-	panel, err := h.DB.GetCIPanelByPRSHA("acme/api", 94, "first-sha")
+	panel, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 94, "first-sha")
 	require.NoError(t, err)
 	assert.True(panel.AllowStalePost, "quiet-only deferral flags the retained panel")
 
@@ -295,7 +295,7 @@ func TestCIPollerQuietHoursFlagSetAfterRowLoadStillPosts(t *testing.T) {
 				}, h.Cfg)
 			require.NoError(t, err, "first processPR")
 
-			panel, err := h.DB.GetCIPanelByPRSHA("acme/api", 95, "first-sha")
+			panel, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 95, "first-sha")
 			require.NoError(t, err)
 			members, err := h.DB.GetPanelMembers(panel.PanelRunUUID)
 			require.NoError(t, err)
@@ -306,13 +306,13 @@ func TestCIPollerQuietHoursFlagSetAfterRowLoadStillPosts(t *testing.T) {
 			h.completeSynthesisWithReview(t, synth.ID, "## Combined\nsnapshot findings")
 
 			// Load the row as the event listener would, before the marking poll.
-			row, err := h.DB.GetCIPanelBySynthesisJobID(synth.ID)
+			row, err := storage.GetCIPanelBySynthesisJobID(h.DB, synth.ID)
 			require.NoError(t, err)
 			require.False(t, row.AllowStalePost, "row loaded before the flag is set")
 
 			// A concurrent poll marks the panel and the PR advances.
 			mark := func() {
-				marked, err := h.DB.MarkPanelsAllowStalePost("acme/api", 95, "second-sha")
+				marked, err := storage.MarkPanelsAllowStalePost(h.DB, "acme/api", 95, "second-sha")
 				require.NoError(t, err)
 				require.Equal(t, int64(1), marked)
 			}
@@ -357,7 +357,7 @@ func TestCIPollerQuietHoursPanelCompletingDuringStatusStillPosts(t *testing.T) {
 	err := h.Poller.ProcessPR(t.Context(), "acme/api", pr("first-sha"), h.Cfg)
 	require.NoError(t, err, "first processPR")
 
-	panel, err := h.DB.GetCIPanelByPRSHA("acme/api", 97, "first-sha")
+	panel, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 97, "first-sha")
 	require.NoError(t, err)
 	members, err := h.DB.GetPanelMembers(panel.PanelRunUUID)
 	require.NoError(t, err)
@@ -367,7 +367,7 @@ func TestCIPollerQuietHoursPanelCompletingDuringStatusStillPosts(t *testing.T) {
 	require.NoError(t, err)
 	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nsnapshot findings")
 
-	row, err := h.DB.GetCIPanelBySynthesisJobID(synth.ID)
+	row, err := storage.GetCIPanelBySynthesisJobID(h.DB, synth.ID)
 	require.NoError(t, err)
 
 	h.Poller.PrPostTargetFn = func(context.Context, string, int) (PanelPostTarget, error) {

@@ -42,7 +42,7 @@ func TestRerunRefreshesBudgetSpend(t *testing.T) {
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost,
 		"/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	spend, err := tc.DB.GetBudgetSpend(now)
+	spend, err := storage.GetBudgetSpend(tc.DB, now)
 	require.NoError(t, err)
 	require.Zero(t, spend.TotalUSD)
 	rerun, err := tc.DB.ClaimJob(jobtest.TestWorkerID)

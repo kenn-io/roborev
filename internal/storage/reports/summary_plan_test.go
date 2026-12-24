@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // Check the SQL issued by the aggregates, including their status and agent
@@ -21,7 +23,7 @@ type sincePlanQuerier struct {
 
 func (q sincePlanQuerier) check(query string, args []any) {
 	q.t.Helper()
-	plan := queryPlan(q.t, q.Querier, query, args...)
+	plan := storagetest.QueryPlan(q.t, q.Querier, query, args...)
 	if q.index == "" {
 		assert.NotContains(q.t, plan, "idx_review_jobs_enqueued_position", query)
 		assert.NotContains(q.t, plan, "<expr>>?", query)
@@ -55,7 +57,7 @@ func TestSummaryAndCostSinceUseEnqueuedIndex(t *testing.T) {
 		{name: "repo-branch", repo: "/tmp/summary-plan", branch: "main"},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
-			db := openTestDB(t)
+			db := testutil.OpenTestDB(t)
 			index := "idx_review_jobs_enqueued_position"
 			if scope.repo != "" {
 				index = "idx_review_jobs_repo_enqueued"

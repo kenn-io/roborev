@@ -52,6 +52,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -1798,10 +1799,10 @@ func (s *Server) humaListJobs(
 		)
 	}
 
-	jobs, err := s.db.ListJobs(
+	jobs, err := listing.ListJobs(s.db,
 		input.Status, repo, fetchLimit, offset, listOpts...,
 	)
-	if errors.Is(err, storage.ErrInvalidSortPosition) {
+	if errors.Is(err, listing.ErrInvalidSortPosition) {
 		return nil, huma.Error400BadRequest(fmt.Sprintf("invalid jobs cursor: %v", err))
 	}
 	if err != nil {
@@ -1857,9 +1858,9 @@ func (s *Server) humaListJobs(
 		statsOpts,
 		storage.WithExcludePanelRole(storage.PanelRoleMember),
 	)
-	var stats, filteredStats *storage.JobStats
+	var stats, filteredStats *listing.JobStats
 	if input.OmitStats != "true" {
-		counted, statsErr := s.db.CountJobStats(input.Status, repo, statsOpts...)
+		counted, statsErr := listing.CountJobStats(s.db, input.Status, repo, statsOpts...)
 		if statsErr != nil {
 			log.Printf(
 				"Warning: failed to count job stats: %v", statsErr,
@@ -1871,7 +1872,7 @@ func (s *Server) humaListJobs(
 				append([]storage.ListJobsOption(nil), statsOpts...),
 				storage.WithClosed(input.Closed == "true"),
 			)
-			filtered, filteredErr := s.db.CountJobStats(
+			filtered, filteredErr := listing.CountJobStats(s.db,
 				input.Status, repo, filteredOpts...,
 			)
 			if filteredErr != nil {
@@ -2271,7 +2272,7 @@ func (s *Server) humaListRepos(
 		repoOpts = append(repoOpts, storage.WithRepoReviewCounts())
 	}
 
-	repos, totalCount, err := s.db.ListReposWithReviewCounts(
+	repos, totalCount, err := listing.ListReposWithReviewCounts(s.db,
 		repoOpts...,
 	)
 	if err != nil {
@@ -2393,7 +2394,7 @@ func (s *Server) humaListBranches(
 			return nil, err
 		}
 	}
-	result, err := s.db.ListBranchesWithCounts(ctx, repoPaths, history)
+	result, err := listing.ListBranchesWithCounts(ctx, s.db, repoPaths, history)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("list branches: %v", err),
@@ -2607,7 +2608,7 @@ func (s *Server) humaGetCost(
 		opts.History = history
 	}
 
-	cost, err := s.db.GetCostAggregate(opts)
+	cost, err := storage.GetCostAggregate(s.db, opts)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("get cost: %v", err),

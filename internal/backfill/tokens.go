@@ -396,7 +396,7 @@ func ApplyTokenUsage(
 	ambiguousSessions := make(map[string]bool)
 	var cursor int64
 	for {
-		page, err := db.ListTokenCostCandidates(cursor, 1000, time.Time{})
+		page, err := storage.ListTokenCostCandidates(db, cursor, 1000, time.Time{})
 		if err != nil {
 			return TokenSummary{}, fmt.Errorf("list token cost candidates: %w", err)
 		}

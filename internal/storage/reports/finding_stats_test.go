@@ -16,15 +16,17 @@ import (
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/pgsync"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 func TestFindingStatsSyncedRebuttal(t *testing.T) {
 	t.Parallel()
 	checks := assert.New(t)
-	source, target := openTestDB(t), openTestDB(t)
-	repo := createRepo(t, source, "/tmp/outcome-repo")
-	peerRepo := createRepo(t, target, "/tmp/outcome-repo")
+	source, target := testutil.OpenTestDB(t), testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, source, "/tmp/outcome-repo")
+	peerRepo := storagetest.CreateRepo(t, target, "/tmp/outcome-repo")
 	// Local numeric IDs differ, and sync intentionally omits parent_job_id.
 	unrelated := findingStatsReview(t, target, peerRepo.ID, storage.JobTypeTask, nil)
 	parent := findingStatsReview(t, source, repo.ID, storage.JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
@@ -73,11 +75,11 @@ func TestFindingStatsSyncedRebuttal(t *testing.T) {
 
 	const identity = "example/selected"
 	require.NoError(t, pgsync.SetRepoIdentity(target, peerRepo.ID, identity))
-	clone := createRepo(t, target, "/tmp/another-clone")
+	clone := storagetest.CreateRepo(t, target, "/tmp/another-clone")
 	require.NoError(t, pgsync.SetRepoIdentity(target, clone.ID, identity))
 	placeholderID, err := pgsync.GetOrCreateRepoByIdentity(target, identity, "")
 	require.NoError(t, err)
-	otherRepo := createRepo(t, target, "/tmp/other-repo")
+	otherRepo := storagetest.CreateRepo(t, target, "/tmp/other-repo")
 	require.NoError(t, pgsync.SetRepoIdentity(target, otherRepo.ID, "example/other"))
 	for _, tc := range []struct {
 		name    string
@@ -123,10 +125,10 @@ func (q *findingQueryCounter) QueryContext(ctx context.Context, query string, ar
 
 func TestFindingStatsQueryCountDoesNotGrowWithReviews(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	seed := func(experiment, member string) {
-		run := testUUID("run-" + experiment)
+		run := storagetest.TestUUID("run-" + experiment)
 		parent := findingStatsReview(t, db, repo.ID, storage.JobTypeSynthesis, []structuredreview.Finding{})
 		_, err := db.Exec("UPDATE review_jobs SET panel_run_uuid=?,panel_role='synthesis',panel_name='panel' WHERE id=?", run, parent)
 		require.NoError(t, err)
@@ -173,8 +175,8 @@ func TestFindingStatsQueryCountDoesNotGrowWithReviews(t *testing.T) {
 
 func TestFindingStatsScansAssessmentsOnce(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	for range 3 {
 		parent := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
 		review, err := db.GetReviewByJobID(parent)
@@ -197,7 +199,7 @@ func findingStatsReview(t *testing.T, db *storage.DB, repoID int64, typ string, 
 	require.NoError(t, err)
 	_, err = db.Exec("UPDATE review_jobs SET status='running', started_at='2026-10-20 09:00:00', enqueued_at='2026-10-01 09:00:00' WHERE id=?", j.ID)
 	require.NoError(t, err)
-	require.NoError(t, completeReviewFixture(db, j.ID, "display-agent", "prompt", "- High — Bug"))
+	require.NoError(t, testutil.CompleteReviewFixture(db, j.ID, "display-agent", "prompt", "- High — Bug"))
 	raw, err := json.Marshal(structuredreview.Document{SchemaVersion: 2, Summary: "review", Verdict: "fail", Findings: fs})
 	require.NoError(t, err)
 	_, err = db.Exec("UPDATE reviews SET structured_output=? WHERE job_id=?", string(raw), j.ID)
@@ -215,11 +217,11 @@ func statsLabel(t *testing.T, db *storage.DB, parent int64, version, excerpt, ou
 	t.Helper()
 	prompt, err := rebuttal.EncodeSelection(rebuttal.Selection{ReviewUUID: version, Finding: excerpt}, "instructions")
 	require.NoError(t, err)
-	j, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: createRepo(t, db, "/tmp/outcome-repo").ID, GitRef: "a..b", JobType: storage.JobTypeTask, Agent: "test", ParentJobID: parent, Source: storage.JobSourceRebuttal, Prompt: prompt})
+	j, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: storagetest.CreateRepo(t, db, "/tmp/outcome-repo").ID, GitRef: "a..b", JobType: storage.JobTypeTask, Agent: "test", ParentJobID: parent, Source: storage.JobSourceRebuttal, Prompt: prompt})
 	require.NoError(t, err)
 	_, err = db.Exec("UPDATE review_jobs SET status='running',enqueued_at='2026-10-20 11:00:00',started_at='2026-10-20 11:00:00' WHERE id=?", j.ID)
 	require.NoError(t, err)
-	require.NoError(t, completeReviewFixture(db, j.ID, "test", prompt, `{"outcome":"`+outcome+`","explanation":"verified evidence"}`))
+	require.NoError(t, testutil.CompleteReviewFixture(db, j.ID, "test", prompt, `{"outcome":"`+outcome+`","explanation":"verified evidence"}`))
 	_, err = db.Exec("UPDATE review_jobs SET finished_at=? WHERE id=?", finished, j.ID)
 	require.NoError(t, err)
 	return j.ID
@@ -227,8 +229,8 @@ func statsLabel(t *testing.T, db *storage.DB, parent int64, version, excerpt, ou
 
 func TestFindingStatsOutcomes(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	fs := []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}, {Severity: "low", Problem: "second bug", Fix: "repair"}}
 	id := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, fs)
 	rv, err := db.GetReviewByJobID(id)
@@ -276,8 +278,8 @@ func TestFindingStatsOutcomes(t *testing.T) {
 
 func TestFindingStatsPopulationAndCoverage(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	fs := []structuredreview.Finding{{Severity: "low", Problem: "bug", Fix: "repair"}}
 	for _, typ := range []string{storage.JobTypeReview, storage.JobTypeRange, storage.JobTypeDirty, storage.JobTypeSynthesis, storage.JobTypeTask, storage.JobTypeFix, storage.JobTypeInsights, storage.JobTypeCompact, storage.JobTypeGoalReview} {
 		findingStatsReview(t, db, repo.ID, typ, fs)
@@ -303,8 +305,8 @@ func TestFindingStatsPopulationAndCoverage(t *testing.T) {
 func TestFindingStatsReviewTypeAliasesShareCell(t *testing.T) {
 	t.Parallel()
 	checks := assert.New(t)
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	// Storage and sync retain the legacy names for the default review type.
 	for _, reviewType := range []string{"", "default", "general", "review"} {
 		parent := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{
@@ -328,8 +330,8 @@ func TestFindingStatsReviewTypeAliasesShareCell(t *testing.T) {
 
 func TestFindingStatsLatestValidAndIneligibleLabels(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	fs := []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "shared repair"}, {Severity: "low", Problem: "other bug", Fix: "shared repair"}}
 	id := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, fs)
 	rv, err := db.GetReviewByJobID(id)
@@ -381,8 +383,8 @@ func TestFindingStatsLatestValidAndIneligibleLabels(t *testing.T) {
 
 func TestFindingStatsDocumentCoverageAndFilters(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	docs := []*string{nil, new(`{`), new(`{"schema_version":0,"legacy":{"markdown":"historical","recorded_verdict":null}}`), new(`{"schema_version":2,"summary":"cannot assess","verdict":"unable_to_review","findings":[]}`), new(`{"schema_version":2,"summary":"clean","verdict":"pass","findings":[]}`)}
 	for _, doc := range docs {
 		id := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{})
@@ -414,8 +416,8 @@ func TestFindingStatsDocumentCoverageAndFilters(t *testing.T) {
 
 func TestFindingStatsWholePanelRetainedCost(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	parent := findingStatsReview(t, db, repo.ID, storage.JobTypeSynthesis, []structuredreview.Finding{})
 	run := "00000000-0000-4000-8000-000000000011"
 	_, err := db.Exec("UPDATE review_jobs SET panel_run_uuid=?,panel_role='synthesis',agent_invoked=0,token_usage=NULL WHERE id=?", run, parent)
@@ -450,8 +452,8 @@ func TestFindingStatsWholePanelRetainedCost(t *testing.T) {
 
 func TestFindingStatsRetainsPartiallyPricedSpend(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	id := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{
 		{Severity: "high", Problem: "unique bug", Fix: "repair"},
 	})
@@ -478,8 +480,8 @@ func TestFindingStatsCompletionOrderKeepsSubsecondPrecision(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		assert := assert.New(t)
-		db := openTestDB(t)
-		repo := createRepo(t, db, "/tmp/outcome-repo")
+		db := testutil.OpenTestDB(t)
+		repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 		id := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "bug", Fix: "repair"}})
 		_, err := db.Exec("UPDATE review_jobs SET enqueued_at=?,started_at=?,finished_at=? WHERE id=?",
 			storage.PreciseTimestampAt(time.Now().Add(-2*time.Second)), storage.PreciseTimestampAt(time.Now().Add(-2*time.Second)), storage.PreciseTimestampAt(time.Now().Add(-time.Second)), id)
@@ -530,8 +532,8 @@ func TestFindingStatsCompletionOrderKeepsSubsecondPrecision(t *testing.T) {
 
 func TestFindingStatsExactAsOfAndDistinctExecutionRows(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	asOf := time.Date(2026, 10, 20, 10, 0, 0, 1, time.UTC)
 	parent := findingStatsReview(t, db, repo.ID, storage.JobTypeSynthesis, []structuredreview.Finding{
 		{Severity: "high", Problem: "bug", Fix: "repair"},
@@ -563,8 +565,8 @@ func TestFindingStatsExactAsOfAndDistinctExecutionRows(t *testing.T) {
 
 func TestFindingStatsQualifiedArmGroups(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	for _, definition := range []struct{ id, hash string }{{"alpha", "hash-one"}, {"beta", "hash-two"}} {
@@ -638,9 +640,9 @@ func TestFindingRateDenominators(t *testing.T) {
 
 func TestFindingStatsLegacyJobSignals(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
-	commit := createCommit(t, db, repo.ID, "legacy-sha")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "legacy-sha")
 	for _, kind := range []string{"commit", "range", "diff", "task"} {
 		id := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{})
 		_, err := db.Exec("UPDATE review_jobs SET job_type='',git_ref=? WHERE id=?", kind, id)
@@ -663,8 +665,8 @@ func TestFindingStatsLegacyJobSignals(t *testing.T) {
 
 func TestFindingStatsLargeStoredSelection(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	finding := strings.Repeat("synthetic finding context ", 2048) + "unique ending"
 	id := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: finding, Fix: "repair"}})
 	rv, err := db.GetReviewByJobID(id)
@@ -689,8 +691,8 @@ func TestFindingStatsLargeStoredSelection(t *testing.T) {
 
 func TestFindingStatsChronologyStoredPrecision(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	parent := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
 	review, err := db.GetReviewByJobID(parent)
 	require.NoError(t, err)
@@ -737,8 +739,8 @@ func TestFindingStatsChronologyStoredPrecision(t *testing.T) {
 
 func TestFindingStatsRerunClassifiesStaleAssessment(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	parent := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
 	review, err := db.GetReviewByJobID(parent)
 	require.NoError(t, err)
@@ -756,8 +758,8 @@ func TestFindingStatsRerunClassifiesStaleAssessment(t *testing.T) {
 
 func TestFindingStatsSkipsUnrelatedParentPrompt(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	parent := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
 	other := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, nil)
 	_, err := db.Exec("UPDATE review_jobs SET branch='other' WHERE id=?", other)
@@ -773,10 +775,10 @@ func TestFindingStatsSkipsUnrelatedParentPrompt(t *testing.T) {
 
 func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
-	sibling := createRepo(t, db, "/tmp/outcome-sibling")
-	other := createRepo(t, db, "/tmp/outcome-other")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
+	sibling := storagetest.CreateRepo(t, db, "/tmp/outcome-sibling")
+	other := storagetest.CreateRepo(t, db, "/tmp/outcome-other")
 	require.NoError(t, pgsync.SetRepoIdentity(db, repo.ID, "example/selected"))
 	require.NoError(t, pgsync.SetRepoIdentity(db, sibling.ID, "example/selected"))
 	require.NoError(t, pgsync.SetRepoIdentity(db, other.ID, "example/other"))
@@ -844,8 +846,8 @@ func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
 
 func TestFindingStatsCleanReviewRetainsPartialSpend(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	parent := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, nil)
 	_, err := db.Exec("UPDATE review_jobs SET token_usage=? WHERE id=?", `{"has_cost":true,"cost_usd":2,"expected_provider_sessions":2,"provider_session_ids":["synthetic"]}`, parent)
 	require.NoError(t, err)
@@ -860,8 +862,8 @@ func TestFindingStatsCleanReviewRetainsPartialSpend(t *testing.T) {
 
 func TestFindingStatsSeverityOrder(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{
 		{Severity: "low", Problem: "low bug", Fix: "repair"},
 		{Severity: "critical", Problem: "critical bug", Fix: "repair"},
@@ -880,8 +882,8 @@ func TestFindingStatsSeverityOrder(t *testing.T) {
 func TestFindingStatsMalformedSelectionHeader(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	parent := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{
 		{Severity: "high", Problem: "unique bug", Fix: "repair"},
 	})
@@ -909,15 +911,15 @@ func TestFindingStatsMalformedSelectionHeader(t *testing.T) {
 func TestFindingStatsRejectsNegativeMinSamples(t *testing.T) {
 	t.Parallel()
 	require.Error(t, ValidateFindingOptions(true, "severity", -1))
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	_, err := GetFindingStats(t.Context(), db, SummaryOptions{MinSamples: -1}, "severity")
 	require.Error(t, err)
 }
 
 func TestFindingStatsCIBranchIneligible(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	parent := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{
 		{Severity: "high", Problem: "unique bug", Fix: "repair"},
 	})
@@ -935,7 +937,7 @@ func TestFindingStatsCIBranchIneligible(t *testing.T) {
 
 func TestFindingReviewsQueryUsesAnalyticsIndex(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	for _, tc := range []struct {
 		name string
 		opts SummaryOptions
