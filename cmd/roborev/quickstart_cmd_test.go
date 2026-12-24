@@ -295,6 +295,7 @@ func TestDetectStateAutomaticReviews(t *testing.T) {
 			} else {
 				assert.Equal(t, checkStatus("disabled"), got.Status)
 				assert.Contains(t, got.Details, tc.reason)
+				assert.NotContains(t, got.Details, "run roborev init")
 				assert.Empty(t, got.FixCommand)
 			}
 		})

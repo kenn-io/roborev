@@ -72,7 +72,7 @@ func detectState(ctx context.Context, repoRoot string, inGitRepo bool) quickstar
 		case "paused":
 			reason = "automatic reviews are paused for this repository; resume them in the web UI under Settings"
 		case "removed":
-			reason = "this repository was removed in the web UI; run roborev init to review it again"
+			reason = "automatic reviews are off because this repository was removed in the web UI"
 		default:
 			if branch := gitrepo.CurrentBranch(ctx, repoRoot); branch != "" && daemon.PostCommitBranchExcluded(repoRoot, branch) {
 				reason = fmt.Sprintf("branch %q is excluded from automatic reviews in .roborev.toml", branch)
