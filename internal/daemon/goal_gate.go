@@ -13,6 +13,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
@@ -129,7 +130,7 @@ func (s *Server) humaGoalGate(ctx context.Context, input *goalGateInput) (*goalG
 	defer release()
 	cfg := s.configWatcher.Config()
 	timeout := time.Duration(config.ResolveJobTimeout(root, cfg)) * time.Minute
-	runCtx, cancel := withWallClockTimeout(ctx, timeout)
+	runCtx, cancel := workerpool.WithWallClockTimeout(ctx, timeout)
 	defer cancel()
 	stopCancel := context.AfterFunc(s.goalGate.ctx, cancel)
 	defer stopCancel()

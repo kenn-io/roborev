@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
@@ -27,7 +28,7 @@ func TestEnqueueReviewPromptExecutesFrozenRevision(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			assert := assert.New(t)
 			server, db, _ := newTestServer(t)
-			server.workerPool.retryBackoff = 0
+			server.workerPool.RetryBackoff = 0
 			repo := testutil.NewGitRepo(t)
 			base := repo.CommitFile("file.txt", "base\n", "base")
 			head := repo.CommitFile("file.txt", "review target\n", "target")
@@ -104,11 +105,11 @@ func TestEnqueueReviewPromptExecutesFrozenRevision(t *testing.T) {
 					_, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: job.ID}})
 					require.NoError(t, err)
 				}
-				claimed, err := db.ClaimJob(testWorkerID)
+				claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 				require.NoError(t, err)
 				require.NotNil(t, claimed)
 				require.Equal(t, job.ID, claimed.ID)
-				server.workerPool.processJob(testWorkerID, claimed)
+				server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			}
 			require.Len(t, paths, runs)
 			for _, root := range paths {
@@ -194,12 +195,12 @@ func TestEnqueueReviewPromptSurvivesCommitRemapping(t *testing.T) {
 			moved, err := db.GetJobByID(ordinary.ID)
 			require.NoError(t, err)
 			assert.Equal(rebased, moved.GitRef)
-			claimed, err := db.ClaimJob(testWorkerID)
+			claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
 			require.Equal(t, frozen.ID, claimed.ID)
 			assert.Equal(frozen.CommitID, claimed.CommitID)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			assert.True(called)
 			stored, err := db.GetJobByID(frozen.ID)
 			require.NoError(t, err)
@@ -238,11 +239,11 @@ func TestEnqueueReviewPromptAppliesSeverityThreshold(t *testing.T) {
 				RepoPath: repo.Path(), GitRef: head, Agent: name,
 				ReviewPrompt: "Review this change.", MinSeverity: tt.minSeverity,
 			})
-			claimed, err := db.ClaimJob(testWorkerID)
+			claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
 			require.Equal(t, job.ID, claimed.ID)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
@@ -275,11 +276,11 @@ func TestEnqueueReviewPromptMissingPromptFailsWithoutExecution(t *testing.T) {
 	})
 	// Model lost stored content without changing the supplied-prompt job's identity.
 	require.NoError(t, db.SaveJobPrompt(job.ID, ""))
-	claimed, err := db.ClaimJob(testWorkerID)
+	claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
-	require.Equal(t, "test", server.workerPool.resolveBackupAgent(claimed))
-	server.workerPool.processJob(testWorkerID, claimed)
+	require.Equal(t, "test", server.workerPool.ResolveBackupAgent(claimed))
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 	stored, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Zero(calls)

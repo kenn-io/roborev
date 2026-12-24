@@ -24,6 +24,8 @@ import (
 	"go.kenn.io/roborev/internal/daemon/browser"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -307,7 +309,7 @@ func TestWebRepositoriesLocalBareOrigin(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, out.Body.Repositories, 2)
 	for _, row := range out.Body.Repositories {
-		assert.True(t, samePath(bare, row.ReviewOrigin), row.ReviewOrigin)
+		assert.True(t, workerpool.SamePath(bare, row.ReviewOrigin), row.ReviewOrigin)
 	}
 }
 
@@ -407,7 +409,7 @@ func TestWebRepositoryStateMovesWithRepository(t *testing.T) {
 				_, err := server.setWebRepositoryState(ctx, repo.RootPath, state)
 				stateDone <- err
 			}()
-			testutil.ReceiveWithTimeout(t, ready, workerStartTimeout)
+			testutil.ReceiveWithTimeout(t, ready, jobtest.WorkerStartTimeout)
 			if server.scheduledRepoMu.TryLock() {
 				server.scheduledRepoMu.Unlock()
 				t.Error("state update did not hold the repository lifecycle lock")
@@ -420,11 +422,11 @@ func TestWebRepositoryStateMovesWithRepository(t *testing.T) {
 				_, err := server.humaMoveRepo(ctx, input)
 				moveDone <- err
 			}()
-			testutil.ReceiveWithTimeout(t, moveStarted, workerStartTimeout)
+			testutil.ReceiveWithTimeout(t, moveStarted, jobtest.WorkerStartTimeout)
 			close(release)
 			released = true
-			require.NoError(t, testutil.ReceiveWithTimeout(t, stateDone, workerStartTimeout))
-			err = testutil.ReceiveWithTimeout(t, moveDone, workerStartTimeout)
+			require.NoError(t, testutil.ReceiveWithTimeout(t, stateDone, jobtest.WorkerStartTimeout))
+			err = testutil.ReceiveWithTimeout(t, moveDone, jobtest.WorkerStartTimeout)
 			server.agentHealth.wait()
 			require.NoError(t, err)
 			oldState, err := server.db.RepoReviewState(ctx, repo.RootPath)
@@ -563,7 +565,7 @@ done
 			repo := testutil.NewGitRepo(t)
 			repo.WriteFile(".roborev.toml", fmt.Sprintf(panel, member.spec))
 
-			pathWithOnlyGit(t)
+			jobtest.PathWithOnlyGit(t)
 			out := register(t, server, repo.Path())
 			assert.Empty(t, out.ReviewAgent)
 			assert.Contains(t, out.ReviewAgentProblem, "panel team")
@@ -616,17 +618,6 @@ func TestWebRepositoriesLinkedWorktree(t *testing.T) {
 			assert.FileExists(t, filepath.Join(repo.Path(), ".git", "hooks", "post-commit"))
 		})
 	}
-}
-
-// pathWithOnlyGit leaves only git on PATH, so no installed agent is found.
-// It needs symlinks, so callers skip Windows.
-func pathWithOnlyGit(t *testing.T) {
-	t.Helper()
-	gitPath, err := exec.LookPath("git")
-	require.NoError(t, err)
-	dir := t.TempDir()
-	require.NoError(t, os.Symlink(gitPath, filepath.Join(dir, "git")))
-	t.Setenv("PATH", dir)
 }
 
 func runGitIn(t *testing.T, dir string, args ...string) {
@@ -1015,7 +1006,7 @@ func TestWebRepositoryReviewSameRequestIDAtOnce(t *testing.T) {
 	}
 	statuses := []int{}
 	for range paths {
-		err := testutil.ReceiveWithTimeout(t, errs, workerStartTimeout)
+		err := testutil.ReceiveWithTimeout(t, errs, jobtest.WorkerStartTimeout)
 		statuses = append(statuses, errorStatus(err))
 	}
 	assert.Equal(t, []int{0, 0}, statuses)

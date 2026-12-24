@@ -38,9 +38,12 @@ import (
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemon/hookrun"
 	"go.kenn.io/roborev/internal/daemon/joblog"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
@@ -71,7 +74,7 @@ type Server struct {
 	db                      *storage.DB
 	configWatcher           *events.ConfigWatcher
 	broadcaster             events.Broadcaster
-	workerPool              *WorkerPool
+	workerPool              *workerpool.WorkerPool
 	search                  reviewSearcher
 	searchReconciler        searchReconciler
 	searchNow               func() time.Time
@@ -100,7 +103,7 @@ type Server struct {
 	webDevOrigin            string
 	syncWorker              *storage.SyncWorker
 	syncEnabledAtStart      bool // [sync] needs a restart; reloads leave the worker as started
-	ciPoller                *CIPoller
+	ciPoller                *cipoll.CIPoller
 	hookRunner              *hookrun.HookRunner
 	errorLog                *events.ErrorLog
 	activityLog             *events.ActivityLog
@@ -255,7 +258,7 @@ func newServerWithLogs(
 		appOpened:          telemetry.AppOpenedLimiter{Database: db},
 		configWatcher:      configWatcher,
 		broadcaster:        broadcaster,
-		workerPool:         NewWorkerPool(db, configWatcher, cfg.MaxWorkers, broadcaster, errorLog, activityLog),
+		workerPool:         workerpool.NewWorkerPool(db, configWatcher, cfg.MaxWorkers, broadcaster, errorLog, activityLog),
 		hookRunner:         hookRunner,
 		errorLog:           errorLog,
 		activityLog:        activityLog,
@@ -272,7 +275,7 @@ func newServerWithLogs(
 	s.agentHealth.repos = s.watchedRepos
 	s.hookRunner.OnKataPublish = s.publishJobFromHook
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
-	s.workerPool.captureSetupFinished = s.captureSetupFinishedTelemetry
+	s.workerPool.CaptureSetupFinished = s.captureSetupFinishedTelemetry
 	configWatcher.OnReload(func(cfg *config.Config) {
 		s.workerPool.SetMaxWorkers(cfg.MaxWorkers)
 	})
@@ -1139,20 +1142,20 @@ func (s *Server) afterSyncPullWrite() {
 // SetCIPoller sets the CI poller for status reporting and wires up
 // the worker pool cancellation callback so the poller can kill running
 // processes when superseding stale batches.
-func (s *Server) SetCIPoller(cp *CIPoller) {
+func (s *Server) SetCIPoller(cp *cipoll.CIPoller) {
 	s.ciPoller = cp
-	s.workerPool.ciGitEnv = cp.gitEnvForRepo
-	cp.errorLog = s.errorLog
-	cp.jobCancelFn = func(jobID int64) {
+	s.workerPool.CiGitEnv = cp.GitEnvForRepo
+	cp.ErrorLog = s.errorLog
+	cp.JobCancelFn = func(jobID int64) {
 		s.workerPool.CancelJob(jobID)
 	}
 	s.configWatcher.OnReload(func(cfg *config.Config) {
 		if !cfg.CI.Enabled {
 			return
 		}
-		cp.mu.Lock()
-		running := cp.running
-		cp.mu.Unlock()
+		cp.Mu.Lock()
+		running := cp.Running
+		cp.Mu.Unlock()
 		if running {
 			return
 		}
@@ -1210,7 +1213,7 @@ func resolveRerunOpts(
 		if strings.TrimSpace(selectedAgent) != "" {
 			return storage.ReenqueueOpts{}, errors.New("frozen experiment jobs cannot change agents on rerun")
 		}
-		var plan experimentJobPlan
+		var plan reviewplan.ExperimentJobPlan
 		if err := json.Unmarshal([]byte(assignment.EffectiveConfigJSON), &plan); err != nil {
 			return storage.ReenqueueOpts{}, fmt.Errorf("decode frozen experiment plan: %w", err)
 		}
@@ -1375,84 +1378,6 @@ func validateRerunAgent(repoPath string, agentName string, backupAgent string, c
 		return fmt.Errorf("no agent available: %w", err)
 	}
 	return nil
-}
-
-func findCompatibleReusableSession(
-	ctx context.Context,
-	db *storage.DB,
-	repoPath, targetSHA string,
-	opts storage.EnqueueOpts,
-	repoCfg *config.RepoConfig,
-	rawRepoCfg map[string]any,
-	globalCfg *config.Config,
-	experiment *storage.ExperimentAssignmentInput,
-	ciPRNumber int,
-) (string, string, *uuid.UUID) {
-	// A resumed agent session may retain the caller's cwd. Isolated committed
-	// reviews always start fresh; dirty and CI session policies are unchanged.
-	committedReview := opts.JobType == "" || opts.JobType == storage.JobTypeReview || opts.JobType == storage.JobTypeRange
-	if committedReview && opts.Source != storage.JobSourceCI && opts.CIBaseBranch == "" &&
-		opts.GitRef != "dirty" && opts.DiffContent == "" &&
-		config.ResolveIsolateReviewsFromConfig(repoCfg, globalCfg) {
-		return "", "", nil
-	}
-	if !config.ResolveReuseReviewSessionFromConfig(repoCfg, globalCfg) ||
-		opts.Branch == "" || targetSHA == "" ||
-		opts.PanelRole == storage.PanelRoleSynthesis ||
-		!agent.SupportsSessionResume(opts.Agent) {
-		return "", "", nil
-	}
-	resolvedAgent, err := agent.GetPreferredOrBackupWithConfigFromConfig(repoCfg, opts.Agent, globalCfg)
-	if err != nil {
-		return "", "", nil
-	}
-	wantedSessionCLI := sessionCLIForAgent(resolvedAgent)
-	machineID, err := db.GetMachineID()
-	if err != nil || machineID == uuid.Nil() {
-		return "", "", nil
-	}
-	candidates, err := db.FindCompatibleReusableSessionCandidates(storage.ReusableSessionQuery{
-		RepoID:                opts.RepoID,
-		Branch:                opts.Branch,
-		Source:                opts.Source,
-		Agent:                 opts.Agent,
-		Model:                 opts.Model,
-		Provider:              opts.Provider,
-		Reasoning:             opts.Reasoning,
-		ReviewType:            opts.ReviewType,
-		WorktreePath:          opts.WorktreePath,
-		PanelName:             opts.PanelName,
-		PanelMemberName:       opts.PanelMemberName,
-		PanelMemberConfigJSON: opts.PanelMemberConfigJSON,
-		SourceMachineID:       machineID,
-		SessionCLI:            wantedSessionCLI,
-		CIPRNumber:            ciPRNumber,
-		Experiment:            experiment,
-		Limit: config.ResolveReuseReviewSessionLookbackFromConfig(
-			repoCfg, rawRepoCfg, globalCfg,
-		),
-	})
-	if err != nil {
-		log.Printf("enqueue: lookup compatible reusable session failed for repo=%d agent=%q: %v", opts.RepoID, opts.Agent, err)
-		return "", "", nil
-	}
-	const maxSessionReuseDistance = 50
-	for _, candidate := range candidates {
-		candidateSHA := strings.TrimSpace(candidate.ReusableSessionTarget)
-		if candidateSHA == "" {
-			continue
-		}
-		isAncestor, err := gitrepo.IsAncestor(ctx, repoPath, candidateSHA, targetSHA)
-		if err != nil || !isAncestor {
-			continue
-		}
-		commitsSinceCandidate, err := git.GetRangeCommitsCtx(ctx, repoPath, candidateSHA+".."+targetSHA)
-		if err != nil || len(commitsSinceCandidate) > maxSessionReuseDistance {
-			continue
-		}
-		return candidate.SessionID, candidate.SessionCLI, candidate.UUID
-	}
-	return "", "", nil
 }
 
 // getMachineID returns the machine ID, or nil when it is unavailable.
@@ -2578,7 +2503,7 @@ func (s *Server) setQueuePaused(paused bool, action string) (*daemonapi.QueuePau
 		)
 	}
 	if !paused {
-		s.workerPool.wake()
+		s.workerPool.Wake()
 	}
 	resp := &daemonapi.QueuePauseOutput{}
 	resp.Body.QueuePaused = paused
@@ -2732,8 +2657,8 @@ func (s *Server) humaCancelJob(
 		}
 	}
 	// Publish cancellation ownership before workers finish a canceled attempt.
-	s.workerPool.attemptTransitionsMu.Lock()
-	defer s.workerPool.attemptTransitionsMu.Unlock()
+	s.workerPool.AttemptTransitionsMu.Lock()
+	defer s.workerPool.AttemptTransitionsMu.Unlock()
 	if err := s.db.CancelJob(input.Body.JobID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound(
@@ -2749,7 +2674,7 @@ func (s *Server) humaCancelJob(
 	} else {
 		job = current
 	}
-	s.workerPool.cancelJob(input.Body.JobID, true)
+	s.workerPool.CancelJobForCaller(input.Body.JobID, true)
 
 	s.retireCIPanelForCanceledSynthesis(job)
 
@@ -2763,12 +2688,12 @@ func (s *Server) humaCancelJob(
 	s.releaseSynthesisIfCanceledMember(job)
 
 	s.broadcaster.Broadcast(eventForMutationPrincipal(
-		ctx, events.EventForJob(jobEventType(job, "canceled"), job, input.Body.JobID),
+		ctx, events.EventForJob(workerpool.JobEventType(job, "canceled"), job, input.Body.JobID),
 	))
 	for i := range canceledMembers {
 		member := &canceledMembers[i]
 		s.broadcaster.Broadcast(eventForMutationPrincipal(
-			ctx, events.EventForJob(jobEventType(member, "canceled"), member, member.ID),
+			ctx, events.EventForJob(workerpool.JobEventType(member, "canceled"), member, member.ID),
 		))
 	}
 
@@ -2924,7 +2849,7 @@ func (s *Server) humaRerunJob(
 		)
 	}
 	if !replayed {
-		s.workerPool.invalidateBudgetSpend()
+		s.workerPool.InvalidateBudgetSpend()
 		if rerunOpts.Agent != "" {
 			job.Agent = rerunOpts.Agent
 		}
@@ -2956,7 +2881,7 @@ func (s *Server) broadcastRerunEnqueued(
 		SHA:      source.GitRef,
 		Agent:    source.Agent,
 	})
-	s.workerPool.wake()
+	s.workerPool.Wake()
 }
 
 func (s *Server) humaCloseReview(
@@ -2969,8 +2894,8 @@ func (s *Server) humaCloseReview(
 	}
 
 	// Let completion publish any automatic close before a manual reopen.
-	s.workerPool.attemptTransitionsMu.Lock()
-	defer s.workerPool.attemptTransitionsMu.Unlock()
+	s.workerPool.AttemptTransitionsMu.Lock()
+	defer s.workerPool.AttemptTransitionsMu.Unlock()
 
 	job, jobErr := s.db.GetJobByIDContext(ctx, input.Body.JobID)
 	if jobErr != nil && !errors.Is(jobErr, sql.ErrNoRows) {
@@ -3007,7 +2932,7 @@ func (s *Server) humaCloseReview(
 	if !input.Body.Closed {
 		event = "reopened"
 	}
-	evt := events.EventForJob(jobEventType(job, event), job, input.Body.JobID)
+	evt := events.EventForJob(workerpool.JobEventType(job, event), job, input.Body.JobID)
 	s.broadcaster.Broadcast(eventForMutationPrincipal(ctx, evt))
 
 	resp := &daemonapi.CloseReviewOutput{}
@@ -3072,7 +2997,7 @@ func (s *Server) humaAddComment(
 		if jobErr != nil {
 			log.Printf("comment on job %d: load event metadata: %v", input.Body.JobID, jobErr)
 		}
-		commentEvent = events.EventForJob(jobEventType(job, "commented"), job, input.Body.JobID)
+		commentEvent = events.EventForJob(workerpool.JobEventType(job, "commented"), job, input.Body.JobID)
 	} else {
 		commit, commitErr := s.db.GetCommitBySHA(input.Body.SHA)
 		if commitErr != nil {
@@ -3301,14 +3226,14 @@ func (s *Server) humaEnqueue(
 
 	// Detached-HEAD attribution: when the client sent no branch and HEAD has
 	// no symbolic ref, infer the branch from the frozen target SHA so the
-	// job lands in branch-scoped views. sessionSHA is the SHA the freeze
+	// job lands in branch-scoped views. SessionSHA is the SHA the freeze
 	// already resolved (single commit, range end, or dirty HEAD); reusing it
 	// keeps inference and storage on the same commit. Prompt jobs have no
-	// sessionSHA and are never attributed.
+	// SessionSHA and are never attributed.
 	if req.Branch == "" && req.JobType != storage.JobTypeInsights &&
-		descriptor.sessionSHA != "" {
+		descriptor.SessionSHA != "" {
 		if inferred := git.InferBranchForCommit(
-			ctx, checkoutRoot, descriptor.sessionSHA,
+			ctx, checkoutRoot, descriptor.SessionSHA,
 		); inferred != "" {
 			if req.ReviewSettings == nil && isBranchExcluded(
 				checkoutRoot, repoCfg, inferred, req.Source,
@@ -3322,15 +3247,15 @@ func (s *Server) humaEnqueue(
 			}
 			log.Printf(
 				"enqueue: inferred branch %q for detached-HEAD target %s",
-				inferred, descriptor.sessionSHA,
+				inferred, descriptor.SessionSHA,
 			)
-			descriptor.branch = inferred
+			descriptor.Branch = inferred
 			req.Branch = inferred
 		}
 	}
 
 	var experiment *config.ExperimentAssignment
-	if descriptor.prompt == "" {
+	if descriptor.Prompt == "" {
 		selection, selectErr := config.SelectReviewExperiment(config.ExperimentSelectionInput{
 			Workflow: config.ExperimentWorkflowReview,
 			Subject: config.ExperimentSubject{
@@ -3350,7 +3275,7 @@ func (s *Server) humaEnqueue(
 		}
 		experiment = selection.Assignment
 		if experiment != nil {
-			descriptor.minSeverity, selectErr = config.ResolveReviewMinSeverityFromConfig(
+			descriptor.MinSeverity, selectErr = config.ResolveReviewMinSeverityFromConfig(
 				normalizedMinSev, repoCfg, cfg,
 			)
 			if selectErr != nil {
@@ -3360,7 +3285,7 @@ func (s *Server) humaEnqueue(
 	}
 
 	var reasoning, analysisAgent string
-	if descriptor.analysisType != "" {
+	if descriptor.AnalysisType != "" {
 		workflow = analyze.Workflow(req.AnalysisType)
 		resolved, resolveErr := config.ResolveAnalyzeConfigFromConfig("", req.Model, req.Reasoning, repoCfg, cfg, req.AnalysisType, workflow, "")
 		if resolveErr != nil {
@@ -3454,7 +3379,7 @@ func isBranchExcluded(
 // single-agent enqueue path. It keeps enqueueSingleAgent within the
 // positional-param limit.
 type singleAgentInputs struct {
-	descriptor     targetDescriptor
+	descriptor     cipoll.TargetDescriptor
 	req            daemonapi.EnqueueRequest
 	repo           *storage.Repo
 	gitRef         string
@@ -3516,8 +3441,8 @@ func (s *Server) resolveSingleAgent(
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
 	agentName = resolved.Name()
-	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.baseOpts()), ReviewType: in.req.ReviewType}
-	settings, err := currentReviewSettings(target, in.repoCfg, in.cfg)
+	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.BaseOpts()), ReviewType: in.req.ReviewType}
+	settings, err := workerpool.CurrentReviewSettings(target, in.repoCfg, in.cfg)
 	if err == nil {
 		err = agent.ValidateReviewToolSelection(settings.Tools, resolved, in.req.Agentic)
 	}
@@ -3532,11 +3457,11 @@ func (s *Server) resolveSingleAgent(
 	); err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
-	backupAgent, backupModel := backupExecutionForSelectedAgent(
+	backupAgent, backupModel := cipoll.BackupExecutionForSelectedAgent(
 		resolution, agentName, in.repoCfg, in.cfg,
 	)
 	model := resolution.ModelForSelectedAgent(agentName, in.requestedModel)
-	if override := config.ResolveAnalyzeModelOverrideFromConfig(in.repoCfg, in.cfg, in.descriptor.analysisType, in.workflow, in.reasoning); in.analysisAgent != "" && resolution.AgentMatches(agentName, in.analysisAgent) && override != "" && in.requestedModel == "" {
+	if override := config.ResolveAnalyzeModelOverrideFromConfig(in.repoCfg, in.cfg, in.descriptor.AnalysisType, in.workflow, in.reasoning); in.analysisAgent != "" && resolution.AgentMatches(agentName, in.analysisAgent) && override != "" && in.requestedModel == "" {
 		model = override
 	}
 	return resolvedSingleAgent{
@@ -3560,10 +3485,10 @@ func (s *Server) enqueueSingleAgent(
 		return early, nil
 	}
 
-	o := in.descriptor.baseOpts()
+	o := in.descriptor.BaseOpts()
 	o.Agent = execution.Agent
 	o.Model = execution.Model
-	o.Provider = in.descriptor.requestedProvider
+	o.Provider = in.descriptor.RequestedProvider
 	o.Reasoning = in.reasoning
 	o.ReviewType = in.req.ReviewType
 	o.Receipt = in.req.Receipt
@@ -3586,11 +3511,11 @@ func (s *Server) enqueueSingleAgent(
 			}
 			o.PanelMemberConfigJSON = string(snapshot)
 		}
-		plan, planErr := experimentPlanForJob(o)
+		plan, planErr := cipoll.ExperimentPlanForJob(o)
 		if planErr != nil {
 			return errorJSON(http.StatusInternalServerError, planErr.Error()), nil
 		}
-		assignment, assignErr := storageAssignmentForExperiment(
+		assignment, assignErr := cipoll.StorageAssignmentForExperiment(
 			in.experiment, plan,
 		)
 		if assignErr != nil {
@@ -3599,8 +3524,8 @@ func (s *Server) enqueueSingleAgent(
 		o.Experiment = assignment
 	}
 	if in.req.ReviewSettings == nil {
-		o.SessionID, o.SessionCLI, o.ResumeSourceJobUUID = findCompatibleReusableSession(
-			ctx, s.db, in.checkoutRoot, in.descriptor.sessionSHA, o,
+		o.SessionID, o.SessionCLI, o.ResumeSourceJobUUID = cipoll.FindCompatibleReusableSession(
+			ctx, s.db, in.checkoutRoot, in.descriptor.SessionSHA, o,
 			in.repoCfg, in.rawRepoCfg, in.cfg, o.Experiment, 0,
 		)
 	}
@@ -3619,8 +3544,8 @@ func (s *Server) enqueueSingleAgent(
 	if duplicate {
 		return postCommitDuplicateResponse()
 	}
-	if in.descriptor.commitSubject != "" {
-		job.CommitSubject = in.descriptor.commitSubject
+	if in.descriptor.CommitSubject != "" {
+		job.CommitSubject = in.descriptor.CommitSubject
 	}
 	job.RepoPath = in.repo.RootPath
 	job.RepoName = in.repo.Name
@@ -3693,7 +3618,7 @@ func (s *Server) logEnqueueSideEffects(
 		SHA:      job.GitRef,
 		Agent:    in.agentName,
 	})
-	s.workerPool.wake()
+	s.workerPool.Wake()
 }
 
 func (s *Server) humaBatchJobs(
@@ -4099,7 +4024,7 @@ func (s *Server) humaFixJob(
 		}
 		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("enqueue fix job: %v", err)), nil
 	}
-	s.workerPool.wake()
+	s.workerPool.Wake()
 	if commitID > 0 {
 		job.CommitSubject = parentJob.CommitSubject
 	}
@@ -4165,7 +4090,7 @@ func (s *Server) humaGetHealth(
 
 	workersHealthy := true
 	workersMessage := ""
-	stalledCount, err := s.workerPool.countStalledJobs()
+	stalledCount, err := s.workerPool.CountStalledJobs()
 	if err != nil {
 		workersHealthy = false
 		workersMessage = fmt.Sprintf(
@@ -4205,7 +4130,7 @@ func (s *Server) humaGetHealth(
 	}
 
 	ready := allHealthy
-	if s.ciPoller != nil && s.ciPoller.cfgGetter.Config().CI.Enabled {
+	if s.ciPoller != nil && s.ciPoller.CfgGetter.Config().CI.Enabled {
 		ciReady, _ := s.ciPoller.ReadinessCheck()
 		ready = ready && ciReady
 		ci := s.ciPoller.HealthObservation()
@@ -4347,8 +4272,8 @@ func (s *Server) InterruptShutdown(ctx context.Context) error {
 	}
 	// Hold attempt transitions across the claim gate and the running-job
 	// snapshot so no job can start between them without being interrupted.
-	s.workerPool.attemptTransitionsMu.Lock()
-	defer s.workerPool.attemptTransitionsMu.Unlock()
+	s.workerPool.AttemptTransitionsMu.Lock()
+	defer s.workerPool.AttemptTransitionsMu.Unlock()
 	if err := s.db.SetShutdownDrainingContext(ctx, true); err != nil {
 		return fmt.Errorf("block job claims for shutdown: %w", err)
 	}
@@ -4360,7 +4285,7 @@ func (s *Server) InterruptShutdown(ctx context.Context) error {
 		}
 		return fmt.Errorf("list running jobs: %w", err)
 	}
-	s.workerPool.interruptJobsForUpdateLocked(ids)
+	s.workerPool.InterruptJobsForUpdateLocked(ids)
 	s.shutdownDraining = true
 	s.workerPool.BeginStop()
 	s.RequestShutdown()

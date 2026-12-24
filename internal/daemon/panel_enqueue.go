@@ -14,56 +14,13 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 )
-
-// targetDescriptor is the frozen, agent-independent part of an enqueue: every
-// resolved EnqueueOpts field EXCEPT the per-agent ones (Agent/Model/Provider/
-// Reasoning/ReviewType) and SessionID. Captured once so the single-agent job and
-// (Task 4) every panel member review identical input. Keep this exhaustive — a
-// missing field silently regresses one of the four enqueue paths.
-type targetDescriptor struct {
-	repoID            int64
-	commitID          int64
-	gitRef            string // frozen SHA / <sha>..<sha> / "dirty"; "" for prompt
-	branch            string
-	sessionSHA        string // SHA to key session reuse on ("" for prompt jobs)
-	patchID           string
-	diffContent       string
-	dirtyFiles        []string
-	minSeverity       string
-	worktreePath      string
-	jobType           string // req.JobType for prompt; "" lets EnqueueJob infer dirty/range/review
-	source            string
-	prompt            string
-	promptPrebuilt    bool
-	outputPrefix      string
-	label             string // prompt jobs only (= gitRef display)
-	analysisType      string
-	analysisFiles     []string
-	analysisCommitSHA string
-	agentic           bool
-	requestedModel    string
-	requestedProvider string
-	commitSubject     string // single-commit only; set on the returned job
-}
-
-// baseOpts returns an EnqueueOpts with every non-agent, non-panel field set.
-// SessionID stays empty (the caller resolves it). The caller overlays
-// Agent/Model/Provider/Reasoning/ReviewType (+ panel fields in Task 4).
-func (d targetDescriptor) baseOpts() storage.EnqueueOpts {
-	return storage.EnqueueOpts{
-		RepoID: d.repoID, CommitID: d.commitID, GitRef: d.gitRef, Branch: d.branch,
-		PatchID: d.patchID, DiffContent: d.diffContent, DirtyFiles: d.dirtyFiles, MinSeverity: d.minSeverity,
-		WorktreePath: d.worktreePath, JobType: d.jobType, Prompt: d.prompt,
-		Source: d.source, PromptPrebuilt: d.promptPrebuilt, OutputPrefix: d.outputPrefix, Label: d.label,
-		AnalysisType: d.analysisType, AnalysisFiles: append([]string(nil), d.analysisFiles...), AnalysisCommitSHA: d.analysisCommitSHA,
-		Agentic: d.agentic, RequestedModel: d.requestedModel, RequestedProvider: d.requestedProvider,
-	}
-}
 
 // freezeInputs groups the agent-independent inputs needed to freeze an enqueue
 // target. It keeps buildTargetDescriptor within the project's positional-param
@@ -110,25 +67,25 @@ func classifyTarget(customPrompt, gitRef string) targetKind {
 // buildTargetDescriptor performs the agent-independent freeze for one enqueue:
 // insights-prompt building, classification, SHA resolution, diff-size and
 // commit-message exclusion checks, and commit creation. It returns either a
-// fully frozen targetDescriptor or a non-nil *RawJSONOutput that the caller must
+// fully frozen TargetDescriptor or a non-nil *RawJSONOutput that the caller must
 // return verbatim (a skip 200 / 400 / 500 early return). It must NOT depend on
-// the resolved agent or model — sessionSHA records the SHA so the caller can
+// the resolved agent or model — SessionSHA records the SHA so the caller can
 // resolve SessionID after picking the agent.
 func (s *Server) buildTargetDescriptor(
 	ctx context.Context, in freezeInputs,
-) (targetDescriptor, *daemonapi.RawJSONOutput) {
+) (cipoll.TargetDescriptor, *daemonapi.RawJSONOutput) {
 	if in.metadata == nil {
 		in.metadata = git.OpenEnqueueMetadataReader(ctx, in.checkoutRoot)
 	}
 	insightsPrompt, early := s.resolveInsightsPrompt(ctx, in)
 	if early != nil {
-		return targetDescriptor{}, early
+		return cipoll.TargetDescriptor{}, early
 	}
 	if insightsPrompt != "" {
 		in.req.CustomPrompt = insightsPrompt
 	}
 
-	var desc targetDescriptor
+	var desc cipoll.TargetDescriptor
 	switch classifyTarget(in.req.CustomPrompt, in.gitRef) {
 	case kindPrompt:
 		desc = s.descriptorForPrompt(in)
@@ -140,15 +97,15 @@ func (s *Server) buildTargetDescriptor(
 		desc, early = s.descriptorForSingleCommit(ctx, in)
 	}
 	if early != nil {
-		return targetDescriptor{}, early
+		return cipoll.TargetDescriptor{}, early
 	}
-	desc.source = in.req.Source
+	desc.Source = in.req.Source
 	if in.req.ReviewPrompt != "" {
 		// Choose the code-review type before adding a stored prompt, which
 		// otherwise makes storage infer an ad-hoc task.
-		desc.jobType = storage.JobTypeForEnqueue(desc.baseOpts())
-		desc.prompt = in.req.ReviewPrompt
-		desc.promptPrebuilt = true
+		desc.JobType = storage.JobTypeForEnqueue(desc.BaseOpts())
+		desc.Prompt = in.req.ReviewPrompt
+		desc.PromptPrebuilt = true
 	}
 	return desc, nil
 }
@@ -193,37 +150,37 @@ func (s *Server) resolveInsightsPrompt(
 }
 
 // descriptorForPrompt freezes a stored-prompt (task/insights/compact) target.
-// gitRef/commitID/diffContent/patchID/sessionSHA stay empty; Label carries the
+// GitRef/CommitID/DiffContent/PatchID/SessionSHA stay empty; Label carries the
 // git_ref display value.
-func (s *Server) descriptorForPrompt(in freezeInputs) targetDescriptor {
-	desc := targetDescriptor{
-		repoID:            in.repo.ID,
-		branch:            in.req.Branch,
-		minSeverity:       in.normalizedMinSev,
-		worktreePath:      in.worktreePath,
-		jobType:           in.req.JobType,
-		prompt:            in.req.CustomPrompt,
-		outputPrefix:      in.req.OutputPrefix,
-		label:             in.gitRef,
-		agentic:           in.req.Agentic,
-		requestedModel:    in.requestedModel,
-		requestedProvider: in.requestedProvider,
+func (s *Server) descriptorForPrompt(in freezeInputs) cipoll.TargetDescriptor {
+	desc := cipoll.TargetDescriptor{
+		RepoID:            in.repo.ID,
+		Branch:            in.req.Branch,
+		MinSeverity:       in.normalizedMinSev,
+		WorktreePath:      in.worktreePath,
+		JobType:           in.req.JobType,
+		Prompt:            in.req.CustomPrompt,
+		OutputPrefix:      in.req.OutputPrefix,
+		Label:             in.gitRef,
+		Agentic:           in.req.Agentic,
+		RequestedModel:    in.requestedModel,
+		RequestedProvider: in.requestedProvider,
 	}
 	if in.req.JobType == "" || in.req.JobType == storage.JobTypeTask {
-		desc.analysisType = in.req.AnalysisType
-		desc.analysisFiles = append([]string(nil), in.req.AnalysisFiles...)
-		desc.analysisCommitSHA = in.req.AnalysisCommitSHA
+		desc.AnalysisType = in.req.AnalysisType
+		desc.AnalysisFiles = append([]string(nil), in.req.AnalysisFiles...)
+		desc.AnalysisCommitSHA = in.req.AnalysisCommitSHA
 	}
 	return desc
 }
 
-// descriptorForDirty freezes an uncommitted-changes target. sessionSHA is HEAD
+// descriptorForDirty freezes an uncommitted-changes target. SessionSHA is HEAD
 // so session reuse keys on the working-tree base commit.
 func (s *Server) descriptorForDirty(
 	ctx context.Context, in freezeInputs,
-) (targetDescriptor, *daemonapi.RawJSONOutput) {
+) (cipoll.TargetDescriptor, *daemonapi.RawJSONOutput) {
 	if in.req.DiffContent == "" && !prompt.HasDependencyMetadataFiles(in.req.DirtyFiles) {
-		return targetDescriptor{}, errorJSON(http.StatusBadRequest, "diff_content required for dirty review")
+		return cipoll.TargetDescriptor{}, errorJSON(http.StatusBadRequest, "diff_content required for dirty review")
 	}
 
 	targetSHA, _ := in.metadata.Resolve("HEAD")
@@ -237,19 +194,19 @@ func (s *Server) descriptorForDirty(
 			}
 		}
 	}
-	return targetDescriptor{
-		repoID:            in.repo.ID,
-		commitID:          commitID,
-		gitRef:            in.gitRef,
-		branch:            in.req.Branch,
-		sessionSHA:        targetSHA,
-		diffContent:       in.req.DiffContent,
-		dirtyFiles:        slices.Clone(in.req.DirtyFiles),
-		jobType:           storage.JobTypeDirty,
-		minSeverity:       in.normalizedMinSev,
-		worktreePath:      in.worktreePath,
-		requestedModel:    in.requestedModel,
-		requestedProvider: in.requestedProvider,
+	return cipoll.TargetDescriptor{
+		RepoID:            in.repo.ID,
+		CommitID:          commitID,
+		GitRef:            in.gitRef,
+		Branch:            in.req.Branch,
+		SessionSHA:        targetSHA,
+		DiffContent:       in.req.DiffContent,
+		DirtyFiles:        slices.Clone(in.req.DirtyFiles),
+		JobType:           storage.JobTypeDirty,
+		MinSeverity:       in.normalizedMinSev,
+		WorktreePath:      in.worktreePath,
+		RequestedModel:    in.requestedModel,
+		RequestedProvider: in.requestedProvider,
 	}, nil
 }
 
@@ -258,7 +215,7 @@ func (s *Server) descriptorForDirty(
 // all-commits-excluded skip, and freezes git_ref to "<startSHA>..<endSHA>".
 func (s *Server) descriptorForRange(
 	ctx context.Context, in freezeInputs,
-) (targetDescriptor, *daemonapi.RawJSONOutput) {
+) (cipoll.TargetDescriptor, *daemonapi.RawJSONOutput) {
 	parts := strings.SplitN(in.gitRef, "..", 2)
 	startSHA, err := in.metadata.Resolve(parts[0])
 	if err != nil {
@@ -280,30 +237,30 @@ func (s *Server) descriptorForRange(
 			}
 		}
 		if err != nil {
-			return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid start commit: %v", err))
+			return cipoll.TargetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid start commit: %v", err))
 		}
 	}
 	endSHA, err := in.metadata.Resolve(parts[1])
 	if err != nil {
-		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid end commit: %v", err))
+		return cipoll.TargetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid end commit: %v", err))
 	}
 
 	fullRef := startSHA + ".." + endSHA
 	if in.req.ReviewSettings == nil {
 		if skip := s.rangeExclusionSkip(in.repoRoot, in.metadata, fullRef); skip != nil {
-			return targetDescriptor{}, skip
+			return cipoll.TargetDescriptor{}, skip
 		}
 	}
 
-	return targetDescriptor{
-		repoID:            in.repo.ID,
-		gitRef:            fullRef,
-		branch:            in.req.Branch,
-		sessionSHA:        endSHA,
-		minSeverity:       in.normalizedMinSev,
-		worktreePath:      in.worktreePath,
-		requestedModel:    in.requestedModel,
-		requestedProvider: in.requestedProvider,
+	return cipoll.TargetDescriptor{
+		RepoID:            in.repo.ID,
+		GitRef:            fullRef,
+		Branch:            in.req.Branch,
+		SessionSHA:        endSHA,
+		MinSeverity:       in.normalizedMinSev,
+		WorktreePath:      in.worktreePath,
+		RequestedModel:    in.requestedModel,
+		RequestedProvider: in.requestedProvider,
 	}, nil
 }
 
@@ -340,15 +297,15 @@ func (s *Server) rangeExclusionSkip(
 // records the patch id and commit subject.
 func (s *Server) descriptorForSingleCommit(
 	ctx context.Context, in freezeInputs,
-) (targetDescriptor, *daemonapi.RawJSONOutput) {
+) (cipoll.TargetDescriptor, *daemonapi.RawJSONOutput) {
 	sha, err := in.metadata.Resolve(in.gitRef)
 	if err != nil {
-		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid commit: %v", err))
+		return cipoll.TargetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid commit: %v", err))
 	}
 
 	info, err := in.metadata.CommitInfo(sha)
 	if err != nil {
-		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("get commit info: %v", err))
+		return cipoll.TargetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("get commit info: %v", err))
 	}
 
 	sha = info.SHA
@@ -359,28 +316,28 @@ func (s *Server) descriptorForSingleCommit(
 			Skipped: true,
 			Reason:  "commit message matches an excluded pattern",
 		})
-		return targetDescriptor{}, out
+		return cipoll.TargetDescriptor{}, out
 	}
 
 	commit, err := s.db.GetOrCreateCommitContext(
 		ctx, in.repo.ID, sha, info.Author, info.Subject, info.Timestamp,
 	)
 	if err != nil {
-		return targetDescriptor{}, errorJSON(http.StatusInternalServerError, fmt.Sprintf("get commit: %v", err))
+		return cipoll.TargetDescriptor{}, errorJSON(http.StatusInternalServerError, fmt.Sprintf("get commit: %v", err))
 	}
 
-	return targetDescriptor{
-		repoID:            in.repo.ID,
-		commitID:          commit.ID,
-		gitRef:            sha,
-		branch:            in.req.Branch,
-		sessionSHA:        sha,
-		patchID:           git.GetPatchID(in.checkoutRoot, sha),
-		minSeverity:       in.normalizedMinSev,
-		worktreePath:      in.worktreePath,
-		requestedModel:    in.requestedModel,
-		requestedProvider: in.requestedProvider,
-		commitSubject:     commit.Subject,
+	return cipoll.TargetDescriptor{
+		RepoID:            in.repo.ID,
+		CommitID:          commit.ID,
+		GitRef:            sha,
+		Branch:            in.req.Branch,
+		SessionSHA:        sha,
+		PatchID:           git.GetPatchID(in.checkoutRoot, sha),
+		MinSeverity:       in.normalizedMinSev,
+		WorktreePath:      in.worktreePath,
+		RequestedModel:    in.requestedModel,
+		RequestedProvider: in.requestedProvider,
+		CommitSubject:     commit.Subject,
 	}, nil
 }
 
@@ -391,9 +348,9 @@ func (s *Server) descriptorForSingleCommit(
 // the frozen target keeps a configured default_panel/hook_panel from capturing
 // prompt-native jobs.
 func selectPanelForTarget(
-	descriptor targetDescriptor, req daemonapi.EnqueueRequest, merged config.ReviewConfig,
+	descriptor cipoll.TargetDescriptor, req daemonapi.EnqueueRequest, merged config.ReviewConfig,
 ) string {
-	if descriptor.prompt != "" {
+	if descriptor.Prompt != "" {
 		return ""
 	}
 	return config.SelectPanelName(req.Panel, req.Source, merged)
@@ -404,7 +361,7 @@ func selectPanelForTarget(
 // positional-param limit while threading the descriptor, selected panel name,
 // resolution path, global config, and repo through to the storage layer.
 type panelRunInputs struct {
-	descriptor     targetDescriptor
+	descriptor     cipoll.TargetDescriptor
 	req            daemonapi.EnqueueRequest
 	panelName      string
 	gitRef         string
@@ -414,152 +371,6 @@ type panelRunInputs struct {
 	rawRepoCfg     map[string]any
 	experiment     *config.ExperimentAssignment
 	repo           *storage.Repo
-}
-
-type experimentJobPlan struct {
-	Agent                 string
-	Model                 string
-	Provider              string
-	Reasoning             string
-	ReviewType            string
-	MinSeverity           string
-	BackupAgent           string
-	BackupModel           string
-	PanelName             string
-	PanelMemberName       string
-	PanelMemberIndex      int
-	PanelMemberConfigJSON string
-	JobType               string
-}
-
-type experimentReviewPlan struct {
-	Members   []experimentJobPlan
-	Synthesis experimentJobPlan
-}
-
-func experimentPlanForJob(opts storage.EnqueueOpts) (experimentJobPlan, error) {
-	snapshot := opts.PanelMemberConfigJSON
-	if storage.JobTypeForEnqueue(opts) == storage.JobTypeSynthesis {
-		var err error
-		snapshot, err = synthesisExperimentConfig(snapshot)
-		if err != nil {
-			return experimentJobPlan{}, err
-		}
-	}
-	return experimentJobPlan{
-		Agent:                 opts.Agent,
-		Model:                 opts.Model,
-		Provider:              opts.Provider,
-		Reasoning:             opts.Reasoning,
-		ReviewType:            opts.ReviewType,
-		MinSeverity:           opts.MinSeverity,
-		BackupAgent:           opts.BackupAgent,
-		BackupModel:           opts.BackupModel,
-		PanelName:             opts.PanelName,
-		PanelMemberName:       opts.PanelMemberName,
-		PanelMemberIndex:      opts.PanelMemberIndex,
-		PanelMemberConfigJSON: snapshot,
-		JobType:               storage.JobTypeForEnqueue(opts),
-	}, nil
-}
-
-func experimentPlanForPanel(
-	members []storage.EnqueueOpts,
-	synthesis storage.EnqueueOpts,
-) (experimentReviewPlan, error) {
-	synthPlan, err := experimentPlanForJob(synthesis)
-	if err != nil {
-		return experimentReviewPlan{}, err
-	}
-	plan := experimentReviewPlan{
-		Members:   make([]experimentJobPlan, len(members)),
-		Synthesis: synthPlan,
-	}
-	for i := range members {
-		plan.Members[i], err = experimentPlanForJob(members[i])
-		if err != nil {
-			return experimentReviewPlan{}, err
-		}
-	}
-	return plan, nil
-}
-
-func applyFrozenExperimentSettings(
-	job *storage.ReviewJob,
-	assignment *storage.ExperimentAssignmentInput,
-) error {
-	if assignment == nil {
-		return nil
-	}
-	var plan experimentJobPlan
-	if job.PanelRunUUID == nil {
-		if err := json.Unmarshal([]byte(assignment.EffectiveConfigJSON), &plan); err != nil {
-			return fmt.Errorf("decode frozen experiment plan: %w", err)
-		}
-		planHash, err := config.FingerprintExperimentConfig(plan)
-		if err != nil {
-			return fmt.Errorf("fingerprint frozen experiment plan: %w", err)
-		}
-		if planHash != assignment.EffectiveConfigHash {
-			return errors.New("frozen experiment plan does not match its attribution")
-		}
-	} else {
-		var panel experimentReviewPlan
-		if err := json.Unmarshal([]byte(assignment.EffectiveConfigJSON), &panel); err != nil {
-			return fmt.Errorf("decode frozen experiment panel plan: %w", err)
-		}
-		planHash, err := config.FingerprintExperimentConfig(panel)
-		if err != nil {
-			return fmt.Errorf("fingerprint frozen experiment panel plan: %w", err)
-		}
-		if planHash != assignment.EffectiveConfigHash {
-			return errors.New("frozen experiment panel plan does not match its attribution")
-		}
-		if job.PanelRole == storage.PanelRoleSynthesis {
-			plan = panel.Synthesis
-		} else {
-			found := false
-			for _, member := range panel.Members {
-				if member.PanelMemberName == job.PanelMemberName &&
-					member.PanelMemberIndex == job.PanelMemberIndex {
-					plan = member
-					found = true
-					break
-				}
-			}
-			if !found {
-				return fmt.Errorf("frozen experiment panel plan is missing member %q at index %d",
-					job.PanelMemberName, job.PanelMemberIndex)
-			}
-		}
-	}
-
-	job.MinSeverity = plan.MinSeverity
-	job.BackupAgent = plan.BackupAgent
-	job.BackupModel = plan.BackupModel
-	return nil
-}
-
-func storageAssignmentForExperiment(
-	assignment *config.ExperimentAssignment,
-	plan any,
-) (*storage.ExperimentAssignmentInput, error) {
-	if assignment == nil {
-		return nil, nil
-	}
-	effectiveJSON, effectiveHash, err := config.EncodeExperimentConfig(plan)
-	if err != nil {
-		return nil, err
-	}
-	return &storage.ExperimentAssignmentInput{
-		ExperimentID:        assignment.ID,
-		DefinitionHash:      assignment.DefinitionHash,
-		DefinitionJSON:      assignment.DefinitionJSON,
-		Arm:                 string(assignment.Arm),
-		SubjectHash:         assignment.SubjectHash,
-		EffectiveConfigHash: effectiveHash,
-		EffectiveConfigJSON: effectiveJSON,
-	}, nil
 }
 
 // enqueuePanelRun resolves the selected panel and fans the frozen target out
@@ -581,7 +392,7 @@ type panelRunPlan struct {
 // writing anything. Queueing a panel review and the doctor endpoint both use
 // it, so doctor reports exactly what queueing would do.
 func planPanelRun(
-	descriptor targetDescriptor, panelName string, runUUID uuid.UUID,
+	descriptor cipoll.TargetDescriptor, panelName string, runUUID uuid.UUID,
 	repoCfg *config.RepoConfig, cfg *config.Config,
 ) (panelRunPlan, error) {
 	members, synth, err := config.ResolveCIPanel(panelName, repoCfg, cfg)
@@ -611,22 +422,22 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*daemo
 	}
 	members, memberOpts, synthOpts := plan.members, plan.memberOpts, plan.synthOpts
 	if in.req.HoldSynthesis {
-		snapshot, err := synthesisConfig(&storage.ReviewJob{JobType: storage.JobTypeSynthesis, PanelMemberConfigJSON: synthOpts.PanelMemberConfigJSON})
+		snapshot, err := reviewplan.SynthesisConfig(&storage.ReviewJob{JobType: storage.JobTypeSynthesis, PanelMemberConfigJSON: synthOpts.PanelMemberConfigJSON})
 		if err != nil {
 			return nil, err
 		}
 		snapshot.HoldSynthesis = true
-		synthOpts.PanelMemberConfigJSON, err = snapshot.encode()
+		synthOpts.PanelMemberConfigJSON, err = snapshot.Encode()
 		if err != nil {
 			return nil, err
 		}
 	}
 	if in.experiment != nil {
-		plan, planErr := experimentPlanForPanel(memberOpts, synthOpts)
+		plan, planErr := cipoll.ExperimentPlanForPanel(memberOpts, synthOpts)
 		if planErr != nil {
 			return errorJSON(http.StatusInternalServerError, planErr.Error()), nil
 		}
-		assignment, assignErr := storageAssignmentForExperiment(
+		assignment, assignErr := cipoll.StorageAssignmentForExperiment(
 			in.experiment, plan,
 		)
 		if assignErr != nil {
@@ -642,8 +453,8 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*daemo
 		}
 	}
 	for i := range memberOpts {
-		memberOpts[i].SessionID, memberOpts[i].SessionCLI, memberOpts[i].ResumeSourceJobUUID = findCompatibleReusableSession(
-			ctx, s.db, in.resolutionPath, in.descriptor.sessionSHA,
+		memberOpts[i].SessionID, memberOpts[i].SessionCLI, memberOpts[i].ResumeSourceJobUUID = cipoll.FindCompatibleReusableSession(
+			ctx, s.db, in.resolutionPath, in.descriptor.SessionSHA,
 			memberOpts[i], in.repoCfg, in.rawRepoCfg, in.cfg, synthOpts.Experiment, 0,
 		)
 	}
@@ -732,15 +543,15 @@ func panelHasDesignMember(members []config.ResolvedMember) bool {
 // panelMemberOpts overlays each resolved member's agent/model/provider/reasoning
 // /review_type and panel fields onto the frozen base opts.
 func panelMemberOpts(
-	descriptor targetDescriptor, panelName string, runUUID uuid.UUID, members []config.ResolvedMember,
+	descriptor cipoll.TargetDescriptor, panelName string, runUUID uuid.UUID, members []config.ResolvedMember,
 	repoCfg *config.RepoConfig, cfg *config.Config,
 ) ([]storage.EnqueueOpts, error) {
 	out := make([]storage.EnqueueOpts, len(members))
 	for i, m := range members {
-		o := descriptor.baseOpts()
+		o := descriptor.BaseOpts()
 		cfgJSON, _ := json.Marshal(m)
 		var err error
-		o.Agent, o.Model, o.BackupAgent, o.BackupModel, err = resolvePanelMemberExecution(
+		o.Agent, o.Model, o.BackupAgent, o.BackupModel, err = cipoll.ResolvePanelMemberExecution(
 			m, descriptor, repoCfg, cfg,
 		)
 		if err != nil {
@@ -757,115 +568,13 @@ func panelMemberOpts(
 	return out, nil
 }
 
-// panelAgentUnavailable marks a member's agent-selection failure as one a
-// retry can fix once the agent is installed. An unknown agent name stays a
-// configuration error.
-func panelAgentUnavailable(err error) error {
-	if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
-		return err
-	}
-	return agentUnavailableError{err}
-}
-
-// agentUnavailableError matches errNoCIAgent while keeping the agent's own
-// message, which already says no agent is available.
-type agentUnavailableError struct{ error }
-
-func (e agentUnavailableError) Unwrap() []error { return []error{e.error, errNoCIAgent} }
-
 // panelPlanErrorStatus answers 503 when a panel can't start only because a
 // member's agent is unavailable, and 400 for any other planning error.
 func panelPlanErrorStatus(err error) int {
-	if errors.Is(err, errNoCIAgent) {
+	if errors.Is(err, cipoll.ErrNoCIAgent) {
 		return http.StatusServiceUnavailable
 	}
 	return http.StatusBadRequest
-}
-
-func panelPrimaryWithFallbacks(r agent.WorkflowConfig, targets []config.FallbackTarget) (agent.Agent, error) {
-	var backups []string
-	for _, target := range targets {
-		backups = append(backups, target.Agent)
-	}
-	backups = append(backups, r.BackupAgent)
-	selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(r.RepoConfig, r.PreferredAgent, r.GlobalConfig, backups...)
-	if err != nil {
-		return nil, err
-	}
-	if r.AgentMatches(selected.Name(), r.PreferredAgent) {
-		return selected, nil
-	}
-	// Queue the primary so the worker tries the list before the backup.
-	return agent.ReviewCandidate(r.PreferredAgent, r.RepoConfig, r.GlobalConfig)
-}
-
-func resolvePanelMemberExecution(
-	m config.ResolvedMember, descriptor targetDescriptor, repoCfg *config.RepoConfig, cfg *config.Config,
-) (string, string, string, string, error) {
-	model := m.Model
-	resolution, err := agent.ResolveWorkflowConfigFromConfig(
-		m.Agent, repoCfg, cfg, workflowForPanelReviewType(m.ReviewType), m.Reasoning,
-	)
-	if err != nil {
-		return "", "", "", "", err
-	}
-	if err := agent.ValidateMemberFallbacks(m, resolution); err != nil {
-		return "", "", "", "", err
-	}
-	strictWorkflowAgent := m.AgentExplicit ||
-		config.HasWorkflowAgentOverrideFromConfig(
-			resolution.RepoConfig, cfg, resolution.Workflow, resolution.Reasoning,
-		) ||
-		strings.TrimSpace(resolution.BackupAgent) != ""
-	var selected agent.Agent
-	if len(m.Fallbacks) > 0 {
-		selected, err = panelPrimaryWithFallbacks(resolution, m.Fallbacks)
-	} else if strictWorkflowAgent {
-		selected, err = agent.GetPreferredOrBackupWithConfigFromConfig(
-			repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
-		)
-	} else {
-		selected, err = agent.GetAvailableWithConfigFromConfig(
-			repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
-		)
-		if err != nil {
-			err = fmt.Errorf("agent %q: %w", resolution.PreferredAgent, err)
-		}
-	}
-	if err != nil {
-		return "", "", "", "", panelAgentUnavailable(err)
-	}
-	if err := agent.ValidateStructuredReviewSelection(m.ReviewType, selected); err != nil {
-		return "", "", "", "", err
-	}
-	if err := agent.ValidateReviewToolSelection(m.Tools, selected, descriptor.agentic); err != nil {
-		return "", "", "", "", err
-	}
-	selectedName := agent.StorageNameFromConfig(selected.Name(), repoCfg, cfg)
-	if err := agent.ValidateReviewToolBackup(m.Tools, resolution, selectedName); err != nil {
-		return "", "", "", "", err
-	}
-	if err := agent.ValidateStructuredReviewBackup(
-		m.ReviewType, resolution, selectedName,
-	); err != nil {
-		return "", "", "", "", err
-	}
-	if !m.ModelExplicit || !resolution.AgentMatches(selectedName, m.Agent) {
-		model = resolution.ModelForSelectedAgent(selectedName, "")
-	}
-	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(selectedName) {
-		model = override
-	}
-	if len(m.Fallbacks) > 0 {
-		backupAgent, backupModel := workflowBackupExecution(resolution, repoCfg, cfg)
-		return selectedName, model, backupAgent, backupModel, nil
-	}
-	backupAgent, backupModel := backupExecutionForSelectedAgent(resolution, selectedName, repoCfg, cfg)
-	return selectedName, model, backupAgent, backupModel, nil
-}
-
-func workflowForPanelReviewType(reviewType string) string {
-	return config.WorkflowForReviewType(reviewType)
 }
 
 // panelSynthesisOpts overlays the synthesis spec and panel fields onto the
@@ -875,15 +584,15 @@ func workflowForPanelReviewType(reviewType string) string {
 // EnqueuePanelRun enforces JobTypeSynthesis/PanelRoleSynthesis/ClaimBlocked, but
 // they are set here too so the opts are self-describing.
 func panelSynthesisOpts(
-	descriptor targetDescriptor, panelName string, runUUID uuid.UUID,
+	descriptor cipoll.TargetDescriptor, panelName string, runUUID uuid.UUID,
 	synth config.SynthesisSpec,
 	repoCfg *config.RepoConfig, cfg *config.Config,
 ) (storage.EnqueueOpts, error) {
-	snapshot, err := synthesisJobConfig{Instructions: synth.Instructions, Fallbacks: synth.Fallbacks}.encode()
+	snapshot, err := reviewplan.SynthesisJobConfig{Instructions: synth.Instructions, Fallbacks: synth.Fallbacks}.Encode()
 	if err != nil {
 		return storage.EnqueueOpts{}, fmt.Errorf("snapshot synthesis config: %w", err)
 	}
-	o := descriptor.baseOpts()
+	o := descriptor.BaseOpts()
 	o.JobType = storage.JobTypeSynthesis
 	o.Agent = agent.StorageNameFromConfig(synth.Agent, repoCfg, cfg)
 	o.Model, o.Reasoning = synth.Model, synth.Reasoning

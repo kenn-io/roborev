@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -24,7 +25,7 @@ func TestRerunRefreshesBudgetSpend(t *testing.T) {
 	server := NewServer(tc.DB, cfg, "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	// Keep cached spend fresh so expiry cannot hide a missed invalidation.
-	server.workerPool.budgetRouter.now = func() time.Time { return now }
+	server.workerPool.BudgetRouter.Now = func() time.Time { return now }
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
 		RepoID: tc.Repo.ID, GitRef: testutil.GetHeadSHA(t, tc.TmpDir), Agent: "codex",
 	})
@@ -33,7 +34,7 @@ func TestRerunRefreshesBudgetSpend(t *testing.T) {
 		agent_invoked=1,token_usage='{"has_cost":true,"cost_usd":1}' WHERE id=?`,
 		now.Format(time.RFC3339), now.Format(time.RFC3339), job.ID)
 	require.NoError(t, err)
-	before, err := server.workerPool.budgetRouter.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+	before, err := server.workerPool.BudgetRouter.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
 	require.Equal(t, "gemini", before.Name())
 
@@ -44,10 +45,10 @@ func TestRerunRefreshesBudgetSpend(t *testing.T) {
 	spend, err := tc.DB.GetBudgetSpend(now)
 	require.NoError(t, err)
 	require.Zero(t, spend.TotalUSD)
-	rerun, err := tc.DB.ClaimJob(testWorkerID)
+	rerun, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, rerun)
-	server.workerPool.processJob(testWorkerID, rerun)
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, rerun)
 	done := tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 	assert.Equal(t, "codex", done.Agent)
 }

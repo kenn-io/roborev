@@ -19,6 +19,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
@@ -157,7 +159,7 @@ func TestScheduledAnalysisShutdown(t *testing.T) {
 		server.configWatcher.Config().Schedule = config.ScheduleConfig{Enabled: &yes, Interval: &interval, MaxFiles: &budget, Types: []string{"refactor"}}
 		require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("[schedule]\nenabled = true\n[analyze.refactor]\nagent = 'test'\n"), 0o644))
 		server.startAnalysisScheduler(t.Context())
-		require.Eventually(t, func() bool { jobs, err := db.ListJobs("", "", 0, 0); return err == nil && len(jobs) == 1 }, workerStartTimeout, 10*time.Millisecond)
+		require.Eventually(t, func() bool { jobs, err := db.ListJobs("", "", 0, 0); return err == nil && len(jobs) == 1 }, jobtest.WorkerStartTimeout, 10*time.Millisecond)
 		server.stopAnalysisScheduler()
 		server.scheduleMu.Lock()
 		assert.Nil(t, server.scheduleCancel)
@@ -183,7 +185,7 @@ func TestScheduledAnalysisTrackedFilesAndDirectories(t *testing.T) {
 		require.Len(t, jobs, 1)
 		assert.Equal(t, []string{"internal/a.go", "root.go"}, jobs[0].AnalysisFiles)
 		assert.Contains(t, jobs[0].Prompt, "package a")
-		setJobStatus(t, db, jobs[0].ID, storage.JobStatusDone)
+		jobtest.SetJobStatus(t, db, jobs[0].ID, storage.JobStatusDone)
 		server.configWatcher.Config().Schedule.Paths = []string{"internal/"}
 		repo.CommitFiles(map[string]string{"internal/a.go": "package changed\n", "root.go": "package changedroot\n"}, "change files")
 		watcher.poll(t.Context(), time.Now().Add(time.Hour))
@@ -201,7 +203,7 @@ func TestScheduledAnalysisTrackedFilesAndDirectories(t *testing.T) {
 		for _, file := range []string{"a.go", "b.go"} {
 			job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: "refactor", Agent: "test", Prompt: "old", AnalysisType: "refactor", AnalysisFiles: []string{file}, AnalysisCommitSHA: base})
 			require.NoError(t, err)
-			setJobStatus(t, db, job.ID, storage.JobStatusDone)
+			jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusDone)
 			date := "2026-01-02 00:00:00"
 			if file == "b.go" {
 				date = "2026-01-01 00:00:00"
@@ -238,7 +240,7 @@ func TestScheduledAnalysisTrackedFilesAndDirectories(t *testing.T) {
 		for _, job := range jobs {
 			assert.Equal(t, []string{"a.go", "normal.go"}, job.AnalysisFiles)
 			assert.Equal(t, head, job.AnalysisCommitSHA)
-			setJobStatus(t, db, job.ID, storage.JobStatusDone)
+			jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusDone)
 		}
 		repo.CommitFile("a.go", "changed\n", "change a")
 		watcher.poll(t.Context(), now.Add(time.Hour))
@@ -247,7 +249,7 @@ func TestScheduledAnalysisTrackedFilesAndDirectories(t *testing.T) {
 		require.Len(t, jobs, 2)
 		for _, job := range jobs {
 			assert.Equal(t, []string{"a.go"}, job.AnalysisFiles)
-			setJobStatus(t, db, job.ID, storage.JobStatusDone)
+			jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusDone)
 		}
 		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET analysis_commit_sha = ? WHERE repo_id = ?`, "0000000000000000000000000000000000000001", registered.ID)
 		require.NoError(t, err)
@@ -341,7 +343,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 		jobs, err := db.ListJobs("", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
 		require.NoError(t, err)
 		require.Len(t, jobs, 1)
-		setJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
+		jobtest.SetJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
 		watcher = &analysisScheduler{server: server, lastRun: map[int64]time.Time{}, openCommit: watcher.openCommit}
 		for _, elapsed := range []time.Duration{30 * time.Second, time.Minute, 5 * time.Minute} {
 			watcher.poll(t.Context(), now.Add(elapsed))
@@ -371,7 +373,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, jobs, 2)
 		assert.Equal(t, []string{"a.go"}, jobs[0].AnalysisFiles)
-		setJobStatus(t, db, pending.ID, storage.JobStatusFailed)
+		jobtest.SetJobStatus(t, db, pending.ID, storage.JobStatusFailed)
 		interval = "2h"
 		watcher.poll(t.Context(), now.Add(time.Hour))
 		jobs, err = db.ListJobs("", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
@@ -399,7 +401,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 				jobs, err := db.ListJobs("", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
 				require.NoError(t, err)
 				require.Len(t, jobs, 1)
-				setJobStatus(t, db, jobs[0].ID, storage.JobStatusDone)
+				jobtest.SetJobStatus(t, db, jobs[0].ID, storage.JobStatusDone)
 				_, err = db.ExecContext(t.Context(), `DROP TRIGGER fail_complexity`)
 				require.NoError(t, err)
 				switch change {
@@ -447,7 +449,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 		require.Len(t, jobs, 1)
 		assert.Equal(t, "complexity", jobs[0].AnalysisType)
 		assert.Equal(t, []string{"a.go"}, jobs[0].AnalysisFiles)
-		setJobStatus(t, db, jobs[0].ID, storage.JobStatusDone)
+		jobtest.SetJobStatus(t, db, jobs[0].ID, storage.JobStatusDone)
 		watcher.poll(t.Context(), now.Add(time.Hour))
 		jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
 		require.NoError(t, err)
@@ -471,7 +473,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 			if job.AnalysisType == "refactor" {
 				status = storage.JobStatusFailed
 			}
-			setJobStatus(t, db, job.ID, status)
+			jobtest.SetJobStatus(t, db, job.ID, status)
 		}
 		watcher.poll(t.Context(), now.Add(time.Hour))
 		jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
@@ -480,7 +482,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 		assert.Equal(t, []string{"b.go"}, jobs[0].AnalysisFiles)
 		assert.Equal(t, []string{"b.go"}, jobs[1].AnalysisFiles)
 		for _, job := range jobs {
-			setJobStatus(t, db, job.ID, storage.JobStatusDone)
+			jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusDone)
 		}
 		watcher.poll(t.Context(), now.Add(2*time.Hour))
 		jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
@@ -500,7 +502,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, jobs, 2)
 		for _, job := range jobs {
-			setJobStatus(t, db, job.ID, storage.JobStatusFailed)
+			jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusFailed)
 		}
 		watcher.poll(t.Context(), now.Add(2*time.Hour))
 		jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
@@ -530,17 +532,17 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 				jobs, err := db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
 				require.NoError(t, err)
 				require.Len(t, jobs, 1)
-				setJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
+				jobtest.SetJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
 				manual, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: "refactor", Agent: "test", Prompt: "manual", AnalysisType: "refactor", AnalysisFiles: []string{"a.go"}, AnalysisCommitSHA: repo.HeadSHA()})
 				require.NoError(t, err)
 				watcher.poll(t.Context(), now.Add(time.Hour))
 				if rerun {
 					_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: jobs[0].ID}})
 					require.NoError(t, err)
-					setJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
+					jobtest.SetJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
 					watcher = &analysisScheduler{server: server, lastRun: map[int64]time.Time{}, openCommit: watcher.openCommit}
 				}
-				setJobStatus(t, db, manual.ID, storage.JobStatusFailed)
+				jobtest.SetJobStatus(t, db, manual.ID, storage.JobStatusFailed)
 				watcher.poll(t.Context(), now.Add(time.Hour+30*time.Second))
 				jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
 				require.NoError(t, err)
@@ -566,7 +568,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 				jobs, err := db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
 				require.NoError(t, err)
 				require.Len(t, jobs, 1)
-				setJobStatus(t, db, jobs[0].ID, storage.JobStatusDone)
+				jobtest.SetJobStatus(t, db, jobs[0].ID, storage.JobStatusDone)
 				watcher.poll(t.Context(), now.Add(30*time.Second))
 				switch change {
 				case "disabled":
@@ -628,20 +630,20 @@ func TestScheduledCancellationMatchesReviewDemand(t *testing.T) {
 			claimed, err := db.ClaimJob(fmt.Sprintf("worker-%d", i))
 			require.NoError(t, err)
 			require.Equal(t, job.ID, claimed.ID)
-			server.workerPool.workerJobs[fmt.Sprintf("worker-%d", i)] = job.ID
+			server.workerPool.WorkerJobs[fmt.Sprintf("worker-%d", i)] = job.ID
 		}
 		server.workerPool.SetMaxWorkers(3)
 		_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: "HEAD", Agent: "test", JobType: storage.JobTypeReview, Source: storage.JobSourceCI})
 		require.NoError(t, err)
 		for range 5 {
-			server.workerPool.wake()
+			server.workerPool.Wake()
 		}
 		canceled, err := db.ListJobs("canceled", "", 0, 0)
 		require.NoError(t, err)
 		assert.Len(t, canceled, 1)
 		_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: "HEAD", Agent: "test", JobType: storage.JobTypeReview})
 		require.NoError(t, err)
-		server.workerPool.wake()
+		server.workerPool.Wake()
 		canceled, err = db.ListJobs("canceled", "", 0, 0)
 		require.NoError(t, err)
 		assert.Len(t, canceled, 2)
@@ -658,11 +660,11 @@ func TestScheduledCancellationMatchesReviewDemand(t *testing.T) {
 		_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: "HEAD", Agent: "test", JobType: storage.JobTypeReview})
 		require.NoError(t, err)
 		server.workerPool.SetMaxWorkers(2)
-		server.workerPool.runningJobsMu.Lock()
-		server.workerPool.workerJobs["worker-1"] = job.ID
-		server.workerPool.workerJobs["worker-0"] = workerClaimingJobID
-		server.workerPool.runningJobsMu.Unlock()
-		server.workerPool.wake()
+		server.workerPool.RunningJobsMu.Lock()
+		server.workerPool.WorkerJobs["worker-1"] = job.ID
+		server.workerPool.WorkerJobs["worker-0"] = workerpool.WorkerClaimingJobID
+		server.workerPool.RunningJobsMu.Unlock()
+		server.workerPool.Wake()
 		current, err := db.GetJobByID(job.ID)
 		require.NoError(t, err)
 		assert.Equal(t, storage.JobStatusRunning, current.Status)
@@ -681,10 +683,10 @@ func TestScheduledCancellationMatchesReviewDemand(t *testing.T) {
 		_, err = db.ClaimJob("worker-1")
 		require.NoError(t, err)
 		server.workerPool.SetMaxWorkers(2)
-		server.workerPool.runningJobsMu.Lock()
-		server.workerPool.workerJobs["worker-0"] = busy.ID
-		server.workerPool.workerJobs["worker-1"] = scheduled.ID
-		server.workerPool.runningJobsMu.Unlock()
+		server.workerPool.RunningJobsMu.Lock()
+		server.workerPool.WorkerJobs["worker-0"] = busy.ID
+		server.workerPool.WorkerJobs["worker-1"] = scheduled.ID
+		server.workerPool.RunningJobsMu.Unlock()
 		_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: "HEAD", Agent: "test", JobType: storage.JobTypeReview})
 		require.NoError(t, err)
 		server.workerPool.SetMaxWorkers(1)
@@ -725,12 +727,12 @@ func TestScheduledAnalysisYieldsWorkerToReview(t *testing.T) {
 		scheduled, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: "refactor", Agent: "scheduled-order-check", Prompt: "## Analysis Request", Source: storage.JobSourceScheduled})
 		require.NoError(t, err)
 		server.workerPool.Start()
-		testutil.ReceiveWithTimeout(t, started, workerStartTimeout)
+		testutil.ReceiveWithTimeout(t, started, jobtest.WorkerStartTimeout)
 		review, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: repo.HeadSHA(), Agent: "scheduled-order-check", JobType: storage.JobTypeReview})
 		require.NoError(t, err)
-		server.workerPool.wake()
-		testutil.ReceiveWithTimeout(t, interrupted, workerStartTimeout)
-		testutil.ReceiveWithTimeout(t, foreground, workerStartTimeout)
+		server.workerPool.Wake()
+		testutil.ReceiveWithTimeout(t, interrupted, jobtest.WorkerStartTimeout)
+		testutil.ReceiveWithTimeout(t, foreground, jobtest.WorkerStartTimeout)
 		currentAnalysis, err := db.GetJobByID(scheduled.ID)
 		require.NoError(t, err)
 		assert.Equal(t, storage.JobStatusCanceled, currentAnalysis.Status)
@@ -769,14 +771,14 @@ func TestScheduledAnalysisYieldsWorkerToReview(t *testing.T) {
 			require.NoError(t, err)
 			server.workerPool.SetMaxWorkers(1)
 			server.workerPool.Start()
-			testutil.ReceiveWithTimeout(t, started, workerStartTimeout)
+			testutil.ReceiveWithTimeout(t, started, jobtest.WorkerStartTimeout)
 			review, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: repo.HeadSHA(), Agent: "delayed-review-start", JobType: storage.JobTypeReview})
 			require.NoError(t, err)
 			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, time.Now().Add(500*time.Millisecond).UTC().Format("2006-01-02T15:04:05.000000000Z"), review.ID)
 			require.NoError(t, err)
-			server.workerPool.wake()
-			testutil.ReceiveWithTimeout(t, interrupted, workerStartTimeout)
-			testutil.ReceiveWithTimeout(t, reviewStarted, workerStartTimeout)
+			server.workerPool.Wake()
+			testutil.ReceiveWithTimeout(t, interrupted, jobtest.WorkerStartTimeout)
+			testutil.ReceiveWithTimeout(t, reviewStarted, jobtest.WorkerStartTimeout)
 			current, err := db.GetJobByID(review.ID)
 			require.NoError(t, err)
 			assert.Equal(t, storage.JobStatusRunning, current.Status)
@@ -892,7 +894,7 @@ func TestScheduledAnalysisPartialClone(t *testing.T) {
 	after := runGit(t, clone, "rev-list", "--objects", "--missing=print", "HEAD")
 	assert.Contains(t, after, "?"+excluded)
 	assert.Contains(t, after, "?"+attribute)
-	setJobStatus(t, db, jobs[0].ID, storage.JobStatusDone)
+	jobtest.SetJobStatus(t, db, jobs[0].ID, storage.JobStatusDone)
 	runGit(t, clone, "show", "HEAD:excluded.go")
 	runGit(t, clone, "show", "HEAD:nested/.gitattributes")
 	watcher.poll(t.Context(), now.Add(30*time.Second))

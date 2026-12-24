@@ -15,8 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon/daemontest"
-	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -24,11 +23,11 @@ import (
 
 // resetAutoDesignMetrics zeroes the package-global counters.
 func resetAutoDesignMetrics() {
-	autoDesignMetrics.triggeredHeuristic.Store(0)
-	autoDesignMetrics.skippedHeuristic.Store(0)
-	autoDesignMetrics.triggeredClassifier.Store(0)
-	autoDesignMetrics.skippedClassifier.Store(0)
-	autoDesignMetrics.classifierFailed.Store(0)
+	workerpool.DesignMetrics.TriggeredHeuristic.Store(0)
+	workerpool.DesignMetrics.SkippedHeuristic.Store(0)
+	workerpool.DesignMetrics.TriggeredClassifier.Store(0)
+	workerpool.DesignMetrics.SkippedClassifier.Store(0)
+	workerpool.DesignMetrics.ClassifierFailed.Store(0)
 }
 
 func newAutoDesignTestServer(t *testing.T) (*Server, *storage.Repo) {
@@ -242,7 +241,7 @@ trigger_paths = ["migrations/**"]
 	require.NoError(t, err)
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"hook-only auto-design should use the daemon's active config, not the default global path")
-	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
+	assert.EqualValues(1, workerpool.DesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestAutoDesignMetrics_RecordHeuristic(t *testing.T) {
@@ -263,7 +262,7 @@ func TestAutoDesignMetrics_RecordHeuristic(t *testing.T) {
 	}
 	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
 
-	snap := autoDesignMetrics.Snapshot()
+	snap := workerpool.DesignMetrics.Snapshot()
 	assert.EqualValues(t, 1, snap.TriggeredHeuristic)
 	assert.EqualValues(t, 0, snap.SkippedHeuristic)
 }
@@ -570,30 +569,4 @@ skip_paths = ["README.md"]
 			}
 		})
 	}
-}
-
-func TestAutoDesignLinkedWorktreeBackup(t *testing.T) {
-	repo := testutil.NewTestRepoWithCommit(t)
-	linked := filepath.Join(t.TempDir(), "linked")
-	repo.Run("worktree", "add", "--detach", linked)
-	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`design_backup_agent = "test"
-design_backup_model = "linked-backup"
-`), 0o644))
-	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(config.DefaultConfig()), 1, events.NewBroadcaster(), nil, nil)
-	job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: linked, Source: "auto_design", ReviewType: "design", Agent: "codex"}
-	assert.Equal(t, "test", pool.resolveBackupAgent(job))
-	assert.Equal(t, "linked-backup", pool.resolveBackupModel(job))
-}
-
-func TestAutoDesignLinkedWorktreeACPAgent(t *testing.T) {
-	repo := testutil.NewTestRepoWithCommit(t)
-	linked := filepath.Join(t.TempDir(), "linked")
-	repo.Run("worktree", "add", "--detach", linked)
-	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`[acp.reviewer]
-command = "git"
-`), 0o644))
-	job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: linked, Source: "auto_design", ReviewType: "design", Agent: "acp.reviewer"}
-	configured, err := resolveReviewJobAgent(job, config.DefaultConfig())
-	require.NoError(t, err)
-	assert.Equal(t, "acp.reviewer", configured.Name())
 }

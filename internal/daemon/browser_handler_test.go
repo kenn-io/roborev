@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/browser"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -835,7 +836,7 @@ func TestBrowserHandlerRemoteReviewMutationsDoNotRunHooks(t *testing.T) {
 		require.Equal(t, job.ID, claimed.ID)
 		go func() {
 			defer close(finished)
-			server.workerPool.processJob("remote-browser-worker", claimed)
+			server.workerPool.ProcessJob("remote-browser-worker", claimed)
 		}()
 		t.Cleanup(func() {
 			server.workerPool.CancelJob(job.ID)
@@ -849,7 +850,7 @@ func TestBrowserHandlerRemoteReviewMutationsDoNotRunHooks(t *testing.T) {
 			default:
 				return false
 			}
-		}, workerStartTimeout, 10*time.Millisecond)
+		}, jobtest.WorkerStartTimeout, 10*time.Millisecond)
 
 		handler, sessions := newBrowserHandlerFixtureWithCore(
 			t, daemontest.BrowserAuthToken, server.httpServer.Handler,
@@ -957,7 +958,7 @@ func TestBrowserHandlerRemoteSessionRestrictsPrivilegedJobMutations(t *testing.T
 			})
 			require.NoError(t, err)
 			if tt.startState != storage.JobStatusQueued {
-				setJobStatus(t, db, job.ID, tt.startState)
+				jobtest.SetJobStatus(t, db, job.ID, tt.startState)
 			}
 
 			handler, sessions := newBrowserHandlerFixtureWithCore(
@@ -1116,7 +1117,7 @@ func TestBrowserHandlerRemoteSessionRejectsPrivilegedPanelMembers(t *testing.T) 
 			startState := storage.JobStatusQueued
 			if path == "/api/job/rerun" {
 				startState = storage.JobStatusDone
-				setJobStatus(t, db, synth.ID, startState)
+				jobtest.SetJobStatus(t, db, synth.ID, startState)
 			}
 			handler, sessions := newBrowserHandlerFixtureWithCore(
 				t, daemontest.BrowserAuthToken, server.httpServer.Handler,

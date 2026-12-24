@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/joblog"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -51,7 +52,7 @@ func TestBackfillTokensUsesCodexJobLogWhenAgentsviewMissing(t *testing.T) {
 	require.Equal(t, job.ID, claimed.ID)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "codex", "prompt", "No issues found."))
 
-	writeCodexUsageLog(t, claimed, "thread-123", 79150, 2560, 3389)
+	jobtest.WriteCodexUsageLog(t, claimed, "thread-123", 79150, 2560, 3389)
 
 	dryResponse := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": true})
 	require.Equal(t, http.StatusOK, dryResponse.Code, dryResponse.Body.String())
@@ -93,9 +94,9 @@ func TestBackfillTokensUsesCodexJobLogsWithoutAgentsviewEligibleSession(t *testi
 	sharedSessionA := enqueueCompleteJob(t, db, repo.ID, commit.ID, "shared-session")
 	sharedSessionB := enqueueCompleteJob(t, db, repo.ID, commit.ID, "shared-session")
 
-	writeCodexUsageLog(t, missingSession, "missing-session-thread", 1000, 100, 200)
-	writeCodexUsageLog(t, sharedSessionA, "shared-session", 2000, 200, 300)
-	writeCodexUsageLog(t, sharedSessionB, "shared-session", 3000, 300, 400)
+	jobtest.WriteCodexUsageLog(t, missingSession, "missing-session-thread", 1000, 100, 200)
+	jobtest.WriteCodexUsageLog(t, sharedSessionA, "shared-session", 2000, 200, 300)
+	jobtest.WriteCodexUsageLog(t, sharedSessionB, "shared-session", 3000, 300, 400)
 
 	response := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": false})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -134,7 +135,7 @@ func TestBackfillTokensRejectsLogFromPriorCanceledAttempt(t *testing.T) {
 	)
 	require.NoError(t, err)
 	job := enqueueCompleteJob(t, db, repo.ID, commit.ID, "prior-session")
-	writeCodexUsageLog(t, job, "prior-session", 1000, 100, 200)
+	jobtest.WriteCodexUsageLog(t, job, "prior-session", 1000, 100, 200)
 
 	require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
 	claimed, err := db.ClaimJob("worker-2")
@@ -197,7 +198,7 @@ func TestBackfillTokensPlanPhaseSessions(t *testing.T) {
 		{
 			name: "ignores partial plan log counts when fetching cost", planner: plannerCostOnly, updated: 1,
 			seed: func(t *testing.T, _ *storage.DB, job *storage.ReviewJob) {
-				writeCodexUsageLog(t, job, "implementation-session", 200, 0, 25)
+				jobtest.WriteCodexUsageLog(t, job, "implementation-session", 200, 0, 25)
 			},
 			wantCost: 0.42, wantInput: 900, wantOutput: 70,
 		},
@@ -321,26 +322,6 @@ func enqueueCompleteJob(
 	require.Equal(t, job.ID, claimed.ID)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "codex", "prompt", "No issues found."))
 	return claimed
-}
-
-func writeCodexUsageLog(
-	t *testing.T, job *storage.ReviewJob, threadID string, input, cached, output int64,
-) {
-	t.Helper()
-	logPath := joblog.JobLogPath(job.ID)
-	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	require.NoError(t, os.WriteFile(logPath, []byte(
-		`{"type":"thread.started","thread_id":"`+threadID+`"}`+"\n"+
-			`{"type":"turn.completed","usage":{"input_tokens":`+
-			fmt.Sprintf("%d", input)+`,"cached_input_tokens":`+
-			fmt.Sprintf("%d", cached)+`,"output_tokens":`+
-			fmt.Sprintf("%d", output)+`}}`+"\n",
-	), 0o600))
-	// Filesystem write timestamps can lag the nanosecond-precision job start,
-	// so give the current-attempt log an explicit, whole-second timestamp.
-	require.NotNil(t, job.StartedAt)
-	logTime := job.StartedAt.Add(time.Second).Truncate(time.Second)
-	require.NoError(t, os.Chtimes(logPath, logTime, logTime))
 }
 
 func maintenanceRequest(t *testing.T, server *Server, path string, body any) *httptest.ResponseRecorder {

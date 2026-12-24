@@ -14,6 +14,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
@@ -242,7 +244,7 @@ func ResolveDoctorPanels(
 // synthesis agent with the worker's resolution.
 func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.RepoConfig, cfg *config.Config) daemonapi.DoctorPanel {
 	p := daemonapi.DoctorPanel{Name: name}
-	plan, err := planPanelRun(targetDescriptor{}, name, uuid.UUID{}, repoCfg, cfg)
+	plan, err := planPanelRun(cipoll.TargetDescriptor{}, name, uuid.UUID{}, repoCfg, cfg)
 	if err != nil {
 		p.Error = err.Error()
 		return p
@@ -264,7 +266,7 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 	// A lone voter passes through unless synthesis instructions ask for a
 	// synthesis agent's pass over it.
 	if voting <= 1 {
-		instructions, err := synthesisInstructions(&storage.ReviewJob{
+		instructions, err := workerpool.SynthesisInstructions(&storage.ReviewJob{
 			JobType: storage.JobTypeSynthesis, PanelMemberConfigJSON: plan.synthOpts.PanelMemberConfigJSON,
 		})
 		if err == nil && instructions == "" {

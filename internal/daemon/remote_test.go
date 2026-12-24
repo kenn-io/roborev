@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/requestsigning"
 	"go.kenn.io/roborev/internal/storage"
@@ -505,7 +506,7 @@ func TestRemoteRepositoryGrantSurvivesPathReuse(t *testing.T) {
 	require.Equal(t, 200, out.Code)
 	assert.Contains(t, out.Body.String(), "allowed-history")
 	assert.NotContains(t, out.Body.String(), "denied-history")
-	setJobStatus(t, s.db, job.ID, storage.JobStatusRunning)
+	jobtest.SetJobStatus(t, s.db, job.ID, storage.JobStatusRunning)
 	require.NoError(t, testutil.CompleteReviewFixture(s.db, job.ID, "test", "synthetic prompt", "allowed review"))
 	_, err = s.db.AddCommentToJob(job.ID, "reader", "allowed comment")
 	require.NoError(t, err)
@@ -639,7 +640,7 @@ func TestRemoteRechecksJobScopeAfterBody(t *testing.T) {
 	for _, route := range []string{"/api/jobs?id=", "/api/review?job_id=", "/api/comments?job_id="} {
 		job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: allowed.ID, GitRef: "task", Agent: "test"})
 		require.NoError(t, err)
-		setJobStatus(t, s.db, job.ID, storage.JobStatusRunning)
+		jobtest.SetJobStatus(t, s.db, job.ID, storage.JobStatusRunning)
 		require.NoError(t, testutil.CompleteReviewFixture(s.db, job.ID, "test", "prompt", "review"))
 		r := remoteRequest(t, key, route+strconv.FormatInt(job.ID, 10))
 		r.Body = &scopeChangingBody{change: func() {

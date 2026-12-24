@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -219,7 +220,7 @@ func TestE2EAutoDesignHeuristics(t *testing.T) {
 			e.enqueueReviewFor(sha, tc.subject)
 
 			got := e.requireAutoDesign(sha)
-			snap := autoDesignMetrics.Snapshot()
+			snap := workerpool.DesignMetrics.Snapshot()
 			assert := assert.New(t)
 			assert.Equal("review", got.JobType, "heuristic rows are design reviews, not classify rows")
 			if tc.skipReason == "" {
@@ -277,7 +278,7 @@ func TestE2EAutoDesign_ClassifierPath_PromotesToDesignReview(t *testing.T) {
 	assert.Equal(1, rowCount)
 
 	// RecordClassifier runs before the promotion checked above.
-	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredClassifier)
+	assert.EqualValues(1, workerpool.DesignMetrics.Snapshot().TriggeredClassifier)
 }
 
 func TestE2EAutoDesign_ClassifierPath_SkipsAmbiguous(t *testing.T) {
@@ -306,7 +307,7 @@ func TestE2EAutoDesign_ClassifierPath_SkipsAmbiguous(t *testing.T) {
 	assert.Contains(got.SkipReason, "local rename")
 
 	// RecordClassifier runs before the skip checked above.
-	snap := autoDesignMetrics.Snapshot()
+	snap := workerpool.DesignMetrics.Snapshot()
 	assert.EqualValues(1, snap.SkippedClassifier)
 	assert.EqualValues(0, snap.ClassifierFailed)
 }
@@ -339,7 +340,7 @@ func TestE2EAutoDesign_Dedup_SecondDispatchNoOp(t *testing.T) {
 
 	// Metrics: the second dispatch short-circuits before the heuristic
 	// fires, so TriggeredHeuristic still shows 1, not 2.
-	assert.EqualValues(t, 1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
+	assert.EqualValues(t, 1, workerpool.DesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestE2EAutoDesign_ClassifierFailed_MarksSkipped(t *testing.T) {
@@ -379,7 +380,7 @@ classifier_timeout_seconds = 1
 	assert.NotEmpty(got.SkipReason)
 
 	// RecordClassifier runs before the skip checked above.
-	assert.EqualValues(1, autoDesignMetrics.Snapshot().ClassifierFailed)
+	assert.EqualValues(1, workerpool.DesignMetrics.Snapshot().ClassifierFailed)
 }
 
 // e2eAutoDesignAgentCols returns the (agent, model) pair persisted on
@@ -482,7 +483,7 @@ func TestE2EAutoDesign_HTTP_ExplicitDesignBypasses(t *testing.T) {
 	`, dbRepo.ID).Scan(&autoCount))
 	assert.Equal(t, 0, autoCount,
 		"explicit --type design must bypass auto-design path (including skipped rows)")
-	assert.EqualValues(t, 0, autoDesignMetrics.Snapshot().TriggeredHeuristic)
+	assert.EqualValues(t, 0, workerpool.DesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestE2EAutoDesign_HTTP_RangeReviewBypasses(t *testing.T) {
@@ -527,7 +528,7 @@ func TestE2EAutoDesign_HTTP_RangeReviewBypasses(t *testing.T) {
 	`, dbRepo.ID).Scan(&autoCount))
 	assert.Equal(t, 0, autoCount,
 		"range jobs must bypass auto-design (no auto_design row, including skipped)")
-	assert.EqualValues(t, 0, autoDesignMetrics.Snapshot().SkippedHeuristic,
+	assert.EqualValues(t, 0, workerpool.DesignMetrics.Snapshot().SkippedHeuristic,
 		"range jobs must not bump heuristic counters")
 }
 
@@ -602,7 +603,7 @@ func TestE2EAutoDesign_Disabled_NoOp(t *testing.T) {
 		}
 	}
 	// Counters don't tick for disabled.
-	snap := autoDesignMetrics.Snapshot()
+	snap := workerpool.DesignMetrics.Snapshot()
 	assert.EqualValues(t, 0, snap.TriggeredHeuristic)
 	assert.EqualValues(t, 0, snap.SkippedHeuristic)
 }

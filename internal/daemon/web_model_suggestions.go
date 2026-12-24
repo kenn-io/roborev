@@ -9,6 +9,8 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -47,7 +49,7 @@ func webModelSuggestions(cfg *config.Config, history []storage.CompletedJobModel
 	}
 	for _, previous := range history {
 		model := previous.Model
-		if synthesisAgentIsBackup(previous.Agent, previous.ConfiguredAgent, previous.BackupAgent) {
+		if workerpool.SynthesisAgentIsBackup(previous.Agent, previous.ConfiguredAgent, previous.BackupAgent) {
 			model = previous.BackupModel
 		}
 		add(previous.Agent, model)
@@ -106,7 +108,7 @@ func webModelSuggestions(cfg *config.Config, history []storage.CompletedJobModel
 	if config.ResolveCIPanelName(nil, cfg) == "" {
 		if cfg.CI.Model != "" {
 			for _, entry := range config.ResolveCIReviewMatrix(nil, nil, cfg) {
-				reasoning := ciReasoning(nil, cfg)
+				reasoning := cipoll.CiReasoning(nil, cfg)
 				if resolved, err := config.ResolveCIMatrixMemberReasoning(nil, cfg, entry.ReviewType); err == nil {
 					reasoning = resolved
 				}
@@ -115,7 +117,7 @@ func webModelSuggestions(cfg *config.Config, history []storage.CompletedJobModel
 			}
 		}
 		if model := config.ResolveCISynthesisModel("", cfg); model != "" {
-			if synthesis, err := config.ResolveCISynthesis(ciReasoning(nil, cfg), nil, cfg); err == nil {
+			if synthesis, err := config.ResolveCISynthesis(cipoll.CiReasoning(nil, cfg), nil, cfg); err == nil {
 				add(synthesis.Agent, model)
 			}
 		}

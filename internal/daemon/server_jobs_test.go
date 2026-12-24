@@ -20,6 +20,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
@@ -647,7 +649,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 	configContent := `excluded_commit_patterns = ["[skip review]", "[wip]"]`
 	require.NoError(t, os.WriteFile(repoConfig, []byte(configContent), 0o644))
 
-	freeze := func(t *testing.T, gitRef string) (targetDescriptor, *daemonapi.RawJSONOutput) {
+	freeze := func(t *testing.T, gitRef string) (cipoll.TargetDescriptor, *daemonapi.RawJSONOutput) {
 		t.Helper()
 		return server.buildTargetDescriptor(t.Context(), freezeInputs{
 			repo:         storedRepo,
@@ -678,9 +680,9 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 	t.Run("non-matching commit freezes normally", func(t *testing.T) {
 		desc, early := freeze(t, "HEAD")
 		require.Nil(t, early)
-		assert.Positive(t, desc.commitID)
-		assert.NotEmpty(t, desc.gitRef)
-		assert.Equal(t, "feat: add endpoint", desc.commitSubject)
+		assert.Positive(t, desc.CommitID)
+		assert.NotEmpty(t, desc.GitRef)
+		assert.Equal(t, "feat: add endpoint", desc.CommitSubject)
 	})
 
 	t.Run("range where all commits excluded returns skipped",
@@ -710,7 +712,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 
 			desc, early := freeze(t, base+"..HEAD")
 			require.Nil(t, early)
-			assert.Contains(t, desc.gitRef, "..")
+			assert.Contains(t, desc.GitRef, "..")
 		})
 
 	// This test corrupts a branch's parent chain, so it must run last
@@ -758,7 +760,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 			// descriptor freezes normally.
 			desc, early := freeze(t, base+".."+tip)
 			require.Nil(t, early)
-			assert.Contains(t, desc.gitRef, "..")
+			assert.Contains(t, desc.GitRef, "..")
 		})
 }
 
@@ -816,7 +818,7 @@ func TestHandleEnqueueReusesPreviousBranchSessionWhenEnabled(t *testing.T) {
 }
 
 // sessionReuseFixture is a checkout on feature/session with session reuse
-// enabled, for driving findCompatibleReusableSession against real history.
+// enabled, for driving FindCompatibleReusableSession against real history.
 type sessionReuseFixture struct {
 	t    *testing.T
 	cfg  *config.Config
@@ -878,7 +880,7 @@ func (f *sessionReuseFixture) seed(c sessionCandidate) {
 // reusableSession returns the session a new review of targetSHA would resume.
 func (f *sessionReuseFixture) reusableSession(targetSHA string) string {
 	f.t.Helper()
-	sessionID, _, _ := findCompatibleReusableSession(
+	sessionID, _, _ := cipoll.FindCompatibleReusableSession(
 		f.t.Context(), f.db, f.repo.RootPath, targetSHA,
 		storage.EnqueueOpts{
 			RepoID: f.repo.ID, GitRef: targetSHA, Branch: "feature/session",
@@ -1982,7 +1984,7 @@ func TestHandleEnqueueCompactReasoning(t *testing.T) {
 
 func TestHandleEnqueueRejectsCustomReviewWithUnsupportedAgent(t *testing.T) {
 	const primaryName = "structured-enqueue-primary"
-	agent.RegisterForTest(t, &structuredWorkerTestAgent{name: primaryName})
+	agent.RegisterForTest(t, &jobtest.StructuredWorkerTestAgent{NameValue: primaryName})
 	for _, tc := range []struct {
 		name, agent, backup, want string
 	}{

@@ -4,40 +4,23 @@ import (
 	"context"
 	"errors"
 	"log"
-	"strings"
-	"sync/atomic"
 	"time"
 
-	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/review/autotype"
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// AutoDesignMetrics carries per-outcome counters for the auto-design router.
-// Counters use atomics so producers (enqueue handler, CI poller, worker)
-// don't contend on a mutex. Process-global because every producer needs to
-// reach it without plumbing a reference through every code path.
-type AutoDesignMetrics struct {
-	triggeredHeuristic  atomic.Int64
-	skippedHeuristic    atomic.Int64
-	triggeredClassifier atomic.Int64
-	skippedClassifier   atomic.Int64
-	classifierFailed    atomic.Int64
-}
-
-// autoDesignMetrics is the process-global instance.
-var autoDesignMetrics = &AutoDesignMetrics{}
-
 // Repo config has no watcher, and scanning worktrees can spawn git per repo.
 const autoDesignRepoScanTTL = 30 * time.Second
 
 const (
-	autoDesignHookSource           = "post_commit"
-	localAutoDesignReviewReasoning = "thorough"
+	autoDesignHookSource = "post_commit"
 )
 
 func (s *Server) autoDesignConfig() *config.Config {
@@ -48,39 +31,6 @@ func (s *Server) autoDesignConfig() *config.Config {
 	}
 	cfg, _ := config.LoadGlobal()
 	return cfg
-}
-
-// RecordHeuristic bumps either TriggeredHeuristic or SkippedHeuristic.
-func (m *AutoDesignMetrics) RecordHeuristic(run bool) {
-	if run {
-		m.triggeredHeuristic.Add(1)
-		return
-	}
-	m.skippedHeuristic.Add(1)
-}
-
-// RecordClassifier bumps a classifier counter. failed=true wins over run.
-func (m *AutoDesignMetrics) RecordClassifier(run, failed bool) {
-	if failed {
-		m.classifierFailed.Add(1)
-		return
-	}
-	if run {
-		m.triggeredClassifier.Add(1)
-		return
-	}
-	m.skippedClassifier.Add(1)
-}
-
-// Snapshot returns a copy of the current counter values.
-func (m *AutoDesignMetrics) Snapshot() storage.AutoDesignStatus {
-	return storage.AutoDesignStatus{
-		TriggeredHeuristic:  m.triggeredHeuristic.Load(),
-		SkippedHeuristic:    m.skippedHeuristic.Load(),
-		TriggeredClassifier: m.triggeredClassifier.Load(),
-		SkippedClassifier:   m.skippedClassifier.Load(),
-		ClassifierFailed:    m.classifierFailed.Load(),
-	}
 }
 
 // autoDesignStatusForResponse returns a populated AutoDesignStatus when
@@ -100,7 +50,7 @@ func (s *Server) autoDesignStatusForResponse() *storage.AutoDesignStatus {
 	if !enabled {
 		return nil
 	}
-	snap := autoDesignMetrics.Snapshot()
+	snap := workerpool.DesignMetrics.Snapshot()
 	snap.Enabled = true
 	return &snap
 }
@@ -210,14 +160,14 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 		RepoPath:     parent.RepoPath,
 		GitRef:       parent.GitRef,
 		Diff:         diff,
-		Message:      classifierCommitMessage(ctx, parent.RepoPath, parent.GitRef, parent.CommitSubject),
+		Message:      reviewplan.ClassifierCommitMessage(ctx, parent.RepoPath, parent.GitRef, parent.CommitSubject),
 		ChangedFiles: files,
 	}
 
 	d, err := autotype.Classify(ctx, in, h, autotype.ErrOnClassifier{})
 	switch {
 	case err == nil && d.Method == autotype.MethodHeuristic:
-		autoDesignMetrics.RecordHeuristic(d.Run)
+		workerpool.DesignMetrics.RecordHeuristic(d.Run)
 		if d.Run {
 			return s.enqueueDesignFollowUp(parent, configPath)
 		}
@@ -277,48 +227,9 @@ func (s *Server) enqueueDesignFollowUp(parent *storage.ReviewJob, configPath str
 // the normal blank-agent path.
 func resolveDesignAgent(repoPath string, cfg *config.Config) (string, string) {
 	repoCfg, _ := config.LoadRepoConfig(repoPath)
-	return resolveDesignFollowUpAgentFromConfig(
-		repoCfg, cfg, localAutoDesignReviewReasoning, "",
+	return reviewplan.ResolveDesignFollowUpAgentFromConfig(
+		repoCfg, cfg, workerpool.LocalAutoDesignReviewReasoning, "",
 	)
-}
-
-func resolveDesignFollowUpAgentFromConfig(
-	repoCfg *config.RepoConfig,
-	cfg *config.Config,
-	reasoning string,
-	modelOverride string,
-) (string, string) {
-	resolution, err := agent.ResolveWorkflowConfigFromConfig(
-		"", repoCfg, cfg, "design", reasoning)
-	if err != nil || resolution.PreferredAgent == "" {
-		designAgent, designModel := config.DesignAgentFromConfig(repoCfg, cfg)
-		if modelOverride != "" {
-			designModel = modelOverride
-		}
-		return agent.StorageNameFromConfig(designAgent, repoCfg, cfg), designModel
-	}
-	primary := resolution.PreferredAgent
-	strictDesignAgent := config.HasWorkflowAgentOverrideFromConfig(
-		repoCfg, cfg, "design", reasoning,
-	) ||
-		strings.TrimSpace(resolution.BackupAgent) != ""
-	var chosen agent.Agent
-	if strictDesignAgent {
-		chosen, err = agent.GetPreferredOrBackupWithConfigFromConfig(
-			repoCfg, primary, cfg, resolution.BackupAgent,
-		)
-	} else {
-		chosen, err = agent.GetAvailableWithConfigFromConfig(repoCfg, primary, cfg)
-	}
-	if err != nil {
-		// Nothing installed — fall back to the primary name anyway so
-		// the row has a readable agent value, even if the worker will
-		// error. Better than persisting the sentinel.
-		return agent.StorageNameFromConfig(primary, repoCfg, cfg),
-			resolution.ModelForSelectedAgent(primary, modelOverride)
-	}
-	chosenName := agent.StorageNameFromConfig(chosen.Name(), repoCfg, cfg)
-	return chosenName, resolution.ModelForSelectedAgent(chosenName, modelOverride)
 }
 
 func (s *Server) insertSkippedDesign(parent *storage.ReviewJob, reason string) error {

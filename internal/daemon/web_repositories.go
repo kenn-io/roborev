@@ -16,6 +16,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
@@ -117,7 +118,7 @@ func ownsReviewSettings(ctx context.Context, root string) bool {
 		return true
 	}
 	main, err := gitrepo.MainRoot(ctx, root)
-	return err == nil && samePath(main, root)
+	return err == nil && workerpool.SamePath(main, root)
 }
 
 // Keep Git probes out of this list. Agent discovery can stop as soon as it
@@ -180,7 +181,7 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 		}
 		return nil, huma.Error400BadRequest(fmt.Sprintf("%s is not inside a Git checkout.", path))
 	}
-	if input.Body.ExactRoot && !samePath(checkoutRoot, path) {
+	if input.Body.ExactRoot && !workerpool.SamePath(checkoutRoot, path) {
 		return nil, huma.Error404NotFound(fmt.Sprintf("%s is no longer a Git checkout.", path))
 	}
 	mainRoot, err := gitrepo.MainRoot(ctx, checkoutRoot)
@@ -385,19 +386,9 @@ type WebReviewOutput struct {
 
 func isCheckoutRoot(ctx context.Context, path string) bool {
 	root, err := gitrepo.Root(ctx, path)
-	return err == nil && samePath(root, path)
+	return err == nil && workerpool.SamePath(root, path)
 }
 
 func (repo watchedRepo) postCommitHookActive(ctx context.Context) bool {
 	return githook.HookActive(ctx, repo.RootPath, "post-commit")
-}
-
-func samePath(a, b string) bool {
-	if resolved, err := filepath.EvalSymlinks(a); err == nil {
-		a = resolved
-	}
-	if resolved, err := filepath.EvalSymlinks(b); err == nil {
-		b = resolved
-	}
-	return filepath.Clean(a) == filepath.Clean(b)
 }

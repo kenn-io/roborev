@@ -7,41 +7,21 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// The existing member-settings column travels with jobs through sync and rerun.
-// Execution keeps the original choice after a within-job backup-agent failover.
-type suppliedReviewSnapshot struct {
-	daemonapi.SuppliedReviewSettings
-	Execution experimentJobPlan `json:"execution"`
-}
-
-func readSuppliedReviewSnapshot(job *storage.ReviewJob) (suppliedReviewSnapshot, error) {
-	if job.IsSynthesisJob() {
-		cfg, err := synthesisConfig(job)
-		if err != nil {
-			return suppliedReviewSnapshot{}, err
-		}
-		if cfg.Supplied == nil {
-			return suppliedReviewSnapshot{}, fmt.Errorf("supplied synthesis settings are missing")
-		}
-		return *cfg.Supplied, nil
-	}
-	var snapshot suppliedReviewSnapshot
-	err := json.Unmarshal([]byte(job.PanelMemberConfigJSON), &snapshot)
-	return snapshot, err
-}
-
 func snapshotSuppliedReviewSettings(opts *storage.EnqueueOpts, settings daemonapi.SuppliedReviewSettings) error {
-	plan, err := experimentPlanForJob(*opts)
+	plan, err := cipoll.ExperimentPlanForJob(*opts)
 	if err != nil {
 		return err
 	}
-	snapshot, err := json.Marshal(suppliedReviewSnapshot{SuppliedReviewSettings: settings, Execution: plan})
+	snapshot, err := json.Marshal(reviewplan.SuppliedReviewSnapshot{SuppliedReviewSettings: settings, Execution: plan})
 	if err != nil {
 		return err
 	}
@@ -55,7 +35,7 @@ func restoreSuppliedPanelExecution(opts *storage.EnqueueOpts, job *storage.Revie
 	if !events.HasSuppliedReviewSettings(job) {
 		return nil
 	}
-	snapshot, err := readSuppliedReviewSnapshot(job)
+	snapshot, err := workerpool.ReadSuppliedReviewSnapshot(job)
 	if err != nil {
 		return err
 	}
@@ -136,7 +116,7 @@ func suppliedReviewRerunOpts(job *storage.ReviewJob, cfg *config.Config, selecte
 	if strings.TrimSpace(selectedAgent) != "" {
 		return storage.ReenqueueOpts{}, fmt.Errorf("supplied review settings cannot change agents on rerun; enqueue a new review")
 	}
-	snapshot, err := readSuppliedReviewSnapshot(job)
+	snapshot, err := workerpool.ReadSuppliedReviewSnapshot(job)
 	if err != nil {
 		return storage.ReenqueueOpts{}, fmt.Errorf("decode supplied review settings: %w", err)
 	}
