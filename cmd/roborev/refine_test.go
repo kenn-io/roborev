@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
@@ -882,12 +885,12 @@ func TestChangedRefineSubmodulesDetects(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent, submoduleSource := newRepoWithSubmodule(t)
-			before, err := snapshotRefineSubmodules(t.Context(), parent.Dir)
+			before, err := autofix.SnapshotSubmodules(t.Context(), parent.Dir)
 			require.NoError(t, err)
 
 			tc.change(t, parent, submoduleSource)
 
-			changed, err := changedRefineSubmodules(t.Context(), parent.Dir, before)
+			changed, err := autofix.ChangedSubmodules(t.Context(), parent.Dir, before)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"vendor/sub"}, changed)
 		})
@@ -1381,4 +1384,155 @@ func TestRefineInvalidUTF8WorktreeRoot(t *testing.T) {
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
 	}
+}
+
+func TestRefineInterruptedAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix interrupt delivery")
+	}
+	const child = "ROBOREV_TEST_REFINE_INTERRUPT"
+	phase := os.Getenv(child)
+	if phase == "" {
+		exe, err := os.Executable()
+		require.NoError(t, err)
+		for _, phase := range []string{"fix", "hup", "closed-pipe", "plan", "plan-only"} {
+			t.Run(phase, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, exe, "-test.run=^TestRefineInterruptedAgent$")
+				repo := newPlanTestRepo(t, map[string]string{"main.go": "package main\n", ".roborev.toml": "refine_backup_agent = \"test\"\n"})
+				base := repo.HeadSHA()
+				head := repo.CommitFile("next.go", "package main\n", "Add source")
+
+				allBranches := phase == "plan-only"
+				if allBranches {
+					repo.Run("branch", "-M", "feature")
+					repo.Run("checkout", "-b", "main", base)
+				}
+				expected := repo.HeadSHA()
+				cmd.Dir = repo.Dir
+				cmd.Env = append(os.Environ(), "REFINE_BASE="+base, "REFINE_HEAD="+head, "XDG_RUNTIME_DIR="+t.TempDir(), child+"="+phase, "TMPDIR="+t.TempDir())
+				var output strings.Builder
+				cmd.Stderr = &output
+				if phase == "closed-pipe" {
+					// Give the child the only reader so it can close it during the fix.
+					reader, writer, err := os.Pipe()
+					require.NoError(t, err)
+					cmd.Stdout = writer
+					cmd.ExtraFiles = []*os.File{reader}
+					err = cmd.Start()
+					reader.Close()
+					writer.Close()
+					require.NoError(t, err)
+				} else {
+					cmd.Stdout = &output
+					require.NoError(t, cmd.Start())
+				}
+				err := cmd.Wait()
+				out := output.String()
+				if phase == "closed-pipe" {
+					require.NoError(t, err, out)
+				} else {
+					require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
+				}
+				assert.Equal(t, 1, strings.Count(out, "agent started"))
+				assert.Equal(t, 1, strings.Count(repo.Run("worktree", "list", "--porcelain"), "worktree "))
+				assert.Equal(t, expected, repo.HeadSHA())
+				assert.Empty(t, repo.Run("status", "--porcelain"))
+				assert.NotContains(t, out, "Planning error:")
+				assert.NotContains(t, out, "Will retry")
+				assert.NotContains(t, out, "switching to backup")
+			})
+		}
+		return
+	}
+
+	// Background CI shards inherit ignored SIGINT. Enable it in this child
+	// so refine sees the same signal disposition as a foreground command.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt, syscall.SIGHUP)
+	defer signal.Stop(interrupt)
+
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	registerTestBackup(t, &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		t.Fatal("backup ran after interrupt")
+		return "", nil
+	}})
+	base, head := os.Getenv("REFINE_BASE"), os.Getenv("REFINE_HEAD")
+	if phase == "plan-only" {
+		verdict := "F"
+		job := storage.ReviewJob{ID: 7, GitRef: head, Branch: "feature", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: &verdict}
+		_ = newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job}).
+			WithReview(job.ID, "High: missing cancellation check").
+			WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"responses": []storage.Response{}})
+			}).Build()
+	} else {
+		newRefineHistoryDaemon(t, head)
+	}
+	const name = "interrupt-refine-test"
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(ctx context.Context, dir, _, _ string, _ io.Writer) (string, error) {
+		fmt.Fprintln(os.Stderr, "agent started")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("unfinished"), 0o600))
+		self, err := os.FindProcess(os.Getpid())
+		require.NoError(t, err)
+		if phase == "closed-pipe" {
+			require.NoError(t, os.NewFile(3, "stdout reader").Close())
+			_, err := fmt.Fprintln(os.Stdout, "progress")
+			require.Error(t, err)
+			return "fixed", nil
+		}
+		sig := os.Interrupt
+		if phase == "hup" {
+			sig = syscall.SIGHUP
+		}
+		require.NoError(t, self.Signal(sig))
+		<-ctx.Done()
+		return "", ctx.Err()
+	}})
+	cmd := refineCmd()
+	args := []string{"--since", base, "--agent", name}
+	switch phase {
+	case "plan-only":
+		args = []string{"--all-branches", "--plan-only", "--agent", name}
+	case "plan":
+		args = append(args, "--plan")
+	}
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	if phase == "closed-pipe" {
+		require.ErrorIs(t, err, syscall.EPIPE)
+		os.Exit(0) // The test runner would write PASS to the closed pipe.
+	}
+	t.Fatalf("refine returned after interrupt: %v", err)
+}
+
+func TestRefineInterruptAtRelease(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix signals")
+	}
+	const child = "ROBOREV_TEST_REFINE_RELEASE"
+	if os.Getenv(child) == "" {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRefineInterruptAtRelease$")
+		cmd.Env = append(os.Environ(), child+"=1", "GOMAXPROCS=1")
+		out, err := cmd.CombinedOutput()
+		require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
+		return
+	}
+	// Enable SIGHUP even when the child inherits an ignored signal.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, syscall.SIGHUP)
+	defer signal.Stop(interrupt)
+
+	self, err := os.FindProcess(os.Getpid())
+	require.NoError(t, err)
+	_, release := holdSignals(t.Context())
+	if err := self.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	t.Fatal("continued after interrupt")
 }
