@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -58,15 +59,15 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 
 		switch r.URL.Path {
 		case "/api/ping":
-			writeJSON(w, daemon.PingInfo{OK: true, Service: "roborev", Version: version.Version})
+			clitest.WriteJSON(w, daemon.PingInfo{OK: true, Service: "roborev", Version: version.Version})
 		case "/api/status":
 			// Required for EnsureDaemon()
-			writeJSON(w, map[string]string{"version": version.Version})
+			clitest.WriteJSON(w, map[string]string{"version": version.Version})
 		case "/api/jobs":
-			writeJSON(w, map[string][]storage.ReviewJob{"jobs": cfg.jobs})
+			clitest.WriteJSON(w, map[string][]storage.ReviewJob{"jobs": cfg.jobs})
 		case "/api/review":
 			if cfg.review != nil {
-				writeJSON(w, *cfg.review)
+				clitest.WriteJSON(w, *cfg.review)
 			} else {
 				w.WriteHeader(http.StatusNotFound)
 			}
@@ -81,14 +82,14 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 					*cfg.receivedRef = req.GitRef
 				}
 				if cfg.skipReason != "" {
-					writeJSON(w, daemon.EnqueueSkippedResponse{
+					clitest.WriteJSON(w, daemon.EnqueueSkippedResponse{
 						Skipped: true, Reason: cfg.skipReason,
 					})
 					return
 				}
 				job := storage.ReviewJob{
 					ID:     1,
-					UUID:   testUUIDPtr("run-job-1"),
+					UUID:   clitest.UUIDPtr("run-job-1"),
 					Agent:  "test",
 					GitRef: req.GitRef,
 					Status: storage.JobStatusQueued,
@@ -97,7 +98,7 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 					job = *cfg.enqueueJob
 				}
 				w.WriteHeader(http.StatusCreated)
-				writeJSON(w, job)
+				clitest.WriteJSON(w, job)
 			}
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -110,7 +111,7 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 func TestRunLaunchReceiptOutput(t *testing.T) {
 	t.Run("human output is unchanged", func(t *testing.T) {
 		server := newRunTestServer(t, mockServerConfig{})
-		patchServerAddr(t, server.URL)
+		clitest.PatchServerAddr(t, server.URL)
 
 		cmd := runCmd()
 		var out strings.Builder
@@ -124,7 +125,7 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 
 	t.Run("json emits one document with the full launch identity", func(t *testing.T) {
 		server := newRunTestServer(t, mockServerConfig{})
-		patchServerAddr(t, server.URL)
+		clitest.PatchServerAddr(t, server.URL)
 
 		cmd := runCmd()
 		var out strings.Builder
@@ -142,7 +143,7 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(out.String()), &receipt), out.String())
 		assert.Equal(t, int64(1), receipt.JobID)
-		assert.Equal(t, testUUID("run-job-1"), receipt.JobUUID)
+		assert.Equal(t, clitest.UUID("run-job-1"), receipt.JobUUID)
 		assert.Equal(t, fullRef, receipt.GitRef)
 		assert.Equal(t, storage.JobStatusQueued, receipt.Status)
 		assert.Equal(t, 1, strings.Count(strings.TrimSpace(out.String()), "{"),
@@ -155,7 +156,7 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 			ID: 1, Agent: "test", GitRef: "run", Status: storage.JobStatusQueued,
 		}
 		server := newRunTestServer(t, mockServerConfig{enqueueJob: &job})
-		patchServerAddr(t, server.URL)
+		clitest.PatchServerAddr(t, server.URL)
 
 		cmd := runCmd()
 		// The root command's PersistentPreRunE silences usage for runtime
@@ -176,7 +177,7 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 
 	t.Run("json emits a skipped document when the daemon skips the enqueue", func(t *testing.T) {
 		server := newRunTestServer(t, mockServerConfig{skipReason: "branch excluded by config"})
-		patchServerAddr(t, server.URL)
+		clitest.PatchServerAddr(t, server.URL)
 
 		cmd := runCmd()
 		var out strings.Builder
@@ -198,7 +199,7 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 
 	t.Run("human mode prints the skip reason", func(t *testing.T) {
 		server := newRunTestServer(t, mockServerConfig{skipReason: "branch excluded by config"})
-		patchServerAddr(t, server.URL)
+		clitest.PatchServerAddr(t, server.URL)
 
 		cmd := runCmd()
 		var out strings.Builder
@@ -251,7 +252,7 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 		fullRef := "refs/heads/feature/requery"
 		job := storage.ReviewJob{
 			ID:     42,
-			UUID:   testUUIDPtr("run-job-42"),
+			UUID:   clitest.UUIDPtr("run-job-42"),
 			Agent:  "test",
 			GitRef: fullRef,
 			Status: storage.JobStatusQueued,
@@ -260,7 +261,7 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 			enqueueJob: &job,
 			jobs:       []storage.ReviewJob{job},
 		})
-		patchServerAddr(t, server.URL)
+		clitest.PatchServerAddr(t, server.URL)
 
 		cmd := runCmd()
 		var out strings.Builder
@@ -393,8 +394,8 @@ func TestShowPromptResult(t *testing.T) {
 		review := stubReview(123, "test-agent", "Paris")
 		server := newRunTestServer(t, mockServerConfig{review: &review})
 
-		cmd, out := newTestCmd(t)
-		patchServerAddr(t, server.URL)
+		cmd, out := clitest.NewTestCmd(t)
+		clitest.PatchServerAddr(t, server.URL)
 		err := showPromptResult(cmd, server.URL, 123, false, "")
 
 		require.NoError(t, err)
@@ -408,8 +409,8 @@ func TestShowPromptResult(t *testing.T) {
 		review := stubReview(123, "test-agent", "Found several issues:\n1. Bug in line 5\n2. Missing error handling")
 		server := newRunTestServer(t, mockServerConfig{review: &review})
 
-		cmd, _ := newTestCmd(t)
-		patchServerAddr(t, server.URL)
+		cmd, _ := clitest.NewTestCmd(t)
+		clitest.PatchServerAddr(t, server.URL)
 		err := showPromptResult(cmd, server.URL, 123, false, "")
 
 		require.NoError(t, err)
@@ -419,8 +420,8 @@ func TestShowPromptResult(t *testing.T) {
 		review := stubReview(123, "test-agent", "Some output")
 		server := newRunTestServer(t, mockServerConfig{review: &review})
 
-		cmd, out := newTestCmd(t)
-		patchServerAddr(t, server.URL)
+		cmd, out := clitest.NewTestCmd(t)
+		clitest.PatchServerAddr(t, server.URL)
 		err := showPromptResult(cmd, server.URL, 123, true, "") // quiet=true
 
 		require.NoError(t, err)
@@ -434,8 +435,8 @@ func TestShowPromptResult(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 
-		cmd, _ := newTestCmd(t)
-		patchServerAddr(t, server.URL)
+		cmd, _ := clitest.NewTestCmd(t)
+		clitest.PatchServerAddr(t, server.URL)
 		err := showPromptResult(cmd, server.URL, 999, false, "")
 
 		require.Error(t, err)
@@ -444,8 +445,8 @@ func TestShowPromptResult(t *testing.T) {
 
 	t.Run("handles server error", func(t *testing.T) {
 		server := newRunTestServer(t, mockServerConfig{status: http.StatusInternalServerError})
-		cmd, _ := newTestCmd(t)
-		patchServerAddr(t, server.URL)
+		cmd, _ := clitest.NewTestCmd(t)
+		clitest.PatchServerAddr(t, server.URL)
 		err := showPromptResult(cmd, server.URL, 123, false, "")
 
 		require.Error(t, err)
@@ -469,7 +470,7 @@ func TestRunLabelFlag(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var receivedRef string
 			server := newRunTestServer(t, mockServerConfig{receivedRef: &receivedRef})
-			patchServerAddr(t, server.URL)
+			clitest.PatchServerAddr(t, server.URL)
 
 			cmd := runCmd()
 			cmd.SetOut(io.Discard)
@@ -501,9 +502,9 @@ func newPollingTestServer(t *testing.T, statuses []storage.JobStatus) (*httptest
 			}
 			pollCount++
 
-			writeJSON(w, map[string][]storage.ReviewJob{"jobs": {{ID: 123, Status: status}}})
+			clitest.WriteJSON(w, map[string][]storage.ReviewJob{"jobs": {{ID: 123, Status: status}}})
 		case "/api/review":
-			writeJSON(w, stubReview(123, "test-agent", "Final result"))
+			clitest.WriteJSON(w, stubReview(123, "test-agent", "Final result"))
 		}
 	}))
 	t.Cleanup(s.Close)
@@ -567,11 +568,11 @@ func TestWaitForPromptJob(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := newRunTestServer(t, mockServerConfig{jobs: tt.jobs, review: tt.review})
-			cmd, out := newTestCmd(t)
+			cmd, out := clitest.NewTestCmd(t)
 
 			// Use small poll interval for tests
-			patchServerAddr(t, server.URL)
-			err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, tt.quiet, 1*time.Millisecond)
+			clitest.PatchServerAddr(t, server.URL)
+			err := waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, tt.quiet, 1*time.Millisecond)
 
 			if tt.expectError != "" {
 				require.Error(t, err)
@@ -598,9 +599,9 @@ func TestWaitForPromptJob(t *testing.T) {
 			storage.JobStatusDone,
 		})
 
-		cmd, _ := newTestCmd(t)
-		patchServerAddr(t, server.URL)
-		err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
+		cmd, _ := clitest.NewTestCmd(t)
+		clitest.PatchServerAddr(t, server.URL)
+		err := waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.NoError(t, err)
 
@@ -614,9 +615,9 @@ func TestWaitForPromptJob(t *testing.T) {
 			storage.JobStatusDone,
 		})
 
-		cmd, _ := newTestCmd(t)
-		patchServerAddr(t, server.URL)
-		err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
+		cmd, _ := clitest.NewTestCmd(t)
+		clitest.PatchServerAddr(t, server.URL)
+		err := waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.NoError(t, err)
 
@@ -627,16 +628,16 @@ func TestWaitForPromptJob(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/jobs":
-				writeJSON(w, map[string][]storage.ReviewJob{
+				clitest.WriteJSON(w, map[string][]storage.ReviewJob{
 					"jobs": {{ID: 123, Status: "unknown_status"}},
 				})
 			}
 		}))
 		t.Cleanup(server.Close)
 
-		cmd, _ := newTestCmd(t)
-		patchServerAddr(t, server.URL)
-		err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
+		cmd, _ := clitest.NewTestCmd(t)
+		clitest.PatchServerAddr(t, server.URL)
+		err := waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.Error(t, err, "Expected error for max unknown retries")
 
@@ -665,18 +666,18 @@ func TestWaitForPromptJob(t *testing.T) {
 					if len(pollTimes) >= 3 {
 						status = storage.JobStatusDone
 					}
-					writeJSON(w, map[string][]storage.ReviewJob{
+					clitest.WriteJSON(w, map[string][]storage.ReviewJob{
 						"jobs": {{ID: 123, Status: status}},
 					})
 				case "/api/review":
-					writeJSON(w, stubReview(123, "test-agent", "Result"))
+					clitest.WriteJSON(w, stubReview(123, "test-agent", "Result"))
 				}
 			}))
 			t.Cleanup(server.Close)
 
-			cmd, _ := newTestCmd(t)
-			patchServerAddr(t, server.URL)
-			err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, true, tt.interval)
+			cmd, _ := clitest.NewTestCmd(t)
+			clitest.PatchServerAddr(t, server.URL)
+			err := waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, tt.interval)
 
 			require.NoError(t, err, "Expected no error, got: %v")
 
@@ -704,9 +705,9 @@ func TestWaitForPromptJob(t *testing.T) {
 		}
 		server, pollCount := newPollingTestServer(t, statuses)
 
-		cmd, _ := newTestCmd(t)
-		patchServerAddr(t, server.URL)
-		err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
+		cmd, _ := clitest.NewTestCmd(t)
+		clitest.PatchServerAddr(t, server.URL)
+		err := waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.NoError(t, err)
 

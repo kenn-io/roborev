@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -25,7 +26,7 @@ func TestSyncNowFailsWithoutCompletion(t *testing.T) {
 		{"truncated completion", `{"type":"complete","pushed":`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodPost, r.Method)
 				assert.Equal(t, "/api/sync/now", r.URL.Path)
 				assert.Equal(t, "1", r.URL.Query().Get("stream"))
@@ -33,7 +34,7 @@ func TestSyncNowFailsWithoutCompletion(t *testing.T) {
 				assert.NoError(t, err)
 			}))
 			var err error
-			out := captureStdout(t, func() { err = syncNowCmd().Execute() })
+			out := clitest.CaptureStdout(t, func() { err = syncNowCmd().Execute() })
 			require.Error(t, err)
 			require.ErrorContains(t, err, "before the daemon reported completion")
 			require.ErrorContains(t, err, "roborev sync status")
@@ -43,13 +44,13 @@ func TestSyncNowFailsWithoutCompletion(t *testing.T) {
 }
 
 func TestSyncNowReportsInterruptedStream(t *testing.T) {
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "1000")
 		_, err := fmt.Fprintln(w, `{"type":"progress","phase":"push","batch":1}`)
 		assert.NoError(t, err)
 	}))
 	var err error
-	out := captureStdout(t, func() { err = syncNowCmd().Execute() })
+	out := clitest.CaptureStdout(t, func() { err = syncNowCmd().Execute() })
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	require.ErrorContains(t, err, "before the daemon reported completion")
 	require.ErrorContains(t, err, "roborev sync status")
@@ -65,7 +66,7 @@ func TestSyncNowPrintsTotalsOnCompletion(t *testing.T) {
 		{"incomplete", `{"type":"progress","phase":"push","batch":1}`, "Sync incomplete: more work is waiting", "Sync incomplete: more work is waiting", "\rPushing: batch 1 (total: 0 jobs, 0 reviews, 0 comments)     \n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, err := fmt.Fprintln(w, tc.progress)
 				assert.NoError(t, err)
 				message := ""
@@ -76,7 +77,7 @@ func TestSyncNowPrintsTotalsOnCompletion(t *testing.T) {
 				assert.NoError(t, err)
 			}))
 			var err error
-			out := captureStdout(t, func() { err = syncNowCmd().Execute() })
+			out := clitest.CaptureStdout(t, func() { err = syncNowCmd().Execute() })
 			require.NoError(t, err)
 			assert.Equal(t, tc.output+tc.expectedMessage+"\nPushed: 2 jobs, 3 reviews, 4 comments\nPulled: 1 jobs, 0 reviews, 0 comments\n", out)
 		})
@@ -85,7 +86,7 @@ func TestSyncNowPrintsTotalsOnCompletion(t *testing.T) {
 
 func TestSyncStatusUsesDaemon(t *testing.T) {
 	machineID := uuid.New()
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/sync/status", r.URL.Path)
 		assert.Equal(t, http.MethodGet, r.Method)
 		w.Header().Set("Content-Type", "application/json")
@@ -110,7 +111,7 @@ func TestSyncStatusUsesDaemon(t *testing.T) {
 }
 
 func TestSyncStatusDisabled(t *testing.T) {
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		response := daemon.SyncStatusOutput{}
 		response.Body.Message = "sync not enabled"

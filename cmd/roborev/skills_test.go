@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 )
 
 func TestSkillsInstallPathDefaultsToClaude(t *testing.T) {
@@ -94,7 +95,7 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			var stderr strings.Builder
 			root := newRootCmd()
 			root.SetErr(&stderr)
-			output := captureStdout(t, func() {
+			output := clitest.CaptureStdout(t, func() {
 				require.Equal(t, 1, cli.Execute(root, args))
 			})
 			if operation == "install" {

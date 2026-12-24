@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
@@ -264,7 +265,7 @@ func TestRenderJobLogOrphanSuggestsRaw(t *testing.T) {
 func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 	t.Helper()
 	dataDir := os.Getenv("ROBOREV_DATA_DIR")
-	md := NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/job/log": func(w http.ResponseWriter, r *http.Request) {
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/job/log": func(w http.ResponseWriter, r *http.Request) {
 		var id int64
 		_, _ = fmt.Sscan(r.URL.Query().Get("job_id"), &id)
 		w.Header().Set("X-Log-Path", daemon.JobLogPath(id))
@@ -302,7 +303,7 @@ func TestLogCommandDownloadsWithoutTotalDeadline(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/api/ping" {
-						newMockRefineState().handlePing(w, r)
+						clitest.NewMockRefineState().HandlePing(w, r)
 						return
 					}
 					fmt.Fprint(w, "first line\n")
@@ -313,7 +314,7 @@ func TestLogCommandDownloadsWithoutTotalDeadline(t *testing.T) {
 				origTransport := http.DefaultTransport
 				http.DefaultTransport = server.Client().Transport
 				t.Cleanup(func() { http.DefaultTransport = origTransport })
-				patchServerAddr(t, "http://127.0.0.1:7373")
+				clitest.PatchServerAddr(t, "http://127.0.0.1:7373")
 				var out bytes.Buffer
 				command := logCmd()
 				command.SetOut(&out)
@@ -330,7 +331,7 @@ func TestLogCommandCancelsFormattedDownload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/ping" {
-				newMockRefineState().handlePing(w, r)
+				clitest.NewMockRefineState().HandlePing(w, r)
 				return
 			}
 			w.WriteHeader(http.StatusOK)
@@ -340,7 +341,7 @@ func TestLogCommandCancelsFormattedDownload(t *testing.T) {
 		origTransport := http.DefaultTransport
 		http.DefaultTransport = server.Client().Transport
 		t.Cleanup(func() { http.DefaultTransport = origTransport })
-		patchServerAddr(t, "http://127.0.0.1:7373")
+		clitest.PatchServerAddr(t, "http://127.0.0.1:7373")
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		command := logCmd()

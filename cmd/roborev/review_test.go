@@ -15,6 +15,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -29,14 +30,6 @@ func tryBranchReview(
 	return tryBranchReviewForRef(
 		ctx, root, baseBranchOverride, "HEAD", current,
 	)
-}
-
-func respondJSON(
-	w http.ResponseWriter, status int, payload any,
-) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(payload)
 }
 
 func executeReviewCmd(
@@ -55,22 +48,6 @@ func executeReviewCmd(
 	return stdout.String(), stderr.String(), err
 }
 
-func setupTestEnvironment(
-	t *testing.T,
-) (*TestGitRepo, *http.ServeMux) {
-	t.Helper()
-	mux := http.NewServeMux()
-	daemonFromHandler(t, mux)
-	return newTestGitRepo(t), mux
-}
-
-type capturedEnqueue struct {
-	RepoPath  string `json:"repo_path"`
-	GitRef    string `json:"git_ref"`
-	Branch    string `json:"branch"`
-	Reasoning string `json:"reasoning"`
-}
-
 type repoCommitSpec struct {
 	path    string
 	content string
@@ -78,7 +55,7 @@ type repoCommitSpec struct {
 }
 
 func setupRepoWithCommits(
-	t *testing.T, repo *TestGitRepo, commits ...repoCommitSpec,
+	t *testing.T, repo *clitest.GitRepo, commits ...repoCommitSpec,
 ) []string {
 	t.Helper()
 	shas := make([]string, 0, len(commits))
@@ -90,82 +67,10 @@ func setupRepoWithCommits(
 	return shas
 }
 
-func mockEnqueue(
-	t *testing.T, mux *http.ServeMux,
-) <-chan capturedEnqueue {
-	t.Helper()
-	ch := make(chan capturedEnqueue, 1)
-	mux.HandleFunc("/api/enqueue", func(
-		w http.ResponseWriter, r *http.Request,
-	) {
-		var req capturedEnqueue
-		err := json.NewDecoder(r.Body).Decode(&req)
-		assert.NoError(t, err, "decode enqueue request")
-		select {
-		case ch <- req:
-		default:
-			assert.Condition(t, func() bool {
-				return false
-			}, "mockEnqueue: unexpected extra enqueue request")
-			http.Error(w, "duplicate request", http.StatusConflict)
-			return
-		}
-		respondJSON(w, http.StatusCreated, storage.ReviewJob{
-			ID: 1, GitRef: req.GitRef, Agent: "test",
-		})
-	})
-	return ch
-}
-
-func mockEnqueueQueued(
-	mux *http.ServeMux, gitRef string,
-) {
-	mux.HandleFunc("/api/enqueue", func(
-		w http.ResponseWriter, r *http.Request,
-	) {
-		respondJSON(w, http.StatusCreated, storage.ReviewJob{
-			ID: 1, GitRef: gitRef, Agent: "test",
-			Status: "queued",
-		})
-	})
-}
-
-func handleJobsDone(
-	w http.ResponseWriter, _ *http.Request, status storage.JobStatus,
-) {
-	job := storage.ReviewJob{
-		ID: 1, GitRef: "abc123", Agent: "test",
-		Status: status,
-	}
-	respondJSON(w, http.StatusOK, map[string]any{
-		"jobs": []storage.ReviewJob{job}, "has_more": false,
-	})
-}
-
-func mockWaitableReview(
-	t *testing.T, mux *http.ServeMux, output string, verdict int,
-) {
-	t.Helper()
-	mockEnqueueQueued(mux, "abc123")
-	mux.HandleFunc("/api/jobs", func(
-		w http.ResponseWriter, r *http.Request,
-	) {
-		handleJobsDone(w, r, storage.JobStatusDone)
-	})
-	mux.HandleFunc("/api/review", func(
-		w http.ResponseWriter, r *http.Request,
-	) {
-		respondJSON(w, http.StatusOK, storage.Review{
-			ID: 1, JobID: 1, Agent: "test", Output: output,
-			VerdictBool: new(verdict),
-		})
-	})
-}
-
 func TestEnqueueCmdPositionalArg(t *testing.T) {
 	t.Run("positional arg overrides default HEAD", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
+		repo, mux := clitest.SetupTestEnvironment(t)
+		reqCh := clitest.MockEnqueue(t, mux)
 
 		shas := setupRepoWithCommits(t, repo,
 			repoCommitSpec{"file1.txt", "first", "first commit"},
@@ -182,8 +87,8 @@ func TestEnqueueCmdPositionalArg(t *testing.T) {
 	})
 
 	t.Run("sha flag works", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
+		repo, mux := clitest.SetupTestEnvironment(t)
+		reqCh := clitest.MockEnqueue(t, mux)
 
 		shas := setupRepoWithCommits(t, repo,
 			repoCommitSpec{"file1.txt", "first", "first commit"},
@@ -199,8 +104,8 @@ func TestEnqueueCmdPositionalArg(t *testing.T) {
 	})
 
 	t.Run("defaults to HEAD", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
+		repo, mux := clitest.SetupTestEnvironment(t)
+		reqCh := clitest.MockEnqueue(t, mux)
 
 		setupRepoWithCommits(t, repo,
 			repoCommitSpec{"file1.txt", "first", "first commit"},
@@ -216,9 +121,9 @@ func TestEnqueueCmdPositionalArg(t *testing.T) {
 
 func TestEnqueueSkippedBranch(t *testing.T) {
 	t.Run("skipped response prints message and exits successfully", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
+		repo, mux := clitest.SetupTestEnvironment(t)
 		mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-			respondJSON(w, http.StatusOK, map[string]any{
+			clitest.RespondJSON(w, http.StatusOK, map[string]any{
 				"skipped": true,
 				"reason":  "branch \"wip\" is excluded from reviews",
 			})
@@ -233,9 +138,9 @@ func TestEnqueueSkippedBranch(t *testing.T) {
 	})
 
 	t.Run("skipped response in quiet mode suppresses output", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
+		repo, mux := clitest.SetupTestEnvironment(t)
 		mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-			respondJSON(w, http.StatusOK, map[string]any{
+			clitest.RespondJSON(w, http.StatusOK, map[string]any{
 				"skipped": true,
 				"reason":  "branch \"wip\" is excluded from reviews",
 			})
@@ -254,9 +159,9 @@ func TestWaitQuietVerdictExitCode(t *testing.T) {
 	setupFastPolling(t)
 
 	t.Run("passing review exits 0 with no output", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
+		repo, mux := clitest.SetupTestEnvironment(t)
 		repo.CommitFile("file.txt", "content", "initial commit")
-		mockWaitableReview(t, mux, "No issues found.", 1)
+		clitest.MockWaitableReview(t, mux, "No issues found.", 1)
 
 		stdout, stderr, err := executeReviewCmd("--repo", repo.Dir, "--wait", "--quiet")
 
@@ -266,9 +171,9 @@ func TestWaitQuietVerdictExitCode(t *testing.T) {
 	})
 
 	t.Run("failing review exits 1 with no output", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
+		repo, mux := clitest.SetupTestEnvironment(t)
 		repo.CommitFile("file.txt", "content", "initial commit")
-		mockWaitableReview(t, mux,
+		clitest.MockWaitableReview(t, mux,
 			"Found 2 issues:\n1. Bug in foo.go\n2. Missing error handling",
 			0,
 		)
@@ -284,9 +189,9 @@ func TestWaitQuietVerdictExitCode(t *testing.T) {
 	})
 
 	t.Run("stored verdict overrides rendered review text", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
+		repo, mux := clitest.SetupTestEnvironment(t)
 		repo.CommitFile("file.txt", "content", "initial commit")
-		mockWaitableReview(t, mux, "No issues found.", 0)
+		clitest.MockWaitableReview(t, mux, "No issues found.", 0)
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--wait", "--quiet")
 
@@ -300,13 +205,13 @@ func TestWaitQuietVerdictExitCode(t *testing.T) {
 // and exits zero: having nothing to review is not a failure.
 func TestWaitForJobSkipped(t *testing.T) {
 	setupFastPolling(t)
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	setupRepoWithCommits(t, repo,
 		repoCommitSpec{"file.txt", "content", "initial commit"},
 	)
-	mockEnqueueQueued(mux, "abc123")
+	clitest.MockEnqueueQueued(mux, "abc123")
 	mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, _ *http.Request) {
-		respondJSON(w, http.StatusOK, map[string]any{
+		clitest.RespondJSON(w, http.StatusOK, map[string]any{
 			"jobs": []storage.ReviewJob{{
 				ID: 1, GitRef: "abc123", Agent: "test", Status: storage.JobStatusSkipped,
 				SkipReason: "nothing to review in abc123: the diff is empty",
@@ -326,16 +231,16 @@ func TestWaitForJobUnknownStatus(t *testing.T) {
 	setupFastPolling(t)
 
 	t.Run("unknown status exceeds max retries", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
+		repo, mux := clitest.SetupTestEnvironment(t)
 		setupRepoWithCommits(t, repo,
 			repoCommitSpec{"file.txt", "content", "initial commit"},
 		)
 
 		callCount := 0
-		mockEnqueueQueued(mux, "abc123")
+		clitest.MockEnqueueQueued(mux, "abc123")
 		mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			callCount++
-			handleJobsDone(w, r, storage.JobStatus("future_status"))
+			clitest.HandleJobsDone(w, r, storage.JobStatus("future_status"))
 		})
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--wait", "--quiet")
@@ -347,17 +252,17 @@ func TestWaitForJobUnknownStatus(t *testing.T) {
 	})
 
 	t.Run("counter resets on known status", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
+		repo, mux := clitest.SetupTestEnvironment(t)
 		setupRepoWithCommits(t, repo,
 			repoCommitSpec{"file.txt", "content", "initial commit"},
 		)
 
 		poller := &mockJobPoller{}
 
-		mockEnqueueQueued(mux, "abc123")
+		clitest.MockEnqueueQueued(mux, "abc123")
 		mux.HandleFunc("/api/jobs", poller.HandleJobs)
 		mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			respondJSON(w, http.StatusOK, storage.Review{
+			clitest.RespondJSON(w, http.StatusOK, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("No issues found. LGTM!"),
 				ID:          1,
 				JobID:       1,
@@ -392,7 +297,7 @@ func (m *mockJobPoller) HandleJobs(
 	default:
 		status = "done"
 	}
-	handleJobsDone(w, r, storage.JobStatus(status))
+	clitest.HandleJobsDone(w, r, storage.JobStatus(status))
 }
 
 func TestReviewFlagValidation(t *testing.T) {
@@ -437,7 +342,7 @@ func TestReviewFlagValidation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo, _ := setupTestEnvironment(t)
+			repo, _ := clitest.SetupTestEnvironment(t)
 			_, _, err := executeReviewCmd(
 				append([]string{"--repo", repo.Dir}, tt.args...)...,
 			)
@@ -450,8 +355,8 @@ func TestReviewFlagValidation(t *testing.T) {
 
 func TestReviewSinceFlag(t *testing.T) {
 	t.Run("since with valid ref succeeds", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
+		repo, mux := clitest.SetupTestEnvironment(t)
+		reqCh := clitest.MockEnqueue(t, mux)
 
 		shas := setupRepoWithCommits(t, repo,
 			repoCommitSpec{"file1.txt", "first", "first commit"},
@@ -467,7 +372,7 @@ func TestReviewSinceFlag(t *testing.T) {
 	})
 
 	t.Run("since with invalid ref fails", func(t *testing.T) {
-		repo, _ := setupTestEnvironment(t)
+		repo, _ := clitest.SetupTestEnvironment(t)
 		repo.CommitFile("file.txt", "content", "initial")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--since", "nonexistent123", "--quiet")
@@ -475,7 +380,7 @@ func TestReviewSinceFlag(t *testing.T) {
 	})
 
 	t.Run("since with no commits ahead fails", func(t *testing.T) {
-		repo, _ := setupTestEnvironment(t)
+		repo, _ := clitest.SetupTestEnvironment(t)
 		repo.CommitFile("file.txt", "content", "initial")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--since", "HEAD", "--quiet")
@@ -485,7 +390,7 @@ func TestReviewSinceFlag(t *testing.T) {
 
 func TestReviewBranchFlag(t *testing.T) {
 	t.Run("branch on default branch fails", func(t *testing.T) {
-		repo, _ := setupTestEnvironment(t)
+		repo, _ := clitest.SetupTestEnvironment(t)
 
 		repo.CommitFile("file.txt", "content", "initial")
 
@@ -494,7 +399,7 @@ func TestReviewBranchFlag(t *testing.T) {
 	})
 
 	t.Run("branch with no commits fails", func(t *testing.T) {
-		repo, _ := setupTestEnvironment(t)
+		repo, _ := clitest.SetupTestEnvironment(t)
 
 		repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
@@ -504,8 +409,8 @@ func TestReviewBranchFlag(t *testing.T) {
 	})
 
 	t.Run("branch review succeeds with commits", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
+		repo, mux := clitest.SetupTestEnvironment(t)
+		reqCh := clitest.MockEnqueue(t, mux)
 
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
@@ -520,8 +425,8 @@ func TestReviewBranchFlag(t *testing.T) {
 	})
 
 	t.Run("branch review stays in the invoked linked worktree", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
+		repo, mux := clitest.SetupTestEnvironment(t)
+		reqCh := clitest.MockEnqueue(t, mux)
 
 		mainSHA := repo.CommitFile("base.txt", "base", "initial")
 		other := filepath.Join(t.TempDir(), "other")
@@ -534,7 +439,7 @@ func TestReviewBranchFlag(t *testing.T) {
 		targetRoot := filepath.Join(targetParent, filepath.Base(target))
 		repo.Run("worktree", "add", "-b", "other", otherRoot)
 		repo.Run("worktree", "add", "-b", "feature", targetRoot)
-		runGitForCommit(t, targetRoot, "commit", "--allow-empty", "-m", "feature commit")
+		clitest.RunGitForCommit(t, targetRoot, "commit", "--allow-empty", "-m", "feature commit")
 
 		// A shared core.worktree value can point Git's reported top level at a
 		// sibling even though target's .git file and HEAD identify target.
@@ -550,8 +455,8 @@ func TestReviewBranchFlag(t *testing.T) {
 	})
 
 	t.Run("branch review uses branch base before url upstream", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
+		repo, mux := clitest.SetupTestEnvironment(t)
+		reqCh := clitest.MockEnqueue(t, mux)
 
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
@@ -572,8 +477,8 @@ func TestReviewBranchFlag(t *testing.T) {
 		// local main pointing at an older commit must review only the new
 		// branch commits — not the trunk commits that already landed on
 		// origin/main between the local main pointer and the rebase target.
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
+		repo, mux := clitest.SetupTestEnvironment(t)
+		reqCh := clitest.MockEnqueue(t, mux)
 
 		staleMainSHA := repo.CommitFile("base.txt", "base", "initial")
 		// Two commits land on the trunk after local main was last updated.
@@ -598,9 +503,9 @@ func TestReviewBranchFlag(t *testing.T) {
 }
 
 func TestReviewBranchMissingUpstream(t *testing.T) {
-	newFeatureRepo := func(t *testing.T, remote, merge string) (*TestGitRepo, *http.ServeMux, string) {
+	newFeatureRepo := func(t *testing.T, remote, merge string) (*clitest.GitRepo, *http.ServeMux, string) {
 		t.Helper()
-		repo, mux := setupTestEnvironment(t)
+		repo, mux := clitest.SetupTestEnvironment(t)
 		mainSHA := repo.CommitFile("main.txt", "main", "initial")
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", mainSHA)
@@ -614,7 +519,7 @@ func TestReviewBranchMissingUpstream(t *testing.T) {
 
 	t.Run("PR head missing in linked worktree falls back to default branch", func(t *testing.T) {
 		repo, mux, mainSHA := newFeatureRepo(t, "origin", "refs/pull/123/head")
-		reqCh := mockEnqueue(t, mux)
+		reqCh := clitest.MockEnqueue(t, mux)
 		worktree := filepath.Join(t.TempDir(), "checkout")
 		repo.Run("checkout", "main")
 		repo.Run("worktree", "add", worktree, "feature")
@@ -626,7 +531,7 @@ func TestReviewBranchMissingUpstream(t *testing.T) {
 
 	t.Run("missing feature counterpart falls back to default branch", func(t *testing.T) {
 		repo, mux, mainSHA := newFeatureRepo(t, "origin", "refs/heads/feature")
-		reqCh := mockEnqueue(t, mux)
+		reqCh := clitest.MockEnqueue(t, mux)
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--quiet")
 		require.NoError(t, err)
@@ -643,7 +548,7 @@ func TestReviewBranchMissingUpstream(t *testing.T) {
 
 	t.Run("explicit base overrides missing PR upstream", func(t *testing.T) {
 		repo, mux, _ := newFeatureRepo(t, "origin", "refs/pull/123/head")
-		reqCh := mockEnqueue(t, mux)
+		reqCh := clitest.MockEnqueue(t, mux)
 		developSHA := repo.Run("rev-parse", "HEAD")
 		repo.SetRef("refs/remotes/origin/develop", developSHA)
 		repo.Run("commit", "--allow-empty", "-m", "second feature commit")
@@ -655,7 +560,7 @@ func TestReviewBranchMissingUpstream(t *testing.T) {
 
 	t.Run("configured base overrides missing PR upstream", func(t *testing.T) {
 		repo, mux, _ := newFeatureRepo(t, "origin", "refs/pull/123/head")
-		reqCh := mockEnqueue(t, mux)
+		reqCh := clitest.MockEnqueue(t, mux)
 		developSHA := repo.Run("rev-parse", "HEAD")
 		repo.SetRef("refs/remotes/origin/develop", developSHA)
 		repo.Run("commit", "--allow-empty", "-m", "second feature commit")
@@ -669,8 +574,8 @@ func TestReviewBranchMissingUpstream(t *testing.T) {
 
 func TestReviewFastFlag(t *testing.T) {
 	t.Run("fast flag sets reasoning to fast", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
+		repo, mux := clitest.SetupTestEnvironment(t)
+		reqCh := clitest.MockEnqueue(t, mux)
 
 		repo.CommitFile("file.txt", "content", "initial")
 
@@ -682,8 +587,8 @@ func TestReviewFastFlag(t *testing.T) {
 	})
 
 	t.Run("explicit reasoning takes precedence over fast", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
+		repo, mux := clitest.SetupTestEnvironment(t)
+		reqCh := clitest.MockEnqueue(t, mux)
 
 		repo.CommitFile("file.txt", "content", "initial")
 
@@ -696,7 +601,7 @@ func TestReviewFastFlag(t *testing.T) {
 }
 
 func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		assert.Condition(t, func() bool {
@@ -717,37 +622,28 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	}
 }
 
-func writeRoborevConfig(t *testing.T, repo *TestGitRepo, content string) {
-	t.Helper()
-	err := os.WriteFile(
-		filepath.Join(repo.Dir, ".roborev.toml"),
-		[]byte(content), 0o644,
-	)
-	require.NoError(t, err, "write .roborev.toml: %v")
-}
-
 func TestTryBranchReview(t *testing.T) {
 	t.Run("returns false when no config", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 
 		_, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		assert.False(t, ok)
 	})
 
 	t.Run("returns false when config is commit", func(t *testing.T) {
-		repo := newTestGitRepo(t)
-		writeRoborevConfig(t, repo, `post_commit_review = "commit"`)
+		repo := clitest.NewGitRepo(t)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "commit"`)
 
 		_, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		assert.False(t, ok)
 	})
 
 	t.Run("returns merge-base range when config is branch", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
 		repo.CommitFile("feature.txt", "feature", "feature commit")
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		require.True(t, ok, "expected true with branch config")
@@ -757,13 +653,13 @@ func TestTryBranchReview(t *testing.T) {
 	})
 
 	t.Run("covers multiple commits on feature branch", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
 		repo.CommitFile("a.txt", "a", "first feature commit")
 		repo.CommitFile("b.txt", "b", "second feature commit")
 		repo.CommitFile("c.txt", "c", "third feature commit")
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		require.True(t, ok, "expected true")
@@ -773,21 +669,21 @@ func TestTryBranchReview(t *testing.T) {
 	})
 
 	t.Run("returns false on base branch", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.CommitFile("file.txt", "content", "initial")
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		_, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		assert.False(t, ok)
 	})
 
 	t.Run("uses baseBranch override", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.SetHeadBranch("develop")
 		developSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
 		repo.CommitFile("feature.txt", "feature", "feature commit")
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		ref, ok := tryBranchReview(t.Context(), repo.Dir, "develop")
 		require.True(t, ok, "expected true with baseBranch override")
@@ -797,14 +693,14 @@ func TestTryBranchReview(t *testing.T) {
 	})
 
 	t.Run("uses branch base before url upstream", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
 		repo.SetBranchConfig("feature", "remote", "https://example.com/fork.git")
 		repo.SetBranchConfig("feature", "merge", "refs/heads/feature")
 		repo.SetBranchConfig("feature", "base", "main")
 		repo.CommitFile("feature.txt", "feature", "feature commit")
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		require.True(t, ok, "expected branch base config to enable branch review")
@@ -812,7 +708,7 @@ func TestTryBranchReview(t *testing.T) {
 	})
 
 	t.Run("uses pushed branch config with immutable head", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.CommitFile("main.txt", "main", "main")
 		repo.CheckoutNewBranch("develop")
 		developHead := repo.CommitFile("develop.txt", "develop", "develop")
@@ -820,7 +716,7 @@ func TestTryBranchReview(t *testing.T) {
 		pushedHead := repo.CommitFile("feature.txt", "feature", "feature")
 		repo.SetBranchConfig("feature", "base", "develop")
 		repo.Run("checkout", "main")
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		ref, ok := tryBranchReviewForRef(
 			t.Context(), repo.Dir, "", pushedHead, "feature",
@@ -831,10 +727,10 @@ func TestTryBranchReview(t *testing.T) {
 	})
 
 	t.Run("returns false on detached HEAD", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		sha := repo.CommitFile("file.txt", "content", "initial")
 		repo.DetachHead(sha)
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		_, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		assert.False(t, ok)
@@ -847,7 +743,7 @@ func TestTryBranchReview(t *testing.T) {
 		// UpstreamIsTrunk gating, origin/feature (not trunk-named) is
 		// rejected and the review falls back to the repository's default
 		// branch for the merge base.
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", mainSHA)
@@ -858,7 +754,7 @@ func TestTryBranchReview(t *testing.T) {
 		repo.SetBranchConfig("feature", "remote", "origin")
 		repo.SetBranchConfig("feature", "merge", "refs/heads/feature")
 		repo.CommitFile("second.txt", "second", "unpushed commit")
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		require.True(t, ok, "feature tracking origin/feature with unpushed commits must still enqueue a review")
@@ -875,14 +771,14 @@ func TestTryBranchReview(t *testing.T) {
 		// silently fall back to origin/main or local main — that fallback
 		// would enqueue a review against the wrong commit range in fork
 		// workflows.
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
 		repo.CommitFile("feature.txt", "feature", "feature commit")
 		// Configure tracking against an upstream that never resolves locally.
 		repo.SetBranchConfig("feature", "remote", "upstream")
 		repo.SetBranchConfig("feature", "merge", "refs/heads/main")
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		assert.False(t, ok, "must skip when upstream is configured but missing")
@@ -893,13 +789,13 @@ func TestTryBranchReview(t *testing.T) {
 		// Regression: LocalBranchName only stripped "origin/", so
 		// current="main" vs base="upstream/main" missed the guardrail
 		// and produced a branch review on the base branch itself.
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.AddRemote("upstream", "/dev/null")
 		repo.SetRef("refs/remotes/upstream/main", mainSHA)
 		repo.SetBranchConfig("main", "remote", "upstream")
 		repo.SetBranchConfig("main", "merge", "refs/heads/main")
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		_, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		assert.False(t, ok, "local main tracking upstream/main must be treated as base branch")
@@ -910,7 +806,7 @@ func TestTryBranchReview(t *testing.T) {
 		// hook path (tryBranchReview): branch.<feature>.base = main with a
 		// stale local main must resolve to origin/main, not the rewound
 		// pointer, so the hook enqueues only the real branch commits.
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		staleMainSHA := repo.CommitFile("base.txt", "base", "initial")
 		freshOriginSHA := repo.CommitFile("trunk.txt", "t", "trunk advance")
 		repo.SetRef("refs/heads/main", staleMainSHA)
@@ -919,7 +815,7 @@ func TestTryBranchReview(t *testing.T) {
 		repo.CheckoutNewBranch("feature", freshOriginSHA)
 		repo.CommitFile("feature.txt", "f", "feature commit")
 		repo.SetBranchConfig("feature", "base", "main")
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		require.True(t, ok, "expected branch review with stale local main")
@@ -933,7 +829,7 @@ func TestTryBranchReview(t *testing.T) {
 		// diverged from (e.g., upstream/main), the review must use the
 		// upstream tracking ref, not the default branch, so already-merged
 		// commits are not re-reviewed.
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		staleOriginSHA := repo.CommitFile("file.txt", "u1", "upstream c1")
 		repo.CommitFile("file.txt", "u1\nu2", "upstream c2")
 		upstreamSHA := repo.CommitFile("file.txt", "u1\nu2\nu3", "upstream c3")
@@ -949,7 +845,7 @@ func TestTryBranchReview(t *testing.T) {
 		repo.SetBranchConfig("feature", "remote", "upstream")
 		repo.SetBranchConfig("feature", "merge", "refs/heads/main")
 		repo.CommitFile("feature.txt", "only-new-commit", "feature commit")
-		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
 		require.True(t, ok, "expected branch review to run")
@@ -969,13 +865,13 @@ func TestReviewIgnoresBranchConfig(t *testing.T) {
 		{name: "quiet", extraArgs: []string{"--quiet"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, mux := setupTestEnvironment(t)
-			reqCh := mockEnqueue(t, mux)
+			repo, mux := clitest.SetupTestEnvironment(t)
+			reqCh := clitest.MockEnqueue(t, mux)
 
 			repo.CommitFile("file.txt", "content", "initial")
 			repo.CheckoutNewBranch("feature")
 			repo.CommitFile("feature.txt", "feature", "feature commit")
-			writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+			clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 			args := append([]string{"--repo", repo.Dir}, tc.extraArgs...)
 			_, _, err := executeReviewCmd(args...)
@@ -1040,7 +936,7 @@ func TestFindChildGitReposHintPaths(t *testing.T) {
 }
 
 func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	repo.CommitFile("large.txt", "initial\n", "initial")
 	content := strings.Repeat("added line\n", 40000) + "final finding line\n"
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "large.txt"), []byte(content), 0o600))
@@ -1051,7 +947,7 @@ func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
 		}
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		received = req.DiffContent
-		respondJSON(w, http.StatusCreated, storage.ReviewJob{ID: 1, GitRef: "dirty", Agent: "test", Status: "queued"})
+		clitest.RespondJSON(w, http.StatusCreated, storage.ReviewJob{ID: 1, GitRef: "dirty", Agent: "test", Status: "queued"})
 	})
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--agent", "test")
 	require.NoError(t, err)
@@ -1060,7 +956,7 @@ func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
 }
 
 func TestReviewDirtyExcludedFiles(t *testing.T) {
-	repo, _ := setupTestEnvironment(t)
+	repo, _ := clitest.SetupTestEnvironment(t)
 	repo.CommitFile(".roborev.toml", "exclude_patterns = [\"gen/\"]\n", "exclude generated files")
 	repo.CommitFile("gen/a.py", "initial\n", "initial")
 	repo.WriteFile("gen/a.py", "changed\n")
@@ -1069,14 +965,14 @@ func TestReviewDirtyExcludedFiles(t *testing.T) {
 }
 
 func TestReviewDirtyExcludedLocalKataFile(t *testing.T) {
-	repo, _ := setupTestEnvironment(t)
+	repo, _ := clitest.SetupTestEnvironment(t)
 	repo.WriteFile("nested/.kata.local.toml", "[project]\n")
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
 	require.ErrorContains(t, err, "the only changed file is excluded")
 }
 
 func TestReviewDirtyStagedTrackedKataFile(t *testing.T) {
-	repo, _ := setupTestEnvironment(t)
+	repo, _ := clitest.SetupTestEnvironment(t)
 	repo.CommitFile(".kata.local.toml", "[project]\n", "track local override")
 	repo.WriteFile(".kata.local.toml", "[server]\n")
 	repo.RunGit("add", ".kata.local.toml")

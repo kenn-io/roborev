@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
@@ -88,7 +89,7 @@ func TestFixGoalReviewClosure(t *testing.T) {
 			logPath := filepath.Join(data, "threads.log")
 			t.Setenv("ROBOREV_TEST_CODEX_FIX_GOAL_LOG", logPath)
 			require.NoError(t, os.WriteFile(logPath, nil, 0o600))
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			ref := repo.CommitFile("calculator.txt", "incorrect\n", "Add calculator fixture")
 			if tc.startDirty {
 				require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "calculator.txt"), []byte("existing edit\n"), 0o600))
@@ -98,11 +99,11 @@ func TestFixGoalReviewClosure(t *testing.T) {
 				jobs[i] = storage.ReviewJob{ID: int64(i + 1), Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: ref}
 			}
 			closed := make(chan int64, len(jobs))
-			newMockDaemonBuilder(t).
+			clitest.NewMockDaemonBuilder(t).
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 					if sha := r.URL.Query().Get("git_ref"); sha != "" {
 						// The post-commit hook already queued the fix review.
-						writeJobs(w, []storage.ReviewJob{{ID: 5, GitRef: sha, Status: storage.JobStatusQueued}})
+						clitest.WriteJobs(w, []storage.ReviewJob{{ID: 5, GitRef: sha, Status: storage.JobStatusQueued}})
 						return
 					}
 					id, err := strconv.Atoi(r.URL.Query().Get("id"))
@@ -110,7 +111,7 @@ func TestFixGoalReviewClosure(t *testing.T) {
 						http.Error(w, "unexpected job query", http.StatusBadRequest)
 						return
 					}
-					writeJSON(w, map[string]any{"jobs": jobs[id-1 : id]})
+					clitest.WriteJSON(w, map[string]any{"jobs": jobs[id-1 : id]})
 				}).
 				WithReview(1, "F1: incorrect result").
 				WithReview(2, "No issues found.").
@@ -133,7 +134,7 @@ func TestFixGoalReviewClosure(t *testing.T) {
 			cfg := "codex_cmd = " + strconv.Quote(executable) + "\n"
 			require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(cfg), 0o600))
 
-			out, err := runWithOutput(t, repo.Dir, func(parent *cobra.Command) error {
+			out, err := clitest.RunWithOutput(t, repo.Dir, func(parent *cobra.Command) error {
 				cmd := fixCmd()
 				cmd.SetContext(parent.Context())
 				cmd.SetOut(parent.OutOrStdout())

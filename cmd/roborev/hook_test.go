@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
@@ -287,7 +288,7 @@ func TestInstallHookRepairCmdWithRegistered(t *testing.T) {
 			_, err = db.GetOrCreateRepo(repo.Root)
 			require.NoError(t, err)
 
-			md := NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos": func(w http.ResponseWriter, r *http.Request) {
+			md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos": func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = fmt.Fprintf(w, `{"repos":[{"name":"project-a","root_path":%q,"count":0}],"total_count":0}`, filepath.ToSlash(repo.Root))
 			}}})
@@ -503,7 +504,7 @@ func TestInitNoDaemon(t *testing.T) {
 				assert.Empty(t, hook.FixCommand)
 				assert.Contains(t, hook.Details, "roborev post-commit")
 				repo.WriteNamedHook("post-commit", "#!/usr/bin/env python3\nimport subprocess\nsubprocess.run(['roborev', 'post-commit'])\n")
-				output := captureStdout(t, func() {
+				output := clitest.CaptureStdout(t, func() {
 					require.NoError(t, runInit("--no-daemon"))
 				})
 				assert.NotContains(t, output, "Warning:")
@@ -596,7 +597,7 @@ func TestInitNoDaemon(t *testing.T) {
 				t.Cleanup(func() { lifecycle.ServerAddr = oldAddr })
 			}
 
-			output := captureStdout(t, func() {
+			output := clitest.CaptureStdout(t, func() {
 				err := runInit("--no-daemon")
 				assertError(t, err, tt.expectError, tt.errorContains)
 			})
@@ -621,7 +622,7 @@ func TestInitNoDaemonWithoutRuntimeReportsDaemonNotRunning(t *testing.T) {
 	lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = "", nil
 	t.Cleanup(func() { lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldParsed })
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		require.NoError(t, runInit("--no-daemon"))
 	})
 
@@ -636,7 +637,7 @@ func TestInitWithAgentKeepsExistingRepoConfig(t *testing.T) {
 	const original = "agent = 'opencode'\nreview_agent = 'codex'\n"
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		require.NoError(t, runInit("--no-daemon", "--agent", "opencode"))
 	})
 
@@ -652,7 +653,7 @@ func TestInitNoDaemonWithAgentCreatesCommentedRepoConfig(t *testing.T) {
 	repo := initNoDaemonSetup(t)
 	setupMockServer(t, okHandler)
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		require.NoError(t, runInit("--no-daemon", "--agent", "codex"), "init failed")
 	})
 
@@ -774,7 +775,7 @@ func chdirToLinkedWorktree(t *testing.T, repo *testutil.TestRepo) string {
 	resolved, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	repo.Run("worktree", "add", resolved, "-b", "wt")
-	chdir(t, resolved)
+	clitest.Chdir(t, resolved)
 	return resolved
 }
 
@@ -892,14 +893,14 @@ func TestInitIgnoredHooks(t *testing.T) {
 	_, global := setupIgnoredHooks(t)
 	setupMockServer(t, okHandler)
 	run := func() string {
-		return captureStdout(t, func() { require.NoError(t, runInit("--no-daemon")) })
+		return clitest.CaptureStdout(t, func() { require.NoError(t, runInit("--no-daemon")) })
 	}
 	output := run()
 	assert.Contains(t, output, global)
 	assert.Contains(t, output, "Reviews may not run: Git")
 	assert.NotContains(t, output, "Ready!")
 	setupMockServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, daemon.RegisterRepoResponse{ReviewAgentProblem: "no review agent"})
+		clitest.WriteJSON(w, daemon.RegisterRepoResponse{ReviewAgentProblem: "no review agent"})
 	})
 	output = run()
 	assert.Contains(t, output, "Not reviewing yet: no review agent")
@@ -909,7 +910,7 @@ func TestInstallIgnoredHooks(t *testing.T) {
 	repo, global := setupIgnoredHooks(t)
 	run := func(args []string, wantErr error) {
 		t.Helper()
-		output := captureStdout(t, func() {
+		output := clitest.CaptureStdout(t, func() {
 			cmd := installHookCmd()
 			cmd.SetArgs(args)
 			require.ErrorIs(t, cmd.Execute(), wantErr)
@@ -972,7 +973,7 @@ func TestHuskyPermissions(t *testing.T) {
 	}
 	repo, dir := setupHuskyHooks(t)
 	setupMockServer(t, okHandler)
-	output := captureStdout(t, func() { require.NoError(t, runInit("--no-daemon")) })
+	output := clitest.CaptureStdout(t, func() { require.NoError(t, runInit("--no-daemon")) })
 	path := filepath.Join(dir, "post-commit")
 	assert.Contains(t, output, path)
 	assert.Contains(t, checkPostCommitHook(t.Context(), repo.Root, true).FixCommand, path)

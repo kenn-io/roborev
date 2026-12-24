@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -58,7 +59,7 @@ func TestCommentClose(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/review":
 					calls = append(calls, "review")
@@ -105,7 +106,7 @@ func TestCommentClose(t *testing.T) {
 			cmd.SetArgs([]string{"-m", "msg", "--close", "--", tc.ref})
 			cmd.SilenceErrors, cmd.SilenceUsage = true, true
 			var err error
-			stdout, _ := captureStdoutStderr(t, func() { err = cmd.Execute() })
+			stdout, _ := clitest.CaptureStdoutStderr(t, func() { err = cmd.Execute() })
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 			} else {
@@ -116,7 +117,7 @@ func TestCommentClose(t *testing.T) {
 				assert.Contains(t, stdout, "Comment added successfully")
 				assert.NotContains(t, stdout, "Job 42 closed")
 			}
-			drainCLIReports()
+			clitest.DrainCLIReports()
 			assert.Equal(t, tc.wantCalls, calls)
 		})
 	}
@@ -149,7 +150,7 @@ func TestCommentJobFlag(t *testing.T) {
 			var receivedJobID int64
 
 			if !tt.wantErr {
-				daemonFromHandler(t, mockCommentHandler(t, &receivedJobID))
+				clitest.DaemonFromHandler(t, mockCommentHandler(t, &receivedJobID))
 			} else {
 				_ = mockCommentHandler(t, nil)
 			}
@@ -195,7 +196,7 @@ func TestCommentInvalidUTF8(t *testing.T) {
 				t.Setenv("EDITOR", editor)
 			}
 			var got map[string]any
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
 				w.WriteHeader(http.StatusCreated)
 			}))
@@ -221,9 +222,9 @@ func TestCommentResolvesInvalidUTF8Ref(t *testing.T) {
 	}
 	repo := testutil.InitTestRepo(t)
 	repo.Run("tag", "bad\xff")
-	chdir(t, repo.Root)
+	clitest.Chdir(t, repo.Root)
 	var got map[string]any
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
 		w.WriteHeader(http.StatusCreated)
 	}))
@@ -234,7 +235,7 @@ func TestCommentResolvesInvalidUTF8Ref(t *testing.T) {
 }
 
 func TestCommentUnresolvedInvalidUTF8Ref(t *testing.T) {
-	chdir(t, testutil.InitTestRepo(t).Root)
+	clitest.Chdir(t, testutil.InitTestRepo(t).Root)
 	old := lifecycle.ServerAddr
 	lifecycle.ServerAddr = "http://["
 	t.Cleanup(func() { lifecycle.ServerAddr = old })

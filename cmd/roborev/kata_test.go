@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -32,7 +33,7 @@ func executeKataCmd(t *testing.T, args ...string) (string, string, error) {
 
 func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 	edited := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/kata/discussion": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodGet, r.Method)
 			assert.Equal(t, "42", r.URL.Query().Get("job_id"))
@@ -104,7 +105,7 @@ func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 
 func TestKataCreateAndIncompleteError(t *testing.T) {
 	var state, msg string
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/kata/publish": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodPost, r.Method)
 			var req daemon.KataPublishRequest
@@ -147,7 +148,7 @@ func TestKataCreateAndIncompleteError(t *testing.T) {
 
 func TestKataCommentSendsTypedReplyAndValidatesFlags(t *testing.T) {
 	var got daemon.KataCommentRequest
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/kata/comment": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodPost, r.Method)
 			assert.NoError(t, json.UnmarshalRead(r.Body, &got))
@@ -274,7 +275,7 @@ func TestFetchKataDiscussionPromptForJobRejectsMismatchedReviewUUID(t *testing.T
 	wantUUID := uuid.New()
 	otherUUID := uuid.New()
 	var returnedUUID *uuid.UUID
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/kata/discussion": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.MarshalWrite(w, daemon.KataDiscussionResponse{

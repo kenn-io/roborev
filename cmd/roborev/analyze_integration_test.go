@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
@@ -30,14 +31,14 @@ func TestWaitForAnalysisJob(t *testing.T) {
 	const testJobID = 42
 	tests := []struct {
 		name       string
-		setupOpts  MockServerOpts
+		setupOpts  clitest.MockServerOpts
 		wantErr    bool
 		wantErrMsg string
 		wantReview string
 	}{
 		{
 			name: "immediate success",
-			setupOpts: MockServerOpts{
+			setupOpts: clitest.MockServerOpts{
 				JobIDStart:        testJobID + 1,
 				JobStatusSequence: []storage.JobStatus{storage.JobStatusDone},
 				ReviewOutput:      "Analysis complete: found 3 issues",
@@ -46,7 +47,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 		},
 		{
 			name: "queued then done",
-			setupOpts: MockServerOpts{
+			setupOpts: clitest.MockServerOpts{
 				JobIDStart: testJobID + 1,
 				JobStatusSequence: []storage.JobStatus{
 					storage.JobStatusQueued,
@@ -59,7 +60,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 		},
 		{
 			name: "job failed",
-			setupOpts: MockServerOpts{
+			setupOpts: clitest.MockServerOpts{
 				JobIDStart:        testJobID + 1,
 				JobStatusSequence: []storage.JobStatus{storage.JobStatusFailed},
 				JobError:          "agent crashed",
@@ -69,7 +70,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 		},
 		{
 			name: "job canceled",
-			setupOpts: MockServerOpts{
+			setupOpts: clitest.MockServerOpts{
 				JobIDStart:        testJobID + 1,
 				JobStatusSequence: []storage.JobStatus{storage.JobStatusCanceled},
 			},
@@ -78,7 +79,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 		},
 		{
 			name: "job not found",
-			setupOpts: MockServerOpts{
+			setupOpts: clitest.MockServerOpts{
 				JobIDStart:  testJobID + 1,
 				JobNotFound: true,
 			},
@@ -87,7 +88,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 		},
 		{
 			name: "empty responses",
-			setupOpts: MockServerOpts{
+			setupOpts: clitest.MockServerOpts{
 				JobIDStart: testJobID + 1,
 				OnJobs: func(w http.ResponseWriter, r *http.Request) {
 					http.Error(w, "no mock responses configured", http.StatusInternalServerError)
@@ -100,12 +101,12 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ts, _ := newMockServer(t, tt.setupOpts)
+			ts, _ := clitest.NewMockServer(t, tt.setupOpts)
 
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 
-			review, err := waitForAnalysisJob(ctx, mustParseEndpoint(t, ts.URL), testJobID)
+			review, err := waitForAnalysisJob(ctx, clitest.MustParseEndpoint(t, ts.URL), testJobID)
 
 			if tt.wantErr {
 				require.Error(t, err)
@@ -128,12 +129,12 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			committed := outcome == "first commit" || outcome == "commit" || outcome == "quiet commit"
 			noChange := outcome == "unborn no change" || outcome == "no change" || outcome == "quiet no change" || outcome == "restaged"
 			quiet := outcome == "quiet commit" || outcome == "quiet no change"
-			resetCLIUse(t)
+			clitest.ResetCLIUse(t)
 			session.CLIOutputIsTerminal = func(w io.Writer) bool {
 				return w == os.Stderr
 			}
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			var before string
 			if !unborn {
 				before = repo.CommitFile("main.go", "package main\n", "initial")
@@ -153,7 +154,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				repo.WriteFile("notes/draft", "draft")
 			}
 			calls := 0
-			ts, state := newMockServer(t, MockServerOpts{
+			ts, state := clitest.NewMockServer(t, clitest.MockServerOpts{
 				JobIDStart:     99,
 				ReviewOutput:   "## CODE SMELLS\n- Found duplicated code in main.go",
 				DoneAfterPolls: 2,
@@ -169,8 +170,8 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				}
 				handler.ServeHTTP(w, r)
 			})
-			patchServerAddr(t, ts.URL)
-			ep := mustParseEndpoint(t, ts.URL)
+			clitest.PatchServerAddr(t, ts.URL)
+			ep := clitest.MustParseEndpoint(t, ts.URL)
 			session.CLIUseEndpoint.Store(&ep)
 			name := "analyze-fix-commit-test"
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
@@ -211,8 +212,8 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			cmd := &cobra.Command{}
 			opts := analyzeOptions{agentName: name, fix: true, fixAgent: name, reasoning: "fast", quiet: quiet}
 			var err error
-			output, confirmation := captureStdoutStderr(t, func() {
-				err = runAnalyzeAndFix(cmd, mustParseEndpoint(t, ts.URL), repo.Dir, 99, analyze.GetType("refactor"), opts)
+			output, confirmation := clitest.CaptureStdoutStderr(t, func() {
+				err = runAnalyzeAndFix(cmd, clitest.MustParseEndpoint(t, ts.URL), repo.Dir, 99, analyze.GetType("refactor"), opts)
 			})
 			if outcome == "retry" {
 				require.ErrorContains(t, err, "no fix commit was created")
@@ -263,7 +264,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				require.Len(t, bodies, 1)
 				assert.JSONEq(t, `{"event":"finding_fixed","properties":{"surface":"cli"}}`, <-bodies)
 			} else {
-				drainCLIReports()
+				clitest.DrainCLIReports()
 				assert.Empty(t, bodies)
 			}
 		})
@@ -272,10 +273,10 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 
 func TestAnalyzeFixUncommitted(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 	t.Chdir(repo.Dir)
-	ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "Remove duplicate code", DoneAfterPolls: 1})
-	daemonFromHandler(t, ts.Config.Handler)
+	ts, state := clitest.NewMockServer(t, clitest.MockServerOpts{ReviewOutput: "Remove duplicate code", DoneAfterPolls: 1})
+	clitest.DaemonFromHandler(t, ts.Config.Handler)
 	calls := 0
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "edit-only", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 		calls++
@@ -296,15 +297,15 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	for _, status := range []int{http.StatusBadRequest, http.StatusOK} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
-			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 			var queued atomic.Pointer[daemon.EnqueueRequest]
-			ts, state := newMockServer(t, MockServerOpts{
+			ts, state := clitest.NewMockServer(t, clitest.MockServerOpts{
 				ReviewOutput: "Remove duplicate code",
 				OnJobs: func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Query().Has("id") {
-						writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone}})
+						clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone}})
 					} else {
-						writeJobs(w, nil)
+						clitest.WriteJobs(w, nil)
 					}
 				},
 				OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
@@ -328,7 +329,7 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 				}
 				handler.ServeHTTP(w, r)
 			})
-			patchServerAddr(t, ts.URL)
+			clitest.PatchServerAddr(t, ts.URL)
 			first := true
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "commit-fix", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 				if first && status == http.StatusBadRequest {
@@ -339,10 +340,10 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 				repo.CommitFile("main.go", "package main\n// fixed\n", "Apply fix")
 				return "Done", nil
 			}})
-			cmd, output := newTestCmd(t)
+			cmd, output := clitest.NewTestCmd(t)
 			cmd.SetErr(output)
 			opts := analyzeOptions{fixAgent: "commit-fix", quiet: true, reasoning: "fast"}
-			require.NoError(t, runAnalyzeAndFix(cmd, mustParseEndpoint(t, ts.URL), repo.Dir, 99, analyze.GetType("refactor"), opts))
+			require.NoError(t, runAnalyzeAndFix(cmd, clitest.MustParseEndpoint(t, ts.URL), repo.Dir, 99, analyze.GetType("refactor"), opts))
 			require.NotNil(t, queued.Load())
 			assert.Equal(t, repo.HeadSHA(), queued.Load().GitRef)
 			if status == http.StatusOK {

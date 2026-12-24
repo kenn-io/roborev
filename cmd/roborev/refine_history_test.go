@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -52,17 +51,6 @@ type refineHistoryDaemon struct {
 	allowBranchReview                 bool
 }
 
-func openRefineJobs[K comparable](reviews map[K]*storage.Review, jobFor func(K, int64) storage.ReviewJob) []storage.ReviewJob {
-	var open []storage.ReviewJob
-	for key, review := range reviews {
-		if job := jobFor(key, review.JobID); job.Status == storage.JobStatusDone && !review.Closed {
-			open = append(open, job)
-		}
-	}
-	slices.SortFunc(open, func(a, b storage.ReviewJob) int { return cmp.Compare(b.ID, a.ID) })
-	return open
-}
-
 func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 	t.Helper()
 	jobs := map[int64]storage.ReviewJob{}
@@ -91,7 +79,7 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 	}
 	latest := int64(7)
 	hidden := make(map[string]int64)
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
 			if id > 0 {
@@ -104,7 +92,7 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 					job := jobs[id]
 					job.Status = storage.JobStatusFailed
 					job.Error = "review provider unavailable"
-					writeJobs(w, []storage.ReviewJob{job})
+					clitest.WriteJobs(w, []storage.ReviewJob{job})
 					return
 				}
 				if job := jobs[id]; job.Status == storage.JobStatusRunning {
@@ -114,7 +102,7 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 						review.Job = new(job)
 					}
 				}
-				writeJobs(w, []storage.ReviewJob{jobs[id]})
+				clitest.WriteJobs(w, []storage.ReviewJob{jobs[id]})
 				return
 			}
 			branch := r.URL.Query().Get("branch")
@@ -130,13 +118,13 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 					}
 				}
 				d.postCommitRangeMatches += len(matches)
-				writeJSON(w, map[string]any{"jobs": matches, "has_more": false, "next_cursor": nil})
+				clitest.WriteJSON(w, map[string]any{"jobs": matches, "has_more": false, "next_cursor": nil})
 				return
 			}
 			ref := r.URL.Query().Get("git_ref")
 			status := r.URL.Query().Get("status")
 			if ref == "" && status == "done" {
-				writeJobs(w, openRefineJobs(d.reviews, func(id, _ int64) storage.ReviewJob { return jobs[id] }))
+				clitest.WriteJobs(w, clitest.OpenRefineJobs(d.reviews, func(id, _ int64) storage.ReviewJob { return jobs[id] }))
 				return
 			}
 			if d.completePendingFixReviewOnLookup && d.pendingFixReviewJobID > 0 && ref == d.pendingFixReviewRef && status == "" {
@@ -145,17 +133,17 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 				jobs[job.ID] = job
 				d.completePendingFixReviewOnLookup = false
 				d.completedPendingFixReviewOnLookup = true
-				writeJobs(w, []storage.ReviewJob{job})
+				clitest.WriteJobs(w, []storage.ReviewJob{job})
 				return
 			}
 			if d.recovery != "" {
 				if id := hidden[ref]; id > 0 && d.recovery == "branch" {
-					writeJobs(w, nil)
+					clitest.WriteJobs(w, nil)
 					return
 				}
 				for _, job := range jobs {
 					if job.GitRef == ref && (status == "" || string(job.Status) == status) {
-						writeJobs(w, []storage.ReviewJob{job})
+						clitest.WriteJobs(w, []storage.ReviewJob{job})
 						return
 					}
 				}
@@ -190,13 +178,13 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 						d.pendingFixReviewJobID = latest
 					}
 					jobs[latest] = job
-					writeJobs(w, nil)
+					clitest.WriteJobs(w, nil)
 					return
 				}
-				writeJobs(w, []storage.ReviewJob{jobs[latest]})
+				clitest.WriteJobs(w, []storage.ReviewJob{jobs[latest]})
 				return
 			}
-			writeJobs(w, nil)
+			clitest.WriteJobs(w, nil)
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)
@@ -224,11 +212,11 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			writeJSON(w, d.reviews[id])
+			clitest.WriteJSON(w, d.reviews[id])
 		}).
 		WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)
-			writeJSON(w, map[string]any{"responses": d.comments[id]})
+			clitest.WriteJSON(w, map[string]any{"responses": d.comments[id]})
 		}).
 		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 			var body struct {
@@ -256,7 +244,7 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 				latest++
 				addReview(latest, body.GitRef, "High: cancellation still races")
 				w.WriteHeader(http.StatusCreated)
-				writeJSON(w, jobs[latest])
+				clitest.WriteJSON(w, jobs[latest])
 				return
 			}
 			w.WriteHeader(http.StatusInternalServerError)
@@ -273,7 +261,7 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 }
 
 func TestRefineWaitStopsAfterOutage(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
 	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 	d := newRefineHistoryDaemon(t, initial)
@@ -298,7 +286,7 @@ func TestRefineWaitStopsAfterOutage(t *testing.T) {
 }
 
 func TestRefineBranchWaitStopsAfterOutage(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
 	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 	d := newRefineHistoryDaemon(t, initial)
@@ -327,14 +315,14 @@ func TestRefineBranchWaitStopsAfterOutage(t *testing.T) {
 	assert.NotContains(t, err.Error(), "branch review failed")
 }
 
-func runRefineHistoryTest(t *testing.T, repo *TestGitRepo, base string, rounds int, review agent.Agent) error {
+func runRefineHistoryTest(t *testing.T, repo *clitest.GitRepo, base string, rounds int, review agent.Agent) error {
 	t.Helper()
 	originalUnsafe := agent.AllowUnsafeAgents()
 	t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
 	agent.Register(&refineModeGuardAgent{t: t, Agent: review})
 	t.Cleanup(func() { agent.Unregister(review.Name()) })
 	var runErr error
-	captureOutput(t, func() error {
+	clitest.CaptureOutput(t, func() error {
 		runErr = runRefine(
 			t.Context(), RunContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond},
 			refineOptions{since: base, agentName: review.Name(), maxIterations: rounds, quiet: true, unsafeFlagChanged: true},
@@ -345,7 +333,7 @@ func runRefineHistoryTest(t *testing.T, repo *TestGitRepo, base string, rounds i
 }
 
 func TestRefineHistoryWithoutPlan(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
 	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 	d := newRefineHistoryDaemon(t, initial)
@@ -382,7 +370,7 @@ func TestRefineHistoryWithoutPlan(t *testing.T) {
 func TestRefineAppliesCommittedFix(t *testing.T) {
 	for _, mode := range []string{"detached", "branch", "amend"} {
 		t.Run(mode, func(t *testing.T) {
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			base := repo.HeadSHA()
 			initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 			d := newRefineHistoryDaemon(t, initial)
@@ -414,7 +402,7 @@ func TestRefineAppliesCommittedFix(t *testing.T) {
 func TestRefineIgnoresExistingCheckout(t *testing.T) {
 	for _, mode := range []string{"older", "ahead", "branch"} {
 		t.Run(mode, func(t *testing.T) {
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			base := repo.HeadSHA()
 			initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 			target := base
@@ -445,7 +433,7 @@ func TestRefineIgnoresExistingCheckout(t *testing.T) {
 }
 
 func TestRefineKeepsCommittedIgnoredFile(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
 	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 	newRefineHistoryDaemon(t, initial)
@@ -465,7 +453,7 @@ func TestRefineKeepsCommittedIgnoredFile(t *testing.T) {
 }
 
 func TestRefineNoChangePreservesOutput(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
 	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 	d := newRefineHistoryDaemon(t, initial)
@@ -490,7 +478,7 @@ func TestRefineNoChangePreservesOutput(t *testing.T) {
 }
 
 func TestRefineHistoryUsesPreparedPrompt(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{
+	repo := clitest.NewPlanTestRepo(t, map[string]string{
 		"source.go":  "package source\n",
 		".gitignore": ".roborev.toml\n.review-context/\n",
 	})
@@ -538,7 +526,7 @@ func TestRefineHistoryUsesPreparedPrompt(t *testing.T) {
 func TestRefineHistoryDiscardsStaleReviewContext(t *testing.T) {
 	for _, mode := range []string{"commit", "range", "three-dot-range", "unresolvable"} {
 		t.Run(mode, func(t *testing.T) {
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			base := repo.HeadSHA()
 			initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 			d := newRefineHistoryDaemon(t, initial)
@@ -593,7 +581,7 @@ func TestResolvePendingDoneReviewRetries(t *testing.T) {
 }
 
 func TestIncompletePanelRefine(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
 	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 	d := newRefineHistoryDaemon(t, initial)

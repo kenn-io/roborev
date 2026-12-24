@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -26,7 +27,7 @@ import (
 
 type repoSetupResult struct {
 	workingDir string
-	repo       *TestGitRepo
+	repo       *clitest.GitRepo
 	extraArgs  []string
 }
 
@@ -52,7 +53,7 @@ type listTestCase struct {
 	args          []string
 	handler       http.HandlerFunc
 	repoSetup     func(t *testing.T) repoSetupResult
-	check         func(t *testing.T, output string, query string, repo *TestGitRepo, wd string)
+	check         func(t *testing.T, output string, query string, repo *clitest.GitRepo, wd string)
 	wantOutput    []string
 	notWantOutput []string
 	wantError     string
@@ -132,7 +133,7 @@ func TestListCommand(t *testing.T) {
 			args:       []string{},
 			handler:    jobsHandler(testJobs, false),
 			wantOutput: []string{"Verdict", "abc1234", "myrepo", "test", "done", "P", "F"},
-			check: func(t *testing.T, output string, query string, repo *TestGitRepo, wd string) {
+			check: func(t *testing.T, output string, query string, repo *clitest.GitRepo, wd string) {
 				lines := strings.Split(strings.TrimSpace(output), "\n")
 				require.Len(t, lines, 3)
 				assert.Equal(t, []string{"ID", "SHA", "Repo", "Agent", "Status", "Verdict", "Time"}, strings.Fields(lines[0]))
@@ -144,7 +145,7 @@ func TestListCommand(t *testing.T) {
 			name:    "json output passes through raw response",
 			args:    []string{"--json"},
 			handler: jobsHandler(testJobs, true),
-			check: func(t *testing.T, output string, query string, repo *TestGitRepo, wd string) {
+			check: func(t *testing.T, output string, query string, repo *clitest.GitRepo, wd string) {
 				var parsed []storage.ReviewJob
 				require.NoError(t, json.Unmarshal([]byte(output), &parsed), "json output not valid JSON\noutput: %s", output)
 				require.Len(t, parsed, 2)
@@ -200,7 +201,7 @@ func TestListCommand(t *testing.T) {
 		{
 			name: "absolute file with repo subdirectory",
 			repoSetup: func(t *testing.T) repoSetupResult {
-				repo := newTestGitRepo(t)
+				repo := clitest.NewGitRepo(t)
 				dir := filepath.Join(repo.Dir, "pkg")
 				require.NoError(t, os.Mkdir(dir, 0o755))
 				return repoSetupResult{workingDir: t.TempDir(), repo: repo, extraArgs: []string{"--repo", dir, "--file", filepath.Join(dir, "rule.go")}}
@@ -249,7 +250,7 @@ func TestListCommand(t *testing.T) {
 				},
 			}, false),
 			wantOutput: []string{"Files", "P", "F", "-", "pkg/a.go", "cmd/b.go", "internal/c.go", "pkg/d.go", "pkg/e.go"},
-			check: func(t *testing.T, output string, query string, repo *TestGitRepo, wd string) {
+			check: func(t *testing.T, output string, query string, repo *clitest.GitRepo, wd string) {
 				lines := strings.Split(strings.TrimSpace(output), "\n")
 				t.Logf("Files-layout list output:\n%s", output)
 				require.Len(t, lines, 5)
@@ -284,7 +285,7 @@ func TestListCommand(t *testing.T) {
 		{
 			name: "explicit --repo to cwd repo still auto-resolves branch",
 			repoSetup: func(t *testing.T) repoSetupResult {
-				repo := newTestGitRepo(t)
+				repo := clitest.NewGitRepo(t)
 				repo.CommitFile("file.txt", "content", "initial")
 				// We want to pass repo.Dir as --repo arg
 				return repoSetupResult{workingDir: repo.Dir, repo: repo, extraArgs: []string{"--repo", repo.Dir}}
@@ -307,7 +308,7 @@ func TestListCommand(t *testing.T) {
 		{
 			name: "worktree sends main repo path as repo param",
 			repoSetup: func(t *testing.T) repoSetupResult {
-				repo := newTestGitRepo(t)
+				repo := clitest.NewGitRepo(t)
 				repo.CommitFile("file.txt", "content", "initial")
 				worktreeDir := t.TempDir()
 				os.Remove(worktreeDir)
@@ -315,7 +316,7 @@ func TestListCommand(t *testing.T) {
 				return repoSetupResult{workingDir: worktreeDir, repo: repo, extraArgs: nil}
 			},
 			handler: jobsHandler([]storage.ReviewJob{}, false),
-			check: func(t *testing.T, output string, query string, repo *TestGitRepo, wd string) {
+			check: func(t *testing.T, output string, query string, repo *clitest.GitRepo, wd string) {
 				assert.Contains(t, query, url.QueryEscape(repo.Dir), "expected main repo path in query")
 				assert.Contains(t, query, "branch=wt-branch", "expected branch in query")
 				assert.NotContains(t, query, url.QueryEscape(wd), "expected worktree path NOT in query")
@@ -354,7 +355,7 @@ func TestListCommand(t *testing.T) {
 		{
 			name: "explicit --repo with worktree path normalizes to main repo",
 			repoSetup: func(t *testing.T) repoSetupResult {
-				repo := newTestGitRepo(t)
+				repo := clitest.NewGitRepo(t)
 				repo.CommitFile("file.txt", "content", "initial")
 				worktreeDir := t.TempDir()
 				os.Remove(worktreeDir)
@@ -362,7 +363,7 @@ func TestListCommand(t *testing.T) {
 				return repoSetupResult{workingDir: worktreeDir, repo: repo, extraArgs: []string{"--repo", worktreeDir}}
 			},
 			handler: jobsHandler([]storage.ReviewJob{}, false),
-			check: func(t *testing.T, output string, query string, repo *TestGitRepo, wd string) {
+			check: func(t *testing.T, output string, query string, repo *clitest.GitRepo, wd string) {
 				assert.Contains(t, query, url.QueryEscape(repo.Dir), "expected main repo path in query")
 				assert.NotContains(t, query, url.QueryEscape(wd), "expected worktree path NOT in query")
 			},
@@ -415,26 +416,26 @@ func runListTest(t *testing.T, tc listTestCase) {
 			tc.handler(w, r)
 		}
 	})
-	daemonFromHandler(t, wrapperHandler)
+	clitest.DaemonFromHandler(t, wrapperHandler)
 
 	// Setup repo and cwd
 	var wd string
-	var repo *TestGitRepo
+	var repo *clitest.GitRepo
 	var extraArgs []string
 	if tc.repoSetup != nil {
 		res := tc.repoSetup(t)
 		wd, repo, extraArgs = res.workingDir, res.repo, res.extraArgs
 	} else {
-		repo = newTestGitRepo(t)
+		repo = clitest.NewGitRepo(t)
 		repo.CommitFile("file.txt", "content", "initial")
 		wd = repo.Dir
 	}
-	chdir(t, wd)
+	clitest.Chdir(t, wd)
 
 	// Execute command
 	var cmdErr error
 	var stderr bytes.Buffer
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		cmd := listCmd()
 		cmd.SetErr(&stderr)
 		args := append(tc.args, extraArgs...)
@@ -521,7 +522,7 @@ func TestListHints(t *testing.T) {
 				if q := r.URL.Query(); q.Get("omit_stats") != "true" && q.Get("include_totals") == "true" {
 					response["stats"] = stats
 				}
-				writeJSON(w, response)
+				clitest.WriteJSON(w, response)
 			}
 			lt := listTestCase{args: tc.args, handler: handler}
 			if tc.workspace {
@@ -536,7 +537,7 @@ func TestListHints(t *testing.T) {
 			} else {
 				lt.notWantStderr = []string{"hint:"}
 			}
-			lt.check = func(t *testing.T, output, query string, repo *TestGitRepo, wd string) {
+			lt.check = func(t *testing.T, output, query string, repo *clitest.GitRepo, wd string) {
 				assert.Equal(t, tc.wantCalls, calls.Load())
 				if tc.workspace && tc.probe != "singular" {
 					assert.Equal(t, "[]\n", output)
@@ -551,7 +552,7 @@ func TestOutsideRepoHintListsCompletedFixJobs(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	daemonFromHandler(t, server.Handler())
+	clitest.DaemonFromHandler(t, server.Handler())
 	var seeds []storage.ReviewJob
 	for range 2 {
 		repo, err := db.GetOrCreateRepo(t.TempDir())
@@ -567,7 +568,7 @@ func TestOutsideRepoHintListsCompletedFixJobs(t *testing.T) {
 	outside := t.TempDir()
 	for _, mode := range []string{"fix", "compact"} {
 		var stderr bytes.Buffer
-		out, err := runWithOutput(t, outside, func(cmd *cobra.Command) error {
+		out, err := clitest.RunWithOutput(t, outside, func(cmd *cobra.Command) error {
 			cmd.SetErr(&stderr)
 			if mode == "fix" {
 				return runFixList(cmd, "", true, false, false, false)
@@ -580,7 +581,7 @@ func TestOutsideRepoHintListsCompletedFixJobs(t *testing.T) {
 	}
 	for _, seed := range seeds {
 		var err error
-		out := captureStdout(t, func() {
+		out := clitest.CaptureStdout(t, func() {
 			cmd := listCmd()
 			cmd.SetArgs([]string{"--repo", seed.RepoPath, "--all-branches", "--json"})
 			err = cmd.Execute()

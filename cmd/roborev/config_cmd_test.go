@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/review/autotype"
 	"go.kenn.io/roborev/internal/testutil"
@@ -33,29 +34,6 @@ const (
 	errGitStub = "git unavailable stub"
 	errCwdStub = "cwd failed stub"
 )
-
-func captureOutput(t *testing.T, fn func() error) string {
-	t.Helper()
-	// A regular file lets synchronous writers finish regardless of output size.
-	f, err := os.CreateTemp(t.TempDir(), "stdout-*")
-	require.NoError(t, err)
-	old := os.Stdout
-	os.Stdout = f
-
-	defer func() {
-		os.Stdout = old
-		assert.NoError(t, f.Close())
-	}()
-
-	fn()
-	os.Stdout = old
-
-	_, err = f.Seek(0, io.SeekStart)
-	require.NoError(t, err)
-	out, err := io.ReadAll(f)
-	require.NoError(t, err)
-	return string(out)
-}
 
 func readTOML(t *testing.T, path string) map[string]any {
 	t.Helper()
@@ -85,22 +63,6 @@ func assertConfigValue(t *testing.T, path, dotKey string, expected any) {
 	assert.Equal(t, expected, val, dotKey)
 }
 
-// stubRepoResolver implements RepoResolver for testing.
-type stubRepoResolver struct {
-	gitRoot    string
-	gitErr     error
-	workingDir string
-	workingErr error
-}
-
-func (s *stubRepoResolver) RepoRoot() (string, error) {
-	return s.gitRoot, s.gitErr
-}
-
-func (s *stubRepoResolver) WorkingDir() (string, error) {
-	return s.workingDir, s.workingErr
-}
-
 // createFakeGitRepo creates a temporary directory with a .git subdirectory,
 // simulating a repository root without running git init.
 func createFakeGitRepo(t *testing.T) string {
@@ -111,34 +73,6 @@ func createFakeGitRepo(t *testing.T) string {
 	require.NoError(t, err, "create .git dir")
 	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644))
 	return dir
-}
-
-type configEnv struct {
-	DataDir  string
-	RepoDir  string
-	Resolver *stubRepoResolver
-}
-
-func setupConfigEnv(t *testing.T, globalTOML, localTOML string) configEnv {
-	t.Helper()
-	dataDir := t.TempDir()
-	t.Setenv("ROBOREV_DATA_DIR", dataDir)
-
-	if globalTOML != "" {
-		globalPath := filepath.Join(dataDir, "config.toml")
-		require.NoError(t, os.WriteFile(globalPath, []byte(globalTOML), 0o644), "write global config")
-	}
-
-	repoDir := testutil.NewGitRepo(t).Root
-	if localTOML != "" {
-		localPath := filepath.Join(repoDir, ".roborev.toml")
-		require.NoError(t, os.WriteFile(localPath, []byte(localTOML), 0o644), "write local config")
-	}
-
-	resolver := &stubRepoResolver{}
-	resolver.gitRoot = repoDir
-
-	return configEnv{DataDir: dataDir, RepoDir: repoDir, Resolver: resolver}
 }
 
 func TestDetermineScope(t *testing.T) {
@@ -169,7 +103,7 @@ func TestDetermineScope(t *testing.T) {
 }
 
 func TestValidateConfigForScopeMaterializesMergedExperiments(t *testing.T) {
-	env := setupConfigEnv(t, `
+	env := clitest.SetupConfigEnv(t, `
 [experiments.invalid-severity-v1]
 enabled = false
 ratio = 0.5
@@ -187,7 +121,7 @@ review_min_severity = "urgent"
 }
 
 func TestValidateConfigForScopeAcceptsMergedEnablementOverride(t *testing.T) {
-	env := setupConfigEnv(t, `
+	env := clitest.SetupConfigEnv(t, `
 [experiments.session-v1]
 enabled = true
 ratio = 0.5
@@ -283,7 +217,7 @@ default_panel = "missing"
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env := setupConfigEnv(t, tt.globalTOML, tt.localTOML)
+			env := clitest.SetupConfigEnv(t, tt.globalTOML, tt.localTOML)
 
 			err := validateConfigForScope(t.Context(), env.Resolver, tt.scope, io.Discard)
 
@@ -294,7 +228,7 @@ default_panel = "missing"
 }
 
 func TestValidateConfigForScopeValidatesMergedPanelReferences(t *testing.T) {
-	env := setupConfigEnv(t, `
+	env := clitest.SetupConfigEnv(t, `
 [review.subagents.critic]
 agent = "test"
 
@@ -486,7 +420,7 @@ members = ["ux"]
 				require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 			}
 			setPathWithGit(t, bin)
-			env := setupConfigEnv(t, tt.global, "")
+			env := clitest.SetupConfigEnv(t, tt.global, "")
 			require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, "ux.md"), []byte("Review UX"), 0o600))
 
 			err := validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard)
@@ -533,7 +467,7 @@ func TestValidateConfigForScopeSnapshot(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			env := setupConfigEnv(t, "", tt.local)
+			env := clitest.SetupConfigEnv(t, "", tt.local)
 			if tt.setup != nil {
 				tt.setup(t, env.RepoDir)
 			}
@@ -546,7 +480,7 @@ func TestValidateConfigForScopeTemplates(t *testing.T) {
 	t.Run("global indexed repo include", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "ux.md")
 		require.NoError(t, os.WriteFile(path, []byte("{{index .Includes.notes 0}}"), 0o600))
-		env := setupConfigEnv(t, `[review.types.ux]
+		env := clitest.SetupConfigEnv(t, `[review.types.ux]
 	template = `+strconv.Quote(path)+`
 includes = { notes = "notes.md" }`, "")
 		require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, "notes.md"), []byte("notes"), 0o600))
@@ -584,7 +518,7 @@ template = "missing.md"`, scope: scopeLocal, want: "missing.md"},
 		{name: "missing global include", global: review, missing: "notes.md", template: "{{.Includes.notes}}"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			env := setupConfigEnv(t, tt.global, tt.local)
+			env := clitest.SetupConfigEnv(t, tt.global, tt.local)
 			var warnings strings.Builder
 			if tt.global != "" {
 				require.NoError(t, validateConfigForScope(t.Context(), env.Resolver, scopeGlobal, &warnings))
@@ -613,12 +547,12 @@ template = "missing.md"`, scope: scopeLocal, want: "missing.md"},
 
 func TestValidateConfigForScopeMergedSchedule(t *testing.T) {
 	t.Run("missing interval", func(t *testing.T) {
-		env := setupConfigEnv(t, "", `[schedule]
+		env := clitest.SetupConfigEnv(t, "", `[schedule]
 enabled = true`)
 		require.ErrorContains(t, validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard), "schedule.interval")
 	})
 
-	env := setupConfigEnv(t, `[schedule]
+	env := clitest.SetupConfigEnv(t, `[schedule]
 interval = "1h"
 types = ["refactor"]`, `[schedule]
 enabled = true
@@ -632,7 +566,7 @@ command = "echo ok"`)
 }
 
 func TestConfigValidateCommand(t *testing.T) {
-	setupConfigEnv(t, `excluded_branch = "main"`, "")
+	clitest.SetupConfigEnv(t, `excluded_branch = "main"`, "")
 	cmd := configValidateCmd()
 	var output, warnings strings.Builder
 	cmd.SetOut(&output)
@@ -645,8 +579,8 @@ func TestConfigValidateCommand(t *testing.T) {
 
 func TestRepoRoot(t *testing.T) {
 	t.Run("uses git resolver when available", func(t *testing.T) {
-		resolver := &stubRepoResolver{}
-		resolver.gitRoot = "/tmp/from-git"
+		resolver := &clitest.StubRepoResolver{}
+		resolver.GitRoot = "/tmp/from-git"
 
 		got, err := repoRoot(resolver)
 		require.NoError(t, err)
@@ -658,9 +592,9 @@ func TestRepoRoot(t *testing.T) {
 		nestedDir := filepath.Join(repoDir, "nested", "deeper")
 		require.NoError(t, os.MkdirAll(nestedDir, 0o755), "create nested dir")
 
-		resolver := &stubRepoResolver{}
-		resolver.gitErr = errors.New(errGitStub)
-		resolver.workingDir = nestedDir
+		resolver := &clitest.StubRepoResolver{}
+		resolver.GitErr = errors.New(errGitStub)
+		resolver.Dir = nestedDir
 
 		got, err := repoRoot(resolver)
 		require.NoError(t, err)
@@ -668,9 +602,9 @@ func TestRepoRoot(t *testing.T) {
 	})
 
 	t.Run("optional lookup returns empty when not in repo", func(t *testing.T) {
-		resolver := &stubRepoResolver{}
-		resolver.gitErr = errors.New(errGitStub)
-		resolver.workingDir = t.TempDir()
+		resolver := &clitest.StubRepoResolver{}
+		resolver.GitErr = errors.New(errGitStub)
+		resolver.Dir = t.TempDir()
 
 		got, err := repoRoot(resolver)
 		require.NoError(t, err)
@@ -694,9 +628,9 @@ func TestRepoRoot(t *testing.T) {
 			nested := filepath.Join(parent, "nested")
 			require.NoError(t, os.Mkdir(nested, 0o755))
 
-			resolver := &stubRepoResolver{}
-			resolver.gitErr = errors.New(errGitStub)
-			resolver.workingDir = nested
+			resolver := &clitest.StubRepoResolver{}
+			resolver.GitErr = errors.New(errGitStub)
+			resolver.Dir = nested
 
 			got, err := repoRoot(resolver)
 			require.NoError(t, err)
@@ -707,9 +641,9 @@ func TestRepoRoot(t *testing.T) {
 
 func TestRequireRepoRoot(t *testing.T) {
 	t.Run("returns not repo error when required and missing", func(t *testing.T) {
-		resolver := &stubRepoResolver{}
-		resolver.gitErr = errors.New(errGitStub)
-		resolver.workingDir = t.TempDir()
+		resolver := &clitest.StubRepoResolver{}
+		resolver.GitErr = errors.New(errGitStub)
+		resolver.Dir = t.TempDir()
 
 		_, err := requireRepoRoot(resolver)
 		require.Error(t, err, "expected error")
@@ -717,9 +651,9 @@ func TestRequireRepoRoot(t *testing.T) {
 	})
 
 	t.Run("surfaces resolver errors", func(t *testing.T) {
-		resolver := &stubRepoResolver{}
-		resolver.gitErr = errors.New(errGitStub)
-		resolver.workingErr = errors.New(errCwdStub)
+		resolver := &clitest.StubRepoResolver{}
+		resolver.GitErr = errors.New(errGitStub)
+		resolver.WorkingErr = errors.New(errCwdStub)
 
 		_, err := requireRepoRoot(resolver)
 		require.ErrorContains(t, err, "determine repository root: "+errCwdStub)
@@ -727,13 +661,13 @@ func TestRequireRepoRoot(t *testing.T) {
 }
 
 func TestGetValueForScopeMergedPrefersLocal(t *testing.T) {
-	env := setupConfigEnv(t, "review_agent = \"codex\"\n", "review_agent = \"gemini\"\n")
+	env := clitest.SetupConfigEnv(t, "review_agent = \"codex\"\n", "review_agent = \"gemini\"\n")
 
 	nestedDir := filepath.Join(env.RepoDir, "a", "b")
 	require.NoError(t, os.MkdirAll(nestedDir, 0o755), "create nested dir")
 
-	env.Resolver.gitErr = errors.New(errGitStub)
-	env.Resolver.workingDir = nestedDir
+	env.Resolver.GitErr = errors.New(errGitStub)
+	env.Resolver.Dir = nestedDir
 
 	got, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
 	require.NoError(t, err)
@@ -741,20 +675,20 @@ func TestGetValueForScopeMergedPrefersLocal(t *testing.T) {
 }
 
 func TestGetValueForScopeMergedRepoResolutionError(t *testing.T) {
-	env := setupConfigEnv(t, "", "")
+	env := clitest.SetupConfigEnv(t, "", "")
 
-	env.Resolver.gitErr = errors.New(errGitStub)
-	env.Resolver.workingErr = errors.New(errCwdStub)
+	env.Resolver.GitErr = errors.New(errGitStub)
+	env.Resolver.WorkingErr = errors.New(errCwdStub)
 
 	_, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
 	require.ErrorContains(t, err, "determine repository root: "+errCwdStub)
 }
 
 func TestListMergedConfigRepoResolutionError(t *testing.T) {
-	env := setupConfigEnv(t, "", "")
+	env := clitest.SetupConfigEnv(t, "", "")
 
-	env.Resolver.gitErr = errors.New(errGitStub)
-	env.Resolver.workingErr = errors.New(errCwdStub)
+	env.Resolver.GitErr = errors.New(errGitStub)
+	env.Resolver.WorkingErr = errors.New(errCwdStub)
 
 	err := listMergedConfig(t.Context(), env.Resolver, false)
 	require.ErrorContains(t, err, "determine repository root: "+errCwdStub)
@@ -903,7 +837,7 @@ func TestSetConfigKeyDurationBounds(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
 			for _, value := range []string{"nonsense", tc.bad} {
 				err := setConfigKey(path, tc.key, value, true)
-				assert.Equal(t, 4, commandExitCode(err))
+				assert.Equal(t, 4, clitest.CommandExitCode(err))
 				require.NoFileExists(t, path)
 			}
 			require.NoError(t, setConfigKey(path, tc.key, tc.good, true))
@@ -926,12 +860,12 @@ func TestSetConfigKeyValidatesAssignedValue(t *testing.T) {
 
 			for key, value := range map[string]string{"job_timeout_minutes": "-5"} {
 				err := setConfigKey(path, key, value, scope.global)
-				assert.Equal(t, 4, commandExitCode(err), key)
+				assert.Equal(t, 4, clitest.CommandExitCode(err), key)
 			}
 			err := setConfigKey(path, "post_commit_quiet_period", "nonsense", scope.global)
 			require.ErrorContains(t, err, "post_commit_quiet_period")
 			require.ErrorContains(t, err, "non-negative duration")
-			assert.Equal(t, 4, commandExitCode(err))
+			assert.Equal(t, 4, clitest.CommandExitCode(err))
 			got, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, original, string(got))
@@ -967,7 +901,7 @@ func TestSetConfigKeyValidatesAssignedValue(t *testing.T) {
 }
 
 func TestSetConfigKeyReviewReferences(t *testing.T) {
-	env := setupConfigEnv(t, `
+	env := clitest.SetupConfigEnv(t, `
 [review.subagents.critic]
 agent = "test"
 
@@ -1010,7 +944,7 @@ review_types = ["nosuch"]
 [review.panels.broken]
 members = ["missing"]
 `
-	env := setupConfigEnv(t, broken, "agent = 'test'\n")
+	env := clitest.SetupConfigEnv(t, broken, "agent = 'test'\n")
 	repoPath := config.RepoConfigPath(env.RepoDir)
 
 	require.NoError(t, setConfigKey(config.GlobalConfigPath(), "default_agent", "codex", true))
@@ -1024,7 +958,7 @@ members = ["missing"]
 }
 
 func TestSetConfigKeyRepoWithMalformedGlobal(t *testing.T) {
-	env := setupConfigEnv(t, "not toml [", "agent = 'test'\n")
+	env := clitest.SetupConfigEnv(t, "not toml [", "agent = 'test'\n")
 	repoPath := config.RepoConfigPath(env.RepoDir)
 
 	require.NoError(t, setConfigKey(repoPath, "agent", "codex", false))
@@ -1041,7 +975,7 @@ func TestSetConfigKeyNamesRejectedKey(t *testing.T) {
 		{"auth_key_file", missing},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
-			setupConfigEnv(t, "default_agent = 'test'\n", "")
+			clitest.SetupConfigEnv(t, "default_agent = 'test'\n", "")
 			path := config.GlobalConfigPath()
 
 			require.ErrorContains(t, setConfigKey(path, tc.key, tc.value, true), tc.key)
@@ -1177,7 +1111,7 @@ func TestSetConfigKeyWritesComments(t *testing.T) {
 }
 
 func TestGetValueForScopeMergedMalformedGlobalConfig(t *testing.T) {
-	env := setupConfigEnv(t, "invalid toml [[[", `review_agent = "codex"`)
+	env := clitest.SetupConfigEnv(t, "invalid toml [[[", `review_agent = "codex"`)
 	_, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
 	require.ErrorContains(t, err, "load global config")
 	got, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeLocal)
@@ -1186,21 +1120,21 @@ func TestGetValueForScopeMergedMalformedGlobalConfig(t *testing.T) {
 }
 
 func TestGetValueForScopeMergedMalformedLocalConfig(t *testing.T) {
-	env := setupConfigEnv(t, `review_agent = "codex"`, "invalid toml [[[")
+	env := clitest.SetupConfigEnv(t, `review_agent = "codex"`, "invalid toml [[[")
 
 	_, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
 	require.ErrorContains(t, err, "load repo config")
 }
 
 func TestListMergedConfigMalformedLocalConfig(t *testing.T) {
-	env := setupConfigEnv(t, "", "invalid toml [[[")
+	env := clitest.SetupConfigEnv(t, "", "invalid toml [[[")
 
 	err := listMergedConfig(t.Context(), env.Resolver, false)
 	require.ErrorContains(t, err, "load repo config")
 }
 
 func TestListGlobalConfigExplicitKeys(t *testing.T) {
-	env := setupConfigEnv(t, strings.Join([]string{
+	env := clitest.SetupConfigEnv(t, strings.Join([]string{
 		`max_workers = 4`,
 		`review_context_count = 0`,
 		``,
@@ -1211,7 +1145,7 @@ func TestListGlobalConfigExplicitKeys(t *testing.T) {
 	_ = env
 
 	// Capture stdout
-	output := captureOutput(t, func() error { return listGlobalConfig(false) })
+	output := clitest.CaptureOutput(t, func() error { return listGlobalConfig(false) })
 	// Explicit default-valued key should be shown
 	require.Contains(t, output, "max_workers=4")
 
@@ -1226,7 +1160,7 @@ func TestListGlobalConfigExplicitKeys(t *testing.T) {
 }
 
 func TestGetAndListNamedACPAgent(t *testing.T) {
-	env := setupConfigEnv(t, strings.Join([]string{
+	env := clitest.SetupConfigEnv(t, strings.Join([]string{
 		`[acp.goose]`,
 		`command = "goose"`,
 		`args = ["acp"]`,
@@ -1236,13 +1170,13 @@ func TestGetAndListNamedACPAgent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "goose", got)
 
-	output := captureOutput(t, func() error { return listGlobalConfig(false) })
+	output := clitest.CaptureOutput(t, func() error { return listGlobalConfig(false) })
 	assert.Contains(t, output, "acp.goose.command=goose")
 	assert.Contains(t, output, "acp.goose.args=acp")
 }
 
 func TestGetMergedNamedACPAgentDoesNotFallBackWithinReplacedEntry(t *testing.T) {
-	env := setupConfigEnv(t, strings.Join([]string{
+	env := clitest.SetupConfigEnv(t, strings.Join([]string{
 		`[acp.goose]`,
 		`command = "global-goose"`,
 		`model = "global-model"`,
@@ -1256,7 +1190,7 @@ func TestGetMergedNamedACPAgentDoesNotFallBackWithinReplacedEntry(t *testing.T) 
 }
 
 func TestGetMergedNamedACPAgentRequiresExplicitGlobalLeaf(t *testing.T) {
-	env := setupConfigEnv(t, strings.Join([]string{
+	env := clitest.SetupConfigEnv(t, strings.Join([]string{
 		`[acp.goose]`,
 		`command = "goose"`,
 	}, "\n")+"\n", "")
@@ -1268,13 +1202,13 @@ func TestGetMergedNamedACPAgentRequiresExplicitGlobalLeaf(t *testing.T) {
 }
 
 func TestListLocalConfigExplicitKeys(t *testing.T) {
-	env := setupConfigEnv(t, "", strings.Join([]string{
+	env := clitest.SetupConfigEnv(t, "", strings.Join([]string{
 		`agent = "claude-code"`,
 		`review_context_count = 0`,
 	}, "\n")+"\n")
 
 	// Capture stdout
-	output := captureOutput(t, func() error {
+	output := clitest.CaptureOutput(t, func() error {
 		return listLocalConfig(env.Resolver, false)
 	})
 	// Explicit key should be shown
@@ -1288,11 +1222,11 @@ func TestListLocalConfigExplicitKeys(t *testing.T) {
 }
 
 func TestGetValueForScopeMergedRepoOnlyKeyNotSet(t *testing.T) {
-	env := setupConfigEnv(t, `default_agent = "codex"`, "")
+	env := clitest.SetupConfigEnv(t, `default_agent = "codex"`, "")
 
 	// No repo (no .git dir)
-	env.Resolver.gitErr = errors.New(errGitStub)
-	env.Resolver.workingDir = t.TempDir()
+	env.Resolver.GitErr = errors.New(errGitStub)
+	env.Resolver.Dir = t.TempDir()
 
 	// "agent" is a repo-only key — should not fall through to global config
 	_, err := getValueForScope(t.Context(), env.Resolver, "agent", scopeMerged)
@@ -1302,7 +1236,7 @@ func TestGetValueForScopeMergedRepoOnlyKeyNotSet(t *testing.T) {
 func TestAuthKeyConfigGetMasksCredential(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ababcd"`), 0o600))
-	output := captureOutput(t, func() error {
+	output := clitest.CaptureOutput(t, func() error {
 		cmd := configGetCmd()
 		cmd.SetArgs([]string{"auth_key", "--global"})
 		err := cmd.Execute()
@@ -1332,7 +1266,7 @@ func TestSetBudgetConfigKey(t *testing.T) {
 
 func TestSearchEmbeddingPrefixConfigCommands(t *testing.T) {
 	assert := assert.New(t)
-	env := setupConfigEnv(t, `[search.embeddings]
+	env := clitest.SetupConfigEnv(t, `[search.embeddings]
 base_url = "https://example.test/v1"
 model = "embeddinggemma-2-text-r1"
 dims = 768
@@ -1346,7 +1280,7 @@ api_key = "synthetic-secret-abcd"
 		cmd.SetArgs([]string{key, value, "--global"})
 		require.NoError(t, cmd.Execute())
 		assertConfigValue(t, filepath.Join(env.DataDir, "config.toml"), key, value)
-		output := captureOutput(t, func() error {
+		output := clitest.CaptureOutput(t, func() error {
 			cmd := configGetCmd()
 			cmd.SetArgs([]string{key, "--global"})
 			err := cmd.Execute()
@@ -1356,7 +1290,7 @@ api_key = "synthetic-secret-abcd"
 		assert.Equal(value+"\n", output)
 		require.ErrorContains(t, setConfigKey(filepath.Join(env.RepoDir, ".roborev.toml"), key, value, false), "global")
 	}
-	output := captureOutput(t, func() error {
+	output := clitest.CaptureOutput(t, func() error {
 		cmd := configListCmd()
 		cmd.SetArgs([]string{"--global"})
 		err := cmd.Execute()
@@ -1366,7 +1300,7 @@ api_key = "synthetic-secret-abcd"
 	assert.Contains(output, "search.embeddings.document_prefix=title: none | text: ")
 	assert.Contains(output, "search.embeddings.query_prefix=task: search result | query: ")
 	assert.NotContains(output, "synthetic-secret")
-	output = captureOutput(t, func() error {
+	output = clitest.CaptureOutput(t, func() error {
 		cmd := configGetCmd()
 		cmd.SetArgs([]string{"search.embeddings.api_key", "--global"})
 		err := cmd.Execute()
@@ -1379,7 +1313,7 @@ api_key = "synthetic-secret-abcd"
 }
 
 func TestGetBudgetPriceRequiresConfiguredEntry(t *testing.T) {
-	env := setupConfigEnv(t, "[budget.agent_costs]\ncodex = 12\n", "")
+	env := clitest.SetupConfigEnv(t, "[budget.agent_costs]\ncodex = 12\n", "")
 	for _, scope := range []configScope{scopeMerged, scopeGlobal} {
 		got, err := getValueForScope(t.Context(), env.Resolver, "budget.agent_costs.codex", scope)
 		require.NoError(t, err)
@@ -1392,7 +1326,7 @@ func TestGetBudgetPriceRequiresConfiguredEntry(t *testing.T) {
 }
 
 func TestConfigBadGlobalConfigHint(t *testing.T) {
-	env := setupConfigEnv(t, "[broken", "")
+	env := clitest.SetupConfigEnv(t, "[broken", "")
 	t.Chdir(env.RepoDir)
 	for _, args := range [][]string{
 		{"list"},
@@ -1413,7 +1347,7 @@ func TestConfigBadGlobalConfigHint(t *testing.T) {
 }
 
 func TestClientBadGlobalConfigHint(t *testing.T) {
-	setupConfigEnv(t, "[broken", "")
+	clitest.SetupConfigEnv(t, "[broken", "")
 	_, err := cli.LoadConfig()
 	var exit *cli.ExitError
 	require.ErrorAs(t, err, &exit)
@@ -1432,10 +1366,10 @@ func TestDaemonRunBadGlobalConfigHint(t *testing.T) {
 }
 
 func TestConfigGetWithInvalidDaemonConfig(t *testing.T) {
-	setupConfigEnv(t, "hook_timeout_seconds = 17\n[web]\nauth_token_file = 'missing-token'\n", "")
+	clitest.SetupConfigEnv(t, "hook_timeout_seconds = 17\n[web]\nauth_token_file = 'missing-token'\n", "")
 	cmd := configGetCmd()
 	cmd.SetArgs([]string{"hook_timeout_seconds", "--global"})
-	stdout, _ := captureStdoutStderr(t, func() {
+	stdout, _ := clitest.CaptureStdoutStderr(t, func() {
 		require.NoError(t, cmd.Execute())
 	})
 	assert.Equal(t, "17\n", stdout)
@@ -1444,7 +1378,7 @@ func TestConfigGetWithInvalidDaemonConfig(t *testing.T) {
 func TestLoadClientConfigWithInvalidDaemonConfig(t *testing.T) {
 	cli.ConfigWarnings = sync.Map{}
 	t.Cleanup(func() { cli.ConfigWarnings = sync.Map{} })
-	env := setupConfigEnv(t, "", "")
+	env := clitest.SetupConfigEnv(t, "", "")
 	t.Chdir(env.RepoDir)
 	for _, tc := range []struct {
 		name, contents, warning string
@@ -1458,7 +1392,7 @@ func TestLoadClientConfigWithInvalidDaemonConfig(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(tc.contents), 0o600))
-			_, stderr := captureStdoutStderr(t, func() {
+			_, stderr := clitest.CaptureStdoutStderr(t, func() {
 				_, err := cli.LoadConfig()
 				require.NoError(t, err)
 			})
@@ -1476,7 +1410,7 @@ func TestConfigSetWithInvalidDaemonConfig(t *testing.T) {
 	for _, name := range []string{"repair", "rejects unrelated write"} {
 		t.Run(name, func(t *testing.T) {
 			contents := "hook_timeout_seconds = 17\n[web]\nauth_token_file = 'missing-token'\n"
-			env := setupConfigEnv(t, contents, "")
+			env := clitest.SetupConfigEnv(t, contents, "")
 			path := filepath.Join(env.DataDir, "config.toml")
 			cmd := configSetCmd()
 			if name == "repair" {
@@ -1541,7 +1475,7 @@ func TestConfigValidateAuthKeyFile(t *testing.T) {
 }
 
 func TestMergedConfigAggregateKeys(t *testing.T) {
-	env := setupConfigEnv(t, `[budget.agent_costs]
+	env := clitest.SetupConfigEnv(t, `[budget.agent_costs]
 codex = 12
 [acp.goose]
 command = "global-goose"
@@ -1559,7 +1493,7 @@ command = "local-other"
 }
 
 func TestMergedConfigReads(t *testing.T) {
-	env := setupConfigEnv(t, `review_model = "base-model"
+	env := clitest.SetupConfigEnv(t, `review_model = "base-model"
 review_reasoning = "low"
 exclude_patterns = ["file.txt"]
 [analyze.refactor]
@@ -1576,14 +1510,14 @@ synthesis_model = "project-synthesis"
 review_reasoning = "high"
 `, "")
 	repo := testutil.NewGitRepo(t)
-	env.Resolver.gitRoot = repo.Root
+	env.Resolver.GitRoot = repo.Root
 	repo.RunGit("remote", "add", "origin", "https://example.invalid/team/repo.git")
 	check := func(key, value, origin string) {
 		t.Helper()
 		got, err := getValueForScope(t.Context(), env.Resolver, key, scopeMerged)
 		require.NoError(t, err)
 		assert.Equal(t, value, got, key)
-		out := captureOutput(t, func() error {
+		out := clitest.CaptureOutput(t, func() error {
 			require.NoError(t, listMergedConfig(t.Context(), env.Resolver, true))
 			return nil
 		})
@@ -1642,10 +1576,10 @@ ratio = 0.5
 workflows = ["review"]
 [experiments.session-v1.config]
 reuse_review_session = true`
-	env := setupConfigEnv(t, definition, strings.Replace(definition, "0.5", "0.8", 1))
+	env := clitest.SetupConfigEnv(t, definition, strings.Replace(definition, "0.5", "0.8", 1))
 	_, err := getValueForScope(t.Context(), env.Resolver, "experiments", scopeMerged)
 	require.ErrorContains(t, err, "session-v1")
-	captureOutput(t, func() error {
+	clitest.CaptureOutput(t, func() error {
 		assert.ErrorContains(t, listMergedConfig(t.Context(), env.Resolver, false), "session-v1")
 		return nil
 	})
@@ -1772,14 +1706,14 @@ func TestSetConfigKeyRejectsGlobalInlineOverwrite(t *testing.T) {
 }
 
 func TestSetConfigKeyRejectsInvalidServerAddr(t *testing.T) {
-	setupConfigEnv(t, "", "")
+	clitest.SetupConfigEnv(t, "", "")
 	for _, addr := range []string{"8.8.8.8:80", "https://", "https://:443", "https://example.com:65536"} {
 		assert.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), "server_addr", addr, true), "server_addr", addr)
 	}
 }
 
 func TestSetConfigKeyExposedFallbacks(t *testing.T) {
-	setupConfigEnv(t, "auth_key = '"+strings.Repeat("a", 64)+"'", "")
+	clitest.SetupConfigEnv(t, "auth_key = '"+strings.Repeat("a", 64)+"'", "")
 	path := config.GlobalConfigPath()
 	require.NoError(t, setConfigKey(path, "auth_key_file", filepath.Join(t.TempDir(), "missing"), true))
 	require.ErrorContains(t, setConfigKey(path, "auth_key", "", true), "auth_key")
@@ -1799,11 +1733,11 @@ func TestSetConfigKeySnapshotDir(t *testing.T) {
 }
 
 func TestListScopedConfigShowOrigin(t *testing.T) {
-	env := setupConfigEnv(t, `default_agent = "codex"`, `agent = "test"`)
+	env := clitest.SetupConfigEnv(t, `default_agent = "codex"`, `agent = "test"`)
 	t.Chdir(env.RepoDir)
 	for scope, want := range map[string]string{"global": "global  default_agent  codex\n", "local": "local  agent  test\n"} {
 		cmd := configListCmd()
 		cmd.SetArgs([]string{"--" + scope, "--show-origin"})
-		assert.Equal(t, want, captureOutput(t, cmd.Execute))
+		assert.Equal(t, want, clitest.CaptureOutput(t, cmd.Execute))
 	}
 }

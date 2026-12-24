@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -15,43 +14,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
-// managedNoRuntime isolates EnsureDaemon in managed mode with no runtime
-// record, counting detached starts and service starts.
-func managedNoRuntime(t *testing.T, label string) (starts *int, units *[]string) {
-	t.Helper()
-	isolateDaemonSelection(t)
-	t.Setenv("ROBOREV_NO_AUTOSTART", "1")
-	if label != "" {
-		require.NoError(t, os.WriteFile(filepath.Join(config.DataDir(), "config.toml"),
-			[]byte("daemon_service_unit = '"+label+"'\n"), 0o644))
-	}
-	oldWait, oldService := lifecycle.ManagedDaemonWait, lifecycle.StartDaemonService
-	t.Cleanup(func() { lifecycle.ManagedDaemonWait, lifecycle.StartDaemonService = oldWait, oldService })
-	lifecycle.ManagedDaemonWait = 300 * time.Millisecond
-	starts, units = new(int), new([]string)
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	lifecycle.CleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
-	lifecycle.StartDaemonForEnsure = func() error { *starts++; return nil }
-	lifecycle.StartDaemonService = func(_ context.Context, unit string) error { *units = append(*units, unit); return nil }
-	return starts, units
-}
-
-// countDiscoveryPolls counts runtime discovery calls, which awaitManagedDaemon
-// repeats while it waits.
-func countDiscoveryPolls(t *testing.T) *int {
-	t.Helper()
-	polls := new(int)
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { *polls++; return nil, os.ErrNotExist }
-	return polls
-}
-
 func TestEnsureDaemonManagedStartsServiceInsteadOfDetachedDaemon(t *testing.T) {
-	starts, units := managedNoRuntime(t, "co.example.roborev")
+	starts, units := clitest.ManagedNoRuntime(t, "co.example.roborev")
 	lifecycle.StartDaemonService = func(_ context.Context, unit string) error {
 		*units = append(*units, unit)
 		lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 7}, nil }
@@ -64,7 +33,7 @@ func TestEnsureDaemonManagedStartsServiceInsteadOfDetachedDaemon(t *testing.T) {
 }
 
 func TestEnsureDaemonManagedFailsWhenServiceStaysDown(t *testing.T) {
-	starts, units := managedNoRuntime(t, "co.example.roborev")
+	starts, units := clitest.ManagedNoRuntime(t, "co.example.roborev")
 	lifecycle.ManagedDaemonWait = 10 * time.Second
 	synctest.Test(t, func(t *testing.T) {
 		require.ErrorIs(t, lifecycle.EnsureDaemon(), lifecycle.ErrManagedDaemonDown)
@@ -76,7 +45,7 @@ func TestEnsureDaemonManagedFailsWhenServiceStaysDown(t *testing.T) {
 func TestPauseManagedDaemonDownDoesNotStartService(t *testing.T) {
 	// The service starts its daemon unpaused, so queued jobs could start
 	// before the pause request reaches it.
-	starts, units := managedNoRuntime(t, "co.example.roborev")
+	starts, units := clitest.ManagedNoRuntime(t, "co.example.roborev")
 	err := setQueuePaused(t.Context(), true)
 	require.ErrorIs(t, err, lifecycle.ErrManagedDaemonDown)
 	var exitErr *cli.ExitError
@@ -88,7 +57,7 @@ func TestPauseManagedDaemonDownDoesNotStartService(t *testing.T) {
 }
 
 func TestUnpauseManagedDaemonDownStartsService(t *testing.T) {
-	starts, units := managedNoRuntime(t, "co.example.roborev")
+	starts, units := clitest.ManagedNoRuntime(t, "co.example.roborev")
 	lifecycle.ManagedDaemonWait = 10 * time.Second
 	synctest.Test(t, func(t *testing.T) {
 		require.ErrorIs(t, setQueuePaused(t.Context(), false), lifecycle.ErrManagedDaemonDown)
@@ -98,9 +67,9 @@ func TestUnpauseManagedDaemonDownStartsService(t *testing.T) {
 }
 
 func TestEnsureDaemonForHookManagedDoesNotWait(t *testing.T) {
-	starts, units := managedNoRuntime(t, "co.example.roborev")
+	starts, units := clitest.ManagedNoRuntime(t, "co.example.roborev")
 	lifecycle.ManagedDaemonWait = 5 * time.Second // the hook path must not use it
-	polls := countDiscoveryPolls(t)
+	polls := clitest.CountDiscoveryPolls(t)
 	require.ErrorIs(t, lifecycle.EnsureDaemonForHook(), lifecycle.ErrManagedDaemonDown)
 	assert.Equal(t, 2, *polls, "discovery plus one check; waiting would poll again")
 	assert.Zero(t, *starts)
@@ -108,11 +77,11 @@ func TestEnsureDaemonForHookManagedDoesNotWait(t *testing.T) {
 }
 
 func TestPostCommitManagedDaemonDownWarnsAndSucceeds(t *testing.T) {
-	starts, _ := managedNoRuntime(t, "")
+	starts, _ := clitest.ManagedNoRuntime(t, "")
 	lifecycle.ManagedDaemonWait = 5 * time.Second
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial")
-	polls := countDiscoveryPolls(t)
+	polls := clitest.CountDiscoveryPolls(t)
 	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err, "post-commit must exit 0 so the commit is unaffected")
 	assert.LessOrEqual(t, *polls, 2, "post-commit waited for the managed daemon")
@@ -123,7 +92,7 @@ func TestPostCommitManagedDaemonDownWarnsAndSucceeds(t *testing.T) {
 
 func TestListManagedDaemonDownStillFails(t *testing.T) {
 	// The push and checkout gates read review state through `roborev list`.
-	starts, _ := managedNoRuntime(t, "")
+	starts, _ := clitest.ManagedNoRuntime(t, "")
 	cmd := listCmd()
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
@@ -145,7 +114,7 @@ func TestUpdateManagedDaemonSkipsRestart(t *testing.T) {
 }
 
 func TestManagedRecoveryOfUnownedDaemonDoesNotStartDetached(t *testing.T) {
-	stubServiceRecovery(t)
+	clitest.StubServiceRecovery(t)
 	t.Setenv("ROBOREV_NO_AUTOSTART", "1")
 	cli.LifecycleOut = &bytes.Buffer{}
 	oldList, oldDiscover, oldWait := lifecycle.ListAllRuntimes, lifecycle.GetAnyRunningDaemon, lifecycle.ManagedDaemonWait
@@ -192,7 +161,7 @@ func TestDaemonStartAdvice(t *testing.T) {
 		{"escaped unit", escaped, lifecycle.ServiceStartCommand + " '" + lifecycle.ServiceUnit(escaped) + "'", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			managedNoRuntime(t, tc.unit)
+			clitest.ManagedNoRuntime(t, tc.unit)
 			if tc.name == "unmanaged" {
 				t.Setenv("ROBOREV_NO_AUTOSTART", "")
 			}
@@ -220,7 +189,7 @@ func TestDaemonStartAdvice(t *testing.T) {
 		})
 	}
 	t.Run("refused key", func(t *testing.T) {
-		isolateDaemonSelection(t)
+		clitest.IsolateDaemonSelection(t)
 		t.Setenv("ROBOREV_NO_AUTOSTART", "")
 		lifecycle.ServerAddr = "http://127.0.0.1:7373"
 		q := checkDaemon(&url.Error{Op: "Get", URL: lifecycle.ServerAddr + "/api/ping", Err: daemon.ErrDaemonAccessDenied})

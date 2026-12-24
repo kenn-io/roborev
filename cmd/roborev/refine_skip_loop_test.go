@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -35,7 +36,7 @@ func TestRefineSkipTrivialRereview(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			originalUnsafe := agent.AllowUnsafeAgents()
 			t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
-			repo := newPlanTestRepo(t, map[string]string{"README.md": "Base docs\n", "main.go": "package main\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"README.md": "Base docs\n", "main.go": "package main\n"})
 			base := repo.HeadSHA()
 			initial := repo.CommitFile("README.md", "Docs with error\n", "Update docs")
 			original := storage.Review{
@@ -53,18 +54,18 @@ func TestRefineSkipTrivialRereview(t *testing.T) {
 				}
 				return ""
 			}
-			_ = newMockDaemonBuilder(t).
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 					id, _ := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)
 					sha := r.URL.Query().Get("sha")
 					switch {
 					case id == 7 || sha == initial:
-						writeJSON(w, original)
+						clitest.WriteJSON(w, original)
 					case id == 9:
-						writeJSON(w, passed)
+						clitest.WriteJSON(w, passed)
 					case id == 8 || (sha != "" && sha == fixSHA()):
 						fixLookups++
-						writeJSON(w, storage.Review{
+						clitest.WriteJSON(w, storage.Review{
 							ID: 8, JobID: 8, Output: "No issues found.",
 							VerdictBool: testutil.ReviewFixtureVerdict("No issues found."),
 							Job:         &storage.ReviewJob{ID: 8, GitRef: fixSHA(), JobType: storage.JobTypeReview, Status: storage.JobStatusDone},
@@ -86,10 +87,10 @@ func TestRefineSkipTrivialRereview(t *testing.T) {
 					case id == 7 || (id == 0 && ref == "" && !original.Closed):
 						jobs = []storage.ReviewJob{*original.Job}
 					}
-					writeJobs(w, jobs)
+					clitest.WriteJobs(w, jobs)
 				}).
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).
 				WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 					var body struct {
@@ -118,7 +119,7 @@ func TestRefineSkipTrivialRereview(t *testing.T) {
 					assert.Equal(t, base+".."+fixSHA(), body.GitRef)
 					branchEnqueues++
 					w.WriteHeader(http.StatusCreated)
-					writeJSON(w, storage.ReviewJob{ID: 9})
+					clitest.WriteJSON(w, storage.ReviewJob{ID: 9})
 				}).Build()
 			name := "refine-trivial-test"
 			agent.Register(&agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
@@ -136,9 +137,9 @@ func TestRefineSkipTrivialRereview(t *testing.T) {
 			if tc.enabled {
 				require.NoError(t, cmd.Flags().Set("skip-trivial-rereview", "true"))
 			}
-			chdir(t, repo.Dir)
+			clitest.Chdir(t, repo.Dir)
 			var runErr error
-			stdout := captureOutput(t, func() error {
+			stdout := clitest.CaptureOutput(t, func() error {
 				runErr = cmd.RunE(cmd, nil)
 				return nil
 			})

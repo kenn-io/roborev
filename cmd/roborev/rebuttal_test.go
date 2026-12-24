@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -31,13 +32,13 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 		{name: "stale original review", valid: true, staleOriginalReview: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resetCLIUse(t)
+			clitest.ResetCLIUse(t)
 			var closes []string
 			var mu sync.Mutex
 			originalReviewUUID := uuid.New()
 			valid := tc.valid
 			var actions []string
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/telemetry/events":
 					body, _ := io.ReadAll(r.Body)
@@ -90,7 +91,7 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 			cmd := newRootCmd()
 			cmd.SetArgs([]string{"comment", "42", "-m", "The caller checks it.\xff", "--commenter", "Ren\xe9", "--rebuttal", "--finding", "Missing guard.\xff", "--close"})
 			var err error
-			stdout, stderr := captureStdoutStderr(t, func() {
+			stdout, stderr := clitest.CaptureStdoutStderr(t, func() {
 				session.CLIOutputIsTerminal = func(out io.Writer) bool { return out == os.Stderr }
 				err = cmd.Execute()
 			})
@@ -115,7 +116,7 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 					return len(closes) == 1
 				}, 5*time.Second, 10*time.Millisecond)
 			} else {
-				drainCLIReports()
+				clitest.DrainCLIReports()
 			}
 			mu.Lock()
 			defer mu.Unlock()

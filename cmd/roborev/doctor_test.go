@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -185,23 +186,8 @@ func findDoctorCheck(t *testing.T, checks []doctorCheck, id string) doctorCheck 
 	return checks[idx]
 }
 
-// writeFakeAgentBinary puts an executable named name in a fresh directory
-// and returns that directory, for use as PATH.
-func writeFakeAgentBinary(t *testing.T, name string) string {
-	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, name)
-	script := "#!/bin/sh\nexit 0\n"
-	if runtime.GOOS == "windows" {
-		path += ".cmd"
-		script = "@echo off\r\nexit /b 0\r\n"
-	}
-	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
-	return dir
-}
-
 func TestDoctorAgentsDaemonPathMismatch(t *testing.T) {
-	t.Setenv("PATH", writeFakeAgentBinary(t, "claude"))
+	t.Setenv("PATH", clitest.WriteFakeAgentBinary(t, "claude"))
 
 	env := &doctorEnv{
 		ctx:    t.Context(),
@@ -244,7 +230,7 @@ func TestDoctorAgentsTrustsDaemonOverShell(t *testing.T) {
 	// The shell can run claude, but a daemon that did not resolve the name
 	// (for example an older daemon that predates the agent) must not be
 	// reported as able to run it.
-	t.Setenv("PATH", writeFakeAgentBinary(t, "claude"))
+	t.Setenv("PATH", clitest.WriteFakeAgentBinary(t, "claude"))
 	env := &doctorEnv{
 		ctx:          t.Context(),
 		global:       &config.Config{DefaultAgent: "claude-code"},
@@ -257,7 +243,7 @@ func TestDoctorAgentsTrustsDaemonOverShell(t *testing.T) {
 }
 
 func TestDoctorHookToolsUseDaemonView(t *testing.T) {
-	t.Setenv("PATH", writeFakeAgentBinary(t, "kata"))
+	t.Setenv("PATH", clitest.WriteFakeAgentBinary(t, "kata"))
 	hooks := []config.HookConfig{{Event: "review.failed", Type: "kata"}}
 	env := &doctorEnv{
 		ctx:    t.Context(),
@@ -293,7 +279,7 @@ func TestDoctorHooksReportSourceThatMatchesNoReview(t *testing.T) {
 }
 
 func TestDoctorAgentsUnknownPreferredIgnoresBackup(t *testing.T) {
-	t.Setenv("PATH", writeFakeAgentBinary(t, "gemini"))
+	t.Setenv("PATH", clitest.WriteFakeAgentBinary(t, "gemini"))
 
 	env := &doctorEnv{
 		ctx:    t.Context(),
@@ -305,7 +291,7 @@ func TestDoctorAgentsUnknownPreferredIgnoresBackup(t *testing.T) {
 }
 
 func TestDoctorAgentsBackupFallback(t *testing.T) {
-	t.Setenv("PATH", writeFakeAgentBinary(t, "gemini"))
+	t.Setenv("PATH", clitest.WriteFakeAgentBinary(t, "gemini"))
 
 	env := &doctorEnv{
 		ctx:    t.Context(),
@@ -577,7 +563,7 @@ func TestDoctorCommandJSONFailsOnBrokenConfig(t *testing.T) {
 	require.NoError(t, err)
 	addr := listener.Addr().String()
 	require.NoError(t, listener.Close())
-	patchServerAddr(t, addr)
+	clitest.PatchServerAddr(t, addr)
 
 	cmd := doctorCmd()
 	cmd.SilenceUsage = true // the root command sets this in production
@@ -626,7 +612,7 @@ func TestLiveDoctorDaemonFailedJobsPagesToCutoff(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	got, err := newDoctorDaemon(mustParseEndpoint(t, srv.URL)).FailedJobs(t.Context(), cutoff)
+	got, err := newDoctorDaemon(clitest.MustParseEndpoint(t, srv.URL)).FailedJobs(t.Context(), cutoff)
 	require.NoError(t, err)
 	assert.Len(t, got, doctorFailedJobPage+50)
 	assert.Equal(t, []string{"", "c1"}, requested, "paging stops at the first job older than the cutoff")
@@ -772,7 +758,7 @@ review_agent = "gemini"
 `, "add experiment")
 
 	// Narrow PATH only after the repository exists: building it runs git.
-	t.Setenv("PATH", writeFakeAgentBinary(t, "claude"))
+	t.Setenv("PATH", clitest.WriteFakeAgentBinary(t, "claude"))
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("CODEX_HOME", t.TempDir())
 	env := loadDoctorEnv(t.Context(), repo.Root, fakeDoctorDaemon{})
@@ -821,7 +807,7 @@ func TestDoctorDaemonRefusedKey(t *testing.T) {
 	mux.HandleFunc("/api/doctor/agents", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})
-	daemonFromHandler(t, mux)
+	clitest.DaemonFromHandler(t, mux)
 	env := loadDoctorEnv(t.Context(), "", newDoctorDaemon(lifecycle.GetDaemonEndpoint()))
 	checks := checkDoctorDaemon(env)
 	require.Len(t, checks, 1)

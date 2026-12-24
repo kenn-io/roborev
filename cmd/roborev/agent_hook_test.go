@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	kitagenthook "go.kenn.io/kit/agenthook"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	roborevagent "go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/daemon"
@@ -97,7 +98,7 @@ func TestAgentHookInstallBareBinary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if !tc.missing {
-				dir = writeFakeAgentBinary(t, tc.binary)
+				dir = clitest.WriteFakeAgentBinary(t, tc.binary)
 			}
 			t.Setenv("PATH", dir)
 			var binaryPath string
@@ -199,9 +200,9 @@ func TestRunAgentHookFixDoneRejectsMalformedUUIDBeforeDaemonStart(t *testing.T) 
 }
 
 func TestRunAgentHookUsesConfiguredRegularDaemonEndpoint(t *testing.T) {
-	resetCLIUse(t)
+	clitest.ResetCLIUse(t)
 	fixSessionID := uuid.MustParse("00000000-0000-4000-8000-000000000001")
-	md, rec := newCLIUseDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/agent-hook/event": func(w http.ResponseWriter, r *http.Request) {
+	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/agent-hook/event": func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(agenthook.Response{
 			SessionID: "session-1", Triggered: true, FixSessionID: new(fixSessionID),
 			Reason: "Resolve reviews.",
@@ -218,8 +219,8 @@ func TestRunAgentHookUsesConfiguredRegularDaemonEndpoint(t *testing.T) {
 
 	require.NoError(t, err)
 	// Activity reporting crosses the mock daemon socket.
-	require.Eventually(t, func() bool { return len(rec.telemetryPosts()) == 1 }, 5*time.Second, 10*time.Millisecond)
-	assert.Equal(t, []string{"POST /api/agent-hook/event"}, rec.businessPaths())
+	require.Eventually(t, func() bool { return len(rec.TelemetryPosts()) == 1 }, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, []string{"POST /api/agent-hook/event"}, rec.BusinessPaths())
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	commands, err := kitagenthook.BuildCommand(
@@ -924,11 +925,11 @@ func TestAgentHookRunHelpDescribesBuiltinInstruction(t *testing.T) {
 }
 
 func TestAgentHookRequestTimeout(t *testing.T) {
-	asking := newTestGitRepo(t)
-	writeRoborevConfig(t, asking, "[agent_hook]\nact_on_first_failed_review = true\n")
-	plain := newTestGitRepo(t)
-	broken := newTestGitRepo(t)
-	writeRoborevConfig(t, broken, "[agent_hook\n")
+	asking := clitest.NewGitRepo(t)
+	clitest.WriteRoborevConfig(t, asking, "[agent_hook]\nact_on_first_failed_review = true\n")
+	plain := clitest.NewGitRepo(t)
+	broken := clitest.NewGitRepo(t)
+	clitest.WriteRoborevConfig(t, broken, "[agent_hook\n")
 	sub := filepath.Join(asking.Dir, "pkg")
 	require.NoError(t, os.MkdirAll(sub, 0o755))
 

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -395,7 +396,7 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			client := newMockDaemonClient()
 			tt.setup(client)
 			slices.Reverse(client.listedJobs)
-			newMockDaemonBuilder(t).WithJobs(client.listedJobs).Build()
+			clitest.NewMockDaemonBuilder(t).WithJobs(client.listedJobs).Build()
 
 			found, err := findFailedReviewForBranch(t.Context(), client, t.TempDir(), tt.commits, tt.skip)
 
@@ -501,7 +502,7 @@ func TestValidateRefineContext_SinceIgnoresUpstreamMissing(t *testing.T) {
 	repo.SetBranchConfig("main", "remote", "upstream")
 	repo.SetBranchConfig("main", "merge", "refs/heads/main")
 
-	chdir(t, repo.Root)
+	clitest.Chdir(t, repo.Root)
 
 	repoPath, currentBranch, _, mergeBase, err := validateRefineContext(t.Context(), "", baseSHA, "")
 	require.NoError(t, err, "--since should bypass upstream resolution: %v", err)
@@ -521,7 +522,7 @@ func TestValidateRefineContext_UpstreamMissingErrorsWithoutSince(t *testing.T) {
 	repo.SetBranchConfig("feature", "remote", "upstream")
 	repo.SetBranchConfig("feature", "merge", "refs/heads/main")
 
-	chdir(t, repo.Root)
+	clitest.Chdir(t, repo.Root)
 
 	_, _, _, _, err := validateRefineContext(t.Context(), "", "", "")
 	require.Error(t, err, "expected missing-upstream error without --since")
@@ -553,7 +554,7 @@ func TestValidateRefineContext_PrefersNonOriginUpstream(t *testing.T) {
 	repo.SetBranchConfig("feature", "merge", "refs/heads/main")
 	repo.CommitFile("feature.go", "package main", "feature commit")
 
-	chdir(t, repo.Root)
+	clitest.Chdir(t, repo.Root)
 
 	repoPath, currentBranch, base, mergeBase, err := validateRefineContext(t.Context(), "", "", "")
 	require.NoError(t, err, "validation should pass on feature tracking upstream/main")
@@ -578,7 +579,7 @@ func TestValidateRefineContext_RefusesLocalMainTrackingNonOriginUpstream(t *test
 	repo.SetBranchConfig("main", "remote", "upstream")
 	repo.SetBranchConfig("main", "merge", "refs/heads/main")
 
-	chdir(t, repo.Root)
+	clitest.Chdir(t, repo.Root)
 
 	_, _, _, _, err := validateRefineContext(t.Context(), "", "", "")
 	require.Error(t, err, "expected refuse-on-base error for main tracking upstream/main")
@@ -670,7 +671,7 @@ func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
 
 func TestRefinePatchPreservesGlobalLineEndings(t *testing.T) {
 	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	parent := newTestGitRepo(t)
+	parent := clitest.NewGitRepo(t)
 	parent.Run("config", "--file", globalConfig, "core.autocrlf", "true")
 	parent.CommitFile("file.txt", "before\ncontext\n", "base")
 	path := filepath.Join(parent.Dir, "file.txt")
@@ -708,7 +709,7 @@ func TestRefinePatchPreservesGlobalLineEndings(t *testing.T) {
 
 func TestCreateRefineWorktreeInitializesSubmoduleResolvedFromUserGitConfig(t *testing.T) {
 	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	submoduleSource := newTestGitRepo(t)
+	submoduleSource := clitest.NewGitRepo(t)
 	markerPath := filepath.Join(t.TempDir(), "post-checkout.marker")
 	t.Setenv("ROBOREV_HOOK_MARKER", filepath.ToSlash(markerPath))
 	hookPath := filepath.Join(submoduleSource.Dir, ".githooks", "post-checkout")
@@ -721,7 +722,7 @@ func TestCreateRefineWorktreeInitializesSubmoduleResolvedFromUserGitConfig(t *te
 	clone := exec.CommandContext(t.Context(), "git", "clone", "--bare", submoduleSource.Dir, barePath)
 	require.NoError(t, clone.Run())
 
-	parent := newTestGitRepo(t)
+	parent := clitest.NewGitRepo(t)
 	parent.CommitFile("parent.txt", "parent\n", "parent base")
 	gitmodules := "[submodule \"vendor/sub\"]\n\tpath = vendor/sub\n\turl = file:///roborev-test-placeholder/sub.git\n"
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".gitmodules"), []byte(gitmodules), 0o644))
@@ -749,7 +750,7 @@ func TestCreateRefineWorktreeInitializesSubmoduleResolvedFromUserGitConfig(t *te
 
 func TestCreateRefineWorktreeIgnoresInheritedGitEnvironment(t *testing.T) {
 	testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	parent := newTestGitRepo(t)
+	parent := clitest.NewGitRepo(t)
 	parent.CommitFile("parent.txt", "parent\n", "parent base")
 	parentHead := parent.Run("rev-parse", "HEAD")
 	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "not-a-repo"))
@@ -766,7 +767,7 @@ func TestCreateRefineWorktreeIgnoresInheritedGitEnvironment(t *testing.T) {
 
 func TestCreateRefineWorktreeDoesNotRunUserHooksOnWorktreeAdd(t *testing.T) {
 	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	parent := newTestGitRepo(t)
+	parent := clitest.NewGitRepo(t)
 	parent.CommitFile("parent.txt", "parent\n", "parent base")
 	hookDir := t.TempDir()
 	markerPath := filepath.Join(t.TempDir(), "post-checkout.marker")
@@ -794,9 +795,9 @@ func TestCreateRefineWorktreeDoesNotRunConfiguredAskPass(t *testing.T) {
 	}))
 	defer server.Close()
 
-	submoduleSource := newTestGitRepo(t)
+	submoduleSource := clitest.NewGitRepo(t)
 	submoduleSHA := submoduleSource.CommitFile("sub.txt", "submodule content\n", "submodule base")
-	parent := newTestGitRepo(t)
+	parent := clitest.NewGitRepo(t)
 	parent.CommitFile("parent.txt", "parent\n", "parent base")
 	gitmodules := fmt.Sprintf("[submodule \"vendor/sub\"]\n\tpath = vendor/sub\n\turl = %s/sub.git\n", server.URL)
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".gitmodules"), []byte(gitmodules), 0o644))
@@ -830,12 +831,12 @@ func TestCreateRefineWorktreeDoesNotRunConfiguredAskPass(t *testing.T) {
 
 // newRepoWithSubmodule returns a repository that has a second repository
 // committed as the submodule vendor/sub.
-func newRepoWithSubmodule(t *testing.T) (parent, submoduleSource *TestGitRepo) {
+func newRepoWithSubmodule(t *testing.T) (parent, submoduleSource *clitest.GitRepo) {
 	t.Helper()
-	submoduleSource = newTestGitRepo(t)
+	submoduleSource = clitest.NewGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent = newTestGitRepo(t)
+	parent = clitest.NewGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
 	parent.Run("commit", "-m", "add submodule")
@@ -845,11 +846,11 @@ func newRepoWithSubmodule(t *testing.T) (parent, submoduleSource *TestGitRepo) {
 // requireCommitRefused stages a new file in repo and commits it through
 // commitWithHookRetry. The commit must fail with every wantErr, and without
 // asking the agent to repair the hook failure.
-func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
+func requireCommitRefused(t *testing.T, repo *clitest.GitRepo, wantErr ...string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "new.txt"), []byte("hello\n"), 0o644))
 	agentCalled := false
-	hookFixAgent := &functionalMockAgent{nameVal: "test", reviewFunc: func(context.Context, string, string, string, io.Writer) (string, error) {
+	hookFixAgent := &clitest.FunctionalMockAgent{NameVal: "test", ReviewFunc: func(context.Context, string, string, string, io.Writer) (string, error) {
 		agentCalled = true
 		return "Changes:\n- no-op", nil
 	}}
@@ -866,18 +867,18 @@ func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
 func TestChangedRefineSubmodulesDetects(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		change func(t *testing.T, parent, submoduleSource *TestGitRepo)
+		change func(t *testing.T, parent, submoduleSource *clitest.GitRepo)
 	}{
-		{"dirty submodule ignored by parent status", func(t *testing.T, parent, _ *TestGitRepo) {
+		{"dirty submodule ignored by parent status", func(t *testing.T, parent, _ *clitest.GitRepo) {
 			parent.Run("config", "submodule.vendor/sub.ignore", "dirty")
 			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "vendor", "sub", "sub.txt"), []byte("dirty\n"), 0o644))
 			require.True(t, git.IsWorkingTreeClean(parent.Dir))
 		}},
-		{"gitlink only", func(_ *testing.T, parent, submoduleSource *TestGitRepo) {
+		{"gitlink only", func(_ *testing.T, parent, submoduleSource *clitest.GitRepo) {
 			nextSHA := submoduleSource.CommitFile("sub.txt", "next\n", "submodule next")
 			parent.Run("update-index", "--cacheinfo", "160000", nextSHA, "vendor/sub")
 		}},
-		{"gitmodules only", func(_ *testing.T, parent, _ *TestGitRepo) {
+		{"gitmodules only", func(_ *testing.T, parent, _ *clitest.GitRepo) {
 			parent.Run("config", "-f", ".gitmodules", "submodule.vendor/sub.branch", "main")
 		}},
 	} {
@@ -940,10 +941,10 @@ exit 1
 }
 
 func TestCommitWithHookRetryRestoresNewSubmoduleFromFailedHook(t *testing.T) {
-	submoduleSource := newTestGitRepo(t)
+	submoduleSource := clitest.NewGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := newTestGitRepo(t)
+	parent := clitest.NewGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	submoduleSourcePath := filepath.ToSlash(submoduleSource.Dir)
 	hookScript := fmt.Sprintf(`#!/bin/sh
@@ -961,10 +962,10 @@ exit 1
 }
 
 func TestCommitWithHookRetryPreservesExistingPathFromFailedHook(t *testing.T) {
-	submoduleSource := newTestGitRepo(t)
+	submoduleSource := clitest.NewGitRepo(t)
 	newSubmoduleSHA := submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := newTestGitRepo(t)
+	parent := clitest.NewGitRepo(t)
 	parent.CommitFile(".gitignore", "/vendor/existing/\n", "ignore existing vendor path")
 	existingFile := filepath.Join(parent.Dir, "vendor", "existing", "keep.txt")
 	require.NoError(t, os.MkdirAll(filepath.Dir(existingFile), 0o755))
@@ -985,10 +986,10 @@ exit 1
 }
 
 func TestCommitWithHookRetryPreservesGitmodulesWithoutPriorGitlinks(t *testing.T) {
-	submoduleSource := newTestGitRepo(t)
+	submoduleSource := clitest.NewGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := newTestGitRepo(t)
+	parent := clitest.NewGitRepo(t)
 	originalGitmodules := "[submodule \"historical\"]\n\tpath = historical\n\turl = https://example.invalid/historical.git\n"
 	parent.CommitFile(".gitmodules", originalGitmodules, "historical gitmodules")
 	submoduleSourcePath := filepath.ToSlash(submoduleSource.Dir)
@@ -1008,7 +1009,7 @@ exit 1
 }
 
 func TestCommitWithHookRetryRestoresGitmodulesOnlyFailedHook(t *testing.T) {
-	parent := newTestGitRepo(t)
+	parent := clitest.NewGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(`#!/bin/sh
 cat > .gitmodules <<'EOF'
@@ -1025,7 +1026,7 @@ exit 1
 }
 
 func TestCommitWithHookRetryRollsBackIndexedGitmodulesFromSuccessfulHook(t *testing.T) {
-	parent := newTestGitRepo(t)
+	parent := clitest.NewGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	headBefore := parent.Run("rev-parse", "HEAD")
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(`#!/bin/sh
@@ -1258,7 +1259,7 @@ func TestRefineFlagValidation(t *testing.T) {
 func TestCoreActionRefineCommit(t *testing.T) {
 	for _, mode := range []string{"terminal", "commit failure"} {
 		t.Run(mode, func(t *testing.T) {
-			resetCLIUse(t)
+			clitest.ResetCLIUse(t)
 			session.CLIOutputIsTerminal = func(io.Writer) bool { return true }
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 			originalUnsafe := agent.AllowUnsafeAgents()
@@ -1268,17 +1269,17 @@ func TestCoreActionRefineCommit(t *testing.T) {
 				agent.SetAllowUnsafeAgents(originalUnsafe)
 				postCommitWaitDelay = originalDelay
 			})
-			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 			base := repo.HeadSHA()
 			head := repo.CommitFile("next.go", "package main\n", "Add source")
-			chdir(t, repo.Dir)
+			clitest.Chdir(t, repo.Dir)
 			job := storage.ReviewJob{ID: 7, GitRef: head, Status: storage.JobStatusDone}
 			review := &storage.Review{ID: 7, JobID: 7, Job: &job, Output: "High: missing cancellation", VerdictBool: testutil.ReviewFixtureVerdict("High: missing cancellation")}
-			md, rec := newCLIUseDaemon(t, MockRefineHooks{OnReview: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
-				writeJSON(w, review)
+			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{OnReview: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
+				clitest.WriteJSON(w, review)
 				return true
 			}}, nil)
-			md.State.jobs[7], md.State.reviews[head] = &job, review
+			md.State.Jobs[7], md.State.Reviews[head] = &job, review
 			if mode == "commit failure" {
 				require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git", "hooks", "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 			}
@@ -1301,15 +1302,15 @@ func TestCoreActionRefineCommit(t *testing.T) {
 			assert.Equal(t, strconv.Itoa(expected), repo.Run("rev-list", "--count", head+"..HEAD"))
 			fixes := func() []string {
 				var result []string
-				for _, post := range rec.telemetryPosts() {
-					if strings.Contains(post.body, `"finding_fixed"`) {
-						result = append(result, post.body)
+				for _, post := range rec.TelemetryPosts() {
+					if strings.Contains(post.Body, `"finding_fixed"`) {
+						result = append(result, post.Body)
 					}
 				}
 				return result
 			}
 			if expected == 0 {
-				drainCLIReports()
+				clitest.DrainCLIReports()
 			} else {
 				// The fix report crosses the mock daemon socket.
 				require.Eventually(t, func() bool { return len(fixes()) == expected }, 5*time.Second, 10*time.Millisecond)
@@ -1352,7 +1353,7 @@ func TestRefineInvalidUTF8MainRoot(t *testing.T) {
 	repo.Root = root
 	worktree := chdirToLinkedWorktree(t, repo)
 	repo.Run("-C", worktree, "commit", "--allow-empty", "-m", "feature")
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected request: %s", r.URL)
 		w.WriteHeader(http.StatusBadRequest)
 	}))
@@ -1371,8 +1372,8 @@ func TestRefineInvalidUTF8WorktreeRoot(t *testing.T) {
 	repo := testutil.InitTestRepo(t)
 	root := filepath.Join(t.TempDir(), "bad\xff")
 	repo.Run("worktree", "add", root, "-b", "wt")
-	chdir(t, root)
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.Chdir(t, root)
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected request: %s", r.URL)
 		w.WriteHeader(http.StatusBadRequest)
 	}))

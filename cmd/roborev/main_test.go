@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
@@ -37,36 +38,6 @@ import (
 // ============================================================================
 // Refine Command Tests
 // ============================================================================
-
-func captureStdout(t *testing.T, fn func()) string {
-	t.Helper()
-
-	origStdout := os.Stdout
-	reader, writer, err := os.Pipe()
-	require.NoError(t, err, "pipe stdout: %v")
-
-	os.Stdout = writer
-	defer func() { os.Stdout = origStdout }()
-	defer reader.Close()
-	defer writer.Close()
-
-	outCh := make(chan string, 1)
-	go func() {
-		var buf bytes.Buffer
-		if _, err := io.Copy(&buf, reader); err != nil {
-			outCh <- ""
-			return
-		}
-		outCh <- buf.String()
-	}()
-
-	fn()
-
-	writer.Close()
-	os.Stdout = origStdout
-	output := <-outCh
-	return output
-}
 
 // setupFastPolling reduces polling intervals, the post-commit wait, the daemon
 // probe retry delay, and the fix enqueue probe delay to 1ms for fast tests.
@@ -102,7 +73,7 @@ func setupRefineRepo(t *testing.T) (string, string) {
 	t.Helper()
 
 	testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "base", "base commit")
 
 	repo.Run("checkout", "-b", "feature")
@@ -160,14 +131,14 @@ func TestSummarizeAgentOutput(t *testing.T) {
 func TestRunRefineSurfacesResponseErrors(t *testing.T) {
 	repoDir, _ := setupRefineRepo(t)
 
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnReview: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnReview: func(w http.ResponseWriter, r *http.Request, state *clitest.MockRefineState) bool {
 			json.NewEncoder(w).Encode(storage.Review{
 				ID: 1, JobID: 1, Output: "**Bug found**: fail", VerdictBool: new(0), Closed: false,
 			})
 			return true
 		},
-		OnComments: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
+		OnComments: func(w http.ResponseWriter, r *http.Request, state *clitest.MockRefineState) bool {
 			w.WriteHeader(http.StatusInternalServerError)
 			return true
 		},
@@ -248,10 +219,10 @@ func TestRunRefineFailsOnInvalidRepoConfigBeforeDaemonStartup(t *testing.T) {
 func TestRunRefineQuietNonTTYTimerOutput(t *testing.T) {
 	repoDir, headSHA := setupRefineRepo(t)
 
-	md := NewMockDaemon(t, MockRefineHooks{})
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
 	defer md.Close()
 
-	md.State.reviews[headSHA] = &storage.Review{
+	md.State.Reviews[headSHA] = &storage.Review{
 		ID: 1, JobID: 42, Output: "**Bug found**: fail", VerdictBool: new(0), Closed: false,
 	}
 
@@ -261,7 +232,7 @@ func TestRunRefineQuietNonTTYTimerOutput(t *testing.T) {
 
 	ctx := newFastRunContext(t, repoDir)
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		err := runRefine(t.Context(), ctx, refineOptions{agentName: "test", maxIterations: 1, quiet: true})
 		require.Error(t, err, "expected error, got nil")
 	})
@@ -273,10 +244,10 @@ func TestRunRefineQuietNonTTYTimerOutput(t *testing.T) {
 func TestRunRefineStopsLiveTimerOnAgentError(t *testing.T) {
 	repoDir, headSHA := setupRefineRepo(t)
 
-	md := NewMockDaemon(t, MockRefineHooks{})
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
 	defer md.Close()
 
-	md.State.reviews[headSHA] = &storage.Review{
+	md.State.Reviews[headSHA] = &storage.Review{
 		ID: 1, JobID: 7, Output: "**Bug found**: fail", VerdictBool: new(0), Closed: false,
 	}
 
@@ -284,14 +255,14 @@ func TestRunRefineStopsLiveTimerOnAgentError(t *testing.T) {
 	isTerminal = func(fd uintptr) bool { return true }
 	defer func() { isTerminal = origIsTerminal }()
 
-	agent.Register(&functionalMockAgent{nameVal: "test", reviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
+	agent.Register(&clitest.FunctionalMockAgent{NameVal: "test", ReviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
 		return "", fmt.Errorf("test agent failure")
 	}})
 	defer agent.Register(agent.NewTestAgent())
 
 	ctx := newFastRunContext(t, repoDir)
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		err := runRefine(t.Context(), ctx, refineOptions{agentName: "test", maxIterations: 1, quiet: true})
 		require.Error(t, err, "expected error, got nil")
 	})
@@ -315,16 +286,16 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 	// Track how many times the job has been polled
 	var pollCount atomic.Int32
 
-	handleGetJobs := func(w http.ResponseWriter, r *http.Request, s *mockRefineState) bool {
+	handleGetJobs := func(w http.ResponseWriter, r *http.Request, s *clitest.MockRefineState) bool {
 		q := r.URL.Query()
 		if idStr := q.Get("id"); idStr != "" {
 			var jobID int64
 			fmt.Sscanf(idStr, "%d", &jobID)
-			s.mu.Lock()
-			job, ok := s.jobs[jobID]
+			s.Mu.Lock()
+			job, ok := s.Jobs[jobID]
 			if !ok {
-				s.mu.Unlock()
-				writeJobs(w, nil)
+				s.Mu.Unlock()
+				clitest.WriteJobs(w, nil)
 				return true
 			}
 			// On first poll, job is still Running; on subsequent polls, transition to Done
@@ -333,14 +304,14 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 				job.Status = storage.JobStatusDone
 			}
 			jobCopy := *job
-			s.mu.Unlock()
-			writeJobs(w, []storage.ReviewJob{jobCopy})
+			s.Mu.Unlock()
+			clitest.WriteJobs(w, []storage.ReviewJob{jobCopy})
 			return true
 		}
 		if gitRef := q.Get("git_ref"); gitRef != "" {
-			s.mu.Lock()
+			s.Mu.Lock()
 			var job *storage.ReviewJob
-			for _, j := range s.jobs {
+			for _, j := range s.Jobs {
 				if j.GitRef == gitRef {
 					job = j
 					break
@@ -348,50 +319,50 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 			}
 			if job != nil {
 				jobCopy := *job
-				s.mu.Unlock()
-				writeJobs(w, []storage.ReviewJob{jobCopy})
+				s.Mu.Unlock()
+				clitest.WriteJobs(w, []storage.ReviewJob{jobCopy})
 				return true
 			}
-			s.mu.Unlock()
+			s.Mu.Unlock()
 		}
 		return false // fall through to base handler
 	}
 
-	handleEnqueue := func(w http.ResponseWriter, r *http.Request, s *mockRefineState) bool {
+	handleEnqueue := func(w http.ResponseWriter, r *http.Request, s *clitest.MockRefineState) bool {
 		// Handle branch review enqueue - create a passing branch review
 		var req struct {
 			GitRef string `json:"git_ref"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
-		s.mu.Lock()
-		branchJobID := s.nextJobID
-		s.nextJobID++
-		s.jobs[branchJobID] = &storage.ReviewJob{
+		s.Mu.Lock()
+		branchJobID := s.NextJobID
+		s.NextJobID++
+		s.Jobs[branchJobID] = &storage.ReviewJob{
 			ID:       branchJobID,
 			GitRef:   req.GitRef,
 			Agent:    "test",
 			Status:   storage.JobStatusDone,
 			RepoPath: repoDir,
 		}
-		s.reviews[req.GitRef] = &storage.Review{
+		s.Reviews[req.GitRef] = &storage.Review{
 			VerdictBool: testutil.ReviewFixtureVerdict("No issues found. Branch looks good!"),
 			ID:          branchJobID + 1000, JobID: branchJobID, Output: "No issues found. Branch looks good!",
 		}
-		jobCopy := *s.jobs[branchJobID]
-		s.mu.Unlock()
+		jobCopy := *s.Jobs[branchJobID]
+		s.Mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(jobCopy)
 		return true
 	}
 
-	md := NewMockDaemon(t, MockRefineHooks{
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		OnGetJobs: handleGetJobs,
 		OnEnqueue: handleEnqueue,
 	})
 	defer md.Close()
 
 	// Create a job that starts as Running
-	md.State.jobs[1] = &storage.ReviewJob{
+	md.State.Jobs[1] = &storage.ReviewJob{
 		ID:       1,
 		GitRef:   commitSHA,
 		Agent:    "test",
@@ -400,11 +371,11 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 		RepoPath: repoDir,
 	}
 	// Passing review (will be returned once job is Done)
-	md.State.reviews[commitSHA] = &storage.Review{
+	md.State.Reviews[commitSHA] = &storage.Review{
 		VerdictBool: testutil.ReviewFixtureVerdict("No issues found. LGTM!"),
 		ID:          1, JobID: 1, Output: "No issues found. LGTM!", Closed: false,
 	}
-	md.State.nextJobID = 2
+	md.State.NextJobID = 2
 
 	ctx := newFastRunContext(t, repoDir)
 
@@ -427,8 +398,8 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 
 func TestShowJobFlagRequiresArgument(t *testing.T) {
 	// Setup mock daemon that responds to /api/status with version info
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, r *http.Request, state *clitest.MockRefineState) bool {
 			json.NewEncoder(w).Encode(map[string]string{"version": version.Version})
 			return true
 		},
@@ -449,16 +420,9 @@ func TestShowJobFlagRequiresArgument(t *testing.T) {
 	assert.Contains(t, err.Error(), "--job requires a job ID argument")
 }
 
-func setupIsolatedDataDir(t *testing.T) string {
-	t.Helper()
-	tmpDir := t.TempDir()
-	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
-	return tmpDir
-}
-
 // TestDaemonStopNotRunning verifies daemon stop reports when no daemon is running
 func TestDaemonStopNotRunning(t *testing.T) {
-	_ = setupIsolatedDataDir(t)
+	_ = clitest.SetupIsolatedDataDir(t)
 
 	err := lifecycle.StopDaemon()
 	assert.Equal(t, err, lifecycle.ErrDaemonNotRunning)
@@ -516,7 +480,7 @@ func TestRepairHooksAfterUpdateUsesRegisteredRepos(t *testing.T) {
 }
 
 func TestRepairHooksAfterUpdateUsesNewBinary(t *testing.T) {
-	_ = setupIsolatedDataDir(t)
+	_ = clitest.SetupIsolatedDataDir(t)
 	tmpDir := t.TempDir()
 	binDir := filepath.Join(tmpDir, "bin")
 	require.NoError(t, os.MkdirAll(binDir, 0o755))

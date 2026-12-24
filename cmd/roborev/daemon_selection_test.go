@@ -17,35 +17,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
-	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/version"
 )
-
-func isolateDaemonSelection(t *testing.T) {
-	t.Helper()
-	testenv.SetDataDir(t)
-	oldAddr, oldParsed := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
-	oldDiscover, oldProbe := lifecycle.GetAnyRunningDaemon, lifecycle.ProbeDaemonForEnsure
-	oldCleanup, oldStart := lifecycle.CleanupZombieDaemons, lifecycle.StartDaemonForEnsure
-	oldService, oldCgroup := lifecycle.FindDaemonService, lifecycle.DaemonCgroupUnit
-	lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = "", nil
-	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { return nil, nil }
-	lifecycle.DaemonCgroupUnit = func(int) (string, error) { return "", nil }
-	t.Cleanup(func() {
-		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldParsed
-		lifecycle.GetAnyRunningDaemon, lifecycle.ProbeDaemonForEnsure = oldDiscover, oldProbe
-		lifecycle.CleanupZombieDaemons, lifecycle.StartDaemonForEnsure = oldCleanup, oldStart
-		lifecycle.FindDaemonService, lifecycle.DaemonCgroupUnit = oldService, oldCgroup
-	})
-}
 
 func TestEnsureDaemonDoesNotAdoptUnpublishedDefaultDaemon(t *testing.T) {
 	for _, skip := range []string{"", "1"} {
 		t.Run("skip-version="+skip, func(t *testing.T) {
-			isolateDaemonSelection(t)
+			clitest.IsolateDaemonSelection(t)
 			t.Setenv("ROBOREV_SKIP_VERSION_CHECK", skip)
 			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
 			var probes, starts int
@@ -66,7 +47,7 @@ func TestEnsureDaemonDoesNotAdoptUnpublishedDefaultDaemon(t *testing.T) {
 
 func TestEnsureDaemonPropagatesDiscoveryIOError(t *testing.T) {
 	discoveryErr := errors.New("runtime directory read failed")
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, discoveryErr }
 	var starts, probes, cleanups, services int
 	lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
@@ -86,8 +67,8 @@ func TestEnsureDaemonPropagatesDiscoveryIOError(t *testing.T) {
 func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
 	for _, ownership := range []string{"managed", "unmanaged", "vanished outside service", "unrelated wrapper child"} {
 		t.Run(ownership, func(t *testing.T) {
-			isolateDaemonSelection(t)
-			stubServiceRecovery(t)
+			clitest.IsolateDaemonSelection(t)
+			clitest.StubServiceRecovery(t)
 			lifecycle.GetAnyRunningDaemon = daemon.GetAnyRunningDaemon
 			lifecycle.UnitRunsRoborev = func(unit string) bool { return unit == "roborev.service" }
 			require.NoError(t, daemon.WriteRuntime(daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, nil, version.Version, nil))
@@ -97,7 +78,7 @@ func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
 			oldList := lifecycle.ListAllRuntimes
 			t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
 			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
-			service := ownedDaemonService(t)
+			service := clitest.OwnedDaemonService(t)
 			lifecycle.GetAnyRunningDaemonForStart = daemon.GetAnyRunningDaemonContext
 			lookups := 0
 			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
@@ -136,15 +117,6 @@ func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
 	}
 }
 
-func setupBadGlobalConfig(t *testing.T, body string) string {
-	t.Helper()
-	isolateDaemonSelection(t)
-	path := config.GlobalConfigPath()
-	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-	lifecycle.StartDaemonForEnsure = func() error { return errors.New("unexpected daemon start") }
-	return path
-}
-
 func TestInitBadGlobalConfigHint(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -156,8 +128,8 @@ func TestInitBadGlobalConfigHint(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			initNoDaemonSetup(t)
-			path := setupBadGlobalConfig(t, tc.body)
-			output := captureStdout(t, func() {
+			path := clitest.SetupBadGlobalConfig(t, tc.body)
+			output := clitest.CaptureStdout(t, func() {
 				require.NoError(t, runInit(tc.args...))
 			})
 			assert.Contains(t, output, "Hint: fix "+path)
@@ -168,7 +140,7 @@ func TestInitBadGlobalConfigHint(t *testing.T) {
 }
 
 func TestEnsureDaemonBadGlobalConfigHint(t *testing.T) {
-	path := setupBadGlobalConfig(t, "[broken")
+	path := clitest.SetupBadGlobalConfig(t, "[broken")
 	err := lifecycle.EnsureDaemon()
 	require.ErrorIs(t, err, daemon.ErrClientConfig)
 	var exit *cli.ExitError
@@ -185,7 +157,7 @@ func TestEnsureDaemonPropagatesDiscoveryTLSConfigError(t *testing.T) {
 			"client_key_file = %q\n",
 		missing, missing, missing,
 	)
-	setupBadGlobalConfig(t, configBody)
+	clitest.SetupBadGlobalConfig(t, configBody)
 	endpoint := daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
 	require.NoError(t, daemon.WriteRuntime(endpoint, nil, version.Version, nil))
 
@@ -205,7 +177,7 @@ func TestEnsureDaemonPropagatesDiscoveryTLSConfigError(t *testing.T) {
 }
 
 func TestDaemonSelectionMissingRuntimeRejectsRequests(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
 	ep := lifecycle.GetDaemonEndpoint()
 	getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/api/jobs", nil)
@@ -219,7 +191,7 @@ func TestDaemonSelectionMissingRuntimeRejectsRequests(t *testing.T) {
 }
 
 func TestDaemonSelectionDiscoveryIOErrorRejectsRequests(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	wantErr := errors.New("runtime directory read failed")
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, wantErr }
 	ep := lifecycle.GetDaemonEndpoint()
@@ -233,7 +205,7 @@ func TestDaemonSelectionDiscoveryIOErrorRejectsRequests(t *testing.T) {
 }
 
 func TestDaemonURLHelperDoesNotPromoteMissingRuntimeAddress(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
 	baseURL := lifecycle.GetDaemonEndpoint().BaseURL()
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
@@ -250,7 +222,7 @@ func TestDaemonURLHelperDoesNotPromoteMissingRuntimeAddress(t *testing.T) {
 }
 
 func TestDaemonURLHelperPreservesDiscoveryErrorForPreviousAddress(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	wantErr := errors.New("runtime directory read failed")
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, wantErr }
 	baseURL := "http://127.0.0.1:2"
@@ -288,7 +260,7 @@ func TestDaemonURLHelperDoesNotDialUnselectedURL(t *testing.T) {
 	for _, discovery := range discoveries {
 		for _, baseURL := range urls {
 			t.Run(discovery.name+"/"+baseURL, func(t *testing.T) {
-				isolateDaemonSelection(t)
+				clitest.IsolateDaemonSelection(t)
 				lifecycle.GetAnyRunningDaemon = discovery.discover
 				oldTransport := http.DefaultTransport
 				transport := &http.Transport{}
@@ -313,7 +285,7 @@ func TestDaemonURLHelperDoesNotDialUnselectedURL(t *testing.T) {
 }
 
 func TestDaemonURLHelperAcceptsOtherEndpointOfSelectedDaemon(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests++

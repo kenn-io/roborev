@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -31,9 +32,9 @@ import (
 func TestMCPServeSpeaksProtocolOverStdio(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	resetCLIUse(t)
-	md, rec := newCLIUseDaemon(t, MockRefineHooks{}, nil)
-	md.State.jobs[42] = &storage.ReviewJob{ID: 42, GitRef: "abc", Agent: "codex", JobType: "review", Status: storage.JobStatusDone, Prompt: "secret"}
+	clitest.ResetCLIUse(t)
+	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+	md.State.Jobs[42] = &storage.ReviewJob{ID: 42, GitRef: "abc", Agent: "codex", JobType: "review", Status: storage.JobStatusDone, Prompt: "secret"}
 
 	stdinR, stdinW, err := os.Pipe()
 	require.NoError(err)
@@ -69,8 +70,8 @@ func TestMCPServeSpeaksProtocolOverStdio(t *testing.T) {
 	assert.Contains(text, `"id":42`)
 	assert.NotContains(text, "secret")
 	// Wall-clock wait: asynchronous telemetry crosses the mock daemon's TCP socket.
-	require.Eventually(func() bool { return len(rec.telemetryPosts()) == 1 }, time.Second, time.Millisecond)
-	assert.Contains(rec.allPaths(), "POST "+daemon.TelemetryAgentCallPath)
+	require.Eventually(func() bool { return len(rec.TelemetryPosts()) == 1 }, time.Second, time.Millisecond)
+	assert.Contains(rec.AllPaths(), "POST "+daemon.TelemetryAgentCallPath)
 
 	require.NoError(session.Close())
 	_ = stdinW.Close()
@@ -102,7 +103,7 @@ func stubMCPStatusDiscovery(
 	t.Cleanup(func() {
 		mcpStatusListRuntimes, mcpStatusProbe, mcpStatusRuntimeStale = origList, origProbe, origStale
 	})
-	patchServerAddr(t, "")
+	clitest.PatchServerAddr(t, "")
 }
 
 func TestMCPStatusListsAdvertisedListeners(t *testing.T) {
@@ -242,7 +243,7 @@ func TestMCPStatusHonorsServerFlag(t *testing.T) {
 			probed = append(probed, ep.Address)
 			return &daemon.PingInfo{OK: true, PID: 5, MCPURL: "http://" + ep.Address + "/mcp"}, nil
 		})
-	patchServerAddr(t, "127.0.0.1:9999")
+	clitest.PatchServerAddr(t, "127.0.0.1:9999")
 
 	var out bytes.Buffer
 	cmd := mcpCmd()
@@ -261,7 +262,7 @@ func TestMCPServeDoesNotStartDaemonForExplicitServer(t *testing.T) {
 		return nil, errors.New("connection refused")
 	}
 	t.Cleanup(func() { mcpProbeDaemon = origProbe })
-	patchServerAddr(t, "127.0.0.1:9999")
+	clitest.PatchServerAddr(t, "127.0.0.1:9999")
 
 	err := ensureMCPDaemon()
 	require.Error(t, err)
@@ -275,7 +276,7 @@ func TestMCPServeRejectsStaleExplicitServer(t *testing.T) {
 		return &daemon.PingInfo{OK: true, Service: "roborev", Version: "v0.0.1-stale", PID: 7}, nil
 	}
 	t.Cleanup(func() { mcpProbeDaemon = origProbe })
-	patchServerAddr(t, "127.0.0.1:9999")
+	clitest.PatchServerAddr(t, "127.0.0.1:9999")
 
 	err := ensureMCPDaemon()
 	require.Error(t, err)

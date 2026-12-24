@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
@@ -89,7 +90,7 @@ func runFixOpenIn(
 	t *testing.T, dir, branch string, allBranches, explicitBranch, newestFirst bool, opts fixOptions,
 ) (string, error) {
 	t.Helper()
-	return runWithOutput(t, dir, func(cmd *cobra.Command) error {
+	return clitest.RunWithOutput(t, dir, func(cmd *cobra.Command) error {
 		tracker := &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard}
 		return runFixOpen(cmd, branch, allBranches, explicitBranch, newestFirst, opts, tracker)
 	})
@@ -121,13 +122,13 @@ func (a *fixJobsAPI) handle(w http.ResponseWriter, r *http.Request) {
 			page = a.pages[a.queries]
 		}
 		a.queries++
-		writeJobs(w, page)
+		clitest.WriteJobs(w, page)
 		return
 	}
 	var id int64
 	_, _ = fmt.Sscan(q.Get("id"), &id)
 	a.fetched = append(a.fetched, id)
-	writeJobs(w, []storage.ReviewJob{{ID: id, Status: storage.JobStatusDone, Agent: "test"}})
+	clitest.WriteJobs(w, []storage.ReviewJob{{ID: id, Status: storage.JobStatusDone, Agent: "test"}})
 }
 
 func (a *fixJobsAPI) queryCount() int {
@@ -309,7 +310,7 @@ func TestFetchCommentsSkipsLegacyLookupForDirtyJob(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	patchServerAddr(t, server.URL)
+	clitest.PatchServerAddr(t, server.URL)
 
 	got, err := fetchComments(t.Context(), server.URL, 11, 42, "dirty")
 	require.NoError(t, err)
@@ -435,11 +436,11 @@ func TestFetchJob(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tt.statusCode)
 				if tt.statusCode == http.StatusOK {
-					writeJobs(w, tt.jobs)
+					clitest.WriteJobs(w, tt.jobs)
 				}
 			}))
 			defer ts.Close()
-			patchServerAddr(t, ts.URL)
+			clitest.PatchServerAddr(t, ts.URL)
 
 			job, err := fetchJob(t.Context(), ts.URL, 42)
 
@@ -503,11 +504,11 @@ func TestFetchReview(t *testing.T) {
 
 				w.WriteHeader(tt.statusCode)
 				if tt.review != nil {
-					writeJSON(w, tt.review)
+					clitest.WriteJSON(w, tt.review)
 				}
 			}))
 			defer ts.Close()
-			patchServerAddr(t, ts.URL)
+			clitest.PatchServerAddr(t, ts.URL)
 
 			review, err := fetchReview(t.Context(), ts.URL, 42)
 
@@ -535,7 +536,7 @@ func TestFetchReviewDeadlineExceededDoesNotRetryRecovery(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer ts.Close()
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the handler blocks until the request context ends
 	defer cancel()
@@ -640,7 +641,7 @@ func TestWithFixDaemonRetryContextRecoversOnlyFromMissingDaemon(t *testing.T) {
 		{name: "discovery failure is returned", discovery: discoveryErr, wantErr: discoveryErr, wantEnsures: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateDaemonSelection(t)
+			clitest.IsolateDaemonSelection(t)
 			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, tc.discovery }
 			var ensureCalls atomic.Int32
 			patchFixDaemonRetryForTest(t, func() error {
@@ -682,7 +683,7 @@ func TestAddJobResponse(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	defer ts.Close()
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
 	err := addJobResponse(t.Context(), ts.URL, 123, "roborev-fix", "Fix applied: caf\xe9")
 	require.NoError(t, err, "addJobResponse")
@@ -705,23 +706,23 @@ func TestPostFixWritesAuthDenialDoesNotAttemptRecovery(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/api/jobs":
-					writeJobs(w, nil)
+					clitest.WriteJobs(w, nil)
 				case r.Method == http.MethodPost && r.URL.Path == endpoint:
 					deniedPosts.Add(1)
 					w.WriteHeader(http.StatusUnauthorized)
-					writeJSON(w, map[string]string{"error": "unauthorized"})
+					clitest.WriteJSON(w, map[string]string{"error": "unauthorized"})
 				default:
 					http.NotFound(w, r)
 				}
 			}))
 			t.Cleanup(server.Close)
-			patchServerAddr(t, server.URL)
+			clitest.PatchServerAddr(t, server.URL)
 
 			var err error
 			if endpoint == "/api/comment" {
 				err = addJobResponse(t.Context(), server.URL, 42, "roborev-fix", "Fix applied")
 			} else {
-				repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+				repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 				err = enqueueIfNeeded(t.Context(), server.URL, repo.Dir, repo.Run("rev-parse", "HEAD"))
 			}
 
@@ -768,7 +769,7 @@ func TestAddJobResponseAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
 			responsesMu.Lock()
 			responsesCopy := append([]storage.Response(nil), responses...)
 			responsesMu.Unlock()
-			writeJSON(w, map[string]any{"responses": responsesCopy})
+			clitest.WriteJSON(w, map[string]any{"responses": responsesCopy})
 		case "/api/comment":
 			recoveryPostCount.Add(1)
 			w.WriteHeader(http.StatusCreated)
@@ -807,7 +808,7 @@ func TestAddJobResponseDeadlineExceededCancelsHTTPCall(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer ts.Close()
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the handler blocks until the request context ends
 	defer cancel()
@@ -818,19 +819,19 @@ func TestAddJobResponseDeadlineExceededCancelsHTTPCall(t *testing.T) {
 }
 
 func TestFixSingleJob(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{
+	repo := clitest.CreateTestRepo(t, map[string]string{
 		"main.go": "package main\n",
 	})
 
-	ts, _ := newMockServer(t, MockServerOpts{
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		ReviewOutput: "## Issues\n- Found minor issue",
 		OnJobs: func(w http.ResponseWriter, r *http.Request) {
-			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
 		},
 	})
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
-	cmd, output := newTestCmd(t)
+	cmd, output := clitest.NewTestCmd(t)
 
 	opts := fixOptions{
 		agentName: "test",
@@ -852,18 +853,18 @@ func TestFixSingleJobPassesGlobalFixGuidelinesToAgent(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
 	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(`fix_guidelines = "Direct policy sentinel"`), 0o600))
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
-	ts, _ := newMockServer(t, MockServerOpts{
+	repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		ReviewOutput: "## Issues\n- Found minor issue",
 		OnJobs: func(w http.ResponseWriter, _ *http.Request) {
-			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
 		},
 	})
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
 	tester := agent.NewTestAgent()
 	tracker := &fixSessionTracker{base: tester, out: io.Discard}
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 	require.NoError(t, fixSingleJob(cmd, repo.Dir, 99, fixOptions{agentName: "test", reasoning: "fast"}, tracker))
 
 	calls := tester.Calls()
@@ -872,18 +873,18 @@ func TestFixSingleJobPassesGlobalFixGuidelinesToAgent(t *testing.T) {
 }
 
 func TestFixSingleJobPassesReviewedRefToAgent(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
-	ts, _ := newMockServer(t, MockServerOpts{
+	repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		ReviewOutput: "## Issues\n- Restore removed behavior",
 		OnJobs: func(w http.ResponseWriter, _ *http.Request) {
-			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, GitRef: "abc123def456"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, GitRef: "abc123def456"}})
 		},
 	})
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
 	tester := agent.NewTestAgent()
 	tracker := &fixSessionTracker{base: tester, out: io.Discard}
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 	require.NoError(t, fixSingleJob(
 		cmd, repo.Dir, 99,
 		fixOptions{agentName: "test", reasoning: "fast"}, tracker,
@@ -900,18 +901,18 @@ func TestProcessFixBatchPassesGlobalFixGuidelinesToAgent(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
 	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(`fix_guidelines = "Batch policy sentinel"`), 0o600))
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
-	ts, _ := newMockServer(t, MockServerOpts{
+	repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		ReviewOutput: "## Issues\n- Found minor issue",
 		OnJobs: func(w http.ResponseWriter, _ *http.Request) {
-			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
 		},
 	})
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
 	tester := agent.NewTestAgent()
 	tracker := &fixSessionTracker{base: tester, out: io.Discard}
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 	roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
 	require.NoError(t, processFixBatch(t.Context(), cmd, roots, []int64{99}, 0, fixOptions{agentName: "test", reasoning: "fast"}, tracker))
 
@@ -942,25 +943,25 @@ func TestFixReviewOutcome(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dataDir := t.TempDir()
-			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 			failed := "F"
 			var operations []string
 			var commentBody []byte
-			_ = newMockDaemonBuilder(t).
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithReview(99, "Finding").
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Query().Has("git_ref") {
-						writeJobs(w, nil)
+						clitest.WriteJobs(w, nil)
 						return
 					}
-					writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed, Closed: &tc.closed}})
+					clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed, Closed: &tc.closed}})
 				}).
 				WithHandler("/api/enqueue", func(w http.ResponseWriter, _ *http.Request) {
 					operations = append(operations, "enqueue")
 					w.WriteHeader(tc.enqueueStatus)
 				}).
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).
 				WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 					operations = append(operations, "comment")
@@ -993,7 +994,7 @@ func TestFixReviewOutcome(t *testing.T) {
 					return tc.report, nil
 				},
 			}
-			cmd, output := newTestCmd(t)
+			cmd, output := clitest.NewTestCmd(t)
 			opts := fixOptions{agentName: "test", minSeverity: tc.minSeverity, quiet: tc.quiet}
 			tracker := &fixSessionTracker{base: fixAgent, out: io.Discard}
 			var err error
@@ -1051,15 +1052,15 @@ func TestProcessFixBatchCommentFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dataDir := t.TempDir()
-			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 			failed := "F"
 			var commentCalls atomic.Int32
 			var closeCalls atomic.Int32
-			_ = newMockDaemonBuilder(t).
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithJobs([]storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed}}).
 				WithReview(99, "Finding").
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).
 				WithHandler("/api/comment", func(w http.ResponseWriter, _ *http.Request) {
 					commentCalls.Add(1)
@@ -1082,7 +1083,7 @@ func TestProcessFixBatchCommentFailure(t *testing.T) {
 					return "fix complete", nil
 				},
 			}
-			cmd, _ := newTestCmd(t)
+			cmd, _ := clitest.NewTestCmd(t)
 			roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
 			err := processFixBatch(
 				t.Context(), cmd, roots, []int64{99}, 0,
@@ -1101,11 +1102,11 @@ func TestProcessFixBatchCommentFailure(t *testing.T) {
 // result, a skipped job is falsely recorded as having changes applied.
 func TestProcessFixBatchUsesNeutralStatusForMixedPolicyOutcome(t *testing.T) {
 	dataDir := t.TempDir()
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 	failed := "F"
 	comments := make(map[int64]string)
 	var decodeErr error
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithJobs([]storage.ReviewJob{
 			{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed},
 			{ID: 100, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed},
@@ -1115,12 +1116,12 @@ func TestProcessFixBatchUsesNeutralStatusForMixedPolicyOutcome(t *testing.T) {
 			if r.URL.Query().Get("job_id") == "100" {
 				jobID = 100
 			}
-			writeJSON(w, storage.Review{
+			clitest.WriteJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("Finding"), JobID: jobID, Output: "Finding",
 			})
 		}).
 		WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"responses": []storage.Response{}})
+			clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 		}).
 		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 			var request struct {
@@ -1148,7 +1149,7 @@ func TestProcessFixBatchUsesNeutralStatusForMixedPolicyOutcome(t *testing.T) {
 			return "Job 99 fixed.\nJob 100 skipped because no change was warranted.", nil
 		},
 	}
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 	roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
 	err := processFixBatch(
 		t.Context(), cmd, roots, []int64{99, 100}, 0,
@@ -1176,18 +1177,18 @@ func TestFixFlowsRejectMalformedGlobalBeforeAgent(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", dataDir)
 			configPath := filepath.Join(dataDir, "config.toml")
 			require.NoError(t, os.WriteFile(configPath, []byte(`fix_guidelines = [`), 0o600))
-			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
-			ts, _ := newMockServer(t, MockServerOpts{
+			repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
+			ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 				ReviewOutput: "## Issues\n- Found minor issue",
 				OnJobs: func(w http.ResponseWriter, _ *http.Request) {
-					writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
+					clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
 				},
 			})
-			patchServerAddr(t, ts.URL)
+			clitest.PatchServerAddr(t, ts.URL)
 
 			tester := agent.NewTestAgent()
 			tracker := &fixSessionTracker{base: tester, out: io.Discard}
-			cmd, _ := newTestCmd(t)
+			cmd, _ := clitest.NewTestCmd(t)
 			var err error
 			if mode == "direct" {
 				err = fixSingleJob(cmd, repo.Dir, 99, fixOptions{agentName: "test"}, tracker)
@@ -1203,7 +1204,7 @@ func TestFixFlowsRejectMalformedGlobalBeforeAgent(t *testing.T) {
 }
 
 func TestFixSingleJobRecoversPostFixDaemonCalls(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{
+	repo := clitest.CreateTestRepo(t, map[string]string{
 		"main.go": "package main\n",
 	})
 
@@ -1240,7 +1241,7 @@ func TestFixSingleJobRecoversPostFixDaemonCalls(t *testing.T) {
 	recoveryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJobs(w, nil)
+			clitest.WriteJobs(w, nil)
 		case "/api/enqueue":
 			enqueueCount.Add(1)
 			w.WriteHeader(http.StatusCreated)
@@ -1248,7 +1249,7 @@ func TestFixSingleJobRecoversPostFixDaemonCalls(t *testing.T) {
 			commentCount.Add(1)
 			w.WriteHeader(http.StatusCreated)
 		case "/api/comments":
-			writeJSON(w, map[string]any{"responses": []any{}})
+			clitest.WriteJSON(w, map[string]any{"responses": []any{}})
 		case "/api/review/close":
 			closeCount.Add(1)
 			w.WriteHeader(http.StatusOK)
@@ -1278,21 +1279,21 @@ func TestFixSingleJobRecoversPostFixDaemonCalls(t *testing.T) {
 	deadHandler := func(w http.ResponseWriter, r *http.Request) {
 		hijackAndClose(w)
 	}
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			if daemonDead.Load() {
 				hijackAndClose(w)
 				return
 			}
-			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, storage.Review{
+			clitest.WriteJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("## Issues\n- Found minor issue"), Output: "## Issues\n- Found minor issue",
 			})
 			// Simulate daemon death after responding
 			daemonDead.Store(true)
-			removeAllDaemonFiles(t)
+			clitest.RemoveAllDaemonFiles(t)
 			lifecycle.ServerAddr = deadURL
 		}).
 		WithHandler("/api/enqueue", deadHandler).
@@ -1301,7 +1302,7 @@ func TestFixSingleJobRecoversPostFixDaemonCalls(t *testing.T) {
 		WithHandler("/api/review/close", deadHandler).
 		Build()
 
-	cmd, output := newTestCmd(t)
+	cmd, output := clitest.NewTestCmd(t)
 
 	opts := fixOptions{
 		agentName: "test",
@@ -1325,9 +1326,9 @@ func TestFixSingleJobRecoversPostFixDaemonCalls(t *testing.T) {
 }
 
 func TestFixJobNotComplete(t *testing.T) {
-	ts, _ := newMockServer(t, MockServerOpts{
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		OnJobs: func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{
+			clitest.WriteJSON(w, map[string]any{
 				"jobs": []storage.ReviewJob{{
 					ID:     99,
 					Status: storage.JobStatusRunning, // Not complete
@@ -1336,9 +1337,9 @@ func TestFixJobNotComplete(t *testing.T) {
 			})
 		},
 	})
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 
 	tracker := &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard}
 	err := fixSingleJob(cmd, t.TempDir(), 99, fixOptions{agentName: "test"}, tracker)
@@ -1465,8 +1466,8 @@ func TestFixCmdFlagValidation(t *testing.T) {
 func TestFixAllBranchesDiscovery(t *testing.T) {
 	// --all-branches alone should pass validation and
 	// route through open discovery.
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJobs(w, nil)
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clitest.WriteJobs(w, nil)
 	}))
 
 	cmd := fixCmd()
@@ -1478,17 +1479,17 @@ func TestFixAllBranchesDiscovery(t *testing.T) {
 }
 
 func TestRunFixOpen(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	repoBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
 	failVerdict := "F"
 
 	t.Run("no open jobs", func(t *testing.T) {
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 				q := r.URL.Query()
 				assert.Equal(t, "done", q.Get("status"))
 				assert.Equal(t, "false", q.Get("closed"))
-				writeJobs(w, nil)
+				clitest.WriteJobs(w, nil)
 			}).
 			Build()
 
@@ -1506,11 +1507,11 @@ func TestRunFixOpen(t *testing.T) {
 			{ID: 30, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &passVerdict},
 		}}}
 
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/jobs", jobs.handle).
 			WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 				reviewCalls.Add(1)
-				writeJSON(w, findingsReview)
+				clitest.WriteJSON(w, findingsReview)
 			}).
 			Build()
 
@@ -1523,12 +1524,12 @@ func TestRunFixOpen(t *testing.T) {
 
 	t.Run("passes branch filter to API", func(t *testing.T) {
 		var gotBranch string
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Query().Get("closed") == "false" {
 					gotBranch = r.URL.Query().Get("branch")
 				}
-				writeJobs(w, nil)
+				clitest.WriteJobs(w, nil)
 			}).
 			Build()
 
@@ -1538,7 +1539,7 @@ func TestRunFixOpen(t *testing.T) {
 	})
 
 	t.Run("server error", func(t *testing.T) {
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = w.Write([]byte("db error"))
@@ -1565,11 +1566,11 @@ func TestRunFixOpen(t *testing.T) {
 			},
 		}
 
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/jobs", jobs.handle).
 			WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 				reviewCalls.Add(1)
-				writeJSON(w, findingsReview)
+				clitest.WriteJSON(w, findingsReview)
 			}).
 			Build()
 
@@ -1594,11 +1595,11 @@ func TestRunFixOpen(t *testing.T) {
 			},
 		}
 
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/jobs", jobs.handle).
 			WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 				reviewCalls.Add(1)
-				writeJSON(w, findingsReview)
+				clitest.WriteJSON(w, findingsReview)
 			}).
 			Build()
 
@@ -1646,7 +1647,7 @@ func TestFilterFixCandidateJobsRequiresFailedActionableReviews(t *testing.T) {
 }
 
 func TestRunFixOpenOrdering(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	repoBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
 	failVerdict := "F"
 
@@ -1657,10 +1658,10 @@ func TestRunFixOpenOrdering(t *testing.T) {
 			{ID: 20, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 			{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 		}}}
-		newMockDaemonBuilder(t).
+		clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/jobs", jobs.handle).
 			WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-				writeJSON(w, findingsReview)
+				clitest.WriteJSON(w, findingsReview)
 			}).
 			Build()
 	}
@@ -1685,7 +1686,7 @@ func TestRunFixOpenOrdering(t *testing.T) {
 }
 
 func TestRunFixOpenRequery(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	repoBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
 	failVerdict := "F"
 
@@ -1699,10 +1700,10 @@ func TestRunFixOpenRequery(t *testing.T) {
 			{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 		},
 	}}
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", jobs.handle).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, findingsReview)
+			clitest.WriteJSON(w, findingsReview)
 		}).
 		Build()
 
@@ -1715,7 +1716,7 @@ func TestRunFixOpenRequery(t *testing.T) {
 }
 
 func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	repoBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
 	failVerdict := "F"
 
@@ -1727,26 +1728,26 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 			q := r.URL.Query()
 			if q.Get("closed") == "false" && q.Get("limit") == "0" {
 				if recoveryQueryCount.Add(1) == 1 {
-					writeJobs(w, []storage.ReviewJob{
+					clitest.WriteJobs(w, []storage.ReviewJob{
 						{ID: 20, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 						{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 					})
 					return
 				}
-				writeJobs(w, nil)
+				clitest.WriteJobs(w, nil)
 				return
 			}
-			writeJobs(w, []storage.ReviewJob{
+			clitest.WriteJobs(w, []storage.ReviewJob{
 				{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch},
 			})
 		case "/api/review":
-			writeJSON(w, findingsReview)
+			clitest.WriteJSON(w, findingsReview)
 		case "/api/comment":
 			w.WriteHeader(http.StatusCreated)
 		case "/api/review/close":
 			w.WriteHeader(http.StatusOK)
 		case "/api/ping":
-			writeJSON(w, daemon.PingInfo{OK: true, Service: "roborev", Version: version.Version})
+			clitest.WriteJSON(w, daemon.PingInfo{OK: true, Service: "roborev", Version: version.Version})
 		default:
 			http.NotFound(w, r)
 		}
@@ -1761,29 +1762,29 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 	})
 
 	var openQueryCount atomic.Int32
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()
 			if q.Get("closed") == "false" && q.Get("limit") == "0" {
 				openQueryCount.Add(1)
-				writeJobs(w, []storage.ReviewJob{
+				clitest.WriteJobs(w, []storage.ReviewJob{
 					{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 				})
 				return
 			}
-			writeJobs(w, []storage.ReviewJob{
+			clitest.WriteJobs(w, []storage.ReviewJob{
 				{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch},
 			})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, findingsReview)
+			clitest.WriteJSON(w, findingsReview)
 		}).
 		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 			// Simulate daemon death: remove runtime file so
 			// GetDaemonEndpoint falls back to ServerAddr, then
 			// point ServerAddr at a dead address.
-			removeAllDaemonFiles(t)
+			clitest.RemoveAllDaemonFiles(t)
 			lifecycle.ServerAddr = deadURL
 		}).
 		Build()
@@ -1799,7 +1800,7 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 func TestFixJobDirectUnbornHead(t *testing.T) {
 	t.Run("agent creates first commit", func(t *testing.T) {
 		// A fresh repository has no commits (unborn HEAD).
-		dir := newTestGitRepo(t).Dir
+		dir := clitest.NewGitRepo(t).Dir
 
 		ag := &agent.FakeAgent{
 			NameStr: "test",
@@ -1834,7 +1835,7 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 	})
 
 	t.Run("agent makes no changes on unborn head", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.WriteFile("file.txt", "existing")
 		calls := 0
 
@@ -1869,10 +1870,10 @@ func TestFixJobDirectExistingEdits(t *testing.T) {
 		{"submodule edit", "sub/file.txt", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			repo.CommitFile("file.txt", "original", "base")
 			if tc.editPath == "sub/file.txt" {
-				sub := newTestGitRepo(t)
+				sub := clitest.NewGitRepo(t)
 				sub.CommitFile("file.txt", "original", "base")
 				repo.Run("-c", "protocol.file.allow=always", "submodule", "add", sub.Dir, "sub")
 				repo.Run("commit", "-m", "add submodule")
@@ -1898,7 +1899,7 @@ func TestFixJobDirectExistingEdits(t *testing.T) {
 func TestRunFixStep_UncommittedChanges(t *testing.T) {
 	for _, outcome := range []string{"restored", "restaged", "snapshot error", "other edits remain", "hidden untracked"} {
 		t.Run(outcome, func(t *testing.T) {
-			repo := createTestRepo(t, map[string]string{"file": "base"})
+			repo := clitest.CreateTestRepo(t, map[string]string{"file": "base"})
 			hidden := outcome == "hidden untracked"
 			if hidden {
 				repo.Run("config", "status.showUntrackedFiles", "no")
@@ -1928,8 +1929,8 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 				}
 				return "", nil
 			}}
-			ts, _ := newMockServer(t, MockServerOpts{})
-			patchServerAddr(t, ts.URL)
+			ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{})
+			clitest.PatchServerAddr(t, ts.URL)
 			var out bytes.Buffer
 			cmd := &cobra.Command{}
 			cmd.SetOut(&out)
@@ -1970,13 +1971,13 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 		{"submodule", "sub", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := createTestRepo(t, map[string]string{"file": "base"})
+			repo := clitest.CreateTestRepo(t, map[string]string{"file": "base"})
 			repo.WriteFile("private-notes.py", "notes")
 			if tc.name == "stage nested repo" {
-				sub := createTestRepo(t, map[string]string{"a": "base"})
+				sub := clitest.CreateTestRepo(t, map[string]string{"a": "base"})
 				repo.Run("clone", sub.Dir, tc.path)
 			} else if tc.path == "sub" {
-				sub := createTestRepo(t, map[string]string{"a": "base"})
+				sub := clitest.CreateTestRepo(t, map[string]string{"a": "base"})
 				sub.CommitFile("b", "more", "second")
 				repo.Run("-c", "protocol.file.allow=always", "submodule", "add", sub.Dir, "sub")
 				repo.Run("commit", "-m", "add submodule")
@@ -2026,7 +2027,7 @@ func (a editingTestAgent) Review(ctx context.Context, root, sha, prompt string, 
 }
 
 func TestFixJobDirect_RetryThreadsCapturedSessionID(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.Run("commit", "--allow-empty", "-m", "base")
 	dir := repo.Dir
 	tester := editingTestAgent{agent.NewTestAgent()}
@@ -2059,7 +2060,7 @@ func TestFixJobDirect_SnapshotFailure(t *testing.T) {
 		{name: "after backup inherits a commit", handoff: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 			var committed, queued string
 			calls := 0
 			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
@@ -2090,7 +2091,7 @@ func TestFixJobDirect_SnapshotFailure(t *testing.T) {
 // If a commit retry replaces the initial fix report, the persisted outcome can
 // lose the agent's fixed/skipped disposition.
 func TestFixJobDirect_RetryPreservesInitialAndFinalAgentOutput(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 	calls := 0
 	ag := &agent.FakeAgent{
 		NameStr: "test",
@@ -2391,7 +2392,7 @@ func TestFormatJobIDs(t *testing.T) {
 }
 
 func TestEnqueueIfNeededSkipsWhenJobExists(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	sha := "abc123def456"
 
 	var enqueueCalls atomic.Int32
@@ -2411,7 +2412,7 @@ func TestEnqueueIfNeededSkipsWhenJobExists(t *testing.T) {
 		}
 	}))
 	defer ts.Close()
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
 	err := enqueueIfNeeded(t.Context(), ts.URL, repo.Dir, sha)
 	require.NoError(t, err, "enqueueIfNeeded: %v")
@@ -2428,7 +2429,7 @@ func TestEnqueueIfNeededReturnsAuthDeniedDuringJobProbe(t *testing.T) {
 	var sleepCalls atomic.Int32
 	fixDaemonSleep = func(time.Duration) { sleepCalls.Add(1) }
 
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	sha := repo.Run("rev-parse", "HEAD")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -2460,7 +2461,7 @@ func TestHasJobForSHAContextReturnsAccessDeniedOnUnauthorized(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer ts.Close()
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
 	_, err := hasJobForSHAContext(t.Context(), ts.URL, "synthetic-sha")
 	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
@@ -2471,14 +2472,14 @@ func TestHasJobResponseContextReturnsAccessDeniedOnUnauthorized(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer ts.Close()
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
 	_, err := hasJobResponseContext(t.Context(), ts.URL, 123, "roborev-fix", "Fix applied")
 	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
 }
 
 func TestEnqueueIfNeededAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	sha := repo.Run("rev-parse", "HEAD")
 
 	var firstPostCount atomic.Int32
@@ -2488,7 +2489,7 @@ func TestEnqueueIfNeededAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
 	startServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJobs(w, nil)
+			clitest.WriteJobs(w, nil)
 		case "/api/enqueue":
 			firstPostCount.Add(1)
 			jobExists.Store(true)
@@ -2506,7 +2507,7 @@ func TestEnqueueIfNeededAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
 			if jobExists.Load() {
 				jobs = append(jobs, storage.ReviewJob{ID: 42, GitRef: sha})
 			}
-			writeJobs(w, jobs)
+			clitest.WriteJobs(w, jobs)
 		case "/api/enqueue":
 			recoveryPostCount.Add(1)
 			w.WriteHeader(http.StatusCreated)
@@ -2530,7 +2531,7 @@ func TestEnqueueIfNeededAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
 }
 
 func TestEnqueueIfNeededSkipsEnqueueAfterTransientProbeFailure(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	sha := repo.Run("rev-parse", "HEAD")
 
 	// The patch restores both probe settings when the test ends.
@@ -2547,7 +2548,7 @@ func TestEnqueueIfNeededSkipsEnqueueAfterTransientProbeFailure(t *testing.T) {
 				closeConnNoResponse(t, w)
 				return
 			}
-			writeJobs(w, []storage.ReviewJob{{ID: 42, GitRef: sha}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 42, GitRef: sha}})
 		case "/api/enqueue":
 			enqueueCalls.Add(1)
 			w.WriteHeader(http.StatusCreated)
@@ -2566,7 +2567,7 @@ func TestEnqueueIfNeededSkipsEnqueueAfterTransientProbeFailure(t *testing.T) {
 }
 
 func TestEnqueueIfNeededVerificationFailureReturnsErrorWithoutDuplicatePost(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	sha := repo.Run("rev-parse", "HEAD")
 
 	var firstPostCount atomic.Int32
@@ -2575,7 +2576,7 @@ func TestEnqueueIfNeededVerificationFailureReturnsErrorWithoutDuplicatePost(t *t
 	startServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJobs(w, nil)
+			clitest.WriteJobs(w, nil)
 		case "/api/enqueue":
 			firstPostCount.Add(1)
 			closeConnNoResponse(t, w)
@@ -2613,7 +2614,7 @@ func TestEnqueueIfNeededVerificationFailureReturnsErrorWithoutDuplicatePost(t *t
 }
 
 func TestEnqueueIfNeededDeadlineExceededCancelsProbeRequest(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	sha := repo.Run("rev-parse", "HEAD")
 
 	patchFixDaemonRetryForTest(t, func() error {
@@ -2645,7 +2646,7 @@ func TestEnqueueIfNeededDeadlineExceededCancelsProbeRequest(t *testing.T) {
 }
 
 func TestEnqueueIfNeededRefreshesProbeAddressAfterConnectionError(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	sha := repo.Run("rev-parse", "HEAD")
 
 	oldProbeAttempts := enqueueIfNeededProbeAttempts
@@ -2664,7 +2665,7 @@ func TestEnqueueIfNeededRefreshesProbeAddressAfterConnectionError(t *testing.T) 
 		switch r.URL.Path {
 		case "/api/jobs":
 			jobsCalls.Add(1)
-			writeJobs(w, []storage.ReviewJob{{ID: 42, GitRef: sha}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 42, GitRef: sha}})
 		case "/api/enqueue":
 			enqueueCalls.Add(1)
 			w.WriteHeader(http.StatusCreated)
@@ -2728,7 +2729,7 @@ func TestQueryOpenJobIDsDeadlineExceededCancelsRequest(t *testing.T) {
 }
 
 func TestRunFixList(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 
 	t.Run("finds a committed review from another clone", func(t *testing.T) {
 		other := t.TempDir()
@@ -2741,13 +2742,13 @@ func TestRunFixList(t *testing.T) {
 				{ID: 42, RepoPath: other, GitRef: repo.HeadSHA(), Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
 			}},
 		}
-		newMockDaemonBuilder(t).
+		clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/jobs", jobs.handle).
 			WithReview(49, "Missing validation").
 			WithReview(42, "Missing error handling").
 			Build()
 
-		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			return runFixList(cmd, "", false, false, false, false)
 		})
 		require.NoError(t, err)
@@ -2761,9 +2762,9 @@ func TestRunFixList(t *testing.T) {
 			{ID: 43, GitRef: missing, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
 			{ID: 44, GitRef: repo.HeadSHA() + ".." + missing, Status: storage.JobStatusDone, JobType: storage.JobTypeRange, Verdict: new("F")},
 		}}}
-		newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).Build()
+		clitest.NewMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).Build()
 
-		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err)
@@ -2786,12 +2787,12 @@ func TestRunFixList(t *testing.T) {
 			job(47, branch, fetched),
 			job(48, "missing-here", repo.HeadSHA()),
 		}}}
-		newMockDaemonBuilder(t).
+		clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/jobs", jobs.handle).
 			WithReview(46, "Missing error handling").
 			Build()
 
-		_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err)
@@ -2802,12 +2803,12 @@ func TestRunFixList(t *testing.T) {
 		jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
 			{ID: 45, RepoPath: repo.Dir + "/", GitRef: strings.Repeat("a", 40), Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
 		}}}
-		newMockDaemonBuilder(t).
+		clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/jobs", jobs.handle).
 			WithReview(45, "Missing error handling").
 			Build()
 
-		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err)
@@ -2818,7 +2819,7 @@ func TestRunFixList(t *testing.T) {
 		finishedAt := time.Date(2024, 6, 15, 10, 30, 0, 0, time.UTC)
 		verdict := "F"
 
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{{
 				ID:            42,
 				RepoPath:      repo.Dir,
@@ -2834,9 +2835,9 @@ func TestRunFixList(t *testing.T) {
 			}}).
 			WithReview(42, "Found \u202e3 issues:\n- Missing error handling\n- Unused variable").
 			Build()
-			// ServerAddr is patched by daemonFromHandler called inside Build()
+			// ServerAddr is patched by DaemonFromHandler called inside Build()
 
-		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err, "runFixList")
@@ -2862,7 +2863,7 @@ func TestRunFixList(t *testing.T) {
 	t.Run("names the type and files of analysis jobs", func(t *testing.T) {
 		// Older jobs have no saved analysis type or files.
 		prefix := analyze.BuildOutputPrefix("refactor", []string{"a.go", "pkg/b.go"})
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{{
 				ID:           43,
 				RepoPath:     repo.Dir,
@@ -2875,7 +2876,7 @@ func TestRunFixList(t *testing.T) {
 			WithReview(43, prefix+"**CODE SMELLS:**\n\n- **Severity**:\n\n**Unchecked error in save() loses data**\n\nReturn it.").
 			Build()
 
-		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err)
@@ -2889,7 +2890,7 @@ func TestRunFixList(t *testing.T) {
 	t.Run("summarizes compact jobs from their header", func(t *testing.T) {
 		verdict := "F"
 		prefix := buildCompactOutputPrefix(2, "", []int64{1, 2})
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{{
 				ID:           44,
 				RepoPath:     repo.Dir,
@@ -2903,7 +2904,7 @@ func TestRunFixList(t *testing.T) {
 			WithReview(44, prefix+"Remaining finding.").
 			Build()
 
-		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err)
@@ -2921,7 +2922,7 @@ func TestRunFixList(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				prefix := analyze.BuildOutputPrefix("refactor", []string{tc.file})
-				_ = newMockDaemonBuilder(t).
+				_ = clitest.NewMockDaemonBuilder(t).
 					WithJobs([]storage.ReviewJob{{
 						ID:            45,
 						RepoPath:      repo.Dir,
@@ -2935,7 +2936,7 @@ func TestRunFixList(t *testing.T) {
 					WithReview(45, prefix+"Finding.").
 					Build()
 
-				out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+				out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 					return runFixList(cmd, "", true, false, false, false)
 				})
 				require.NoError(t, err)
@@ -2946,11 +2947,11 @@ func TestRunFixList(t *testing.T) {
 	})
 
 	t.Run("no open jobs", func(t *testing.T) {
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{}).
 			Build()
 
-		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err, "runFixList")
@@ -2966,14 +2967,14 @@ func TestRunFixList(t *testing.T) {
 			{ID: 20, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
 			{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
 		}}}
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/jobs", jobs.handle).
 			WithReview(30, "findings").
 			WithReview(20, "findings").
 			WithReview(10, "findings").
 			Build()
 
-		_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			return runFixList(cmd, "", true, false, true, false)
 		})
 		require.NoError(t, err, "runFixList: %v")
@@ -3014,9 +3015,9 @@ func TestTruncateString(t *testing.T) {
 
 // setupWorktree creates a main repo with a commit and a worktree, returning
 // the main repo and the worktree directory path.
-func setupWorktree(t *testing.T) (mainRepo *TestGitRepo, worktreeDir string) {
+func setupWorktree(t *testing.T) (mainRepo *clitest.GitRepo, worktreeDir string) {
 	t.Helper()
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial")
 
 	wtDir := t.TempDir()
@@ -3030,11 +3031,11 @@ func setupWorktree(t *testing.T) (mainRepo *TestGitRepo, worktreeDir string) {
 func setupWorktreeMockDaemon(t *testing.T) (receivedRepo *string) {
 	t.Helper()
 	var repo string
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			repo = r.URL.Query().Get("repo")
 			assert.Empty(t, r.URL.Query().Get("include_findings"))
-			writeJobs(w, nil)
+			clitest.WriteJobs(w, nil)
 		}).
 		Build()
 	return &repo
@@ -3044,7 +3045,7 @@ func TestFixWorktreeRepoResolution(t *testing.T) {
 	t.Run("runFixList sends main repo path", func(t *testing.T) {
 		receivedRepo := setupWorktreeMockDaemon(t)
 		repo, worktreeDir := setupWorktree(t)
-		chdir(t, worktreeDir)
+		clitest.Chdir(t, worktreeDir)
 
 		cmd := &cobra.Command{}
 		var buf bytes.Buffer
@@ -3058,7 +3059,7 @@ func TestFixWorktreeRepoResolution(t *testing.T) {
 	t.Run("runFixOpen sends main repo path", func(t *testing.T) {
 		receivedRepo := setupWorktreeMockDaemon(t)
 		repo, worktreeDir := setupWorktree(t)
-		chdir(t, worktreeDir)
+		clitest.Chdir(t, worktreeDir)
 
 		cmd := &cobra.Command{}
 		var buf bytes.Buffer
@@ -3074,7 +3075,7 @@ func TestFixWorktreeRepoResolution(t *testing.T) {
 	t.Run("runFixBatch sends main repo path", func(t *testing.T) {
 		receivedRepo := setupWorktreeMockDaemon(t)
 		repo, worktreeDir := setupWorktree(t)
-		chdir(t, worktreeDir)
+		clitest.Chdir(t, worktreeDir)
 
 		cmd := &cobra.Command{}
 		var buf bytes.Buffer
@@ -3091,7 +3092,7 @@ func TestFixWorktreeRepoResolution(t *testing.T) {
 
 func TestResolveCurrentRepoRoots(t *testing.T) {
 	repo, worktreeDir := setupWorktree(t)
-	chdir(t, worktreeDir)
+	clitest.Chdir(t, worktreeDir)
 
 	resolvedWorktreeDir, err := filepath.EvalSymlinks(worktreeDir)
 	require.NoError(t, err)
@@ -3109,30 +3110,30 @@ func TestResolveCurrentBranchFilter(t *testing.T) {
 	})
 
 	t.Run("returns explicit branch", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.CommitFile("a.txt", "a", "initial")
 		assert.Equal(t, "feature/custom", resolveCurrentBranchFilter(t.Context(), repo.Dir, "feature/custom", false))
 	})
 
 	t.Run("returns empty string for all branches", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.CommitFile("a.txt", "a", "initial")
 		assert.Empty(t, resolveCurrentBranchFilter(t.Context(), repo.Dir, "", true))
 	})
 }
 
 func TestFixSingleJobSkipsPassVerdict(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{
+	repo := clitest.CreateTestRepo(t, map[string]string{
 		"main.go": "package main\n",
 	})
 
 	var closeCalls atomic.Int32
 	var agentCalled atomic.Int32
 
-	ts, _ := newMockServer(t, MockServerOpts{
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		ReviewOutput: "No issues found.",
 		OnJobs: func(w http.ResponseWriter, r *http.Request) {
-			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
 		},
 	})
 	// Wrap the server to track close calls
@@ -3158,9 +3159,9 @@ func TestFixSingleJobSkipsPassVerdict(t *testing.T) {
 		io.Copy(w, resp.Body)
 	}))
 	t.Cleanup(wrapper.Close)
-	patchServerAddr(t, wrapper.URL)
+	clitest.PatchServerAddr(t, wrapper.URL)
 
-	cmd, output := newTestCmd(t)
+	cmd, output := clitest.NewTestCmd(t)
 
 	// Use a fake agent that tracks invocations
 	agent.RegisterForTest(t, &agent.FakeAgent{
@@ -3184,7 +3185,7 @@ func TestFixSingleJobSkipsPassVerdict(t *testing.T) {
 }
 
 func TestFixBatchSkipsPassVerdict(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{
+	repo := clitest.CreateTestRepo(t, map[string]string{
 		"main.go": "package main\n",
 	})
 
@@ -3193,27 +3194,27 @@ func TestFixBatchSkipsPassVerdict(t *testing.T) {
 
 	passVerdict := "P"
 
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()
 			if q.Get("id") == "10" {
-				writeJobs(w, []storage.ReviewJob{{ID: 10, Status: storage.JobStatusDone, Agent: "test", Verdict: &passVerdict}})
+				clitest.WriteJobs(w, []storage.ReviewJob{{ID: 10, Status: storage.JobStatusDone, Agent: "test", Verdict: &passVerdict}})
 			} else if q.Get("id") == "20" {
-				writeJobs(w, []storage.ReviewJob{{ID: 20, Status: storage.JobStatusDone, Agent: "test"}})
+				clitest.WriteJobs(w, []storage.ReviewJob{{ID: 20, Status: storage.JobStatusDone, Agent: "test"}})
 			} else {
-				writeJobs(w, nil)
+				clitest.WriteJobs(w, nil)
 			}
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			jobID := r.URL.Query().Get("job_id")
 			if jobID == "10" {
-				writeJSON(w, storage.Review{
+				clitest.WriteJSON(w, storage.Review{
 					VerdictBool: testutil.ReviewFixtureVerdict("No issues found."),
 					JobID:       10,
 					Output:      "No issues found.",
 				})
 			} else {
-				writeJSON(w, storage.Review{
+				clitest.WriteJSON(w, storage.Review{
 					VerdictBool: testutil.ReviewFixtureVerdict("## Issues\n- Bug in foo.go"),
 					JobID:       20,
 					Output:      "## Issues\n- Bug in foo.go",
@@ -3233,7 +3234,7 @@ func TestFixBatchSkipsPassVerdict(t *testing.T) {
 		}).
 		Build()
 
-	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		return runFixBatch(
 			cmd,
 			[]int64{10, 20},
@@ -3262,7 +3263,7 @@ func TestFixBatchSkipsPassVerdict(t *testing.T) {
 // initial set, picking up new jobs that appeared mid-run. This mirrors
 // the keep-going behavior of runFixOpen.
 func TestRunFixBatchRequery(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	repoBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
 	failVerdict := "F"
 
@@ -3275,14 +3276,14 @@ func TestRunFixBatchRequery(t *testing.T) {
 			{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 		},
 	}}
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", jobs.handle).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, findingsReview)
+			clitest.WriteJSON(w, findingsReview)
 		}).
 		Build()
 
-	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		tracker := &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard}
 		return runFixBatch(cmd, nil, "", false, false, false, 1,
 			fixOptions{agentName: "test", reasoning: "fast"}, tracker)
@@ -3297,12 +3298,12 @@ func TestRunFixBatchRequery(t *testing.T) {
 
 func setupFixErrorMockDaemon(t *testing.T, processedJobs *[]int64, mu *sync.Mutex) {
 	t.Helper()
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()
 			jobIDStr := q.Get("id")
 			if jobIDStr == "" {
-				writeJobs(w, nil)
+				clitest.WriteJobs(w, nil)
 				return
 			}
 			var id int64
@@ -3317,12 +3318,12 @@ func setupFixErrorMockDaemon(t *testing.T, processedJobs *[]int64, mu *sync.Mute
 			if id == 20 {
 				status = storage.JobStatusRunning
 			}
-			writeJobs(w, []storage.ReviewJob{
+			clitest.WriteJobs(w, []storage.ReviewJob{
 				{ID: id, Status: status, Agent: "test"},
 			})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, findingsReview)
+			clitest.WriteJSON(w, findingsReview)
 		}).
 		Build()
 }
@@ -3330,13 +3331,13 @@ func setupFixErrorMockDaemon(t *testing.T, processedJobs *[]int64, mu *sync.Mute
 func TestRunFixWithSeenExplicitAbortsOnError(t *testing.T) {
 	// Explicit job IDs (seen == nil): failure should return an error
 	// so the CLI exits non-zero for scripting/CI reliability.
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 
 	var processedJobs []int64
 	var mu sync.Mutex
 	setupFixErrorMockDaemon(t, &processedJobs, &mu)
 
-	_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		tracker := &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard}
 		return runFixWithSeen(cmd, []int64{10, 20, 30}, fixOptions{
 			agentName: "test",
@@ -3356,14 +3357,14 @@ func TestRunFixWithSeenExplicitAbortsOnError(t *testing.T) {
 func TestRunFixWithSeenDiscoveryContinuesOnError(t *testing.T) {
 	// Discovery mode (seen != nil): failure should warn and continue
 	// best-effort so the re-query loop processes remaining jobs.
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 
 	var processedJobs []int64
 	var mu sync.Mutex
 	setupFixErrorMockDaemon(t, &processedJobs, &mu)
 
 	seen := make(map[int64]bool)
-	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		tracker := &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard}
 		return runFixWithSeen(cmd, []int64{10, 20, 30}, fixOptions{
 			agentName: "test",
@@ -3386,7 +3387,7 @@ func TestRunFixWithSeenDiscoveryContinuesOnError(t *testing.T) {
 }
 
 func TestRunFixWithSeenDiscoveryAbortsOnConnectionError(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 
 	patchFixDaemonRetryForTest(t, func() error {
 		return nil
@@ -3394,7 +3395,7 @@ func TestRunFixWithSeenDiscoveryAbortsOnConnectionError(t *testing.T) {
 
 	deadURL := "http://127.0.0.1:1"
 	var daemonDead atomic.Bool
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			if daemonDead.Load() {
 				// Simulate dead daemon: hijack connection and close it
@@ -3407,10 +3408,10 @@ func TestRunFixWithSeenDiscoveryAbortsOnConnectionError(t *testing.T) {
 				}
 				return
 			}
-			writeJobs(w, []storage.ReviewJob{{ID: 10, Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 10, Status: storage.JobStatusDone, Agent: "test"}})
 			// Simulate daemon death after responding
 			daemonDead.Store(true)
-			removeAllDaemonFiles(t)
+			clitest.RemoveAllDaemonFiles(t)
 			lifecycle.ServerAddr = deadURL
 			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 				return nil, os.ErrNotExist
@@ -3429,7 +3430,7 @@ func TestRunFixWithSeenDiscoveryAbortsOnConnectionError(t *testing.T) {
 		Build()
 
 	seen := make(map[int64]bool)
-	_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		tracker := &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard}
 		return runFixWithSeen(cmd, []int64{10, 20}, fixOptions{
 			agentName: "test",
@@ -3579,7 +3580,7 @@ func reachableIDs(t *testing.T, repoDir, branchOverride string, jobs []storage.R
 }
 
 func TestFilterReachableJobs(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	mainSHA := repo.CommitFile("a.txt", "a", "commit on main")
 
 	// Detect the default branch name (may be "main" or "master")
@@ -3755,7 +3756,7 @@ func TestFilterReachableJobs(t *testing.T) {
 }
 
 func TestFilterReachableJobsDetachedHead(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	baseSHA := repo.CommitFile("a.txt", "a", "initial")
 	defaultBranch := strings.TrimSpace(
 		repo.Run("rev-parse", "--abbrev-ref", "HEAD"),
@@ -3812,7 +3813,7 @@ func TestFilterReachableJobsDetachedHead(t *testing.T) {
 }
 
 func TestFilterReachableJobsDetachedMergeHead(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	baseSHA := repo.CommitFile("base.txt", "base", "base")
 
 	repo.Run("checkout", "-b", "feature-side")
@@ -3843,7 +3844,7 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 	)
 
 	// The worktree is on wt-branch; commit there.
-	wtSHA := (&TestGitRepo{Dir: worktreeDir, t: t}).CommitFile("wt-file.txt", "wt", "worktree commit")
+	wtSHA := (&clitest.GitRepo{Dir: worktreeDir, T: t}).CommitFile("wt-file.txt", "wt", "worktree commit")
 
 	failVerdict := "F"
 	// Return jobs for both branches
@@ -3852,10 +3853,10 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 		{ID: 200, Status: storage.JobStatusDone, Agent: "test", GitRef: wtSHA, Branch: "wt-branch", JobType: storage.JobTypeReview, Verdict: &failVerdict},
 	}}}
 
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", jobs.handle).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, findingsReview)
+			clitest.WriteJSON(w, findingsReview)
 		}).
 		Build()
 
@@ -3879,7 +3880,7 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 // reviewed on a feature branch, even when those commits are reachable
 // from HEAD via a merge. Jobs are scoped by their stored Branch field.
 func TestRunFixOpenExcludesMergedBranchJobs(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("base.txt", "base", "initial commit")
 
 	defaultBranch := strings.TrimSpace(
@@ -3901,10 +3902,10 @@ func TestRunFixOpenExcludesMergedBranchJobs(t *testing.T) {
 		{ID: 300, Status: storage.JobStatusDone, Agent: "test", GitRef: featureSHA, Branch: "feature/widget", JobType: storage.JobTypeReview, Verdict: &failVerdict},
 	}}}
 
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", jobs.handle).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, findingsReview)
+			clitest.WriteJSON(w, findingsReview)
 		}).
 		Build()
 
@@ -3924,7 +3925,7 @@ func TestRunFixOpenExcludesMergedBranchJobs(t *testing.T) {
 // SHAs are reachable from HEAD. Branchless concrete refs are included only
 // when they are outside trunk history.
 func TestFilterReachableJobsFeatureBranch(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	baseSHA := repo.CommitFile("base.txt", "base", "base commit")
 
 	defaultBranch := strings.TrimSpace(
@@ -4016,7 +4017,7 @@ func TestFixCmd_BatchSizeAcceptsBranchFlags(t *testing.T) {
 }
 
 func TestFixSingleJobAbortsOnSessionLimit(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 
 	originalAgent, err := agent.Get("test")
 	require.NoError(t, err, "get test agent")
@@ -4028,15 +4029,15 @@ func TestFixSingleJobAbortsOnSessionLimit(t *testing.T) {
 	})
 	t.Cleanup(func() { agent.Register(originalAgent) })
 
-	ts, _ := newMockServer(t, MockServerOpts{
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		ReviewOutput: "## Issues\n- Found issue",
 		OnJobs: func(w http.ResponseWriter, r *http.Request) {
-			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
 		},
 	})
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 
 	resetAt := time.Now().Add(2*time.Hour + 13*time.Minute)
 	classifyCalls := 0
@@ -4071,7 +4072,7 @@ func TestFixSingleJobAbortsOnSessionLimit(t *testing.T) {
 }
 
 func TestRunFixBatchAbortsOnQuotaError(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 
 	originalAgent, err := agent.Get("test")
 	require.NoError(t, err, "get test agent")
@@ -4087,7 +4088,7 @@ func TestRunFixBatchAbortsOnQuotaError(t *testing.T) {
 
 	var mu sync.Mutex
 	var reviewedJobIDs []int64
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			id := r.URL.Query().Get("id")
 			switch id {
@@ -4096,9 +4097,9 @@ func TestRunFixBatchAbortsOnQuotaError(t *testing.T) {
 				if id == "20" {
 					idNum = 20
 				}
-				writeJobs(w, []storage.ReviewJob{{ID: idNum, Status: storage.JobStatusDone, Agent: "test"}})
+				clitest.WriteJobs(w, []storage.ReviewJob{{ID: idNum, Status: storage.JobStatusDone, Agent: "test"}})
 			default:
-				writeJobs(w, nil)
+				clitest.WriteJobs(w, nil)
 			}
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
@@ -4111,7 +4112,7 @@ func TestRunFixBatchAbortsOnQuotaError(t *testing.T) {
 				reviewedJobIDs = append(reviewedJobIDs, 20)
 			}
 			mu.Unlock()
-			writeJSON(w, storage.Review{
+			clitest.WriteJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("## Issues\n- Bug"),
 				JobID:       10,
 				Output:      "## Issues\n- Bug",
@@ -4137,7 +4138,7 @@ func TestRunFixBatchAbortsOnQuotaError(t *testing.T) {
 	base, err := resolveFixAgent(repo.Dir, opts)
 	require.NoError(t, err, "resolveFixAgent")
 
-	_, err = runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	_, err = clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		// batchSize=1 forces one job per agent call. With batchSize=0,
 		// runFixBatch may pack both jobs into a single batch, making
 		// agentCalls=1 ambiguous between "aborted before second batch"
@@ -4178,7 +4179,7 @@ func TestRunFixWithSeenDiscoveryAbortsOnAgentLimit(t *testing.T) {
 	// per-job errors, but agent quota/session-limit aborts must
 	// propagate so the re-query loop doesn't keep invoking the
 	// exhausted agent.
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 
 	originalAgent, err := agent.Get("test")
 	require.NoError(t, err, "get test agent")
@@ -4192,7 +4193,7 @@ func TestRunFixWithSeenDiscoveryAbortsOnAgentLimit(t *testing.T) {
 	})
 	t.Cleanup(func() { agent.Register(originalAgent) })
 
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			id := r.URL.Query().Get("id")
 			var idNum int64
@@ -4202,13 +4203,13 @@ func TestRunFixWithSeenDiscoveryAbortsOnAgentLimit(t *testing.T) {
 			case "20":
 				idNum = 20
 			default:
-				writeJobs(w, nil)
+				clitest.WriteJobs(w, nil)
 				return
 			}
-			writeJobs(w, []storage.ReviewJob{{ID: idNum, Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: idNum, Status: storage.JobStatusDone, Agent: "test"}})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, storage.Review{
+			clitest.WriteJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("## Issues\n- Bug"), Output: "## Issues\n- Bug",
 			})
 		}).
@@ -4230,7 +4231,7 @@ func TestRunFixWithSeenDiscoveryAbortsOnAgentLimit(t *testing.T) {
 	}
 
 	seen := make(map[int64]bool)
-	_, err = runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	_, err = clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		base, baseErr := resolveFixAgent(repo.Dir, opts)
 		require.NoError(t, baseErr, "resolveFixAgent")
 		tracker := &fixSessionTracker{base: base, out: io.Discard}
@@ -4256,7 +4257,7 @@ func TestFixJobDirect_RetryClassifiesAgentLimit(t *testing.T) {
 	// uncommitted changes: once for the fix, once with commit
 	// instructions. A quota or session-limit error on that second
 	// call must produce *agentLimitError, not a swallowed warning.
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.Run("commit", "--allow-empty", "-m", "base")
 	dir := repo.Dir
 
@@ -4321,22 +4322,22 @@ func TestCoreActionFixReadAndCommit(t *testing.T) {
 	for _, batch := range []bool{false, true} {
 		for _, outcome := range []string{"commit", "stdout commit", "quiet commit", "no change"} {
 			t.Run(map[bool]string{false: "single", true: "batch"}[batch]+"/"+outcome, func(t *testing.T) {
-				resetCLIUse(t)
+				clitest.ResetCLIUse(t)
 				session.CLIOutputIsTerminal = func(w io.Writer) bool {
 					return outcome == "stdout commit" && w == os.Stdout || outcome != "stdout commit" && w == os.Stderr
 				}
 				t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-				repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+				repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 				before := repo.HeadSHA()
-				md, rec := newCLIUseDaemon(t, MockRefineHooks{}, nil)
-				md.State.mu.Lock()
-				md.State.jobs[100] = &storage.ReviewJob{ID: 100, GitRef: "def456", JobType: storage.JobTypeReview, Agent: "test", Status: storage.JobStatusDone}
-				md.State.reviews["def456"] = &storage.Review{ID: 2, JobID: 100, Agent: "test", Output: "Finding"}
-				md.State.jobs[99] = &storage.ReviewJob{ID: 99, GitRef: "abc123", JobType: storage.JobTypeReview, Agent: "test", Status: storage.JobStatusDone}
-				md.State.reviews["abc123"] = &storage.Review{ID: 1, JobID: 99, Agent: "test", Output: "Finding"}
-				md.State.mu.Unlock()
-				patchServerAddr(t, md.Server.URL)
-				ep := mustParseEndpoint(t, md.Server.URL)
+				md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+				md.State.Mu.Lock()
+				md.State.Jobs[100] = &storage.ReviewJob{ID: 100, GitRef: "def456", JobType: storage.JobTypeReview, Agent: "test", Status: storage.JobStatusDone}
+				md.State.Reviews["def456"] = &storage.Review{ID: 2, JobID: 100, Agent: "test", Output: "Finding"}
+				md.State.Jobs[99] = &storage.ReviewJob{ID: 99, GitRef: "abc123", JobType: storage.JobTypeReview, Agent: "test", Status: storage.JobStatusDone}
+				md.State.Reviews["abc123"] = &storage.Review{ID: 1, JobID: 99, Agent: "test", Output: "Finding"}
+				md.State.Mu.Unlock()
+				clitest.PatchServerAddr(t, md.Server.URL)
+				ep := clitest.MustParseEndpoint(t, md.Server.URL)
 				session.CLIUseEndpoint.Store(&ep)
 				fixAgent := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, dir, _, _ string, _ io.Writer) (string, error) {
 					if outcome == "no change" {
@@ -4349,7 +4350,7 @@ func TestCoreActionFixReadAndCommit(t *testing.T) {
 				tracker := &fixSessionTracker{base: fixAgent, out: io.Discard}
 				opts := fixOptions{agentName: "test", quiet: outcome == "quiet commit", classify: agent.ClassifyLimit}
 				var err error
-				output, confirmation := captureStdoutStderr(t, func() {
+				output, confirmation := clitest.CaptureStdoutStderr(t, func() {
 					if batch {
 						roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
 						err = processFixBatch(t.Context(), cmd, roots, []int64{99, 100}, 1, opts, tracker)
@@ -4364,8 +4365,8 @@ func TestCoreActionFixReadAndCommit(t *testing.T) {
 				if outcome == "quiet commit" {
 					assert.Empty(t, output)
 					assert.Empty(t, confirmation)
-					drainCLIReports()
-					assert.Empty(t, rec.telemetryPosts())
+					clitest.DrainCLIReports()
+					assert.Empty(t, rec.TelemetryPosts())
 					return
 				}
 				assert.Contains(t, output, "Finding")
@@ -4386,21 +4387,21 @@ func TestCoreActionFixReadAndCommit(t *testing.T) {
 					}
 				}
 				if len(events) == 0 {
-					drainCLIReports()
+					clitest.DrainCLIReports()
 				} else {
 					// Action reports cross the mock daemon socket.
-					require.Eventually(t, func() bool { return len(rec.telemetryPosts()) == len(events) }, 5*time.Second, 10*time.Millisecond)
+					require.Eventually(t, func() bool { return len(rec.TelemetryPosts()) == len(events) }, 5*time.Second, 10*time.Millisecond)
 				}
-				posts := rec.telemetryPosts()
+				posts := rec.TelemetryPosts()
 				require.Len(t, posts, len(events))
 				var actualEvents []string
 				for _, post := range posts {
 					var body struct {
 						Event string `json:"event"`
 					}
-					require.NoError(t, json.Unmarshal([]byte(post.body), &body))
+					require.NoError(t, json.Unmarshal([]byte(post.Body), &body))
 					actualEvents = append(actualEvents, body.Event)
-					assert.JSONEq(t, `{"event":"`+body.Event+`","properties":{"surface":"cli"}}`, post.body)
+					assert.JSONEq(t, `{"event":"`+body.Event+`","properties":{"surface":"cli"}}`, post.Body)
 				}
 				assert.ElementsMatch(t, events, actualEvents)
 			})
@@ -4424,14 +4425,14 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 		t.Run(tc.mode+"/"+tc.state, func(t *testing.T) {
 			dir := t.TempDir()
 			if tc.state == "inside" {
-				dir = createTestRepo(t, map[string]string{"f.txt": "x"}).Dir
+				dir = clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"}).Dir
 			}
 			var calls atomic.Int32
-			newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+			clitest.NewMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 				q := r.URL.Query()
 				resp := map[string]any{"jobs": []storage.ReviewJob{}}
 				if q.Get("id") != "" {
-					writeJSON(w, resp)
+					clitest.WriteJSON(w, resp)
 					return
 				}
 				switch n := calls.Add(1); {
@@ -4454,10 +4455,10 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 						resp["filtered_stats"] = storage.JobStats{Total: new(0), RepoCount: new(0)}
 					}
 				}
-				writeJSON(w, resp)
+				clitest.WriteJSON(w, resp)
 			}).Build()
 			var stderr bytes.Buffer
-			out, err := runWithOutput(t, dir, func(cmd *cobra.Command) error {
+			out, err := clitest.RunWithOutput(t, dir, func(cmd *cobra.Command) error {
 				cwd, err := os.Getwd()
 				require.NoError(t, err)
 				dir = cwd
@@ -4492,7 +4493,7 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 }
 
 func TestOtherCloneJobAppliesRequiresEndpoint(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"file": "text"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"file": "text"})
 	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: "HEAD...HEAD"})
 	require.NoError(t, err)
 	assert.True(t, applies)
@@ -4504,7 +4505,7 @@ func TestOtherCloneJobAppliesRequiresEndpoint(t *testing.T) {
 }
 
 func TestOtherCloneJobAppliesSkipsCompact(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"file": "text"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"file": "text"})
 	job := storage.ReviewJob{GitRef: repo.HeadSHA(), JobType: storage.JobTypeReview}
 	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, job)
 	require.NoError(t, err)
@@ -4516,11 +4517,11 @@ func TestOtherCloneJobAppliesSkipsCompact(t *testing.T) {
 }
 
 func TestDropOtherCloneJobsMatchingPath(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"file": "text"})
-	local, remote := testUUID("local"), testUUID("remote")
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
-			writeJSON(w, storage.DaemonStatus{MachineID: &local})
+	repo := clitest.CreateTestRepo(t, map[string]string{"file": "text"})
+	local, remote := clitest.UUID("local"), clitest.UUID("remote")
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
+			clitest.WriteJSON(w, storage.DaemonStatus{MachineID: &local})
 			return true
 		},
 	})
@@ -4545,13 +4546,13 @@ func markIncompletePanel(r *storage.Review) {
 }
 
 func TestIncompletePanelFix(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	review := storage.Review{JobID: 42, Job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusDone, Verdict: new("F"), Agent: "test", GitRef: repo.HeadSHA()}}
 	markIncompletePanel(&review)
 	var writes atomic.Int32
 	record := func(w http.ResponseWriter, r *http.Request) { writes.Add(1) }
-	_ = newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{*review.Job}).
-		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, review) }).
+	_ = clitest.NewMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{*review.Job}).
+		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) { clitest.WriteJSON(w, review) }).
 		WithHandler("/api/review/close", record).WithHandler("/api/comment", record).Build()
 	var calls atomic.Int32
 	counting := &agent.FakeAgent{NameStr: "test-incomplete", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) { calls.Add(1); return "", nil }}
@@ -4559,7 +4560,7 @@ func TestIncompletePanelFix(t *testing.T) {
 	tracker := &fixSessionTracker{base: counting, out: io.Discard}
 	command := session.FollowupCommand(lifecycle.GetDaemonEndpoint())
 	for _, mode := range []string{"single", "batch", "list", "quiet"} {
-		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			switch mode {
 			case "single":
 				return fixSingleJob(cmd, repo.Dir, 42, opts, tracker)
@@ -4611,27 +4612,27 @@ func (a *resumableFixPrimary) WithSessionID(id string) agent.Agent {
 func TestFixBackupAgent(t *testing.T) {
 	for _, mode := range []string{"missing backup", "rewrite config", "primary committed", "batch", "commit retry fails", "partial retry", "partial commit", "both commit", "both fail", "resume session", "cancel", "plan", "dirty plan"} {
 		t.Run(mode, func(t *testing.T) {
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			var queued []string
-			ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "High: missing cancellation", OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+			ts, state := clitest.NewMockServer(t, clitest.MockServerOpts{ReviewOutput: "High: missing cancellation", OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
 				var req daemon.EnqueueRequest
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 				queued = append(queued, req.GitRef)
 				w.WriteHeader(http.StatusCreated)
 			}, OnJobs: func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Query().Get("git_ref") != "" {
-					writeJobs(w, nil)
+					clitest.WriteJobs(w, nil)
 					return
 				}
-				writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}, {ID: 8, Status: storage.JobStatusDone, Agent: "test"}})
+				clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}, {ID: 8, Status: storage.JobStatusDone, Agent: "test"}})
 			}})
-			patchServerAddr(t, ts.URL)
+			clitest.PatchServerAddr(t, ts.URL)
 			cfg := `fix_backup_agent = "test"`
 			if mode == "missing backup" {
 				cfg = "fix_backup_agent = \"codex\"\ncodex_cmd = \"missing-backup\""
 			}
-			setupConfigEnv(t, cfg, "")
-			cmd, out := newTestCmd(t)
+			clitest.SetupConfigEnv(t, cfg, "")
+			cmd, out := clitest.NewTestCmd(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			cmd.SetContext(ctx)
@@ -4765,9 +4766,9 @@ func TestFixBackupAgent(t *testing.T) {
 }
 
 func TestFixPanelCommitComment(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 	failed := "F"
-	newMockDaemonBuilder(t).
+	clitest.NewMockDaemonBuilder(t).
 		WithReview(99, "Finding").
 		WithJobs([]storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed, JobType: storage.JobTypeSynthesis, GitRef: "abc1234", CommitID: new(int64(42))}}).
 		WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
@@ -4775,14 +4776,14 @@ func TestFixPanelCommitComment(t *testing.T) {
 			if r.URL.Query().Get("commit_id") == "42" {
 				responses = append(responses, storage.Response{Responder: "alice", Response: "Keep the helper intact"})
 			}
-			writeJSON(w, map[string]any{"responses": responses})
+			clitest.WriteJSON(w, map[string]any{"responses": responses})
 		}).Build()
 	var prompt string
 	fixAgent := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, input string, _ io.Writer) (string, error) {
 		prompt = input
 		return "No changes", nil
 	}}
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 	require.NoError(t, fixSingleJob(cmd, repo.Dir, 99, fixOptions{agentName: "test"}, &fixSessionTracker{base: fixAgent, out: io.Discard}))
 	assert.Contains(t, prompt, "Keep the helper intact")
 }

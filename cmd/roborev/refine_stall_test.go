@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -30,7 +31,7 @@ func stallDocument(locations ...string) map[string]any {
 // stubRefineFix replaces the worktree, patch, and commit steps of a fix with one
 // commit made in this process. The stall logic only needs each fix to add a
 // commit, and the real steps start about 30 Git processes per fix.
-func stubRefineFix(t *testing.T, repo *TestGitRepo) {
+func stubRefineFix(t *testing.T, repo *clitest.GitRepo) {
 	t.Helper()
 	state, fix := captureRefineRepoState, runRefineFix
 	t.Cleanup(func() { captureRefineRepoState, runRefineFix = state, fix })
@@ -111,7 +112,7 @@ func TestRefineStallLoop(t *testing.T) {
 		{name: "comment failure still stops", rounds: 5, stop: true, commentFailure: true, wantCalls: 3, wantSignals: 1, wantError: "stalled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			base := repo.HeadSHA()
 			hookBase := base
 			if tc.hookMode != "" {
@@ -124,7 +125,7 @@ func TestRefineStallLoop(t *testing.T) {
 					// batch left before it landed still needs the lookup.
 					"firstfailed": "post_commit_batch_size = 2\n[agent_hook]\nact_on_first_failed_review = true\n",
 				}[tc.hookMode]
-				writeRoborevConfig(t, repo, config)
+				clitest.WriteRoborevConfig(t, repo, config)
 				repo.Run("add", ".roborev.toml")
 				base = repo.CommitFile("since.txt", "package source\n", "Advance refine since base")
 			}
@@ -224,7 +225,7 @@ func TestRefineStallLoop(t *testing.T) {
 				return runRefine(t.Context(), RunContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond}, opts)
 			}
 			if tc.stop {
-				chdir(t, repo.Dir)
+				clitest.Chdir(t, repo.Dir)
 				originalDelay := postCommitWaitDelay
 				postCommitWaitDelay = time.Millisecond
 				t.Cleanup(func() { postCommitWaitDelay = originalDelay })
@@ -234,7 +235,7 @@ func TestRefineStallLoop(t *testing.T) {
 				run = cmd.Execute
 			}
 			var runErr error
-			output := captureOutput(t, func() error {
+			output := clitest.CaptureOutput(t, func() error {
 				runErr = run()
 				return nil
 			})
@@ -386,7 +387,7 @@ func TestRefineStallTracker(t *testing.T) {
 }
 
 func TestRefineFindingFiles(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"keep.go": "package source\n", "gone.go": "package source\n", "medium.go": "package source\n", "low.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"keep.go": "package source\n", "gone.go": "package source\n", "medium.go": "package source\n", "low.go": "package source\n"})
 	before := repo.HeadSHA()
 	allSeverities := stallDocument("keep.go:2", "gone.go", "medium.go:1", "low.go:1", "")
 	for i, severity := range []string{"critical", "high", "medium", "low"} {
@@ -470,7 +471,7 @@ func FuzzRefineStallTracker(f *testing.F) {
 }
 
 func TestRefineStallReviewLifecycle(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	initial := repo.HeadSHA()
 	refs := []string{initial}
 	for i := 1; i <= 4; i++ {
@@ -521,9 +522,9 @@ func TestRefineStallReviewLifecycle(t *testing.T) {
 }
 
 func TestRefineStopOnStallListNoOp(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
-	chdir(t, repo.Dir)
-	_ = newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{}).Build()
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	clitest.Chdir(t, repo.Dir)
+	_ = clitest.NewMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{}).Build()
 	cmd := refineCmd()
 	cmd.SetContext(t.Context())
 	cmd.SetArgs([]string{"--list", "--stop-on-stall"})
@@ -535,7 +536,7 @@ func TestRefineStopOnStallListNoOp(t *testing.T) {
 }
 
 func TestRefineSeverityStall(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	refs := []string{repo.HeadSHA()}
 	for i := 1; i <= 7; i++ {
 		refs = append(refs, repo.CommitFile("source.go", fmt.Sprintf("package source\n// %d\n", i), "Change source"))

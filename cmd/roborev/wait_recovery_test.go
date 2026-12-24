@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
@@ -31,15 +32,15 @@ func TestWaitForJobNoticesLongReviewWithinOneSecond(t *testing.T) {
 			if finished.Load() {
 				status = storage.JobStatusDone
 			}
-			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
 		case "/api/review":
-			writeJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
+			clitest.WriteJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer server.Close()
-	ep := mustParseEndpoint(t, server.URL)
+	ep := clitest.MustParseEndpoint(t, server.URL)
 	synctest.Test(t, func(t *testing.T) {
 		const duration = 10500 * time.Millisecond
 		finish := time.Now().Add(duration)
@@ -59,21 +60,21 @@ func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
 		case "/api/jobs":
 			switch polls.Add(1) {
 			case 1:
-				writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}})
+				clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}})
 			case 2:
 				w.WriteHeader(http.StatusServiceUnavailable) // daemon restarting
 			default:
-				writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
+				clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 			}
 		case "/api/review":
-			writeJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
+			clitest.WriteJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer server.Close()
 	cmd := &cobra.Command{}
-	err := session.WaitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false)
+	err := session.WaitForJob(cmd, clitest.MustParseEndpoint(t, server.URL), 7, true, false)
 	require.NoError(t, err, "one failed poll should not end the wait")
 	assert.GreaterOrEqual(t, int(polls.Load()), 3)
 }
@@ -86,13 +87,13 @@ func TestWaitForJobCancellationDuringHealthyPoll(t *testing.T) {
 	defer cancel()
 	served := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}})
+		clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}})
 		close(served)
 	}))
 	defer server.Close()
 	cmd := &cobra.Command{}
 	cmd.SetContext(ctx)
-	ep := mustParseEndpoint(t, server.URL)
+	ep := clitest.MustParseEndpoint(t, server.URL)
 	done := make(chan error, 1)
 	go func() { done <- session.WaitForJob(cmd, ep, 7, true, false) }()
 	<-served
@@ -107,18 +108,18 @@ func TestWaitForJobRecoversReviewFetch(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 		case "/api/review":
 			if reviews.Add(1) == 1 {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			writeJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
+			clitest.WriteJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
 		}
 	}))
 	defer server.Close()
 	cmd := &cobra.Command{}
-	require.NoError(t, session.WaitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false))
+	require.NoError(t, session.WaitForJob(cmd, clitest.MustParseEndpoint(t, server.URL), 7, true, false))
 	assert.EqualValues(t, 2, reviews.Load())
 }
 
@@ -128,36 +129,36 @@ func TestWaitForJobReviewFetchOutage(t *testing.T) {
 	t.Cleanup(func() { daemon.WaitOutageLimit = old })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/jobs" {
-			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
-	err := session.WaitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
+	err := session.WaitForJob(&cobra.Command{}, clitest.MustParseEndpoint(t, server.URL), 7, true, false)
 	require.ErrorContains(t, err, "fetch the review for job 7")
 	assert.NotContains(t, err.Error(), "may still be running")
 }
 
 func TestReviewWaitUsesWaitForJob(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
-	mockWaitableReview(t, mux, "No issues found.", 1)
+	clitest.MockWaitableReview(t, mux, "No issues found.", 1)
 	stdout, _, err := executeReviewCmd("--repo", repo.Dir, "--wait")
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "No issues found.")
 }
 
 func TestGoalReviewWaitUsesWaitForJob(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	mockEnqueueQueued(mux, "abc123")
+	repo, mux := clitest.SetupTestEnvironment(t)
+	clitest.MockEnqueueQueued(mux, "abc123")
 	var polls atomic.Int32
 	mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 		polls.Add(1)
-		handleJobsDone(w, r, storage.JobStatusDone)
+		clitest.HandleJobsDone(w, r, storage.JobStatusDone)
 	})
 	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
-		respondJSON(w, http.StatusOK, storage.Review{ID: 1, JobID: 1, Agent: "test", Output: "No issues found.", VerdictBool: new(1)})
+		clitest.RespondJSON(w, http.StatusOK, storage.Review{ID: 1, JobID: 1, Agent: "test", Output: "No issues found.", VerdictBool: new(1)})
 	})
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
@@ -177,13 +178,13 @@ func TestWaitForJobInterruptedResponseBody(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/api/jobs" {
-					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
+					clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 				} else {
-					writeJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
+					clitest.WriteJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
 				}
 			}))
 			defer server.Close()
-			err := session.WaitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
+			err := session.WaitForJob(&cobra.Command{}, clitest.MustParseEndpoint(t, server.URL), 7, true, false)
 			require.NoError(t, err)
 			assert.EqualValues(t, 2, calls.Load())
 		})
@@ -191,18 +192,18 @@ func TestWaitForJobInterruptedResponseBody(t *testing.T) {
 }
 
 func TestWaitUsesSelectedServer(t *testing.T) {
-	resetCLIUse(t)
+	clitest.ResetCLIUse(t)
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/ping" {
-			writeJSON(w, map[string]any{"ok": true, "service": "roborev", "version": "test"})
+			clitest.WriteJSON(w, map[string]any{"ok": true, "service": "roborev", "version": "test"})
 			return
 		}
 		if r.URL.Path == "/api/jobs" {
 			calls.Add(1)
-			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 		} else {
-			writeJSON(w, storage.Review{JobID: 7, Output: "No issues found.", VerdictBool: new(1)})
+			clitest.WriteJSON(w, storage.Review{JobID: 7, Output: "No issues found.", VerdictBool: new(1)})
 		}
 	}))
 	defer server.Close()
@@ -212,13 +213,13 @@ func TestWaitUsesSelectedServer(t *testing.T) {
 }
 
 func TestWaitSelectedServerOutage(t *testing.T) {
-	resetCLIUse(t)
+	clitest.ResetCLIUse(t)
 	old := daemon.WaitOutageLimit
 	daemon.WaitOutageLimit = time.Nanosecond
 	t.Cleanup(func() { daemon.WaitOutageLimit = old })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/ping" {
-			writeJSON(w, map[string]any{"ok": true, "service": "roborev", "version": "test"})
+			clitest.WriteJSON(w, map[string]any{"ok": true, "service": "roborev", "version": "test"})
 			return
 		}
 		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)

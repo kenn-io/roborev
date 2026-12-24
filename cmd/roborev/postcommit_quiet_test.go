@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/postcommit"
@@ -21,7 +22,7 @@ import (
 )
 
 func TestPostCommitQuietPeriodSchedulesAndFlushes(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := make(chan daemon.EnqueueRequest, 10)
 	schedules := make(chan struct{ RepoPath, Branch, Head string }, 10)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +41,7 @@ func TestPostCommitQuietPeriodSchedulesAndFlushes(t *testing.T) {
 		schedules <- struct{ RepoPath, Branch, Head string }{req.RepoPath, req.Branch, req.Head}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	writeRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
 	repo.CommitFile("base.txt", "base", "base")
 	base := repo.Run("rev-parse", "HEAD")
 	repo.CommitFile("one.txt", "one", "one")
@@ -73,7 +74,7 @@ func TestPostCommitQuietPeriodSchedulesAndFlushes(t *testing.T) {
 func TestPostCommitQuietPeriodCountAndPushFlush(t *testing.T) {
 	for _, trigger := range []string{"count", "push"} {
 		t.Run(trigger, func(t *testing.T) {
-			repo, mux := setupTestEnvironment(t)
+			repo, mux := clitest.SetupTestEnvironment(t)
 			requests := make(chan daemon.EnqueueRequest, 10)
 			mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 				var req daemon.EnqueueRequest
@@ -88,7 +89,7 @@ func TestPostCommitQuietPeriodCountAndPushFlush(t *testing.T) {
 			if trigger == "count" {
 				settings += "\npost_commit_batch_size = 2"
 			}
-			writeRoborevConfig(t, repo, settings)
+			clitest.WriteRoborevConfig(t, repo, settings)
 			repo.CommitFile("base.txt", "base", "base")
 			base := repo.Run("rev-parse", "HEAD")
 			repo.CommitFile("one.txt", "one", "one")
@@ -115,9 +116,9 @@ func TestPostCommitQuietPeriodScheduleFailureEnqueuesRange(t *testing.T) {
 			name = "upgrade deferred"
 		}
 		t.Run(name, func(t *testing.T) {
-			isolateDaemonSelection(t)
-			repo, mux := setupTestEnvironment(t)
-			requests := mockEnqueue(t, mux)
+			clitest.IsolateDaemonSelection(t)
+			repo, mux := clitest.SetupTestEnvironment(t)
+			requests := clitest.MockEnqueue(t, mux)
 			reads := 0
 			if deferred {
 				lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = "", nil
@@ -137,7 +138,7 @@ func TestPostCommitQuietPeriodScheduleFailureEnqueuesRange(t *testing.T) {
 					w.WriteHeader(http.StatusServiceUnavailable)
 				})
 			}
-			writeRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
+			clitest.WriteRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
 			base := repo.CommitFile("base.txt", "base", "base")
 			head := repo.CommitFile("one.txt", "one", "one")
 			_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
@@ -156,7 +157,7 @@ func TestPostCommitQuietPeriodScheduleFailureEnqueuesRange(t *testing.T) {
 }
 
 func TestPostCommitQuietFlushReportsUnqueuedRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := make(chan daemon.EnqueueRequest, 10)
 	var fail atomic.Bool
 	fail.Store(true)
@@ -173,7 +174,7 @@ func TestPostCommitQuietFlushReportsUnqueuedRange(t *testing.T) {
 	mux.HandleFunc("/api/post-commit/schedule", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	writeRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	head := repo.CommitFile("one.txt", "one", "one")
 	runPostCommit(t, "--repo", repo.Dir)
@@ -191,11 +192,11 @@ func TestPostCommitQuietFlushReportsUnqueuedRange(t *testing.T) {
 }
 
 func TestPostCommitQuietFlushReportsBusyBatchLock(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	mux.HandleFunc("/api/post-commit/schedule", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	writeRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
 	repo.CommitFile("base.txt", "base", "base")
 	head := repo.CommitFile("one.txt", "one", "one")
 	runPostCommit(t, "--repo", repo.Dir)

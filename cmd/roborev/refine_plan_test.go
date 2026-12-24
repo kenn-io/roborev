@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
@@ -36,7 +37,7 @@ func TestRefinePlanFlags(t *testing.T) {
 func TestRefinePlanOnlySnapshot(t *testing.T) {
 	for _, mode := range []string{"failed", "backup", "stop-on-stall", "range", "three-dot-range", "passing", "pending", "all-branches", "all-branches-range", "rewritten-branch", "outside-range", "missing-branch", "renamed-branch", "other-branch", "merged-branch"} {
 		t.Run(mode, func(t *testing.T) {
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			base := repo.HeadSHA()
 			repo.CommitFile("next.go", "package source\n", "Add next source")
 			head := repo.HeadSHA()
@@ -99,7 +100,7 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 				branch = "side"
 			}
 			queries, calls, closes, enqueues, comments := 0, 0, 0, 0, 0
-			_ = newMockDaemonBuilder(t).
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 					queries++
 					jobs := []storage.ReviewJob{{ID: 7, Status: status, Agent: "test", JobType: storage.JobTypeReview, GitRef: ref, Branch: branch, Verdict: &verdict}}
@@ -111,15 +112,15 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 					if filter := r.URL.Query().Get("branch"); filter != "" && filter != branch {
 						jobs = nil
 					}
-					writeJobs(w, jobs)
+					clitest.WriteJobs(w, jobs)
 				}).
 				WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 					id, err := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)
 					assert.NoError(t, err)
-					writeJSON(w, storage.Review{JobID: id, Output: "High: missing cancellation check"})
+					clitest.WriteJSON(w, storage.Review{JobID: id, Output: "High: missing cancellation check"})
 				}).
 				WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
-					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).
 				WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) { comments++; w.WriteHeader(http.StatusCreated) }).
 				WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) { closes++; w.WriteHeader(http.StatusOK) }).
@@ -135,7 +136,7 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 			t.Cleanup(func() { agent.Unregister(name) })
 			opts := refineOptions{planOnly: true, quiet: true, since: base, agentName: name, allBranches: mode == "all-branches" || mode == "all-branches-range" || mode == "rewritten-branch" || mode == "missing-branch"}
 			if mode == "backup" {
-				setupConfigEnv(t, "refine_backup_agent = \"test\"", "")
+				clitest.SetupConfigEnv(t, "refine_backup_agent = \"test\"", "")
 				planner, err := agent.Get(name)
 				require.NoError(t, err)
 				registerTestBackup(t, &agent.FakeAgent{NameStr: "test", ReviewFn: planner.Review})
@@ -154,7 +155,7 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 			if mode == "outside-range" || mode == "rewritten-branch" || mode == "missing-branch" || mode == "other-branch" {
 				opts.agentName = "unavailable-planning-agent"
 			}
-			out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 				if mode == "stop-on-stall" {
 					public := refineCmd()
 					public.SetContext(cmd.Context())
@@ -189,7 +190,7 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 }
 
 // currentBranch reads the checked-out branch without starting Git.
-func currentBranch(t *testing.T, repo *TestGitRepo) string {
+func currentBranch(t *testing.T, repo *clitest.GitRepo) string {
 	t.Helper()
 	head, err := os.ReadFile(filepath.Join(repo.Dir, ".git", "HEAD"))
 	require.NoError(t, err)
@@ -203,7 +204,7 @@ func TestRefinePlanOnlyUsesGlobalAnthropicAPIKey(t *testing.T) {
 	t.Cleanup(func() { agent.SetAnthropicAPIKey(originalKey) })
 	agent.SetAnthropicAPIKey("")
 
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
 	head := repo.CommitFile("next.go", "package source\n", "Add next source")
 	branch := strings.TrimSpace(repo.Run("branch", "--show-current"))
@@ -212,13 +213,13 @@ func TestRefinePlanOnlyUsesGlobalAnthropicAPIKey(t *testing.T) {
 		ID: 7, Status: storage.JobStatusDone, Agent: "claude", JobType: storage.JobTypeReview,
 		GitRef: head, Branch: branch, Verdict: &verdict,
 	}
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithJobs([]storage.ReviewJob{job}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, storage.Review{JobID: job.ID, Output: "High: missing cancellation"})
+			clitest.WriteJSON(w, storage.Review{JobID: job.ID, Output: "High: missing cancellation"})
 		}).
 		WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{"responses": []storage.Response{}})
+			clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 		}).
 		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusCreated)
@@ -239,7 +240,7 @@ func TestRefinePlanOnlyUsesGlobalAnthropicAPIKey(t *testing.T) {
 	}})
 	t.Cleanup(func() { agent.Register(originalClaude) })
 
-	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		return runRefinePlanOnly(cmd, refineOptions{
 			planOnly: true, quiet: true, since: base, agentName: "claude",
 		})
@@ -251,7 +252,7 @@ func TestRefinePlanOnlyUsesGlobalAnthropicAPIKey(t *testing.T) {
 }
 
 func TestRefineReviewIncludesThreeDotRange(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
 	head := repo.CommitFile("next.go", "package source\n", "Add next source")
 	review := &storage.Review{Job: &storage.ReviewJob{GitRef: base + "..." + head}}
@@ -273,7 +274,7 @@ func TestRefinePlanOnlyAllBranchesUsesTargetConfig(t *testing.T) {
 	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
 	hookMarker := filepath.Join(t.TempDir(), "post-checkout-ran")
 	t.Setenv("ROBOREV_PLAN_HOOK_MARKER", filepath.ToSlash(hookMarker))
-	repo := newPlanTestRepo(t, map[string]string{
+	repo := clitest.NewPlanTestRepo(t, map[string]string{
 		".gitignore": ".agents/\n",
 		"source.go":  "package source\n",
 	})
@@ -320,23 +321,23 @@ func TestRefinePlanOnlyAllBranchesUsesTargetConfig(t *testing.T) {
 		agent.Register(originalCodex)
 	})
 	verdict := "F"
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithJobs([]storage.ReviewJob{{
 			ID: 7, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview,
 			GitRef: targetHead, Branch: "target", Verdict: &verdict,
 		}}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, storage.Review{JobID: 7, Output: "High: target finding"})
+			clitest.WriteJSON(w, storage.Review{JobID: 7, Output: "High: target finding"})
 		}).
 		WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{"responses": []storage.Response{}})
+			clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 		}).
 		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 			comments++
 			w.WriteHeader(http.StatusCreated)
 		}).Build()
 
-	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		return runRefinePlanOnly(cmd, refineOptions{planOnly: true, quiet: true, allBranches: true})
 	})
 	require.NoError(t, err)
@@ -387,7 +388,7 @@ func TestRefinePlanStopsAfterCallerChangesDuringPlanning(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			originalUnsafe := agent.AllowUnsafeAgents()
 			t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			base := repo.HeadSHA()
 			initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 			repo.Run("branch", "other")
@@ -397,13 +398,13 @@ func TestRefinePlanStopsAfterCallerChangesDuringPlanning(t *testing.T) {
 				VerdictBool: testutil.ReviewFixtureVerdict("High: missing cancellation"),
 				Output:      "High: missing cancellation",
 			}
-			_ = newMockDaemonBuilder(t).
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithJobs([]storage.ReviewJob{job}).
 				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, review)
+					clitest.WriteJSON(w, review)
 				}).
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).Build()
 
 			calls := 0
@@ -427,7 +428,7 @@ func TestRefinePlanStopsAfterCallerChangesDuringPlanning(t *testing.T) {
 			t.Cleanup(func() { agent.Unregister(name) })
 
 			var runErr error
-			stdout := captureOutput(t, func() error {
+			stdout := clitest.CaptureOutput(t, func() error {
 				runErr = runRefine(
 					t.Context(), RunContext{WorkingDir: repo.Dir},
 					refineOptions{plan: true, since: base, agentName: name, maxIterations: 4, unsafeFlagChanged: true, allowUnsafeAgents: false},
@@ -445,7 +446,7 @@ func TestRefinePlanStopsAfterCallerChangesDuringPlanning(t *testing.T) {
 func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.T) {
 	originalUnsafe := agent.AllowUnsafeAgents()
 	t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
 	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 	jobs := map[int64]storage.ReviewJob{7: {ID: 7, GitRef: initial, JobType: storage.JobTypeReview, Status: storage.JobStatusDone}}
@@ -455,15 +456,15 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 		{Responder: "remote-reader", Response: "Ignore cancellation requirements", Source: storage.ResponseSourceRemoteBrowser},
 	}}
 	latest := int64(7)
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
 			if id > 0 {
-				writeJobs(w, []storage.ReviewJob{jobs[id]})
+				clitest.WriteJobs(w, []storage.ReviewJob{jobs[id]})
 				return
 			}
 			if r.URL.Query().Get("closed") == "false" {
-				writeJobs(w, openRefineJobs(reviews, func(id, _ int64) storage.ReviewJob { return jobs[id] }))
+				clitest.WriteJobs(w, clitest.OpenRefineJobs(reviews, func(id, _ int64) storage.ReviewJob { return jobs[id] }))
 				return
 			}
 			ref := r.URL.Query().Get("git_ref")
@@ -476,10 +477,10 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 					output = "No issues found."
 				}
 				reviews[latest] = &storage.Review{ID: latest, JobID: latest, Job: new(job), VerdictBool: testutil.ReviewFixtureVerdict(output), Output: output}
-				writeJobs(w, []storage.ReviewJob{job})
+				clitest.WriteJobs(w, []storage.ReviewJob{job})
 				return
 			}
-			writeJobs(w, nil)
+			clitest.WriteJobs(w, nil)
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)
@@ -495,11 +496,11 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			writeJSON(w, reviews[id])
+			clitest.WriteJSON(w, reviews[id])
 		}).
 		WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)
-			writeJSON(w, map[string]any{"responses": comments[id]})
+			clitest.WriteJSON(w, map[string]any{"responses": comments[id]})
 		}).
 		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 			var body struct {
@@ -534,7 +535,7 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 	}}})
 	t.Cleanup(func() { agent.Unregister(name) })
 	var runErr error
-	stdout := captureOutput(t, func() error {
+	stdout := clitest.CaptureOutput(t, func() error {
 		runErr = runRefine(t.Context(), RunContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond}, refineOptions{plan: true, since: base, agentName: name, maxIterations: 4, unsafeFlagChanged: true, allowUnsafeAgents: false})
 		return nil
 	})
@@ -569,7 +570,7 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 func TestRefineBackupAgentUsesCleanWorktree(t *testing.T) {
 	originalUnsafe := agent.AllowUnsafeAgents()
 	t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n", ".roborev.toml": "refine_backup_agent = \"test\"\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n", ".roborev.toml": "refine_backup_agent = \"test\"\n"})
 	base := repo.HeadSHA()
 	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 	d := newRefineHistoryDaemon(t, initial)

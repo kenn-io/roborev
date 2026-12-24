@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
@@ -78,8 +79,8 @@ func TestShowOpenFailedReviewHint(t *testing.T) {
 	} {
 		for _, jsonOutput := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/json=%t", tc.name, jsonOutput), func(t *testing.T) {
-				isolateDaemonSelection(t)
-				mockReviewDaemon(t, storage.Review{
+				clitest.IsolateDaemonSelection(t)
+				clitest.MockReviewDaemon(t, storage.Review{
 					JobID: 7, Agent: "test", Output: "Finding", Prompt: "Instructions",
 					VerdictBool: new(0),
 					Job:         &storage.ReviewJob{ID: 7, JobType: storage.JobTypeReview},
@@ -131,11 +132,11 @@ func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("follows the Unix shell form of the hint")
 	}
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	db := testutil.OpenTestDB(t)
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	daemonFromHandler(t, server.Handler())
+	clitest.DaemonFromHandler(t, server.Handler())
 	ep := lifecycle.GetDaemonEndpoint()
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
@@ -143,7 +144,7 @@ func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
 
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
-	runUUID := testUUID("member-hint-run")
+	runUUID := clitest.UUID("member-hint-run")
 	members, synthesis, err := db.EnqueuePanelRun([]storage.EnqueueOpts{{
 		RepoID: repo.ID, GitRef: "base..head", Agent: "test", JobType: storage.JobTypeRange,
 		PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember, PanelMemberName: "alpha",
@@ -264,24 +265,24 @@ func TestShowHintFollowupTargetsSelectedDaemon(t *testing.T) {
 	}
 	for _, network := range []string{"tcp", "unix"} {
 		t.Run(network, func(t *testing.T) {
-			isolateDaemonSelection(t)
+			clitest.IsolateDaemonSelection(t)
 			selectedWrites, defaultWrites := make(chan string, 2), make(chan string, 2)
 			handler := func(name string, writes chan<- string) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch r.URL.Path {
 					case "/api/ping":
-						writeJSON(w, map[string]any{"ok": true, "service": "roborev", "version": version.Version})
+						clitest.WriteJSON(w, map[string]any{"ok": true, "service": "roborev", "version": version.Version})
 					case "/api/review":
 						assert.Equal(t, "7", r.URL.Query().Get("job_id"))
-						writeJSON(w, storage.Review{JobID: 7, Output: name, VerdictBool: new(0), Job: &storage.ReviewJob{ID: 7, JobType: storage.JobTypeReview}})
+						clitest.WriteJSON(w, storage.Review{JobID: 7, Output: name, VerdictBool: new(0), Job: &storage.ReviewJob{ID: 7, JobType: storage.JobTypeReview}})
 					case "/api/comment", "/api/review/close":
 						writes <- r.URL.Path
 						if r.URL.Path == "/api/comment" {
 							w.WriteHeader(http.StatusCreated)
 						}
-						writeJSON(w, map[string]any{})
+						clitest.WriteJSON(w, map[string]any{})
 					default:
-						writeJSON(w, map[string]any{})
+						clitest.WriteJSON(w, map[string]any{})
 					}
 				})
 			}
@@ -336,20 +337,20 @@ func TestShowCommandArgParsing(t *testing.T) {
 	tests := []struct {
 		name         string
 		args         []string
-		setupRepo    func(*TestGitRepo)
+		setupRepo    func(*clitest.GitRepo)
 		wantQueryHas []string
 		wantQueryNot []string
-		validate     func(t *testing.T, repo *TestGitRepo, query string)
+		validate     func(t *testing.T, repo *clitest.GitRepo, query string)
 	}{
 		{
 			name: "numeric ref resolvable in repo treated as SHA not job ID",
 			args: []string{"12345"},
-			setupRepo: func(r *TestGitRepo) {
+			setupRepo: func(r *clitest.GitRepo) {
 				r.Run("tag", "12345")
 			},
 			wantQueryHas: []string{"sha="},
 			wantQueryNot: []string{"job_id="},
-			validate: func(t *testing.T, repo *TestGitRepo, query string) {
+			validate: func(t *testing.T, repo *clitest.GitRepo, query string) {
 				tagSHA := repo.Run("rev-parse", "12345")
 				assert.Contains(t, query, tagSHA[:7])
 			},
@@ -369,7 +370,7 @@ func TestShowCommandArgParsing(t *testing.T) {
 		{
 			name: "flag --job forces job ID interpretation even when ref is resolvable",
 			args: []string{"--job", "12345"},
-			setupRepo: func(r *TestGitRepo) {
+			setupRepo: func(r *clitest.GitRepo) {
 				r.Run("tag", "12345")
 			},
 			wantQueryHas: []string{"job_id=12345"},
@@ -379,18 +380,18 @@ func TestShowCommandArgParsing(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			repo.CommitFile("file.txt", "content", "initial commit")
 			if tt.setupRepo != nil {
 				tt.setupRepo(repo)
 			}
 
-			getQuery := mockReviewDaemon(t, storage.Review{
+			getQuery := clitest.MockReviewDaemon(t, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("LGTM"),
 				ID:          1, JobID: 42, Output: "LGTM", Agent: "test",
 			})
 
-			chdir(t, repo.Dir)
+			clitest.Chdir(t, repo.Dir)
 			_ = runShowCmd(t, tt.args...)
 
 			q := getQuery()
@@ -430,16 +431,16 @@ func TestShowOutputFormat(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			commitSHA := repo.CommitFile("file.txt", "content", "initial commit")
 			shortSHA := commitSHA[:7]
 
-			mockReviewDaemon(t, storage.Review{
+			clitest.MockReviewDaemon(t, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("Test review output"),
 				ID:          1, JobID: 42, Output: "exe\u009b.\u202epng می\u200cروم 👩\u200d💻", Agent: "codex",
 			})
 
-			chdir(t, repo.Dir)
+			clitest.Chdir(t, repo.Dir)
 
 			args := tt.argsFunc(commitSHA)
 			output := runShowCmd(t, args...)
@@ -463,7 +464,7 @@ func TestShowTokenUsageSummary(t *testing.T) {
 		{"priced", `{"cost_usd":0.42,"has_cost":true}`, "Tokens: ~$0.42"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mockReviewDaemon(t, storage.Review{
+			clitest.MockReviewDaemon(t, storage.Review{
 				ID: 1, JobID: 42, Output: "Fix completed", Agent: "test",
 				Job: &storage.ReviewJob{ID: 42, TokenUsage: tc.usage},
 			})
@@ -480,9 +481,9 @@ func TestShowTokenUsageSummary(t *testing.T) {
 func TestShowOutsideGitRepo(t *testing.T) {
 	t.Run("no args outside git repo returns guidance error", func(t *testing.T) {
 		nonGitDir := t.TempDir()
-		chdir(t, nonGitDir)
+		clitest.Chdir(t, nonGitDir)
 
-		mockReviewDaemon(t, storage.Review{})
+		clitest.MockReviewDaemon(t, storage.Review{})
 
 		cmd := showCmd()
 		cmd.SetArgs([]string{})
@@ -493,9 +494,9 @@ func TestShowOutsideGitRepo(t *testing.T) {
 
 	t.Run("job ID outside git repo still works", func(t *testing.T) {
 		nonGitDir := t.TempDir()
-		chdir(t, nonGitDir)
+		clitest.Chdir(t, nonGitDir)
 
-		getQuery := mockReviewDaemon(t, storage.Review{
+		getQuery := clitest.MockReviewDaemon(t, storage.Review{
 			VerdictBool: testutil.ReviewFixtureVerdict("LGTM"),
 			ID:          1, JobID: 42, Output: "LGTM", Agent: "test",
 		})
@@ -508,16 +509,16 @@ func TestShowOutsideGitRepo(t *testing.T) {
 }
 
 func TestShowJSONOutput(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
 
-	mockReviewDaemon(t, storage.Review{
+	clitest.MockReviewDaemon(t, storage.Review{
 		WebURL:      "https://reviews.example/team/reviews/42",
 		VerdictBool: testutil.ReviewFixtureVerdict("LGTM"),
 		ID:          1, JobID: 42, Output: "LGTM", Agent: "test",
 	})
 
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 
 	output := runShowCmd(t, "--job", "42", "--json")
 
@@ -538,7 +539,7 @@ func TestShowJSONOutput(t *testing.T) {
 }
 
 func TestShowIncludesComments(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
 
 	review := storage.Review{
@@ -554,7 +555,7 @@ func TestShowIncludesComments(t *testing.T) {
 		},
 	}
 
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/review":
 			json.NewEncoder(w).Encode(review)
@@ -565,7 +566,7 @@ func TestShowIncludesComments(t *testing.T) {
 		}
 	}))
 
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 	output := runShowCmd(t, "--job", "42")
 
 	assert.Contains(t, output, "Found issues")
@@ -585,7 +586,7 @@ func TestShowDirtyReviewSkipsBaseCommitLegacyComments(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			repo.CommitFile("file.txt", "content", "initial commit")
 			commitID := int64(42)
 			review := storage.Review{
@@ -599,7 +600,7 @@ func TestShowDirtyReviewSkipsBaseCommitLegacyComments(t *testing.T) {
 				},
 			}
 			var sawLegacy bool
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/review":
 					assert.NoError(json.NewEncoder(w).Encode(review))
@@ -630,7 +631,7 @@ func TestShowDirtyReviewSkipsBaseCommitLegacyComments(t *testing.T) {
 				}
 			}))
 
-			chdir(t, repo.Dir)
+			clitest.Chdir(t, repo.Dir)
 			output := runShowCmd(t, tt.args...)
 
 			assert.False(sawLegacy, "dirty show must not fetch legacy comments for the base commit")
@@ -643,13 +644,13 @@ func TestShowDirtyReviewSkipsBaseCommitLegacyComments(t *testing.T) {
 func TestShowPromptForJob(t *testing.T) {
 	for _, status := range []storage.JobStatus{storage.JobStatusQueued, storage.JobStatusRunning, storage.JobStatusFailed, storage.JobStatusCanceled} {
 		t.Run(string(status), func(t *testing.T) {
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/review":
 					http.Error(w, "not found", http.StatusNotFound)
 				case "/api/jobs":
 					assert.Equal(t, "id=42", r.URL.RawQuery)
-					writeJobs(w, []storage.ReviewJob{{ID: 42, Agent: "codex", Status: status, Prompt: "Review this diff please"}})
+					clitest.WriteJobs(w, []storage.ReviewJob{{ID: 42, Agent: "codex", Status: status, Prompt: "Review this diff please"}})
 				default:
 					http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
 				}
@@ -660,12 +661,12 @@ func TestShowPromptForJob(t *testing.T) {
 		})
 	}
 
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/review":
 			http.Error(w, "not found", http.StatusNotFound)
 		case "/api/jobs":
-			writeJobs(w, []storage.ReviewJob{{ID: 42, Agent: "codex", Status: storage.JobStatusFailed, Prompt: "Review this diff please"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 42, Agent: "codex", Status: storage.JobStatusFailed, Prompt: "Review this diff please"}})
 		default:
 			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
 		}
@@ -678,17 +679,17 @@ func TestShowPromptForJob(t *testing.T) {
 	require.ErrorContains(t, cmd.Execute(), "job 42 has no review: it failed")
 
 	t.Run("completed review uses stored review prompt", func(t *testing.T) {
-		mockReviewDaemon(t, storage.Review{JobID: 42, Agent: "codex", Prompt: "Completed review instructions", Job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusDone}})
+		clitest.MockReviewDaemon(t, storage.Review{JobID: 42, Agent: "codex", Prompt: "Completed review instructions", Job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusDone}})
 		assert.Contains(t, runShowCmd(t, "--job", "42", "--prompt"), "\nCompleted review instructions\n")
 	})
 
 	t.Run("queued job without a stored prompt reports its state", func(t *testing.T) {
-		daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/review":
 				http.Error(w, "not found", http.StatusNotFound)
 			case "/api/jobs":
-				writeJobs(w, []storage.ReviewJob{
+				clitest.WriteJobs(w, []storage.ReviewJob{
 					{
 						ID:     42,
 						Agent:  "codex",
@@ -710,12 +711,12 @@ func TestShowPromptForJob(t *testing.T) {
 // its reason, in text and JSON, instead of a missing review.
 func TestShowSkippedJob(t *testing.T) {
 	const reason = "nothing to review in abc1234: the diff is empty"
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/review":
 			http.Error(w, "not found", http.StatusNotFound)
 		case "/api/jobs":
-			writeJobs(w, []storage.ReviewJob{{
+			clitest.WriteJobs(w, []storage.ReviewJob{{
 				ID: 42, Agent: "codex", Status: storage.JobStatusSkipped, SkipReason: reason,
 			}})
 		default:
@@ -751,14 +752,14 @@ func TestShowJobWithoutReviewReportsState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
-			isolateCLIErrorGlobals(t)
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.IsolateCLIErrorGlobals(t)
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/review":
 					http.Error(w, "not found", http.StatusNotFound)
 				case "/api/jobs":
 					assert.Equal("42", r.URL.Query().Get("id"))
-					writeJobs(w, tc.jobs)
+					clitest.WriteJobs(w, tc.jobs)
 				default:
 					http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
 				}
@@ -817,18 +818,18 @@ func TestShowSkippedCommit(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			repo.CommitFile("count.txt", "1", "count")
 			sha := repo.Run("rev-parse", "HEAD")
-			chdir(t, repo.Dir)
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.Chdir(t, repo.Dir)
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/review":
 					assert.Equal(t, sha, r.URL.Query().Get("sha"))
 					http.Error(w, "not found", http.StatusNotFound)
 				case "/api/jobs":
 					assert.Equal(t, sha, r.URL.Query().Get("git_ref"))
-					writeJobs(w, tc.jobs)
+					clitest.WriteJobs(w, tc.jobs)
 				default:
 					http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
 				}
@@ -844,7 +845,7 @@ func TestShowSkippedCommit(t *testing.T) {
 				cmd := showCmd()
 				cmd.SetArgs(args)
 				var err error
-				captureStdout(t, func() { err = cmd.Execute() })
+				clitest.CaptureStdout(t, func() { err = cmd.Execute() })
 				require.ErrorContains(t, err, "no review found for "+sha[:7])
 				return
 			}
@@ -862,15 +863,15 @@ func TestShowSkippedCommit(t *testing.T) {
 }
 
 func TestShowNoComments(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
 
-	mockReviewDaemon(t, storage.Review{
+	clitest.MockReviewDaemon(t, storage.Review{
 		VerdictBool: testutil.ReviewFixtureVerdict("LGTM"),
 		ID:          1, JobID: 42, Output: "LGTM", Agent: "test",
 	})
 
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 	output := runShowCmd(t, "--job", "42")
 
 	assert.Contains(t, output, "LGTM")
@@ -896,11 +897,11 @@ func TestShowNumericRefFallback(t *testing.T) {
 		{name: "explicit job skips ref", args: []string{"--job", "12345"}, jobStatus: http.StatusOK, wantOutput: "job review", wantCalls: []string{"job"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			repo.CommitFile("file.txt", "content", "initial commit")
 			repo.Run("tag", "12345")
 			sha := repo.Run("rev-parse", "12345")
-			chdir(t, repo.Dir)
+			clitest.Chdir(t, repo.Dir)
 			var mu sync.Mutex
 			var calls []string
 			record := func(call string) {
@@ -908,7 +909,7 @@ func TestShowNumericRefFallback(t *testing.T) {
 				defer mu.Unlock()
 				calls = append(calls, call)
 			}
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/review":
 					if r.URL.Query().Has("sha") {
@@ -937,7 +938,7 @@ func TestShowNumericRefFallback(t *testing.T) {
 				case "/api/jobs":
 					record("prompt")
 					assert.Equal(t, "12345", r.URL.Query().Get("id"))
-					writeJobs(w, []storage.ReviewJob{{ID: 12345, Status: storage.JobStatusFailed, Prompt: "stored prompt"}})
+					clitest.WriteJobs(w, []storage.ReviewJob{{ID: 12345, Status: storage.JobStatusFailed, Prompt: "stored prompt"}})
 				}
 			}))
 			cmd := showCmd()
@@ -945,7 +946,7 @@ func TestShowNumericRefFallback(t *testing.T) {
 			var stderr bytes.Buffer
 			cmd.SetErr(&stderr)
 			var err error
-			output := captureStdout(t, func() { err = cmd.Execute() })
+			output := clitest.CaptureStdout(t, func() { err = cmd.Execute() })
 			note := "note: no review found for commit " + sha[:7] + "; trying job 12345\n"
 			if tc.wantNote {
 				assert.Contains(t, stderr.String(), note)
@@ -966,23 +967,23 @@ func TestShowNumericRefFallback(t *testing.T) {
 }
 
 func TestShowNumericRefFallbackJSONStderr(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
 	repo.Run("tag", "42")
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/jobs" {
-			writeJobs(w, nil)
+			clitest.WriteJobs(w, nil)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 
 	root := newRootCmd()
 	var stderr bytes.Buffer
 	root.SetErr(&stderr)
 	var code int
-	stdout := captureStdout(t, func() {
+	stdout := clitest.CaptureStdout(t, func() {
 		code = cli.Execute(root, []string{"job", "show", "--json", "42"})
 		session.WaitCLIUse()
 	})
@@ -999,7 +1000,7 @@ func TestShowNumericRefFallbackJSONStderr(t *testing.T) {
 }
 
 func TestShowFoldedFindings(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	previousFromSkill := session.FromSkill
 	session.FromSkill = false
 	t.Cleanup(func() { session.FromSkill = previousFromSkill })
@@ -1011,7 +1012,7 @@ func TestShowFoldedFindings(t *testing.T) {
 	require.NoError(t, err)
 	var structured storage.StructuredOutput
 	require.NoError(t, json.Unmarshal(raw, &structured))
-	mockReviewDaemon(t, storage.Review{JobID: 7, Agent: "test", Output: doc.Markdown(""), StructuredOutput: structured, Job: &storage.ReviewJob{ID: 7}})
+	clitest.MockReviewDaemon(t, storage.Review{JobID: 7, Agent: "test", Output: doc.Markdown(""), StructuredOutput: structured, Job: &storage.ReviewJob{ID: 7}})
 	for _, tc := range []struct {
 		name string
 		args []string
