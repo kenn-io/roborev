@@ -880,9 +880,7 @@ func dropMissingHereAndReport(
 	ctx context.Context, roots currentRepoRoots, jobs []storage.ReviewJob,
 	seen map[int64]bool, out io.Writer,
 ) ([]storage.ReviewJob, error) {
-	before := countDefaultBranchReviews(jobs)
-	kept, err := dropOtherCloneJobsMissingHere(ctx, roots, jobs)
-	skipped := before - countDefaultBranchReviews(kept)
+	kept, skipped, err := dropOtherCloneJobsMissingHere(ctx, roots, jobs)
 	if err == nil && len(seen) == 0 {
 		reportSkippedDefaultBranchReviews(out, skipped)
 	}
@@ -895,23 +893,14 @@ func reportSkippedDefaultBranchReviews(out io.Writer, skipped int) {
 	}
 }
 
-func countDefaultBranchReviews(jobs []storage.ReviewJob) int {
-	count := 0
-	for _, job := range jobs {
-		if job.Source == storage.JobSourceCIBranch {
-			count++
-		}
-	}
-	return count
-}
-
 // dropOtherCloneJobsMissingHere removes other clones' reviews of commits this
 // clone doesn't have, since shared history can include unfetched commits. This
 // checkout's local reviews stay even when their commit is gone. The CI poller
 // can fetch a default-branch commit before the local branch advances.
 func dropOtherCloneJobsMissingHere(
 	ctx context.Context, roots currentRepoRoots, jobs []storage.ReviewJob,
-) ([]storage.ReviewJob, error) {
+) ([]storage.ReviewJob, int, error) {
+	skipped := 0
 	here := filepath.ToSlash(filepath.Clean(roots.mainRepoRoot))
 	var status *generated.DaemonStatus
 	var checkErr error
@@ -937,10 +926,13 @@ func dropOtherCloneJobsMissingHere(
 		}
 		applies, err := otherCloneJobApplies(ctx, roots.worktreeRoot, job)
 		checkErr = err
+		if !applies && job.Source == storage.JobSourceCIBranch {
+			skipped++
+		}
 		return !applies
 	})
 	// A canceled context fails every check, which would look like no jobs.
-	return jobs, errors.Join(checkErr, ctx.Err())
+	return jobs, skipped, errors.Join(checkErr, ctx.Err())
 }
 
 // otherCloneJobApplies reports whether another clone's review applies here. A

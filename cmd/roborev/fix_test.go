@@ -4521,7 +4521,7 @@ func TestDropOtherCloneJobsMatchingPath(t *testing.T) {
 	defer md.Close()
 	roots := currentRepoRoots{mainRepoRoot: repo.Dir, worktreeRoot: repo.Dir}
 	missing := strings.Repeat("a", 40)
-	jobs, err := dropOtherCloneJobsMissingHere(t.Context(), roots, []storage.ReviewJob{
+	jobs, _, err := dropOtherCloneJobsMissingHere(t.Context(), roots, []storage.ReviewJob{
 		{ID: 1, RepoPath: repo.Dir, GitRef: missing, SourceMachineID: &remote},
 		{ID: 2, RepoPath: repo.Dir, GitRef: missing, SourceMachineID: &local},
 		{ID: 3, RepoPath: repo.Dir, GitRef: missing},
