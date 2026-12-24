@@ -527,7 +527,14 @@ func (c *HTTPClient) FindPostCommitRangeReviewForHead(
 	}
 
 	var newest *storage.ReviewJob
-	for _, jobType := range []string{storage.JobTypeRange, storage.JobTypeSynthesis} {
+	// Search range heads on the daemon so an absent match doesn't page
+	// through the branch's history. Hooks can also leave a literal HEAD.
+	for _, filter := range []struct{ jobType, head string }{
+		{storage.JobTypeRange, headSHA},
+		{storage.JobTypeSynthesis, headSHA},
+		{storage.JobTypeRange, "HEAD"},
+		{storage.JobTypeSynthesis, "HEAD"},
+	} {
 		cursor := ""
 		for {
 			omitPrompt := generated.ListJobsQueryOmitPromptTrue
@@ -535,7 +542,9 @@ func (c *HTTPClient) FindPostCommitRangeReviewForHead(
 				Repo:          []string{normalizedRepo},
 				SharedHistory: new(true),
 				Branch:        &branch,
-				JobType:       &jobType,
+				JobType:       &filter.jobType,
+				Search:        &filter.head,
+				OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
 				OmitPrompt:    &omitPrompt,
 			}
 			if cursor != "" {

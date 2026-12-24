@@ -4865,7 +4865,11 @@ func TestEnqueueIfNeededSkipsHookRange(t *testing.T) {
 			writeJSON(w, map[string]int{"id": 99})
 			return
 		}
-		if r.URL.Query().Get("job_type") == storage.JobTypeRange {
+		q := r.URL.Query()
+		if q.Get("job_type") != "" {
+			assert.Contains(t, []string{sha, "HEAD"}, q.Get("search"))
+		}
+		if q.Get("job_type") == storage.JobTypeRange && q.Get("search") == sha {
 			writeJobs(w, []storage.ReviewJob{{ID: 42, JobType: storage.JobTypeRange, GitRef: "base.." + sha, Source: storage.JobSourcePostCommit, Status: storage.JobStatusQueued}})
 			return
 		}
