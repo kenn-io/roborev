@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/postcommit"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -120,9 +121,9 @@ func TestPostCommitQuietPeriodScheduleFailureEnqueuesRange(t *testing.T) {
 			if deferred {
 				serverAddr, parsedServerEndpoint = "", nil
 				t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "")
-				oldOut, oldStatus := lifecycleOut, fetchStatusForEnsure
-				t.Cleanup(func() { lifecycleOut, fetchStatusForEnsure = oldOut, oldStatus })
-				lifecycleOut = io.Discard
+				oldOut, oldStatus := cli.LifecycleOut, fetchStatusForEnsure
+				t.Cleanup(func() { cli.LifecycleOut, fetchStatusForEnsure = oldOut, oldStatus })
+				cli.LifecycleOut = io.Discard
 				probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
 					return &daemon.PingInfo{OK: true, Service: "roborev", Version: "v-old"}, nil
 				}

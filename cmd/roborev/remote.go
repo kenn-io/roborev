@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/requestsigning"
 )
@@ -26,7 +27,7 @@ func validateRemoteCommandFor(cmd *cobra.Command) error {
 		return nil
 	}
 	// Grouped job commands share their stable paths with the hidden top-level commands.
-	switch stableCommandPath(cmd) {
+	switch cli.StableCommandPath(cmd) {
 	case "roborev list", "roborev show", "roborev wait", "roborev stream", "roborev help", "roborev completion", "roborev version":
 		return nil
 	}
@@ -37,7 +38,7 @@ func signingInitCmd() *cobra.Command {
 	var secretFile string
 	cmd := &cobra.Command{Use: "signing-init", Short: "Create a private signing key file for a remote reader", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if secretFile == "" {
-			return usageErr(cmd, errors.New("--secret-file is required"))
+			return cli.UsageError(cmd, errors.New("--secret-file is required"))
 		}
 		if err := requestsigning.GenerateKey(secretFile); err != nil {
 			return err

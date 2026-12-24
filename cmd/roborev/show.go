@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -172,14 +173,14 @@ Examples:
 			ep := getDaemonEndpoint()
 			if forceJobID {
 				if len(args) == 0 {
-					return usageErr(cmd, fmt.Errorf("--job requires a job ID argument"))
+					return cli.UsageError(cmd, fmt.Errorf("--job requires a job ID argument"))
 				}
 				id, err := strconv.ParseInt(args[0], 10, 64)
 				if err != nil || id <= 0 {
 					if ep.IsRemote() {
-						return validationErr(cmd, fmt.Errorf("remote show requires a positive numeric job ID"))
+						return cli.ValidationError(cmd, fmt.Errorf("remote show requires a positive numeric job ID"))
 					}
-					return validationErr(cmd, fmt.Errorf("invalid job ID: %s", args[0]))
+					return cli.ValidationError(cmd, fmt.Errorf("invalid job ID: %s", args[0]))
 				}
 			}
 			if len(args) == 0 && !ep.IsRemote() {
@@ -189,11 +190,11 @@ Examples:
 			}
 			if ep.IsRemote() {
 				if !forceJobID || len(args) != 1 {
-					return usageErr(cmd, fmt.Errorf("remote show requires --job with a numeric job ID"))
+					return cli.UsageError(cmd, fmt.Errorf("remote show requires --job with a numeric job ID"))
 				}
 				id, err := strconv.ParseInt(args[0], 10, 64)
 				if err != nil || id <= 0 {
-					return usageErr(cmd, fmt.Errorf("remote show requires a positive numeric job ID"))
+					return cli.UsageError(cmd, fmt.Errorf("remote show requires a positive numeric job ID"))
 				}
 			}
 			// Ensure daemon is running (and restart if version mismatch).
@@ -216,7 +217,7 @@ Examples:
 
 			if len(args) == 0 {
 				if forceJobID {
-					return usageErr(cmd, fmt.Errorf("--job requires a job ID argument"))
+					return cli.UsageError(cmd, fmt.Errorf("--job requires a job ID argument"))
 				}
 				// Default to HEAD
 				sha := "HEAD"
@@ -289,7 +290,7 @@ Examples:
 			}
 			var job *storage.ReviewJob
 			if resp.StatusCode == http.StatusNotFound && numericRefJobID > 0 {
-				fmt.Fprintf(cliWarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
+				fmt.Fprintf(cli.WarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
 				job, err = newDaemonReviewAPI(addr, client).getJob(ctx, numericRefJobID)
 				if errors.Is(err, ErrJobNotFound) {
 					err = nil
@@ -361,10 +362,10 @@ Examples:
 				}
 			}
 
-			var hint *cliHint
+			var Hint *cliHint
 			// Remote history is read-only, so it cannot run the suggested writes.
 			if !showPrompt && !ep.IsRemote() {
-				hint = openReviewHint(review, panelSynthesis, command)
+				Hint = openReviewHint(review, panelSynthesis, command)
 			}
 
 			var allComments []storage.Response
@@ -385,8 +386,8 @@ Examples:
 					Hints    []cliHint          `json:"hints,omitempty"`
 				}
 				out := reviewWithComments{Review: review, Comments: allComments}
-				if hint != nil {
-					out.Hints = []cliHint{*hint}
+				if Hint != nil {
+					out.Hints = []cliHint{*Hint}
 				}
 				if !ep.IsRemote() {
 					out.Comments = fetchShowComments(client, addr, review)
@@ -459,8 +460,8 @@ Examples:
 				}
 			}
 
-			if hint != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "hint: %s: %s\n", hint.Message, hint.Next)
+			if Hint != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "hint: %s: %s\n", Hint.Message, Hint.Next)
 			}
 
 			if !showPrompt && review.Job != nil && review.Job.IsReadableReview() {
@@ -518,7 +519,7 @@ func jobHasStoredPrompt(job *storage.ReviewJob) bool {
 func jobWithoutReviewError(job *storage.ReviewJob, command string) error {
 	switch job.Status {
 	case storage.JobStatusQueued, storage.JobStatusRunning:
-		return withHint(fmt.Errorf("job %d has no review yet: it is %s", job.ID, job.Status),
+		return cli.WithHint(fmt.Errorf("job %d has no review yet: it is %s", job.ID, job.Status),
 			fmt.Sprintf("wait for the review: %s job wait --job %d", command, job.ID))
 	case storage.JobStatusCanceled:
 		return fmt.Errorf("job %d has no review: it was canceled", job.ID)

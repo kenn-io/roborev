@@ -10,14 +10,10 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
-
-func outsideWaitRepository(ctx context.Context) bool {
-	_, err := gitrepo.GitDir(ctx, ".")
-	return err != nil
-}
 
 func waitCmd() *cobra.Command {
 	var (
@@ -60,29 +56,29 @@ Examples:
 			// In quiet mode (post-commit hook), collapse any error into a
 			// silent non-zero exit so the hook doesn't write to stderr.
 			if quiet {
-				defer func() { err = quietExit(cmd, err) }()
+				defer func() { err = cli.QuietExit(cmd, err) }()
 			}
 
 			// Validate flag/arg combinations
 			shaSet := cmd.Flags().Changed("sha")
 			if len(args) > 0 && shaSet {
-				return usageErr(cmd, fmt.Errorf("cannot use both a positional argument and --sha"))
+				return cli.UsageError(cmd, fmt.Errorf("cannot use both a positional argument and --sha"))
 			}
 			if shaSet && shaFlag == "" {
-				return invalidValue(fmt.Errorf("invalid git ref: --sha cannot be empty"))
+				return cli.InvalidValue(fmt.Errorf("invalid git ref: --sha cannot be empty"))
 			}
 			if forceJobID && len(args) == 0 {
-				return usageErr(cmd, fmt.Errorf("--job requires a job ID argument"))
+				return cli.UsageError(cmd, fmt.Errorf("--job requires a job ID argument"))
 			}
 
 			if getDaemonEndpoint().IsRemote() {
 				if !forceJobID {
-					return usageErr(cmd, fmt.Errorf("remote wait requires --job with numeric job IDs"))
+					return cli.UsageError(cmd, fmt.Errorf("remote wait requires --job with numeric job IDs"))
 				}
 				for _, arg := range args {
 					id, err := strconv.ParseInt(arg, 10, 64)
 					if err != nil || id <= 0 {
-						return validationErr(cmd, fmt.Errorf("remote wait requires positive numeric job IDs"))
+						return cli.ValidationError(cmd, fmt.Errorf("remote wait requires positive numeric job IDs"))
 					}
 				}
 			}
@@ -107,7 +103,7 @@ Examples:
 					// --job flag: treat as job ID directly
 					id, err := strconv.ParseInt(arg, 10, 64)
 					if err != nil || id <= 0 {
-						return validationErr(cmd, fmt.Errorf("invalid job ID: %s", arg))
+						return cli.ValidationError(cmd, fmt.Errorf("invalid job ID: %s", arg))
 					}
 					jobID = id
 				} else {
@@ -123,7 +119,7 @@ Examples:
 						} else if err != nil && outsideWaitRepository(ctx) {
 							return outsideRepositoryError("wait")
 						} else {
-							return validationErr(cmd, fmt.Errorf("argument %q is not a valid git ref or job ID", arg))
+							return cli.ValidationError(cmd, fmt.Errorf("argument %q is not a valid git ref or job ID", arg))
 						}
 					}
 				}
@@ -138,7 +134,7 @@ Examples:
 					if outsideWaitRepository(ctx) {
 						return outsideRepositoryError("wait")
 					}
-					return withHint(invalidValue(fmt.Errorf("invalid git ref: %s", ref)), "check the ref and commit first if the repository has no commits, or pass a job ID: roborev wait --job 42")
+					return cli.WithHint(cli.InvalidValue(fmt.Errorf("invalid git ref: %s", ref)), "check the ref and commit first if the repository has no commits, or pass a job ID: roborev wait --job 42")
 				}
 				sha = resolved
 			}
@@ -162,7 +158,7 @@ Examples:
 					if !quiet {
 						cmd.Printf("No job found for %s\n", ref)
 					}
-					return silentExit(cmd, 1)
+					return cli.SilentExit(cmd, 1)
 				}
 				jobID = job.ID
 			}
@@ -176,13 +172,13 @@ Examples:
 					if !quiet {
 						cmd.Printf("No job found for job %d\n", jobID)
 					}
-					return silentExit(cmd, 1)
+					return cli.SilentExit(cmd, 1)
 				}
 			}
-			// Verdict-fail comes back as a bare *exitError from showReview;
+			// Verdict-fail comes back as a bare *ExitError from showReview;
 			// silence cobra's printing here (showReview can't, since it may
 			// be called from waitMultiple goroutines that share cmd).
-			return silenceIfExit(cmd, waitErr)
+			return cli.SilenceIfExit(cmd, waitErr)
 		},
 	}
 
@@ -229,7 +225,7 @@ func waitMultiple(
 		if forceJobID {
 			id, err := strconv.ParseInt(arg, 10, 64)
 			if err != nil || id <= 0 {
-				return validationErr(cmd, fmt.Errorf("invalid job ID: %s", arg))
+				return cli.ValidationError(cmd, fmt.Errorf("invalid job ID: %s", arg))
 			}
 			resolved = append(resolved, resolvedArg{jobID: id})
 		} else {
@@ -242,7 +238,7 @@ func waitMultiple(
 					return outsideRepositoryError("wait")
 				}
 				if err != nil || id <= 0 {
-					return validationErr(cmd, fmt.Errorf(
+					return cli.ValidationError(cmd, fmt.Errorf(
 						"argument %q is not a valid git ref or job ID", arg))
 				}
 				resolved = append(resolved, resolvedArg{jobID: id})
@@ -274,7 +270,7 @@ func waitMultiple(
 			if !quiet {
 				cmd.Printf("No job found for %s\n", r.ref)
 			}
-			return silentExit(cmd, 1)
+			return cli.SilentExit(cmd, 1)
 		}
 		jobIDs = append(jobIDs, job.ID)
 	}
@@ -326,30 +322,35 @@ func waitMultiple(
 	if hasErr {
 		// In quiet mode the per-job loop above printed nothing, so a
 		// silent exit would leave the caller with no clue what failed.
-		// Surface the first runtime error (plain error, not *exitError)
-		// so the quiet defer's quietExit can wrap it and cobra can show
-		// the cause. If every error is an *exitError (verdict-fail or
+		// Surface the first runtime error (plain error, not *ExitError)
+		// so the quiet defer's QuietExit can wrap it and cobra can show
+		// the cause. If every error is an *ExitError (verdict-fail or
 		// job-not-found), nothing more useful can be said.
 		if quiet {
 			for _, r := range results {
 				if r.err == nil {
 					continue
 				}
-				if _, ok := errors.AsType[*exitError](r.err); !ok {
+				if _, ok := errors.AsType[*cli.ExitError](r.err); !ok {
 					return r.err
 				}
 			}
 		}
-		return silentExit(cmd, 1)
+		return cli.SilentExit(cmd, 1)
 	}
 
 	return nil
 }
 
-// isExitCode reports whether err is an *exitError with the given code.
+// isExitCode reports whether err is an *ExitError with the given code.
 func isExitCode(err error, code int) bool {
-	if e, ok := errors.AsType[*exitError](err); ok {
-		return e.code == code
+	if e, ok := errors.AsType[*cli.ExitError](err); ok {
+		return e.Code == code
 	}
 	return false
+}
+
+func outsideWaitRepository(ctx context.Context) bool {
+	_, err := gitrepo.GitDir(ctx, ".")
+	return err != nil
 }

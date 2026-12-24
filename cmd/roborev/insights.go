@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -61,11 +62,11 @@ Examples:
   roborev insights --agent gemini --wait    # Use specific agent, wait for result
   roborev insights --json                   # Output job info as JSON`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "branch", "since"); err != nil {
+			if err := cli.RejectBlank(cmd, "branch", "since"); err != nil {
 				return err
 			}
 			if jsonOutput && wait && cmd.Flags().Changed("wait") {
-				return usageErr(cmd, fmt.Errorf("--json cannot be combined with --wait"))
+				return cli.UsageError(cmd, fmt.Errorf("--json cannot be combined with --wait"))
 			}
 			return runInsights(cmd.Context(), cmd, insightsOptions{
 				repoPath:   repoPath,
@@ -131,7 +132,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 	// Parse --since duration
 	sinceTime, err := parseSinceDuration(opts.since)
 	if err != nil {
-		return validationErr(cmd, fmt.Errorf("invalid --since value %q: %w", opts.since, err))
+		return cli.ValidationError(cmd, fmt.Errorf("invalid --since value %q: %w", opts.since, err))
 	}
 
 	// Ensure daemon is running

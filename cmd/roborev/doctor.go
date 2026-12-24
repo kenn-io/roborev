@@ -15,6 +15,7 @@ import (
 	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
@@ -128,7 +129,7 @@ Examples:
 				renderDoctorReport(out, report)
 			}
 			if report.Summary.Fail > 0 {
-				return silentExit(cmd, 1)
+				return cli.SilentExit(cmd, 1)
 			}
 			return nil
 		},
@@ -149,11 +150,11 @@ func doctorRepoRoot(cmd *cobra.Command) (string, error) {
 	if path != "" {
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil {
-			return "", validationErr(cmd, err)
+			return "", cli.ValidationError(cmd, err)
 		}
 		root, err := findRepoRootFrom(resolved)
 		if err != nil {
-			return "", validationErr(cmd, fmt.Errorf("%s: %w", path, err))
+			return "", cli.ValidationError(cmd, fmt.Errorf("%s: %w", path, err))
 		}
 		return root, nil
 	}

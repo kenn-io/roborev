@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -536,9 +537,9 @@ func TestCLIUseReportsOnDaemonSuccessNotExit(t *testing.T) {
 		mockWaitableReview(t, mux, "Found 1 issue", 0)
 
 		run := runCLI(t, "review", "--repo", repo.Dir, "--wait", "--quiet", "--server", md.Server.URL)
-		var exitErr *exitError
+		var exitErr *cli.ExitError
 		require.ErrorAs(t, run.err, &exitErr)
-		assert.Equal(t, 1, exitErr.code)
+		assert.Equal(t, 1, exitErr.Code)
 		// Activity reporting crosses the test-server socket.
 		require.Eventually(t, func() bool { return posts.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
 		assert.Equal(t, int32(1), posts.Load())

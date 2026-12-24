@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -51,11 +52,11 @@ func TestCommandGrammarCompatibility(t *testing.T) {
 					_, currentCompletion := current.GetFlagCompletionFunc(flag.Name)
 					assert.Equal(t, oldCompletion, currentCompletion, flag.Name)
 				})
-				assert.Equal(t, stableCommandPath(old), stableCommandPath(current))
-				assert.Equal(t, isCLIHook(old), isCLIHook(current))
-				assert.Equal(t, cliUseCommands[stableCommandPath(old)], cliUseCommands[stableCommandPath(current)])
+				assert.Equal(t, cli.StableCommandPath(old), cli.StableCommandPath(current))
+				assert.Equal(t, cli.IsHook(old), cli.IsHook(current))
+				assert.Equal(t, cliUseCommands[cli.StableCommandPath(old)], cliUseCommands[cli.StableCommandPath(current)])
 				for _, child := range old.Commands() {
-					replacement := directCommand(current, child.Name())
+					replacement := cli.DirectCommand(current, child.Name())
 					require.NotNil(t, replacement, child.CommandPath())
 					compare(child, replacement)
 				}
@@ -77,7 +78,7 @@ func TestCommandGrammarHelpAndCompletion(t *testing.T) {
 		var output, diagnostics bytes.Buffer
 		root.SetOut(&output)
 		root.SetErr(&diagnostics)
-		assert.Equal(t, 0, executeCLI(root, args))
+		assert.Equal(t, 0, cli.Execute(root, args))
 		for _, name := range []string{"job", "hook", "agent", "report", "storage", "signing"} {
 			assert.Contains(t, output.String(), name)
 		}
@@ -98,7 +99,7 @@ func TestCommandGrammarHelpAndCompletion(t *testing.T) {
 	var output bytes.Buffer
 	root.SetOut(&output)
 	root.SetErr(&output)
-	assert.Equal(t, 0, executeCLI(root, []string{"__complete", "agent", "hook", ""}))
+	assert.Equal(t, 0, cli.Execute(root, []string{"__complete", "agent", "hook", ""}))
 	assert.Contains(t, output.String(), "snooze")
 	assert.Contains(t, output.String(), "install")
 }
@@ -128,7 +129,7 @@ func TestCommandGrammarWireAndOutput(t *testing.T) {
 		root.SetOut(&output)
 		root.SetErr(&diagnostics)
 		args := append(strings.Fields(path), "--raw", "42", "--server", md.Server.URL)
-		assert.Equal(t, 0, executeCLI(root, args))
+		assert.Equal(t, 0, cli.Execute(root, args))
 		assert.Equal(t, payload, output.String()) //nolint:testifylint // Raw logs must preserve bytes, including the trailing newline.
 		if path == "log" {
 			assert.Equal(t, "Command \"log\" is deprecated, use 'roborev job log' instead\n", diagnostics.String())
@@ -147,7 +148,7 @@ func TestCommandGrammarErrorsAndRemote(t *testing.T) {
 		var output, diagnostics bytes.Buffer
 		root.SetOut(&output)
 		root.SetErr(&diagnostics)
-		assert.Equal(t, 2, executeCLI(root, append(strings.Fields(path), "--json", "--missing")))
+		assert.Equal(t, 2, cli.Execute(root, append(strings.Fields(path), "--json", "--missing")))
 		var envelope map[string]any
 		require.NoError(t, json.Unmarshal(diagnostics.Bytes(), &envelope))
 		assert.Contains(t, diagnostics.String(), "roborev "+path+" --help")
@@ -169,13 +170,13 @@ func TestCommandGrammarErrorsAndRemote(t *testing.T) {
 		var diagnostics bytes.Buffer
 		cmd := grammarCommand(t, root, path)
 		cmd.SetErr(&diagnostics)
-		legacyCommandWarning(cmd, nil)
+		cli.LegacyCommandWarning(cmd, nil)
 		assert.Empty(t, diagnostics.String(), "hook compatibility: %s", path)
 	}
 	var diagnostics bytes.Buffer
 	wait := grammarCommand(t, root, "wait")
 	wait.SetErr(&diagnostics)
-	legacyCommandWarning(wait, []string{"wait", "--job", "42", "--quiet"})
+	cli.LegacyCommandWarning(wait, []string{"wait", "--job", "42", "--quiet"})
 	assert.Empty(t, diagnostics.String())
 }
 
@@ -200,7 +201,7 @@ func TestCommandGrammarJSONOutput(t *testing.T) {
 		root.SetErr(&diagnostics)
 		output := captureStdout(t, func() {
 			args := append(strings.Fields(path), "--job", "42", "--json", "--server", md.Server.URL)
-			assert.Equal(t, 0, executeCLI(root, args))
+			assert.Equal(t, 0, cli.Execute(root, args))
 		})
 		var document map[string]any
 		require.NoError(t, json.Unmarshal([]byte(output), &document))
@@ -228,7 +229,7 @@ func TestCommandGrammarResumeKeepsUnpauseRoute(t *testing.T) {
 	var diagnostics bytes.Buffer
 	root.SetErr(&diagnostics)
 	output := captureStdout(t, func() {
-		assert.Equal(t, 0, executeCLI(root, []string{"daemon", "resume", "--server", md.Server.URL}))
+		assert.Equal(t, 0, cli.Execute(root, []string{"daemon", "resume", "--server", md.Server.URL}))
 	})
 	assert.True(t, called)
 	assert.Contains(t, output, "Queue unpaused")

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -50,7 +51,7 @@ func assertRecoveryLock(t *testing.T, wantAcquired bool) {
 func stubServiceRecovery(t *testing.T) {
 	t.Helper()
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	oldOut, oldVerbose := lifecycleOut, verbose
+	oldOut, oldVerbose := cli.LifecycleOut, verbose
 	oldFind, oldMainPID, oldStart, oldDrain := findDaemonService, serviceMainPID, startDaemonService, drainManagedDaemon
 	oldCgroup := daemonCgroupUnit
 	oldDiscovery, oldEnsure, oldDetached := getAnyRunningDaemonForStart, startDaemonForEnsure, startDaemonDetached
@@ -58,7 +59,7 @@ func stubServiceRecovery(t *testing.T) {
 	oldRestart, oldCommand, oldIdentity := restartThroughService, serviceRestartCommand, cliExecutableInfo
 	oldUnitRule, oldDescription := unitRunsRoborev, serviceDescription
 	t.Cleanup(func() {
-		lifecycleOut, verbose = oldOut, oldVerbose
+		cli.LifecycleOut, verbose = oldOut, oldVerbose
 		findDaemonService, serviceMainPID, startDaemonService, drainManagedDaemon = oldFind, oldMainPID, oldStart, oldDrain
 		daemonCgroupUnit = oldCgroup
 		getAnyRunningDaemonForStart, startDaemonForEnsure, startDaemonDetached = oldDiscovery, oldEnsure, oldDetached
@@ -81,7 +82,7 @@ func TestUnmanagedRecoveryDrainsDiscoveredRuntimes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)
 			var progress bytes.Buffer
-			lifecycleOut = &progress
+			cli.LifecycleOut = &progress
 			runtimes := []*daemon.RuntimeInfo{{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}, {PID: 2345, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}}
 			original := runtimes[0]
 			initial := append([]*daemon.RuntimeInfo(nil), runtimes...)

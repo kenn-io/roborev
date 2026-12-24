@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -89,10 +90,10 @@ func TestPauseManagedDaemonDownDoesNotStartService(t *testing.T) {
 	starts, units := managedNoRuntime(t, "co.example.roborev")
 	err := setQueuePaused(t.Context(), true)
 	require.ErrorIs(t, err, errManagedDaemonDown)
-	var exitErr *exitError
+	var exitErr *cli.ExitError
 	require.ErrorAs(t, err, &exitErr)
-	assert.Contains(t, exitErr.hint, "co.example.roborev")
-	assert.Contains(t, exitErr.hint, "retry roborev pause")
+	assert.Contains(t, exitErr.Hint, "co.example.roborev")
+	assert.Contains(t, exitErr.Hint, "retry roborev pause")
 	assert.Empty(t, *units)
 	assert.Zero(t, *starts)
 }
@@ -157,7 +158,7 @@ func TestUpdateManagedDaemonSkipsRestart(t *testing.T) {
 func TestManagedRecoveryOfUnownedDaemonDoesNotStartDetached(t *testing.T) {
 	stubServiceRecovery(t)
 	t.Setenv("ROBOREV_NO_AUTOSTART", "1")
-	lifecycleOut = &bytes.Buffer{}
+	cli.LifecycleOut = &bytes.Buffer{}
 	oldList, oldDiscover, oldWait := listAllRuntimes, getAnyRunningDaemon, managedDaemonWait
 	t.Cleanup(func() { listAllRuntimes, getAnyRunningDaemon, managedDaemonWait = oldList, oldDiscover, oldWait })
 	managedDaemonWait = 10 * time.Second

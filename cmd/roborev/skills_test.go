@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/cmd/roborev/cli"
 )
 
 func TestSkillsInstallPathDefaultsToClaude(t *testing.T) {
@@ -80,7 +82,7 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 				agent = "claude"
 			}
 			install := []string{"skills", "install", "--path", dir, "--agent", agent, "--mcp=true"}
-			require.Equal(t, 0, executeCLI(newRootCmd(), install))
+			require.Equal(t, 0, cli.Execute(newRootCmd(), install))
 			file := filepath.Join(dir, "roborev-review", "SKILL.md")
 			require.NoError(t, os.WriteFile(file, []byte("personal"), 0o644))
 			args := install
@@ -93,7 +95,7 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			root := newRootCmd()
 			root.SetErr(&stderr)
 			output := captureStdout(t, func() {
-				require.Equal(t, 1, executeCLI(root, args))
+				require.Equal(t, 1, cli.Execute(root, args))
 			})
 			if operation == "install" {
 				assert.True(t, strings.HasSuffix(output, "\n\n"), "a blank line separates the list from the error")
@@ -104,7 +106,7 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			assert.Contains(t, last, agent+" roborev-review")
 			assert.True(t, strings.HasSuffix(last, want), last)
 			assert.NotContains(t, last, "'roborev")
-			require.Equal(t, 0, executeCLI(newRootCmd(), append(args, "--replace")))
+			require.Equal(t, 0, cli.Execute(newRootCmd(), append(args, "--replace")))
 			data, err := os.ReadFile(file)
 			require.NoError(t, err)
 			assert.NotEqual(t, "personal", string(data))
@@ -114,7 +116,7 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 
 func TestSkillsReportsKeptAfterWriteFailure(t *testing.T) {
 	dir := t.TempDir()
-	require.Equal(t, 0, executeCLI(newRootCmd(), []string{"skills", "install", "--path", dir}))
+	require.Equal(t, 0, cli.Execute(newRootCmd(), []string{"skills", "install", "--path", dir}))
 	kept := filepath.Join(dir, "roborev-review", "SKILL.md")
 	require.NoError(t, os.WriteFile(kept, []byte("personal"), 0o644))
 	blocked := filepath.Join(dir, "roborev-design-review", "SKILL.md")
@@ -125,7 +127,7 @@ func TestSkillsReportsKeptAfterWriteFailure(t *testing.T) {
 	var stderr strings.Builder
 	root := newRootCmd()
 	root.SetErr(&stderr)
-	assert.Equal(t, 1, executeCLI(root, []string{"skills", "install", "--path", dir}))
+	assert.Equal(t, 1, cli.Execute(root, []string{"skills", "install", "--path", dir}))
 	assert.Contains(t, stderr.String(), "roborev-design-review/SKILL.md")
 	assert.Contains(t, stderr.String(), "claude roborev-review")
 	assert.Contains(t, stderr.String(), "--replace")

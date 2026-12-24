@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -70,7 +71,7 @@ export, or vice versa.`),
 			}
 			limitSet := cmd.Flags().Changed("limit")
 			if err := validateExportCIMetricsOpts(opts, limitSet); err != nil {
-				return usageErr(cmd, err)
+				return cli.UsageError(cmd, err)
 			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
@@ -105,10 +106,10 @@ func rejectEmptyExportCursor(cmd *cobra.Command, cursor string) error {
 
 func validateExportCIMetricsOpts(opts exportCIMetricsOpts, limitSet bool) error {
 	if opts.format != "json" {
-		return invalidValue(fmt.Errorf("unsupported export format %q", opts.format))
+		return cli.InvalidValue(fmt.Errorf("unsupported export format %q", opts.format))
 	}
 	if limitSet && opts.limit <= 0 {
-		return invalidValue(fmt.Errorf("--limit must be greater than 0"))
+		return cli.InvalidValue(fmt.Errorf("--limit must be greater than 0"))
 	}
 	if opts.cursor != "" && opts.since != "" {
 		return fmt.Errorf("--cursor cannot be used with --since; cursor already defines the resume position")

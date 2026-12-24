@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	kitdaemon "go.kenn.io/kit/daemon"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -113,7 +114,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 			detached := 0
 			startDaemonForEnsure = func() error { detached++; return nil }
 			var output bytes.Buffer
-			lifecycleOut = &output
+			cli.LifecycleOut = &output
 			require.NoError(t, recoverDaemon(original, nil, false))
 			check.Zero(detached)
 			replacement, err := daemon.GetAnyRunningDaemonContext(t.Context())

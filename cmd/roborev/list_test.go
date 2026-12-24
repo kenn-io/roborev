@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -638,7 +639,7 @@ func TestExplicitRepoFilters(t *testing.T) {
 				root.SetErr(&stderr)
 				root.SetOut(&stdout)
 				out := captureStdout(t, func() {
-					assert.Equal(t, tc.code, executeCLI(root, append(cmd, "--json", "--repo", tc.path)), stderr.String())
+					assert.Equal(t, tc.code, cli.Execute(root, append(cmd, "--json", "--repo", tc.path)), stderr.String())
 				})
 				if tc.code != 0 {
 					assert.Empty(t, out+stdout.String())

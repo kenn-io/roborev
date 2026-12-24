@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -60,13 +61,13 @@ func newWaitMockHandler(cfg mockConfig) http.HandlerFunc {
 	return mux.ServeHTTP
 }
 
-// requireExitCode asserts err is an *exitError with the expected code.
+// requireExitCode asserts err is an *ExitError with the expected code.
 func requireExitCode(t *testing.T, err error, code int) {
 	t.Helper()
 	require.Error(t, err)
-	var exitErr *exitError
+	var exitErr *cli.ExitError
 	require.ErrorAs(t, err, &exitErr)
-	assert.Equal(t, exitErr.code, code)
+	assert.Equal(t, exitErr.Code, code)
 }
 
 // waitEnv holds common test fixtures for wait command tests.
@@ -763,9 +764,9 @@ func TestWaitOutsideRepositoryWithServer(t *testing.T) {
 	cmd.SetArgs([]string{"HEAD"})
 	err := cmd.Execute()
 	require.ErrorContains(t, err, "roborev --server '127.0.0.1:7374' wait 42")
-	var exit *exitError
+	var exit *cli.ExitError
 	require.ErrorAs(t, err, &exit)
-	require.Contains(t, exit.hint, "roborev --server '127.0.0.1:7374' wait --job 42")
+	require.Contains(t, exit.Hint, "roborev --server '127.0.0.1:7374' wait --job 42")
 }
 
 func TestWaitOutsideRepository(t *testing.T) {

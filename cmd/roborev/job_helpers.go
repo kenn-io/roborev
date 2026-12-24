@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -134,6 +135,6 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 
 func outsideRepositoryError(command string) error {
 	command = followupCommand(getDaemonEndpoint()) + " " + command
-	return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., %s 42)", command)),
+	return cli.WithHint(cli.InvalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., %s 42)", command)),
 		fmt.Sprintf("change into a git repository, or use a job ID: %s --job 42", command))
 }

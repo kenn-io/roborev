@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/pkg/client/generated"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -132,7 +133,7 @@ throughout conversion.`),
 	})
 	for _, subcmd := range cmd.Commands() {
 		subcmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
-			if err := rejectBlank(cmd, "db", "postgres-url"); err != nil && cmd.Name() != "export" && !dryRun {
+			if err := cli.RejectBlank(cmd, "db", "postgres-url"); err != nil && cmd.Name() != "export" && !dryRun {
 				return err
 			}
 			if dbPath == "" {

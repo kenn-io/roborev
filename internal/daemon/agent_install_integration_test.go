@@ -99,7 +99,7 @@ func TestAgentInLoginPATH(t *testing.T) {
 			t.Setenv("PATH", tools)
 			profile := filepath.Join(home, ".profile")
 			if conditional {
-				require.NoError(t, os.WriteFile(profile, []byte("[ -d \"$HOME/tools/bin\" ] && export PATH=\"$HOME/tools/bin:$PATH\"\n"), 0600))
+				require.NoError(t, os.WriteFile(profile, []byte("[ -d \"$HOME/tools/bin\" ] && export PATH=\"$HOME/tools/bin:$PATH\"\n"), 0o600))
 			}
 			server, repoDir := agentInstallFixture(t)
 			recheck := func() RecheckAgentsOutput {
@@ -114,10 +114,10 @@ func TestAgentInLoginPATH(t *testing.T) {
 			}
 			require.False(t, recheck().Body.ReviewAgentsAvailable)
 			bin := filepath.Join(home, "tools", "bin")
-			require.NoError(t, os.MkdirAll(bin, 0755))
-			require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho 'codex 1.0'\n"), 0755))
+			require.NoError(t, os.MkdirAll(bin, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho 'codex 1.0'\n"), 0o755))
 			if !conditional {
-				require.NoError(t, os.WriteFile(profile, []byte("export PATH=\"$HOME/tools/bin:$PATH\"\n"), 0600))
+				require.NoError(t, os.WriteFile(profile, []byte("export PATH=\"$HOME/tools/bin:$PATH\"\n"), 0o600))
 			}
 			require.False(t, agentInstallStatus(t, server))
 			refused := agentInstallEnqueue(t, server, repoDir)

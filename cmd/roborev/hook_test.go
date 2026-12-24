@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -413,11 +414,11 @@ func TestInitExplainsGitUnavailable(t *testing.T) {
 	cmd.SetArgs([]string{"--no-daemon"})
 	err := cmd.Execute()
 	require.ErrorContains(t, err, "can't run Git")
-	var exit *exitError
+	var exit *cli.ExitError
 	require.ErrorAs(t, err, &exit)
-	assert.Equal(t, 1, exit.code)
-	assert.Contains(t, exit.hint, "roborev init")
-	assert.NotContains(t, exit.hint, "git init")
+	assert.Equal(t, 1, exit.Code)
+	assert.Contains(t, exit.Hint, "roborev init")
+	assert.NotContains(t, exit.Hint, "git init")
 }
 
 func TestInitNoDaemon(t *testing.T) {

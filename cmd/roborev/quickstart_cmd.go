@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/git"
 )
 
@@ -41,7 +42,7 @@ and roborev daemon. Codex may create its own state and bundled skills.`,
 			if !inGitRepo {
 				fmt.Fprintln(cmd.ErrOrStderr(),
 					"Not inside a git repository. Run roborev quickstart from your repo, then 'roborev init'.")
-				return silentExit(cmd, 1)
+				return cli.SilentExit(cmd, 1)
 			}
 
 			renderHuman(out, state)

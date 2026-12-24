@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -541,8 +542,8 @@ func executeSearchCmd(t *testing.T, args ...string) (string, *cobra.Command, err
 }
 
 func commandExitCode(err error) int {
-	if exitErr, ok := errors.AsType[*exitError](err); ok {
-		return exitErr.code
+	if exitErr, ok := errors.AsType[*cli.ExitError](err); ok {
+		return exitErr.Code
 	}
 	return 1
 }

@@ -12,6 +12,7 @@ import (
 	kitagenthook "go.kenn.io/kit/agenthook"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -58,7 +59,7 @@ var quickstartCheckIDs = []string{
 func detectState(ctx context.Context, repoRoot string, inGitRepo bool) quickstartState {
 	_, probeErr := probeDaemonWithRetry(getDaemonEndpoint(), time.Second)
 	daemonUp := probeErr == nil
-	global, _ := loadClientConfig()
+	global, _ := cli.LoadConfig()
 	agent := resolveQuickstartReviewAgent(repoRoot, global)
 	grokPath := agenthook.DefaultGrokHooksPath()
 
@@ -239,7 +240,7 @@ func checkConfiguredAgent(repoRoot string, inGitRepo bool, agent string) quickst
 		c.Status = statusUnknown
 		return c
 	}
-	global, _ := loadClientConfig()
+	global, _ := cli.LoadConfig()
 	if config.HasExplicitReviewAgent(repoRoot, global) {
 		c.Status = statusOK
 		c.Details = fmt.Sprintf("review agent: %s", agent)
