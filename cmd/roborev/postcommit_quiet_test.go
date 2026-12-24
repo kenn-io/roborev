@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/postcommit"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -198,12 +199,12 @@ func TestPostCommitQuietFlushReportsBusyBatchLock(t *testing.T) {
 	runPostCommit(t, "--repo", repo.Dir)
 	branch := repo.Run("branch", "--show-current")
 
-	unlock, err := acquirePostCommitBatchLock(t.Context(), repo.Dir)
+	unlock, err := postcommit.AcquireLock(t.Context(), repo.Dir)
 	require.NoError(t, err)
 	defer func() { _ = unlock() }()
-	oldTimeout := postCommitBatchLockTimeout
-	postCommitBatchLockTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { postCommitBatchLockTimeout = oldTimeout })
+	oldTimeout := postcommit.LockTimeout
+	postcommit.LockTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { postcommit.LockTimeout = oldTimeout })
 
 	// Another hook holds the batch lock, so this flush queues nothing. The
 	// daemon must see a failure and retry instead of dropping its timer.
