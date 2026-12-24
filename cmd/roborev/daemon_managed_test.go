@@ -33,7 +33,7 @@ func managedNoRuntime(t *testing.T, label string) (starts *int, units *[]string)
 	managedDaemonWait = 300 * time.Millisecond
 	starts, units = new(int), new([]string)
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	cleanupZombieDaemons = func() int { return 0 }
 	startDaemonForEnsure = func() error { *starts++; return nil }
 	startDaemonService = func(_ context.Context, unit string) error { *units = append(*units, unit); return nil }
 	return starts, units

@@ -339,7 +339,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	// Clean up any zombie daemons first (there can be only one)
-	if cleaned := CleanupZombieDaemons(ep); cleaned > 0 {
+	if cleaned := CleanupZombieDaemons(); cleaned > 0 {
 		log.Printf("Cleaned up %d zombie daemon(s)", cleaned)
 		if s.activityLog != nil {
 			s.activityLog.Log(
@@ -489,7 +489,6 @@ func (s *Server) Start(ctx context.Context) error {
 			)
 			if readyErr != nil || !auxReady {
 				_ = auxListener.Close()
-				_ = os.Remove(candidate.Address)
 				if readyErr == nil {
 					readyErr = fmt.Errorf("listener exited before becoming ready")
 				}
@@ -911,18 +910,6 @@ func (s *Server) stopOnce0() error {
 		if err := s.syncWorker.StopWithFinalPush(); err != nil {
 			log.Printf("Final sync push error: %v", err)
 		}
-	}
-
-	// Clean up Unix domain sockets after the server stops accepting requests.
-	s.endpointMu.Lock()
-	ep := s.endpoint
-	alternate := s.alternateEndpoint
-	s.endpointMu.Unlock()
-	if ep.IsUnix() && !s.socketActivated {
-		os.Remove(ep.Address)
-	}
-	if alternate != nil {
-		os.Remove(alternate.Address)
 	}
 
 	// Close error log

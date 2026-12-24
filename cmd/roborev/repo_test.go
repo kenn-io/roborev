@@ -450,7 +450,7 @@ func TestRepoCommandExplicitServerDoesNotManageLocalDaemon(t *testing.T) {
 	var localCalls int
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { localCalls++; return nil, ErrDaemonNotRunning }
 	startDaemonForEnsure = func() error { localCalls++; return nil }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { localCalls++; return 0 }
+	cleanupZombieDaemons = func() int { localCalls++; return 0 }
 	findDaemonService = func(context.Context, int) (*daemonService, error) { localCalls++; return nil, nil }
 	command := repoCmd()
 	command.SetArgs([]string{"rename", "project-a", "friendly"})

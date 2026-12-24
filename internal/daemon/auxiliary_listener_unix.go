@@ -31,7 +31,6 @@ func listenUnixEndpoint(ctx context.Context, ep DaemonEndpoint) (net.Listener, e
 	}
 	if err := os.Chmod(ep.Address, 0o600); err != nil {
 		_ = listener.Close()
-		_ = os.Remove(ep.Address)
 		return nil, fmt.Errorf("chmod socket: %w", err)
 	}
 	return listener, nil

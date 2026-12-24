@@ -314,7 +314,7 @@ func stubStartupSeams(t *testing.T) *startupSeamCounts {
 		counts.probe.Add(1)
 		return nil, errors.New("connection refused")
 	}
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int {
+	cleanupZombieDaemons = func() int {
 		counts.cleanup.Add(1)
 		return 0
 	}
