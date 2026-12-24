@@ -26,6 +26,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -213,8 +214,8 @@ To fix an existing analysis job, use: roborev fix <job_id>
 	cmd.Flags().StringVar(&branch, "branch", "", "analyze files changed on branch (default: current branch, or specify name)")
 	cmd.Flags().Lookup("branch").NoOptDefVal = "HEAD"
 	cmd.Flags().StringVar(&baseBranch, "base", "", "base branch for --branch comparison (default: auto-detect)")
-	registerAgentCompletion(cmd)
-	registerReasoningCompletion(cmd)
+	cli.RegisterAgentCompletion(cmd)
+	cli.RegisterReasoningCompletion(cmd)
 
 	return cmd
 }
@@ -565,7 +566,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 		return nil, fmt.Errorf("resolve analyze config: %w", err)
 	}
 
-	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
+	reqBody, err := session.EncodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:          repoRoot,
 		GitRef:            label, // Use analysis type name as the TUI label
 		Branch:            branch,
@@ -587,7 +588,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to daemon: %w", err)
 	}
-	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
+	job, err := session.DecodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
 	if err != nil {
 		return nil, err
 	}
@@ -731,7 +732,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	// Ensure the fix commit gets a review enqueued
 	if commitCreated {
 		if !opts.quiet {
-			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
+			session.ReportActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 		}
 		if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, headAfter); err != nil {
 			cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\nAnalysis job %d left open\n", gitrepo.ShortSHA(headAfter), err, jobID)
@@ -759,7 +760,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 // waitForAnalysisJob polls until the job completes and returns the review.
 // The context controls the maximum wait time.
 func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int64) (*storage.Review, error) {
-	api := newDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(30*time.Second))
+	api := session.NewDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(30*time.Second))
 	pollInterval := lifecycle.PollStartInterval
 	maxInterval := lifecycle.PollMaxInterval
 
@@ -771,13 +772,13 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 		default:
 		}
 
-		job, err := api.getJob(ctx, jobID)
+		job, err := api.GetJob(ctx, jobID)
 		if err != nil {
 			return nil, fmt.Errorf("check job status: %w", err)
 		}
 		switch job.Status {
 		case storage.JobStatusDone:
-			return api.getReview(ctx, jobID, "review")
+			return api.GetReview(ctx, jobID, "review")
 		case storage.JobStatusFailed:
 			return nil, fmt.Errorf("job failed: %s", job.Error)
 		case storage.JobStatusCanceled:
@@ -890,12 +891,12 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 	})
 
 	_, err := withFixDaemonRetryContext(ctx, serverAddr, func(addr string) (struct{}, error) {
-		resp, err := newDaemonAPI(addr, lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)).CloseReviewRaw(ctx, nil, roborevclient.WithBody(reqBody))
+		resp, err := session.NewDaemonAPI(addr, lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)).CloseReviewRaw(ctx, nil, roborevclient.WithBody(reqBody))
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer resp.Body.Close()
-		return struct{}{}, checkDaemonResponse(resp, "close job failed")
+		return struct{}{}, session.CheckDaemonResponse(resp, "close job failed")
 	})
 	return err
 }

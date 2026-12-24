@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -274,8 +275,8 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(out.String()), &receipt))
 		assert.Equal(t, int64(42), receipt.JobID)
-		api := newDaemonReviewAPI(server.URL, server.Client())
-		queried, err := api.getJob(t.Context(), receipt.JobID)
+		api := session.NewDaemonReviewAPI(server.URL, server.Client())
+		queried, err := api.GetJob(t.Context(), receipt.JobID)
 		require.NoError(t, err)
 		assert.Equal(t, &receipt.JobUUID, queried.UUID)
 		assert.Equal(t, fullRef, queried.GitRef)

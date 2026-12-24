@@ -49,7 +49,7 @@ Examples:
 				return fmt.Errorf("load global config: %w", err)
 			}
 
-			repoCfg, repoPath, err := loadCommandRepoConfig(cmd)
+			repoCfg, repoPath, err := cli.LoadCommandRepoConfig(cmd)
 			if err != nil {
 				return fmt.Errorf("load repo config: %w", err)
 			}

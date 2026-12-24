@@ -4,6 +4,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 )
 
 func backfillVerdictsCmd() *cobra.Command {
@@ -18,7 +19,7 @@ func backfillVerdictsCmd() *cobra.Command {
 			ep := lifecycle.GetDaemonEndpoint()
 			result, err := ep.APIClient(0).BackfillVerdicts(cmd.Context())
 			if err != nil {
-				return daemonRequestError("backfill", err)
+				return session.DaemonRequestError("backfill", err)
 			}
 			if result.Count == 0 {
 				cmd.Println("No reviews need backfilling.")

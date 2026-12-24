@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/pkg/client/generated"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -57,7 +58,7 @@ throughout conversion.`),
 				Body: &generated.ConvertLegacyReviewsBody{DB: &dbPath, PostgresURL: &postgresURL, DryRun: dryRun},
 			})
 			if err != nil {
-				return daemonRequestError("convert legacy reviews", err)
+				return session.DaemonRequestError("convert legacy reviews", err)
 			}
 
 			return writeLegacyConversionReport(cmd.OutOrStdout(), report)
@@ -76,7 +77,7 @@ throughout conversion.`),
 				Body: &generated.LegacyMaintenanceTarget{DB: &dbPath, PostgresURL: &postgresURL},
 			})
 			if err != nil {
-				return daemonRequestError("export legacy reviews", err)
+				return session.DaemonRequestError("export legacy reviews", err)
 			}
 			var records any = result.SqliteRecords
 			if postgresURL != "" {
@@ -124,7 +125,7 @@ throughout conversion.`),
 			}
 			_, err = lifecycle.GetDaemonEndpoint().APIClient(0).ImportLegacyReview(cmd.Context(), &generated.ImportLegacyReviewRequestOptions{Body: &request})
 			if err != nil {
-				return daemonRequestError("import legacy review", err)
+				return session.DaemonRequestError("import legacy review", err)
 			}
 
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), "Converted review restored. The original remains archived.")

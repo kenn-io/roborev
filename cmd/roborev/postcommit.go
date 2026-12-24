@@ -17,6 +17,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
@@ -283,7 +284,7 @@ func postCommitCmd() *cobra.Command {
 			// A retry of a failed branch review drains the recorded range
 			// through tryBranchReviewForRef, so it keeps the branch scope.
 			singleCommit := !batch.Enabled
-			reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
+			reqBody, err := session.EncodeEnqueueRequest(daemon.EnqueueRequest{
 				RepoPath: root,
 				GitRef:   gitRef,
 				Branch:   branchName,
@@ -302,7 +303,7 @@ func postCommitCmd() *cobra.Command {
 			timeout := config.ResolveHookTimeout(root, globalCfg)
 
 			ep := lifecycle.GetDaemonEndpoint()
-			resp, err := newDaemonAPI(ep.BaseURL(), hookHTTPClient(ep, timeout)).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(reqBody))
+			resp, err := session.NewDaemonAPI(ep.BaseURL(), hookHTTPClient(ep, timeout)).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(reqBody))
 			if err != nil {
 				reason := fmt.Sprintf("enqueue request failed: %v", err)
 				return failed(reason, reason, singleCommit)
@@ -535,7 +536,7 @@ func schedulePostCommitBatch(ctx context.Context, root string, batch postcommit.
 	}
 	global, _ := config.LoadGlobal()
 	ep := lifecycle.GetDaemonEndpoint()
-	response, err := newDaemonAPI(ep.BaseURL(), hookHTTPClient(ep, config.ResolveHookTimeout(root, global))).SchedulePostCommitRaw(ctx, nil, roborevclient.WithBody(body))
+	response, err := session.NewDaemonAPI(ep.BaseURL(), hookHTTPClient(ep, config.ResolveHookTimeout(root, global))).SchedulePostCommitRaw(ctx, nil, roborevclient.WithBody(body))
 	if err != nil {
 		return err
 	}

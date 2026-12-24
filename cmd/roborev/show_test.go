@@ -26,6 +26,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -982,7 +983,7 @@ func TestShowNumericRefFallbackJSONStderr(t *testing.T) {
 	var code int
 	stdout := captureStdout(t, func() {
 		code = cli.Execute(root, []string{"job", "show", "--json", "42"})
-		waitCLIUse()
+		session.WaitCLIUse()
 	})
 
 	assert.Equal(t, 1, code)
@@ -998,9 +999,9 @@ func TestShowNumericRefFallbackJSONStderr(t *testing.T) {
 
 func TestShowFoldedFindings(t *testing.T) {
 	isolateDaemonSelection(t)
-	previousFromSkill := fromSkill
-	fromSkill = false
-	t.Cleanup(func() { fromSkill = previousFromSkill })
+	previousFromSkill := session.FromSkill
+	session.FromSkill = false
+	t.Cleanup(func() { session.FromSkill = previousFromSkill })
 	doc := structuredreview.Document{SchemaVersion: 4, Summary: "Summary", Findings: []structuredreview.Finding{
 		{Severity: "low", Nit: true, Problem: "nit problem", Fix: "fix"},
 		{Severity: "medium", Unlikely: true, Problem: "rare problem", Fix: "fix"},
@@ -1031,35 +1032,6 @@ func TestShowFoldedFindings(t *testing.T) {
 	}
 }
 
-func TestFoldedReviewFollowupServer(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires a POSIX shell")
-	}
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://example.org/history'\n"), 0o600))
-	doc := structuredreview.Document{Summary: "Summary", Findings: []structuredreview.Finding{{Severity: "low", Nit: true, Problem: "nit", Fix: "fix"}}}
-	raw, err := json.Marshal(doc)
-	require.NoError(t, err)
-	var structured storage.StructuredOutput
-	require.NoError(t, json.Unmarshal(raw, &structured))
-	review := &storage.Review{JobID: 7, Job: &storage.ReviewJob{ID: 7}, Output: doc.Markdown(""), StructuredOutput: structured}
-	oldAddr, oldSkill := lifecycle.ServerAddr, fromSkill
-	t.Cleanup(func() { lifecycle.ServerAddr, fromSkill = oldAddr, oldSkill })
-	fromSkill = false
-	for _, addr := range []string{"127.0.0.1:7374", "unix:///tmp/review's socket", "https://example.org/history"} {
-		t.Run(addr, func(t *testing.T) {
-			ep, err := daemon.ParseEndpoint(addr)
-			require.NoError(t, err)
-			lifecycle.ServerAddr = addr
-			_, command, found := strings.Cut(reviewText(review, false, ep), "\n  ")
-			require.True(t, found)
-			out, err := exec.CommandContext(t.Context(), "sh", "-c", "roborev() { printf '%s\\n' \"$@\"; }; "+command).Output()
-			require.NoError(t, err)
-			assert.Equal(t, []string{"--server", addr, "job", "show", "--job", "7", "--all"}, strings.Split(strings.TrimSpace(string(out)), "\n"))
-		})
-	}
-}
-
 // The job wait hint for an active job targets the selected daemon, including a
 // remote URL's path, so following it waits on the same job.
 func TestActiveJobWaitHintServer(t *testing.T) {
@@ -1075,7 +1047,7 @@ func TestActiveJobWaitHintServer(t *testing.T) {
 			ep, err := daemon.ParseEndpoint(addr)
 			require.NoError(t, err)
 			lifecycle.ServerAddr = addr
-			exit, ok := errors.AsType[*cli.ExitError](jobWithoutReviewError(&storage.ReviewJob{ID: 7, Status: storage.JobStatusRunning}, followupCommand(ep)))
+			exit, ok := errors.AsType[*cli.ExitError](jobWithoutReviewError(&storage.ReviewJob{ID: 7, Status: storage.JobStatusRunning}, session.FollowupCommand(ep)))
 			require.True(t, ok)
 			_, command, found := strings.Cut(exit.Hint, "wait for the review: ")
 			require.True(t, found, exit.Hint)

@@ -4,6 +4,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -27,7 +28,7 @@ will be skipped.`,
 				Body: &generated.ScanTokenUsageBody{DryRun: dryRun},
 			})
 			if err != nil {
-				return daemonRequestError("backfill tokens", err)
+				return session.DaemonRequestError("backfill tokens", err)
 			}
 
 			for _, job := range report.Jobs {

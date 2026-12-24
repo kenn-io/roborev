@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt/analyze"
@@ -128,7 +129,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			noChange := outcome == "unborn no change" || outcome == "no change" || outcome == "quiet no change" || outcome == "restaged"
 			quiet := outcome == "quiet commit" || outcome == "quiet no change"
 			resetCLIUse(t)
-			cliOutputIsTerminal = func(w io.Writer) bool {
+			session.CLIOutputIsTerminal = func(w io.Writer) bool {
 				return w == os.Stderr
 			}
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
@@ -170,7 +171,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			})
 			patchServerAddr(t, ts.URL)
 			ep := mustParseEndpoint(t, ts.URL)
-			cliUseEndpoint.Store(&ep)
+			session.CLIUseEndpoint.Store(&ep)
 			name := "analyze-fix-commit-test"
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 				calls++

@@ -23,6 +23,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
@@ -178,8 +179,8 @@ Use --all-branches to discover and refine all branches with failed reviews.`,
 	cmd.Flags().BoolVar(&opts.allBranches, "all-branches", false, "discover and refine all branches with failed reviews")
 	cmd.Flags().BoolVar(&opts.list, "list", false, "list reviews that would be refined without running")
 	cmd.Flags().BoolVar(&opts.newestFirst, "newest-first", false, "process branches/jobs newest first (requires --all-branches or --list)")
-	registerAgentCompletion(cmd)
-	registerReasoningCompletion(cmd)
+	cli.RegisterAgentCompletion(cmd)
+	cli.RegisterReasoningCompletion(cmd)
 
 	return cmd
 }
@@ -911,7 +912,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 
 		newCommit := fix.newCommit
 		fmt.Printf("Created commit %s\n", gitrepo.ShortSHA(newCommit))
-		reportCLIActionOutput(os.Stdout, telemetry.EventFindingFixed)
+		session.ReportActionOutput(os.Stdout, telemetry.EventFindingFixed)
 
 		// Add response recording what was done
 		responseText := fmt.Sprintf("Created commit %s to address findings\n\n%s", gitrepo.ShortSHA(newCommit), output)

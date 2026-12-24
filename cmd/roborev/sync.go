@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -38,7 +39,7 @@ func syncStatusCmd() *cobra.Command {
 			ep := lifecycle.GetDaemonEndpoint()
 			status, err := ep.APIClient(0).GetSyncStatus(cmd.Context())
 			if err != nil {
-				return daemonRequestError("fetch sync status", err)
+				return session.DaemonRequestError("fetch sync status", err)
 			}
 			if !status.Enabled {
 				cmd.Println("Sync: disabled")
@@ -105,7 +106,7 @@ func syncNowCmd() *cobra.Command {
 			client := ep.HTTPClient(6 * time.Minute)
 
 			// Use streaming endpoint to show progress
-			resp, err := newDaemonAPI(addr, client).SyncNowRaw(cmd.Context(), &generated.SyncNowRequestOptions{Query: &generated.SyncNowQuery{Stream: new("1")}})
+			resp, err := session.NewDaemonAPI(addr, client).SyncNowRaw(cmd.Context(), &generated.SyncNowRequestOptions{Query: &generated.SyncNowQuery{Stream: new("1")}})
 			if err != nil {
 				return fmt.Errorf("failed to trigger sync: %w", err)
 			}

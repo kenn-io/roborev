@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
@@ -74,7 +75,7 @@ func runCommentRebuttal(cmd *cobra.Command, jobID int64, commenter, message stri
 		return fmt.Errorf("queue rebuttal: %w", err)
 	}
 	cmd.Printf("Rebuttal job %d queued for review %d\n", job.ID, jobID)
-	review, err := waitForJobCompletion(ctx, ep.BaseURL(), job.ID, nil)
+	review, err := session.WaitForJobCompletion(ctx, ep.BaseURL(), job.ID, nil)
 	if err != nil {
 		return fmt.Errorf("rebuttal job %d: %w; original review left open", job.ID, err)
 	}
@@ -98,7 +99,7 @@ func runCommentRebuttal(cmd *cobra.Command, jobID int64, commenter, message stri
 		}, nil); err != nil {
 			return fmt.Errorf("rebuttal job %d recorded but close failed: %w", job.ID, err)
 		}
-		reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventReviewClosed)
+		session.ReportActionOutput(cmd.OutOrStderr(), telemetry.EventReviewClosed)
 	}
 	cmd.Printf("%s: %s\n", assessment.Outcome, assessment.Explanation)
 	return nil

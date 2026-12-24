@@ -23,6 +23,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/auth"
 	"go.kenn.io/roborev/internal/autofix"
@@ -279,8 +280,8 @@ Examples:
 	cmd.Flags().StringVar(&resumeSession, "resume-session", "", "start fixing in an existing agent session ID and reuse it across calls")
 	_ = cmd.Flags().MarkHidden("open")
 	_ = cmd.Flags().MarkHidden("unaddressed")
-	registerAgentCompletion(cmd)
-	registerReasoningCompletion(cmd)
+	cli.RegisterAgentCompletion(cmd)
+	cli.RegisterReasoningCompletion(cmd)
 
 	return cmd
 }
@@ -1097,11 +1098,11 @@ func queryOpenJobMetadata(
 		query.BranchIncludeEmpty = new(generated.ListJobsQueryBranchIncludeEmptyTrue)
 	}
 	jobs, err := withFixDaemonRetryContext(ctx, lifecycle.GetDaemonEndpoint().BaseURL(), func(addr string) ([]storage.ReviewJob, error) {
-		resp, err := newDaemonAPI(addr, lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &query})
+		resp, err := session.NewDaemonAPI(addr, lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &query})
 		if err != nil {
 			return nil, err
 		}
-		jobsResp, err := decodeDaemonResponse[jobsResponse](resp, "server error")
+		jobsResp, err := session.DecodeDaemonResponse[session.JobsResponse](resp, "server error")
 		return jobsResp.Jobs, err
 	})
 	if err != nil {
@@ -1153,7 +1154,7 @@ func isAnalyzeTaskJob(job storage.ReviewJob) bool {
 }
 
 func incompletePanelMessage(id int64) string {
-	command := followupCommand(lifecycle.GetDaemonEndpoint())
+	command := session.FollowupCommand(lifecycle.GetDaemonEndpoint())
 	return fmt.Sprintf("Job %d: a required reviewer failed and there are no findings to fix. To rerun the panel, press r on it in %s tui. After the rerun, close this one: %s close %d", id, command, command, id)
 }
 
@@ -1386,7 +1387,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		cmd.Println(strings.Repeat("-", 60))
 		cmd.Println()
 		if job.IsReadableReview() {
-			reportCLIActionOutput(cmd.OutOrStdout(), telemetry.EventReviewViewed)
+			session.ReportActionOutput(cmd.OutOrStdout(), telemetry.EventReviewViewed)
 		}
 	}
 
@@ -1582,7 +1583,7 @@ func runFixStep(
 	}
 
 	if result.CommitCreated && !opts.quiet {
-		reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
+		session.ReportActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 	}
 	result.EnqueueFailed = enqueueFailed
 	return result, nil
@@ -1821,7 +1822,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 				cmd.Println(strings.Repeat("-", 60))
 				cmd.Println()
 				if e.job.IsReadableReview() {
-					reportCLIActionOutput(w, telemetry.EventReviewViewed)
+					session.ReportActionOutput(w, telemetry.EventReviewViewed)
 				}
 			}
 		}
@@ -2022,11 +2023,11 @@ func fetchJob(ctx context.Context, serverAddr string, jobID int64) (*storage.Rev
 	return withFixDaemonRetryContext(ctx, serverAddr, func(addr string) (*storage.ReviewJob, error) {
 		client := lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)
 
-		resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{ID: &jobID}})
+		resp, err := session.NewDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{ID: &jobID}})
 		if err != nil {
 			return nil, err
 		}
-		jobsResp, err := decodeDaemonResponse[jobsResponse](resp, "server error")
+		jobsResp, err := session.DecodeDaemonResponse[session.JobsResponse](resp, "server error")
 		if err != nil {
 			return nil, err
 		}
@@ -2043,11 +2044,11 @@ func fetchReview(ctx context.Context, serverAddr string, jobID int64) (*storage.
 	return withFixDaemonRetryContext(ctx, serverAddr, func(addr string) (*storage.Review, error) {
 		client := lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)
 
-		resp, err := newDaemonAPI(addr, client).GetReviewRaw(ctx, &generated.GetReviewRequestOptions{Query: &generated.GetReviewQuery{JobID: &jobID}})
+		resp, err := session.NewDaemonAPI(addr, client).GetReviewRaw(ctx, &generated.GetReviewRequestOptions{Query: &generated.GetReviewQuery{JobID: &jobID}})
 		if err != nil {
 			return nil, err
 		}
-		review, err := decodeDaemonResponse[storage.Review](resp, "server error")
+		review, err := session.DecodeDaemonResponse[storage.Review](resp, "server error")
 		if err != nil {
 			return nil, err
 		}
@@ -2063,11 +2064,11 @@ func fetchComments(ctx context.Context, serverAddr string, jobID, commitID int64
 		client := lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)
 
 		// Fetch by job ID
-		resp, err := newDaemonAPI(addr, client).ListCommentsRaw(ctx, &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &jobID}})
+		resp, err := session.NewDaemonAPI(addr, client).ListCommentsRaw(ctx, &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &jobID}})
 		if err != nil {
 			return nil, err
 		}
-		result, err := decodeDaemonResponse[commentsResponse](resp, "server error")
+		result, err := session.DecodeDaemonResponse[session.CommentsResponse](resp, "server error")
 		if err != nil {
 			return nil, err
 		}
@@ -2084,12 +2085,12 @@ func fetchComments(ctx context.Context, serverAddr string, jobID, commitID int64
 			legacyQuery = &generated.ListCommentsQuery{Sha: &gitRef}
 		}
 		if legacyQuery != nil {
-			legacyResp, err := newDaemonAPI(addr, client).ListCommentsRaw(ctx, &generated.ListCommentsRequestOptions{Query: legacyQuery})
+			legacyResp, err := session.NewDaemonAPI(addr, client).ListCommentsRaw(ctx, &generated.ListCommentsRequestOptions{Query: legacyQuery})
 			if daemon.IsDaemonAccessError(err) {
 				return nil, err
 			}
 			if err == nil {
-				legacyResult, err := decodeDaemonResponse[commentsResponse](legacyResp, "server error")
+				legacyResult, err := session.DecodeDaemonResponse[session.CommentsResponse](legacyResp, "server error")
 				if daemon.IsDaemonAccessError(err) {
 					return nil, err
 				}
@@ -2288,10 +2289,10 @@ func addJobResponse(ctx context.Context, serverAddr string, jobID int64, comment
 
 	currentAddr := serverAddr
 	for attempt := 0; ; attempt++ {
-		resp, err := newDaemonAPI(currentAddr, lifecycle.GetDaemonHTTPClientForURL(currentAddr, 30*time.Second)).AddCommentRaw(ctx, nil, roborevclient.WithBody(reqBody))
+		resp, err := session.NewDaemonAPI(currentAddr, lifecycle.GetDaemonHTTPClientForURL(currentAddr, 30*time.Second)).AddCommentRaw(ctx, nil, roborevclient.WithBody(reqBody))
 		if err == nil {
 			defer resp.Body.Close()
-			if err := daemonAccessError(resp.StatusCode); err != nil {
+			if err := session.DaemonAccessError(resp.StatusCode); err != nil {
 				return fmt.Errorf("%w: %s", err, daemon.LocalAuthKeyHint)
 			}
 			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
@@ -2361,7 +2362,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 	}
 	branchName := gitrepo.CurrentBranch(ctx, repoPath)
 
-	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
+	reqBody, err := session.EncodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath: repoPath,
 		GitRef:   sha,
 		Branch:   branchName,
@@ -2372,10 +2373,10 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 	}
 
 	for attempt := 0; ; attempt++ {
-		resp, err := newDaemonAPI(currentAddr, lifecycle.GetDaemonHTTPClientForURL(currentAddr, 30*time.Second)).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
+		resp, err := session.NewDaemonAPI(currentAddr, lifecycle.GetDaemonHTTPClientForURL(currentAddr, 30*time.Second)).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
 		if err == nil {
 			defer resp.Body.Close()
-			if err := daemonAccessError(resp.StatusCode); err != nil {
+			if err := session.DaemonAccessError(resp.StatusCode); err != nil {
 				return fmt.Errorf("%w: %s", err, daemon.LocalAuthKeyHint)
 			}
 
@@ -2425,20 +2426,20 @@ func refreshFixDaemonAddr(ctx context.Context) (string, error) {
 
 // hasJobForSHAContext reports whether a job already exists for sha.
 func hasJobForSHAContext(ctx context.Context, serverAddr, sha string) (bool, error) {
-	resp, err := newDaemonAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(1))}})
+	resp, err := session.NewDaemonAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(1))}})
 	if err != nil {
 		return false, err
 	}
-	result, err := decodeDaemonResponse[jobsResponse](resp, "fetch jobs failed")
+	result, err := session.DecodeDaemonResponse[session.JobsResponse](resp, "fetch jobs failed")
 	return len(result.Jobs) > 0, err
 }
 
 func hasJobResponseContext(ctx context.Context, serverAddr string, jobID int64, commenter, response string) (bool, error) {
-	resp, err := newDaemonAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListCommentsRaw(ctx, &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &jobID}})
+	resp, err := session.NewDaemonAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListCommentsRaw(ctx, &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &jobID}})
 	if err != nil {
 		return false, err
 	}
-	result, err := decodeDaemonResponse[commentsResponse](resp, "fetch comments failed")
+	result, err := session.DecodeDaemonResponse[session.CommentsResponse](resp, "fetch comments failed")
 	if err != nil {
 		return false, err
 	}

@@ -1,4 +1,4 @@
-package main
+package session
 
 import (
 	"context"
@@ -19,22 +19,22 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-// waitForJob polls until a job completes and displays the review
+// WaitForJob polls until a job completes and displays the review
 // Uses the provided ServerAddr to ensure we poll the same daemon that received the job.
-func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
+func WaitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	api := newDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second))
+	api := NewDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second))
 
 	if !quiet {
 		cmd.Printf("Waiting for review to complete...")
 	}
 
 	// Keep review waits responsive even after a long run.
-	job, err := pollJobStatus(ctx, cmd, quiet, lifecycle.PollStartInterval, lifecycle.PollStartInterval, func() (*storage.ReviewJob, error) {
-		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.getJob(ctx, jobID) })
+	job, err := PollJobStatus(ctx, cmd, quiet, lifecycle.PollStartInterval, lifecycle.PollStartInterval, func() (*storage.ReviewJob, error) {
+		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.GetJob(ctx, jobID) })
 		if err != nil {
 			if _, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {
 				return nil, err
@@ -51,7 +51,7 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 		if !quiet {
 			cmd.Printf(" done!\n\n")
 		}
-		return showReview(cmd, ep, jobID, quiet, all)
+		return ShowReview(cmd, ep, jobID, quiet, all)
 	}
 	switch job.Status {
 	case storage.JobStatusFailed:
@@ -73,11 +73,11 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	}
 }
 
-// pollJobStatus calls getJob until the job reaches a terminal state,
+// PollJobStatus calls GetJob until the job reaches a terminal state,
 // backing off 1.5x from interval up to maxInterval.
 // Unknown statuses are polled through for forward compatibility (the daemon
 // may be newer than the CLI), up to 10 in a row.
-func pollJobStatus(
+func PollJobStatus(
 	ctx context.Context, cmd *cobra.Command, quiet bool,
 	interval, maxInterval time.Duration,
 	getJob func() (*storage.ReviewJob, error),
@@ -117,19 +117,19 @@ func pollJobStatus(
 	}
 }
 
-// showReview fetches and displays a review by job ID.
+// ShowReview fetches and displays a review by job ID.
 // When quiet is true, suppresses output but still returns exit code based on verdict.
 // On a FAIL verdict returns a bare *ExitError (no cmd mutation) so the function
 // is safe to call from concurrent goroutines; the top-level caller is responsible
 // for silencing cobra after all concurrent waits complete.
-func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
+func ShowReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	api := newDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second))
-	review, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.Review, error) { return api.getReview(ctx, jobID, "review") })
-	if errors.Is(err, errReviewNotFound) {
+	api := NewDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second))
+	review, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.Review, error) { return api.GetReview(ctx, jobID, "review") })
+	if errors.Is(err, ErrReviewNotFound) {
 		return fmt.Errorf("no review found for job %d", jobID)
 	}
 	if err != nil {
@@ -139,9 +139,9 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	if !quiet {
 		cmd.Printf("Review (by %s)\n", review.Agent)
 		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(reviewText(review, all, ep))
+		cmd.Println(ReviewText(review, all, ep))
 		if review.Job != nil && review.Job.IsReadableReview() {
-			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventReviewViewed)
+			ReportActionOutput(cmd.OutOrStderr(), telemetry.EventReviewViewed)
 		}
 	}
 
@@ -154,15 +154,15 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	return nil
 }
 
-// findJobForCommit finds the newest job that reviews the given commit SHA in
+// FindJobForCommit finds the newest job that reviews the given commit SHA in
 // the specified repo.
-func findJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error) {
-	return findJobForCommitMatching(ctx, repoPath, sha, reviewsCommit)
+func FindJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error) {
+	return FindJobForCommitMatching(ctx, repoPath, sha, reviewsCommit)
 }
 
-// findJobForCommitMatching finds the newest job for the given commit SHA in
+// FindJobForCommitMatching finds the newest job for the given commit SHA in
 // the specified repo that satisfies match.
-func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
+func FindJobForCommitMatching(ctx context.Context, repoPath, sha string, match func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
 	ep := lifecycle.GetDaemonEndpoint()
 	addr := ep.BaseURL()
 	client := ep.HTTPClient(5 * time.Second)
@@ -178,7 +178,7 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 
 	// Query by git_ref and repo to avoid matching jobs from different repos.
 	// Fetch every match: newer fix and task jobs can share the ref.
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
+	resp, err := NewDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
 		OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
 		GitRef:        &sha,
 		Repo:          []string{normalizedRepo},
@@ -188,7 +188,7 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 	if err != nil {
 		return nil, err
 	}
-	result, err := decodeDaemonResponse[jobsResponse](resp, "query for "+sha)
+	result, err := DecodeDaemonResponse[JobsResponse](resp, "query for "+sha)
 	if err != nil {
 		return nil, err
 	}
@@ -204,11 +204,11 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 	// Fetch jobs and filter client-side to avoid cross-repo mismatch
 	// Use high limit since we're filtering client-side; in practice same SHA
 	// across many repos is rare
-	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
+	fallbackResp, err := NewDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
 	}
-	fallbackResult, err := decodeDaemonResponse[jobsResponse](fallbackResp, "fallback query for "+sha)
+	fallbackResult, err := DecodeDaemonResponse[JobsResponse](fallbackResp, "fallback query for "+sha)
 	if err != nil {
 		return nil, err
 	}
@@ -242,41 +242,41 @@ func reviewsCommit(job storage.ReviewJob) bool {
 	return job.JobType != storage.JobTypeFix && job.JobType != storage.JobTypeTask
 }
 
-// getCommentsForJob fetches comments for a job
-func getCommentsForJob(jobID int64) ([]storage.Response, error) {
+// GetCommentsForJob fetches comments for a job
+func GetCommentsForJob(jobID int64) ([]storage.Response, error) {
 	ep := lifecycle.GetDaemonEndpoint()
 	addr := ep.BaseURL()
 	client := ep.HTTPClient(5 * time.Second)
 
-	resp, err := newDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &jobID}})
+	resp, err := NewDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &jobID}})
 	if err != nil {
 		return nil, err
 	}
-	result, err := decodeDaemonResponse[commentsResponse](resp, "fetch comments")
+	result, err := DecodeDaemonResponse[CommentsResponse](resp, "fetch comments")
 	return result.Responses, err
 }
 
-func daemonRequestError(action string, err error) error {
+func DaemonRequestError(action string, err error) error {
 	if problem, ok := errors.AsType[generated.ErrorModel](err); ok && problem.Detail != nil {
 		return fmt.Errorf("%s: %s", action, *problem.Detail)
 	}
 	return fmt.Errorf("%s: %w", action, err)
 }
 
-func reviewText(review *storage.Review, all bool, ep daemon.DaemonEndpoint) string {
-	if all || fromSkill {
+func ReviewText(review *storage.Review, all bool, ep daemon.DaemonEndpoint) string {
+	if all || FromSkill {
 		return review.Output
 	}
 	output, folded := review.FoldedOutput()
 	if folded {
-		output = strings.TrimSuffix(output, "\n") + fmt.Sprintf(".\nTo list them:\n  %s job show --job %d --all", followupCommand(ep), review.JobID)
+		output = strings.TrimSuffix(output, "\n") + fmt.Sprintf(".\nTo list them:\n  %s job show --job %d --all", FollowupCommand(ep), review.JobID)
 	}
 	return output
 }
 
-// followupCommand is the roborev invocation for a suggested next command. It
+// FollowupCommand is the roborev invocation for a suggested next command. It
 // keeps an explicit --server selection, including a remote URL's path.
-func followupCommand(ep daemon.DaemonEndpoint) string {
+func FollowupCommand(ep daemon.DaemonEndpoint) string {
 	if lifecycle.ServerAddr == "" {
 		return "roborev"
 	}

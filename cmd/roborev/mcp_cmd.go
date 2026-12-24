@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/version"
@@ -93,7 +94,7 @@ Example client configuration:
 			}
 			ep := lifecycle.GetDaemonEndpoint()
 			backend := mcpserver.NewHTTPBackend(ep.BaseURL(), ep.HTTPClient(mcpRequestTimeout))
-			server := mcpserver.New(backend, version.Version, func(ctx context.Context) { reportMCPActivity(ctx, ep) })
+			server := mcpserver.New(backend, version.Version, func(ctx context.Context) { session.ReportMCPActivity(ctx, ep) })
 			return server.RunStdio(cmd.Context())
 		},
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -89,7 +90,7 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 			cmd.SetArgs([]string{"comment", "42", "-m", "The caller checks it.\xff", "--commenter", "Ren\xe9", "--rebuttal", "--finding", "Missing guard.\xff", "--close"})
 			var err error
 			captureStdoutStderr(t, func() {
-				cliOutputIsTerminal = func(out io.Writer) bool { return out == os.Stderr }
+				session.CLIOutputIsTerminal = func(out io.Writer) bool { return out == os.Stderr }
 				err = cmd.Execute()
 			})
 			if tc.staleOriginalReview {

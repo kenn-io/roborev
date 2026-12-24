@@ -1,4 +1,4 @@
-package main
+package session
 
 import (
 	"context"
@@ -16,8 +16,8 @@ import (
 	"go.kenn.io/roborev/internal/telemetry"
 )
 
-// cliUseCommands lists commands a person types whose work goes through the daemon; agent, hook, service and own-surface commands stay out.
-var cliUseCommands = map[string]bool{
+// CLIUseCommands lists commands a person types whose work goes through the daemon; agent, hook, service and own-surface commands stay out.
+var CLIUseCommands = map[string]bool{
 	"roborev review":                 true,
 	"roborev wait":                   true,
 	"roborev status":                 true,
@@ -75,7 +75,7 @@ var cliUseLifecyclePaths = map[string]bool{
 	daemon.TelemetryAgentCallPath: true,
 }
 
-var agentUseCommands = map[string]bool{
+var AgentUseCommands = map[string]bool{
 	"roborev agent-hook run":      true,
 	"roborev agent-hook fix-done": true,
 	"roborev post-commit":         true,
@@ -84,85 +84,85 @@ var agentUseCommands = map[string]bool{
 }
 
 var (
-	cliGate             telemetry.ClientGate
-	cliTelemetryEnabled = telemetry.EnabledFromEnv
-	cliOutputIsTerminal = streamfmt.WriterIsTerminal
+	CLIGate             telemetry.ClientGate
+	CLITelemetryEnabled = telemetry.EnabledFromEnv
+	CLIOutputIsTerminal = streamfmt.WriterIsTerminal
 	// Each notification retains its own request deadline.
-	cliUseTimeout  = telemetry.NotificationTimeout
-	cliUsePost     = cliGate.PostAppOpened
-	cliAgentPost   = cliGate.PostAgentCall
-	cliUseOnce     sync.Once
-	cliUseAgent    bool
-	cliUseEndpoint atomic.Pointer[daemon.DaemonEndpoint]
-	cliSends       telemetry.SendGroup
+	CLIUseTimeout  = telemetry.NotificationTimeout
+	CLIUsePost     = CLIGate.PostAppOpened
+	CLIAgentPost   = CLIGate.PostAgentCall
+	CLIUseOnce     sync.Once
+	CLIUseAgent    bool
+	CLIUseEndpoint atomic.Pointer[daemon.DaemonEndpoint]
+	CLISends       telemetry.SendGroup
 )
 
-func snapshotCLIConsent() {
+func SnapshotCLIConsent() {
 	enabled := telemetry.EnabledFromEnv()
-	cliTelemetryEnabled = func() bool { return enabled }
+	CLITelemetryEnabled = func() bool { return enabled }
 }
 
-// armCLIUse selects human or agent activity for commands that work through the daemon.
-func armCLIUse(cmd *cobra.Command) {
+// ArmUse selects human or agent activity for commands that work through the daemon.
+func ArmUse(cmd *cobra.Command) {
 	path := cli.StableCommandPath(cmd)
-	if (!cliUseCommands[path] && !agentUseCommands[path]) || !cliTelemetryEnabled() {
+	if (!CLIUseCommands[path] && !AgentUseCommands[path]) || !CLITelemetryEnabled() {
 		return
 	}
-	cliUseAgent = agentUseCommands[path] || fromSkill
-	daemon.SetClientResponseObserver(observeCLIUse)
+	CLIUseAgent = AgentUseCommands[path] || FromSkill
+	daemon.SetClientResponseObserver(ObserveCLIUse)
 }
 
-// cliUseEligible reports whether resp answers a product request: 2xx and not a lifecycle path.
-func cliUseEligible(req *http.Request, resp *http.Response) bool {
+// CLIUseEligible reports whether resp answers a product request: 2xx and not a lifecycle path.
+func CLIUseEligible(req *http.Request, resp *http.Response) bool {
 	return resp.StatusCode >= 200 && resp.StatusCode < 300 && !cliUseLifecyclePaths[req.URL.Path]
 }
 
-// observeCLIUse starts one activity post after the first eligible response from ep.
-func observeCLIUse(ep daemon.DaemonEndpoint, req *http.Request, resp *http.Response) {
-	if !cliUseEligible(req, resp) {
+// ObserveCLIUse starts one activity post after the first eligible response from ep.
+func ObserveCLIUse(ep daemon.DaemonEndpoint, req *http.Request, resp *http.Response) {
+	if !CLIUseEligible(req, resp) {
 		return
 	}
-	cliUseEndpoint.Store(&ep)
-	cliUseOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), cliUseTimeout)
-		cliSends.Go(func() {
+	CLIUseEndpoint.Store(&ep)
+	CLIUseOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), CLIUseTimeout)
+		CLISends.Go(func() {
 			defer cancel()
-			if cliUseAgent {
-				cliAgentPost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryAgentCallPath)
+			if CLIUseAgent {
+				CLIAgentPost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryAgentCallPath)
 			} else {
-				cliUsePost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryEventsPath, telemetry.SurfaceCLI)
+				CLIUsePost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryEventsPath, telemetry.SurfaceCLI)
 			}
 		})
 	})
 }
 
-func reportMCPActivity(ctx context.Context, ep daemon.DaemonEndpoint) {
-	if !cliTelemetryEnabled() {
+func ReportMCPActivity(ctx context.Context, ep daemon.DaemonEndpoint) {
+	if !CLITelemetryEnabled() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, cliUseTimeout)
-	cliSends.Go(func() {
+	ctx, cancel := context.WithTimeout(ctx, CLIUseTimeout)
+	CLISends.Go(func() {
 		defer cancel()
-		cliAgentPost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryAgentCallPath)
+		CLIAgentPost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryAgentCallPath)
 	})
 }
 
-// waitCLIUse bounds the exit wait for all notifications still in flight.
-func waitCLIUse() {
-	cliSends.Wait(telemetry.ExitWaitLimit)
+// WaitCLIUse bounds the exit wait for all notifications still in flight.
+func WaitCLIUse() {
+	CLISends.Wait(telemetry.ExitWaitLimit)
 }
 
-// reportCLIActionOutput bounds best-effort reporting independently of the command's lifetime.
-func reportCLIActionOutput(out io.Writer, event string) {
-	if fromSkill || cliUseAgent || !cliTelemetryEnabled() || !cliOutputIsTerminal(out) {
+// ReportActionOutput bounds best-effort reporting independently of the command's lifetime.
+func ReportActionOutput(out io.Writer, event string) {
+	if FromSkill || CLIUseAgent || !CLITelemetryEnabled() || !CLIOutputIsTerminal(out) {
 		return
 	}
-	ep := cliUseEndpoint.Load()
+	ep := CLIUseEndpoint.Load()
 	if ep == nil && (lifecycle.ParsedServerEndpoint == nil || !lifecycle.ParsedServerEndpoint.IsRemote()) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cliUseTimeout)
-	cliSends.Go(func() {
+	ctx, cancel := context.WithTimeout(context.Background(), CLIUseTimeout)
+	CLISends.Go(func() {
 		defer cancel()
 		if ep == nil {
 			info, err := lifecycle.GetAnyRunningDaemonForStart(ctx)
@@ -171,6 +171,6 @@ func reportCLIActionOutput(out io.Writer, event string) {
 			}
 			ep = &daemon.DaemonEndpoint{Network: info.Network, Address: info.Address}
 		}
-		_, _ = cliGate.PostReviewEvent(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryEventsPath, event, telemetry.SurfaceCLI)
+		_, _ = CLIGate.PostReviewEvent(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryEventsPath, event, telemetry.SurfaceCLI)
 	})
 }

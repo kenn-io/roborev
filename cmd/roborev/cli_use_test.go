@@ -26,6 +26,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -38,34 +39,34 @@ const cliUseBody = `{"event":"app_opened","properties":{"surface":"cli"}}`
 func clearCLIUseState() {
 	drainCLIReports()
 	daemon.SetClientResponseObserver(nil)
-	cliUseOnce = sync.Once{}
-	cliGate.Reset()
-	cliUseEndpoint.Store(nil)
-	cliUseAgent = false
+	session.CLIUseOnce = sync.Once{}
+	session.CLIGate.Reset()
+	session.CLIUseEndpoint.Store(nil)
+	session.CLIUseAgent = false
 }
 
 // drainCLIReports waits until every scheduled send has returned, unlike the production exit budget.
 // Each send ends by its request deadline; the go test timeout reports a send that never returns.
 func drainCLIReports() {
-	cliSends.Wait(math.MaxInt64)
+	session.CLISends.Wait(math.MaxInt64)
 }
 
 // resetCLIUse gives a test a fresh CLI telemetry state with telemetry on and restores every seam afterwards.
 func resetCLIUse(t *testing.T) {
 	t.Helper()
-	origEnabled, origTimeout, origPost := cliTelemetryEnabled, cliUseTimeout, cliUsePost
-	origAgentPost := cliAgentPost
-	origTerminal := cliOutputIsTerminal
-	origServer, origParsed, origVerbose, origFromSkill := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint, cli.Verbose, fromSkill
+	origEnabled, origTimeout, origPost := session.CLITelemetryEnabled, session.CLIUseTimeout, session.CLIUsePost
+	origAgentPost := session.CLIAgentPost
+	origTerminal := session.CLIOutputIsTerminal
+	origServer, origParsed, origVerbose, origFromSkill := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint, cli.Verbose, session.FromSkill
 	clearCLIUseState()
-	cliTelemetryEnabled = func() bool { return true }
+	session.CLITelemetryEnabled = func() bool { return true }
 	t.Cleanup(func() {
-		waitCLIUse()
+		session.WaitCLIUse()
 		clearCLIUseState()
-		cliTelemetryEnabled, cliUseTimeout, cliUsePost = origEnabled, origTimeout, origPost
-		cliAgentPost = origAgentPost
-		cliOutputIsTerminal = origTerminal
-		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint, cli.Verbose, fromSkill = origServer, origParsed, origVerbose, origFromSkill
+		session.CLITelemetryEnabled, session.CLIUseTimeout, session.CLIUsePost = origEnabled, origTimeout, origPost
+		session.CLIAgentPost = origAgentPost
+		session.CLIOutputIsTerminal = origTerminal
+		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint, cli.Verbose, session.FromSkill = origServer, origParsed, origVerbose, origFromSkill
 	})
 }
 
@@ -220,7 +221,7 @@ func runCLI(t *testing.T, args ...string) cliRun {
 	var run cliRun
 	stdout, stderr := captureStdoutStderr(t, func() {
 		run.err = root.Execute()
-		waitCLIUse()
+		session.WaitCLIUse()
 	})
 	run.stdout = stdout + outBuf.String()
 	run.stderr = stderr + errBuf.String()
@@ -231,7 +232,7 @@ func runCLI(t *testing.T, args ...string) cliRun {
 func runCLIFresh(t *testing.T, telemetryOn bool, args ...string) cliRun {
 	t.Helper()
 	clearCLIUseState()
-	cliTelemetryEnabled = func() bool { return telemetryOn }
+	session.CLITelemetryEnabled = func() bool { return telemetryOn }
 	return runCLI(t, args...)
 }
 
@@ -246,7 +247,7 @@ func TestCLIUseLeavesOutputAndExitUnchanged(t *testing.T) {
 	assert := assert.New(t)
 	resetCLIUse(t)
 	stubStatusWebRuntime(t)
-	cliUseTimeout = telemetry.NotificationTimeout
+	session.CLIUseTimeout = telemetry.NotificationTimeout
 
 	release := make(chan struct{})
 	entered := make(chan struct{}, 1)
@@ -360,7 +361,7 @@ func TestCLIUseWithoutDaemonStartsNothing(t *testing.T) {
 		ep, err := daemon.ParseEndpoint(srv.URL)
 		require.NoError(t, err)
 
-		observeCLIUse(ep, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil), &http.Response{StatusCode: http.StatusOK})
+		session.ObserveCLIUse(ep, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil), &http.Response{StatusCode: http.StatusOK})
 		// The activity post crosses the test-server socket.
 		require.Eventually(t, func() bool { return len(received) == 1 }, 5*time.Second, 10*time.Millisecond)
 		assert.Equal([5]int32{}, counts.snapshot())
@@ -371,8 +372,8 @@ func TestCLIUseWithoutDaemonStartsNothing(t *testing.T) {
 		clearCLIUseState()
 		closed, err := daemon.ParseEndpoint("http://" + closedLoopbackAddr(t))
 		require.NoError(t, err)
-		observeCLIUse(closed, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil), &http.Response{StatusCode: http.StatusOK})
-		waitCLIUse()
+		session.ObserveCLIUse(closed, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil), &http.Response{StatusCode: http.StatusOK})
+		session.WaitCLIUse()
 		assert.Equal([5]int32{}, counts.snapshot())
 	})
 
@@ -394,7 +395,7 @@ func TestCLIUseWithoutDaemonStartsNothing(t *testing.T) {
 		assert.Equal(off.stdout, on.stdout)
 		assert.Equal(off.stderr, on.stderr)
 		assert.Equal(offCounts, counts.snapshot())
-		assert.Nil(cliUseEndpoint.Load(), "no post may start without an answering daemon")
+		assert.Nil(session.CLIUseEndpoint.Load(), "no post may start without an answering daemon")
 	})
 }
 
@@ -445,22 +446,22 @@ func TestCLIUseCommandSet(t *testing.T) {
 		"roborev legacy-reviews convert", "roborev legacy-reviews export", "roborev legacy-reviews import",
 		"roborev backfill-verdicts", "roborev backfill-tokens", "roborev sync status",
 	}
-	got := make([]string, 0, len(cliUseCommands))
-	for path, counted := range cliUseCommands {
+	got := make([]string, 0, len(session.CLIUseCommands))
+	for path, counted := range session.CLIUseCommands {
 		require.True(t, counted)
 		got = append(got, path)
 	}
 	assert.ElementsMatch(want, got)
 
 	got = got[:0]
-	for path, counted := range agentUseCommands {
+	for path, counted := range session.AgentUseCommands {
 		require.True(t, counted)
 		got = append(got, path)
 	}
 	assert.ElementsMatch([]string{"roborev agent-hook run", "roborev agent-hook fix-done", "roborev post-commit", "roborev enqueue", "roborev remap"}, got)
 
 	root := newRootCmd()
-	for path := range cliUseCommands {
+	for path := range session.CLIUseCommands {
 		found, _, err := root.Find(strings.Fields(path)[1:])
 		require.NoError(t, err, path)
 		assert.Equal(path, found.CommandPath())
@@ -471,9 +472,9 @@ func TestCLIUseCommandSet(t *testing.T) {
 		"roborev ui", "roborev daemon run", "roborev daemon start", "roborev daemon stop",
 		"roborev daemon restart", "roborev update",
 	} {
-		assert.False(cliUseCommands[excluded], excluded)
+		assert.False(session.CLIUseCommands[excluded], excluded)
 	}
-	for path := range cliUseCommands {
+	for path := range session.CLIUseCommands {
 		assert.False(strings.HasPrefix(path, "roborev agent-hook"), path)
 		assert.False(strings.HasPrefix(path, "roborev mcp"), path)
 	}
@@ -513,7 +514,7 @@ func TestCLIUseCommandSet(t *testing.T) {
 func TestCLIUseSkipsWhenTelemetryOff(t *testing.T) {
 	resetCLIUse(t)
 	stubStatusWebRuntime(t)
-	cliTelemetryEnabled = func() bool { return false }
+	session.CLITelemetryEnabled = func() bool { return false }
 	md, rec := newCLIUseDaemon(t, MockRefineHooks{}, nil)
 
 	run := runCLI(t, "status", "--server", md.Server.URL)
@@ -635,7 +636,7 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 			{http.MethodGet, "/api/jobs", 500, false},
 		} {
 			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, nil)
-			got := cliUseEligible(req, &http.Response{StatusCode: tc.status})
+			got := session.CLIUseEligible(req, &http.Response{StatusCode: tc.status})
 			assert.Equal(t, tc.want, got, "%s %s %d", tc.method, tc.path, tc.status)
 		}
 	})
@@ -675,7 +676,7 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 		root.SetArgs([]string{"job", "list", "--server", mdB.Server.URL})
 		root.SetOut(io.Discard)
 		require.NoError(t, root.Execute())
-		waitCLIUse()
+		session.WaitCLIUse()
 		assert.Equal([]string{"GET /api/ping", "POST /api/shutdown"}, recA.businessPaths())
 		assert.Empty(recA.telemetryPosts())
 		// Activity reporting crosses the test-server socket.
@@ -744,14 +745,14 @@ func TestCLIUseWaitBoundsExit(t *testing.T) {
 		var deadline time.Time
 		var hasDeadline bool
 		release := make(chan struct{})
-		cliUsePost = func(ctx context.Context, _ *http.Client, _, _ string) {
+		session.CLIUsePost = func(ctx context.Context, _ *http.Client, _, _ string) {
 			deadline, hasDeadline = ctx.Deadline()
 			<-release
 		}
 		start := time.Now()
 		ep := daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
-		observeCLIUse(ep, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil), &http.Response{StatusCode: http.StatusOK})
-		waitCLIUse()
+		session.ObserveCLIUse(ep, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil), &http.Response{StatusCode: http.StatusOK})
+		session.WaitCLIUse()
 		synctest.Wait()
 
 		assert.Equal(t, 50*time.Millisecond, time.Since(start))
@@ -770,15 +771,15 @@ func TestMCPActivity(t *testing.T) {
 			release := make(chan struct{})
 			var deadline time.Time
 			var hasDeadline bool
-			cliAgentPost = func(ctx context.Context, _ *http.Client, url string) {
+			session.CLIAgentPost = func(ctx context.Context, _ *http.Client, url string) {
 				assert.Equal(t, "http://127.0.0.1:7373"+daemon.TelemetryAgentCallPath, url)
 				deadline, hasDeadline = ctx.Deadline()
 				<-release
 			}
 			start := time.Now()
-			reportMCPActivity(t.Context(), daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
+			session.ReportMCPActivity(t.Context(), daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
 			assert.Equal(t, time.Duration(0), time.Since(start))
-			waitCLIUse()
+			session.WaitCLIUse()
 			assert.Equal(t, 50*time.Millisecond, time.Since(start))
 			synctest.Wait()
 			require.True(t, hasDeadline)
@@ -791,11 +792,11 @@ func TestMCPActivity(t *testing.T) {
 	t.Run("opted out", func(t *testing.T) {
 		resetCLIUse(t)
 		counts := stubStartupSeams(t)
-		cliTelemetryEnabled = func() bool { return false }
+		session.CLITelemetryEnabled = func() bool { return false }
 		calls := 0
-		cliAgentPost = func(context.Context, *http.Client, string) { calls++ }
-		reportMCPActivity(t.Context(), daemon.DaemonEndpoint{})
-		waitCLIUse()
+		session.CLIAgentPost = func(context.Context, *http.Client, string) { calls++ }
+		session.ReportMCPActivity(t.Context(), daemon.DaemonEndpoint{})
+		session.WaitCLIUse()
 		assert.Zero(t, calls)
 		assert.Equal(t, [5]int32{}, counts.snapshot())
 	})
@@ -805,9 +806,9 @@ func TestCoreActionCloseOutputStream(t *testing.T) {
 	resetCLIUse(t)
 	md, rec := newCLIUseDaemon(t, MockRefineHooks{}, nil)
 	ep := mustParseEndpoint(t, md.Server.URL)
-	cliUseEndpoint.Store(&ep)
+	session.CLIUseEndpoint.Store(&ep)
 	stdout, stderr := captureStdoutStderr(t, func() {
-		cliOutputIsTerminal = func(out io.Writer) bool { return out == os.Stdout }
+		session.CLIOutputIsTerminal = func(out io.Writer) bool { return out == os.Stdout }
 		cmd := closeCmd()
 		cmd.SetOut(io.Discard)
 		cmd.SetContext(t.Context())
@@ -831,14 +832,14 @@ func TestCoreActionDefaultOutputStreams(t *testing.T) {
 			job := &storage.ReviewJob{ID: 1, JobType: storage.JobTypeCompact}
 			md.State.reviews["abc123"] = &storage.Review{ID: 1, JobID: 1, Output: "Consolidated findings", VerdictBool: new(1), Job: job}
 			ep := mustParseEndpoint(t, md.Server.URL)
-			cliUseEndpoint.Store(&ep)
+			session.CLIUseEndpoint.Store(&ep)
 			stdout, stderr := captureStdoutStderr(t, func() {
-				cliOutputIsTerminal = func(out io.Writer) bool {
+				session.CLIOutputIsTerminal = func(out io.Writer) bool {
 					return stdoutTerminal && out == os.Stdout || !stdoutTerminal && out == os.Stderr
 				}
 				cmd := &cobra.Command{}
 				require.Nil(t, cmd.Context())
-				require.NoError(t, showReview(cmd, ep, 1, false, false))
+				require.NoError(t, session.ShowReview(cmd, ep, 1, false, false))
 			})
 			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, "Consolidated findings")
@@ -861,8 +862,8 @@ func TestCoreActionRemoteLocalFallback(t *testing.T) {
 			resetCLIUse(t)
 			md, rec := newCLIUseDaemon(t, MockRefineHooks{}, nil)
 			lifecycle.ParsedServerEndpoint = &daemon.DaemonEndpoint{Network: "https", Address: "remote.example.com"}
-			cliTelemetryEnabled = func() bool { return mode != "opt-out" }
-			fromSkill = mode == "skill"
+			session.CLITelemetryEnabled = func() bool { return mode != "opt-out" }
+			session.FromSkill = mode == "skill"
 			original := lifecycle.GetAnyRunningDaemonForStart
 			t.Cleanup(func() { lifecycle.GetAnyRunningDaemonForStart = original })
 			calls := 0
@@ -878,19 +879,19 @@ func TestCoreActionRemoteLocalFallback(t *testing.T) {
 				return &daemon.RuntimeInfo{Network: "tcp", Address: strings.TrimPrefix(md.Server.URL, "http://")}, nil
 			}
 			cmd, out := newTestCmd(t)
-			cliOutputIsTerminal = func(w io.Writer) bool { return mode != "redirected" && w == out }
+			session.CLIOutputIsTerminal = func(w io.Writer) bool { return mode != "redirected" && w == out }
 			if mode == "latest observed" {
-				cliUsePost = func(context.Context, *http.Client, string, string) {}
+				session.CLIUsePost = func(context.Context, *http.Client, string, string) {}
 				second, secondPosts := newCLIUseDaemon(t, MockRefineHooks{}, nil)
 				for _, server := range []string{md.Server.URL, second.Server.URL} {
-					observeCLIUse(mustParseEndpoint(t, server), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil), &http.Response{StatusCode: http.StatusOK})
+					session.ObserveCLIUse(mustParseEndpoint(t, server), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil), &http.Response{StatusCode: http.StatusOK})
 				}
-				waitCLIUse()
+				session.WaitCLIUse()
 				assert.Empty(t, rec.telemetryPosts())
 				md.Server.Close()
 				rec = secondPosts
 			}
-			reportCLIActionOutput(cmd.OutOrStdout(), "review_viewed")
+			session.ReportActionOutput(cmd.OutOrStdout(), "review_viewed")
 			drainCLIReports()
 			if mode == "running" || mode == "latest observed" {
 				require.Len(t, rec.telemetryPosts(), 1)
@@ -919,12 +920,12 @@ func TestCoreActionCompactWait(t *testing.T) {
 			md.State.reviews["abc123"] = &storage.Review{ID: 1, JobID: 1, Output: output, Job: job}
 			patchServerAddr(t, md.Server.URL)
 			ep := mustParseEndpoint(t, md.Server.URL)
-			cliUseEndpoint.Store(&ep)
+			session.CLIUseEndpoint.Store(&ep)
 			var out bytes.Buffer
 			cmd := &cobra.Command{}
 			cmd.SetContext(t.Context())
 			cmd.SetOut(&out)
-			cliOutputIsTerminal = func(w io.Writer) bool { return w == nil || w == &out }
+			session.CLIOutputIsTerminal = func(w io.Writer) bool { return w == nil || w == &out }
 			require.NoError(t, waitForConsolidation(t.Context(), cmd, 1, compactOptions{quiet: mode == "quiet"}))
 			if mode == "quiet" {
 				assert.Empty(t, out.String())
@@ -964,14 +965,14 @@ func TestCoreActionDeliverySurvivesCommandReturn(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	ep := mustParseEndpoint(t, server.URL)
-	cliUseEndpoint.Store(&ep)
+	session.CLIUseEndpoint.Store(&ep)
 	var out bytes.Buffer
-	cliOutputIsTerminal = func(w io.Writer) bool { return w == &out }
+	session.CLIOutputIsTerminal = func(w io.Writer) bool { return w == &out }
 	cmd := &cobra.Command{Run: func(cmd *cobra.Command, _ []string) {
 		ctx, cancel := context.WithCancel(cmd.Context())
 		defer cancel()
 		cmd.SetContext(ctx)
-		reportCLIActionOutput(cmd.OutOrStdout(), "finding_fixed")
+		session.ReportActionOutput(cmd.OutOrStdout(), "finding_fixed")
 	}}
 	cmd.SetContext(t.Context())
 	cmd.SetOut(&out)
@@ -995,12 +996,12 @@ func TestCLIActionHonorsDisabledReceipt(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	ep := mustParseEndpoint(t, srv.URL)
-	observeCLIUse(ep, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil), &http.Response{StatusCode: http.StatusOK})
+	session.ObserveCLIUse(ep, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil), &http.Response{StatusCode: http.StatusOK})
 	drainCLIReports()
-	reportMCPActivity(t.Context(), ep)
+	session.ReportMCPActivity(t.Context(), ep)
 	drainCLIReports()
-	cliOutputIsTerminal = func(io.Writer) bool { return true }
-	reportCLIActionOutput(io.Discard, telemetry.EventReviewViewed)
+	session.CLIOutputIsTerminal = func(io.Writer) bool { return true }
+	session.ReportActionOutput(io.Discard, telemetry.EventReviewViewed)
 	drainCLIReports()
 	assert.Equal(t, int32(1), calls.Load())
 }
@@ -1019,15 +1020,15 @@ func TestMCPKeepsConsentAtProcessStart(t *testing.T) {
 	testutil.SetTelemetryReleaseEnv(t)
 	t.Setenv(telemetry.EnabledEnv, "1")
 	t.Setenv(telemetry.GenericEnabledEnv, "1")
-	snapshotCLIConsent()
+	session.SnapshotCLIConsent()
 	t.Setenv(telemetry.GenericEnabledEnv, "0")
 	var calls atomic.Int32
-	cliAgentPost = func(context.Context, *http.Client, string) { calls.Add(1) }
-	reportMCPActivity(t.Context(), daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
-	waitCLIUse()
+	session.CLIAgentPost = func(context.Context, *http.Client, string) { calls.Add(1) }
+	session.ReportMCPActivity(t.Context(), daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
+	session.WaitCLIUse()
 	assert.Equal(t, int32(1), calls.Load())
-	snapshotCLIConsent()
-	reportMCPActivity(t.Context(), daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
-	waitCLIUse()
+	session.SnapshotCLIConsent()
+	session.ReportMCPActivity(t.Context(), daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
+	session.WaitCLIUse()
 	assert.Equal(t, int32(1), calls.Load())
 }

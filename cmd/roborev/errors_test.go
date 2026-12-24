@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testenv"
@@ -443,12 +444,12 @@ func TestCLIRemoteShowDoesNotRequireLocalCheckout(t *testing.T) {
 func isolateCLIErrorGlobals(t *testing.T) {
 	t.Helper()
 	oldAddr, oldEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
-	oldVerbose, oldFromSkill := cli.Verbose, fromSkill
+	oldVerbose, oldFromSkill := cli.Verbose, session.FromSkill
 	lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = "", nil
-	cli.Verbose, fromSkill = false, false
+	cli.Verbose, session.FromSkill = false, false
 	t.Cleanup(func() {
 		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldEndpoint
-		cli.Verbose, fromSkill = oldVerbose, oldFromSkill
+		cli.Verbose, session.FromSkill = oldVerbose, oldFromSkill
 	})
 }
 

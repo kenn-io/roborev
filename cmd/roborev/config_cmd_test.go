@@ -700,7 +700,7 @@ func TestRequireRepoRoot(t *testing.T) {
 
 		_, err := requireRepoRoot(resolver)
 		require.Error(t, err, "expected error")
-		require.ErrorIs(t, err, errNotGitRepository)
+		require.ErrorIs(t, err, cli.ErrNotGitRepository)
 	})
 
 	t.Run("surfaces resolver errors", func(t *testing.T) {

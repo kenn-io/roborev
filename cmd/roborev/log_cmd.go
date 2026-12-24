@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -152,7 +153,7 @@ Examples:
 				Body: &generated.CleanJobLogsBody{Days: int64(maxDays)},
 			})
 			if err != nil {
-				return daemonRequestError("clean job logs", err)
+				return session.DaemonRequestError("clean job logs", err)
 			}
 			fmt.Printf("Removed %d log file(s)\n", result.Removed)
 			return nil

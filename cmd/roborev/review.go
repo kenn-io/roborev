@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -450,7 +451,7 @@ Examples:
 			// here so the user doesn't see "Error: exit code 1" after the
 			// review output is already on screen.
 			if wait {
-				return cli.SilenceIfExit(cmd, waitForJob(cmd, ep, job.ID, quiet, all))
+				return cli.SilenceIfExit(cmd, session.WaitForJob(cmd, ep, job.ID, quiet, all))
 			}
 
 			return nil
@@ -478,9 +479,9 @@ Examples:
 	cmd.Flags().StringVar(&provider, "provider", "", "provider for pi agent (e.g. anthropic, openai)")
 	cmd.Flags().StringVar(&minSeverity, "min-severity", "", "minimum severity threshold: critical, high, medium, low")
 	cmd.Flags().StringVar(&panel, "panel", "", "review panel to fan out to (config panel name; 'none' forces single-agent)")
-	registerAgentCompletion(cmd)
-	registerReasoningCompletion(cmd)
-	registerReviewTypeCompletion(cmd)
+	cli.RegisterAgentCompletion(cmd)
+	cli.RegisterReasoningCompletion(cmd)
+	cli.RegisterReviewTypeCompletion(cmd)
 
 	return cmd
 }

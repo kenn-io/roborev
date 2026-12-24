@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
@@ -43,7 +44,7 @@ func TestWaitForJobNoticesLongReviewWithinOneSecond(t *testing.T) {
 		const duration = 10500 * time.Millisecond
 		finish := time.Now().Add(duration)
 		time.AfterFunc(duration, func() { finished.Store(true) })
-		require.NoError(t, waitForJob(&cobra.Command{}, ep, 7, true, false))
+		require.NoError(t, session.WaitForJob(&cobra.Command{}, ep, 7, true, false))
 		assert.LessOrEqual(t, time.Since(finish), time.Second)
 	})
 }
@@ -72,7 +73,7 @@ func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
 	}))
 	defer server.Close()
 	cmd := &cobra.Command{}
-	err := waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false)
+	err := session.WaitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false)
 	require.NoError(t, err, "one failed poll should not end the wait")
 	assert.GreaterOrEqual(t, int(polls.Load()), 3)
 }
@@ -93,7 +94,7 @@ func TestWaitForJobCancellationDuringHealthyPoll(t *testing.T) {
 	cmd.SetContext(ctx)
 	ep := mustParseEndpoint(t, server.URL)
 	done := make(chan error, 1)
-	go func() { done <- waitForJob(cmd, ep, 7, true, false) }()
+	go func() { done <- session.WaitForJob(cmd, ep, 7, true, false) }()
 	<-served
 	// Let the response cross the real socket before canceling the poll wait.
 	time.Sleep(50 * time.Millisecond)
@@ -117,7 +118,7 @@ func TestWaitForJobRecoversReviewFetch(t *testing.T) {
 	}))
 	defer server.Close()
 	cmd := &cobra.Command{}
-	require.NoError(t, waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false))
+	require.NoError(t, session.WaitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false))
 	assert.EqualValues(t, 2, reviews.Load())
 }
 
@@ -133,7 +134,7 @@ func TestWaitForJobReviewFetchOutage(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
-	err := waitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
+	err := session.WaitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
 	require.ErrorContains(t, err, "fetch the review for job 7")
 	assert.NotContains(t, err.Error(), "may still be running")
 }
@@ -182,7 +183,7 @@ func TestWaitForJobInterruptedResponseBody(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			err := waitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
+			err := session.WaitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
 			require.NoError(t, err)
 			assert.EqualValues(t, 2, calls.Load())
 		})

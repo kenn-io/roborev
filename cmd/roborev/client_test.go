@@ -1,6 +1,6 @@
 package main
 
-// Tests for daemon client functions (getCommentsForJob, waitForReview, findJobForCommit)
+// Tests for daemon client functions (GetCommentsForJob, waitForReview, FindJobForCommit)
 
 import (
 	"encoding/json"
@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -106,7 +107,7 @@ func TestGetCommentsForJob(t *testing.T) {
 
 		daemonFromHandler(t, http.HandlerFunc(handler))
 
-		responses, err := getCommentsForJob(42)
+		responses, err := session.GetCommentsForJob(42)
 		require.NoError(t, err)
 
 		assert.Len(t, responses, 2)
@@ -116,7 +117,7 @@ func TestGetCommentsForJob(t *testing.T) {
 		handler := newMockHandler(t, "GET", "/api/comments", nil, http.StatusInternalServerError)
 		daemonFromHandler(t, handler)
 
-		_, err := getCommentsForJob(42)
+		_, err := session.GetCommentsForJob(42)
 		require.Error(t, err)
 	})
 }
@@ -305,7 +306,7 @@ func TestFindJobForCommit(t *testing.T) {
 				handler(w, r)
 			}))
 
-			job, err := findJobForCommit(t.Context(), repoDir, tt.commitSHA)
+			job, err := session.FindJobForCommit(t.Context(), repoDir, tt.commitSHA)
 
 			if tt.expectError != "" {
 				require.Error(t, err)

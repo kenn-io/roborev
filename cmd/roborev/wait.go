@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 )
 
 func waitCmd() *cobra.Command {
@@ -86,7 +87,7 @@ Examples:
 			// Resolve the target to a job ID (local validation first,
 			// daemon contact deferred until actually needed)
 			var jobID int64
-			var ref string // git ref to resolve via findJobForCommit
+			var ref string // git ref to resolve via FindJobForCommit
 
 			if shaFlag != "" {
 				ref = shaFlag
@@ -135,13 +136,13 @@ Examples:
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
-			// If we have a ref to resolve, use findJobForCommit
+			// If we have a ref to resolve, use FindJobForCommit
 			if sha != "" && jobID == 0 {
 				mainRoot, _ := gitrepo.MainRoot(ctx, ".")
 				if mainRoot == "" {
 					mainRoot, _ = gitrepo.Root(ctx, ".")
 				}
-				job, err := findJobForCommit(ctx, mainRoot, sha)
+				job, err := session.FindJobForCommit(ctx, mainRoot, sha)
 				if err != nil {
 					return err
 				}
@@ -155,10 +156,10 @@ Examples:
 			}
 
 			ep := lifecycle.GetDaemonEndpoint()
-			waitErr := waitForJob(cmd, ep, jobID, quiet, all)
+			waitErr := session.WaitForJob(cmd, ep, jobID, quiet, all)
 			if waitErr != nil {
 				// Map ErrJobNotFound to exit 1 with a user-facing message
-				// (waitForJob returns a plain error to stay compatible with reviewCmd)
+				// (WaitForJob returns a plain error to stay compatible with reviewCmd)
 				if errors.Is(waitErr, lifecycle.ErrJobNotFound) {
 					if !quiet {
 						cmd.Printf("No job found for job %d\n", jobID)
@@ -166,8 +167,8 @@ Examples:
 					return cli.SilentExit(cmd, 1)
 				}
 			}
-			// Verdict-fail comes back as a bare *ExitError from showReview;
-			// silence cobra's printing here (showReview can't, since it may
+			// Verdict-fail comes back as a bare *ExitError from ShowReview;
+			// silence cobra's printing here (ShowReview can't, since it may
 			// be called from waitMultiple goroutines that share cmd).
 			return cli.SilenceIfExit(cmd, waitErr)
 		},
@@ -244,7 +245,7 @@ func waitMultiple(
 		if mainRoot == "" {
 			mainRoot = repoRoot
 		}
-		job, err := findJobForCommit(ctx, mainRoot, r.sha)
+		job, err := session.FindJobForCommit(ctx, mainRoot, r.sha)
 		if err != nil {
 			return err
 		}
@@ -272,7 +273,7 @@ func waitMultiple(
 		wg.Add(1)
 		go func(idx int, jobID int64) {
 			defer wg.Done()
-			err := waitForJob(cmd, ep, jobID, true, false)
+			err := session.WaitForJob(cmd, ep, jobID, true, false)
 			results[idx] = result{jobID: jobID, err: err}
 		}(i, id)
 	}

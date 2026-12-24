@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
@@ -369,7 +370,7 @@ func formatKataCLIError(action string, err error) error {
 		problem.Detail = &detail
 		err = problem
 	}
-	return daemonRequestError(action, err)
+	return session.DaemonRequestError(action, err)
 }
 
 func writeKataJSON(out io.Writer, value any) error {
@@ -393,7 +394,7 @@ func fetchKataDiscussionPromptForJob(ctx context.Context, addr string, job *stor
 		return ""
 	}
 	httpClient := lifecycle.GetDaemonHTTPClientForURL(addr, 15*time.Second)
-	api := newDaemonAPI(addr, httpClient)
+	api := session.NewDaemonAPI(addr, httpClient)
 	jobID := job.ID
 	resp, err := api.KataDiscussion(ctx, &generated.KataDiscussionRequestOptions{
 		Query: &generated.KataDiscussionQuery{JobID: &jobID},

@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -55,7 +56,7 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 			cmd.Println(describeEnqueue(job, 0, false))
 		}
 		if wait {
-			return cli.SilenceIfExit(cmd, waitForJob(cmd, ep, job.ID, quiet, all))
+			return cli.SilenceIfExit(cmd, session.WaitForJob(cmd, ep, job.ID, quiet, all))
 		}
 		return nil
 	}

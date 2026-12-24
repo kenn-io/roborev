@@ -11,51 +11,20 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
-	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 )
 
-var fromSkill bool
-
 func main() {
-	snapshotCLIConsent()
+	session.SnapshotCLIConsent()
 	code := cli.Execute(newRootCmd(), os.Args[1:])
-	waitCLIUse()
+	session.WaitCLIUse()
 	if code != 0 {
 		os.Exit(code)
 	}
 }
 
 func newRootCmd() *cobra.Command {
-	rootCmd := &cobra.Command{
-		Use:           "roborev",
-		Short:         "Automatic code review for git commits",
-		SilenceUsage:  true,
-		SilenceErrors: true,
-		Long:          "roborev automatically reviews git commits using AI agents (Codex, Claude Code, Gemini, Copilot, OpenCode, Cursor, Kiro, Pi)",
-		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if err := lifecycle.ValidateServerFlag(); err != nil {
-				if cli.IsHook(cmd) {
-					return err
-				}
-				return cli.ValidationError(cmd, err)
-			}
-			if err := validateRemoteCommandFor(cmd); err != nil {
-				if cli.IsHook(cmd) {
-					return err
-				}
-				return cli.UsageError(cmd, err)
-			}
-			// Runtime failures are rendered centrally without a usage block.
-			cmd.SilenceUsage = true
-			armCLIUse(cmd)
-			return nil
-		},
-	}
-
-	rootCmd.PersistentFlags().StringVar(&lifecycle.ServerAddr, "server", "", "daemon address (loopback, unix://, or explicit remote HTTPS base URL)")
-	rootCmd.PersistentFlags().BoolVarP(&cli.Verbose, "verbose", "v", false, "verbose output")
-	rootCmd.PersistentFlags().BoolVar(&fromSkill, "from-skill", false, "set by bundled agent skills; the command is not counted as an app open")
-	_ = rootCmd.PersistentFlags().MarkHidden("from-skill")
+	rootCmd := session.NewRoot()
 
 	rootCmd.AddCommand(signingInitCmd())
 	rootCmd.AddCommand(initCmd())
