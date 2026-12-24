@@ -434,7 +434,12 @@ type fixJobResult struct {
 	NewCommitSHA  string
 	EnqueueFailed bool
 	NoChanges     bool
+	OtherCommit   string
 	AgentOutput   string
+}
+
+func otherCommitMessage(sha string) string {
+	return fmt.Sprintf("HEAD moved to %s during the run, but the agent reported no changes, so that commit wasn't counted as the fix.", gitrepo.ShortSHA(sha))
 }
 
 // detectNewCommit checks whether HEAD has moved past headBefore.
@@ -493,14 +498,22 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 
 	var switchHead string
+	var primaryWorked bool
 	run := func(a agent.Agent, objective, prompt string) (string, error) {
 		result, err := params.runAgent(ctx, a, objective, prompt, out)
 		if err != nil && params.Failover != nil {
 			if backup, writer := params.Failover(err); backup != nil {
+				primaryWorked = true
 				params.Agent, out, params.Failover = backup, writer, nil
-				switchHead, _ = detectNewCommit(ctx, params.RepoRoot, headBefore)
-				if switchHead != "" {
+				head, err := gitrepo.Resolve(ctx, params.RepoRoot, "HEAD")
+				if err == nil && head != headBefore {
+					switchHead = head
 					params.Enqueue(switchHead)
+				} else if err == nil {
+					if current, err := git.SnapshotDirtyFiles(ctx, params.RepoRoot); err == nil {
+						unchanged, err := git.DirtyFilesUnchanged(ctx, params.RepoRoot, before, current)
+						primaryWorked = err != nil || !unchanged
+					}
 				}
 				return params.runAgent(ctx, backup, objective, prompt, out)
 			}
@@ -511,6 +524,12 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	agentOutput, agentErr := run(params.Agent, fixGoalObjective, fixPrompt)
 	if agentErr != nil {
 		return nil, fmt.Errorf("fix agent failed: %w", agentErr)
+	}
+
+	// A backup can only report its own work. The primary may have edited or committed.
+	if !primaryWorked && config.ReportsNoChanges(agentOutput) {
+		sha, _ := detectNewCommit(ctx, params.RepoRoot, headBefore)
+		return &fixJobResult{NoChanges: true, OtherCommit: sha, AgentOutput: agentOutput}, nil
 	}
 
 	snapshotAfter := func() (map[string]string, string, error) {
@@ -1574,6 +1593,9 @@ func runFixStep(
 			cmd.Println("\nChanges committed successfully.")
 		} else if result.NoChanges {
 			cmd.Println("\nNo changes were made by the fix agent.")
+			if result.OtherCommit != "" {
+				cmd.Println(otherCommitMessage(result.OtherCommit))
+			}
 		} else {
 			warnUncommittedFixChanges(ctx, p.RepoRoot, "\nWarning: Changes were made but not committed. Please review and commit manually.", cmd.OutOrStderr())
 		}
@@ -1912,7 +1934,7 @@ func buildBatchPromptFooter(metadata config.FixCommitMetadata, fixGuidelines str
 	if strings.TrimSpace(fixGuidelines) != "" {
 		footer = batchPromptFooterWithGuidelines
 	}
-	return autofix.AppendGuidelines(footer+formatFixCommitMetadataInstructions(metadata), fixGuidelines)
+	return autofix.AppendGuidelines(footer+config.NoChangesInstruction+formatFixCommitMetadataInstructions(metadata), fixGuidelines)
 }
 
 // batchEntrySize returns the size of a single entry in the batch prompt.
@@ -2151,6 +2173,7 @@ func buildGenericFixPromptWithMetadataForRef(
 	sb.WriteString("1. Verify the code still compiles/passes linting\n")
 	sb.WriteString("2. Run any relevant tests to ensure nothing is broken\n")
 	sb.WriteString("3. Create a git commit with a descriptive message summarizing the changes\n")
+	sb.WriteString(config.NoChangesInstruction)
 	sb.WriteString(formatFixCommitMetadataInstructions(metadata))
 	return autofix.AppendGuidelines(sb.String(), fixGuidelines)
 }
@@ -2215,6 +2238,9 @@ func buildFixOutcomeResponse(
 	response := fmt.Sprintf("%s via %s", status, commandLabel)
 	if result.CommitCreated {
 		response += fmt.Sprintf(" (commit: %s)", gitrepo.ShortSHA(result.NewCommitSHA))
+	}
+	if result.OtherCommit != "" {
+		response += "\n" + otherCommitMessage(result.OtherCommit)
 	}
 	if includeReport {
 		if report := strings.TrimSpace(result.AgentOutput); report != "" {
