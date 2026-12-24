@@ -99,7 +99,7 @@ version selected by the version manager.
 
 Keep upgrade work within the user's authorization. Hook reminders do not
 request installation or daemon restarts. Follow repository approval rules for
-restarting an existing daemon; `roborev daemon status` may restart it automatically.
+restarting an existing daemon.
 
 ## IMPORTANT
 

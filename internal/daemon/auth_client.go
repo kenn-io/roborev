@@ -40,20 +40,33 @@ func (e DaemonEndpoint) WithAccessError(err error) DaemonEndpoint {
 	return e
 }
 
-type probeAuthTransport struct{ base http.RoundTripper }
+const LocalAuthKeyHint = "check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)"
+
+// AuthKeyHint identifies the credentials used by this endpoint.
+func (e DaemonEndpoint) AuthKeyHint() string {
+	if e.IsRemote() {
+		return "check key_id and secret_file (or secret_env) under [remote_client]; if the server just restarted, retry in a few seconds"
+	}
+	return LocalAuthKeyHint
+}
+
+type probeAuthTransport struct {
+	base http.RoundTripper
+	ep   DaemonEndpoint
+}
 
 func (t probeAuthTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(r)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized {
 		resp.Body.Close()
-		return nil, fmt.Errorf("%w: check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)", ErrDaemonAccessDenied)
+		return nil, fmt.Errorf("%w: %s", ErrDaemonAccessDenied, t.ep.AuthKeyHint())
 	}
 	return resp, err
 }
 
 func probeDaemonHTTP(ctx context.Context, ep DaemonEndpoint, timeout time.Duration, client *http.Client) (*PingInfo, error) {
 	clone := *client
-	clone.Transport = probeAuthTransport{base: client.Transport}
+	clone.Transport = probeAuthTransport{base: client.Transport, ep: ep}
 	info, err := kitdaemon.ProbeHTTP(ctx, &clone, ep.BaseURL(), kitdaemon.ProbeOptions{ExpectedService: daemonServiceName, Timeout: timeout})
 	if err != nil {
 		return nil, err

@@ -58,6 +58,7 @@ func TestAuthEndpointClientAndProbe(t *testing.T) {
 	_, err = ProbeDaemon(ep, time.Second)
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrDaemonAccessDenied)
+	require.ErrorContains(t, err, "auth_key_file")
 	_, err = GetAnyRunningDaemonContext(t.Context())
 	assert.ErrorIs(t, err, ErrDaemonAccessDenied)
 }

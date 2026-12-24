@@ -12,16 +12,26 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 	if !env.daemonUp() {
 		c := doctorCheck{
 			ID: "daemon.running", Category: "daemon", Status: doctorWarn,
-			Summary: "daemon is not running; commits are not reviewed until it starts",
+			Summary: "no responsive daemon found",
 			Details: []string{env.pingErr.Error(), "checks that need the daemon were skipped"},
-			Fix:     "roborev daemon start",
 		}
 		if errors.Is(env.pingErr, daemon.ErrClientConfig) {
 			c.Summary = "cannot reach the daemon: invalid client configuration"
 			c.Fix = clientConfigHint()
 		} else if daemon.IsDaemonAccessError(env.pingErr) {
 			c.Summary = "cannot reach the daemon: access denied"
-			c.Fix = "check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE), as well as [daemon_tls] in the global config; if roborev runs in a sandbox, allow loopback or Unix socket access and retry"
+			if errors.Is(env.pingErr, daemon.ErrDaemonAccessDenied) {
+				c.Summary = "the daemon refused the key because it is missing or wrong"
+				c.Fix = daemon.LocalAuthKeyHint
+			} else {
+				c.Fix = "check [daemon_tls] in the global config; if roborev runs in a sandbox, allow loopback or Unix socket access and retry"
+			}
+		} else {
+			command, advice := daemonStartAdvice()
+			c.Fix = command
+			if command == "" {
+				c.Fix = advice
+			}
 		}
 		return []doctorCheck{c}
 	}
