@@ -4798,7 +4798,11 @@ func TestFixBatchSkipsReviewClosedDuringEarlierBatch(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"f": "x"})
 	tester := agent.NewTestAgent()
 	var reads atomic.Int32
-	jobs := &fixJobsAPI{}
+	branch := repo.Run("branch", "--show-current")
+	jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
+		{ID: 20, RepoPath: repo.Dir, Branch: branch, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+		{ID: 10, RepoPath: repo.Dir, Branch: branch, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+	}}}
 	newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			review := findingsReview
@@ -4810,14 +4814,23 @@ func TestFixBatchSkipsReviewClosedDuringEarlierBatch(t *testing.T) {
 			}
 			writeJSON(w, review)
 		}).Build()
-	cmd, out := newTestCmd(t)
-	roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
-	tracker := &fixSessionTracker{base: tester, out: io.Discard}
-	require.NoError(t, processFixBatch(t.Context(), cmd, roots, []int64{10, 20}, 1, fixOptions{openOnly: true, agentName: "test"}, tracker))
+	run := func(ids ...int64) string {
+		t.Helper()
+		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			tracker := &fixSessionTracker{base: tester, out: io.Discard}
+			return runFixBatch(cmd, ids, "", false, false, false, 1, fixOptions{agentName: "test"}, tracker)
+		})
+		require.NoError(t, err)
+		return out
+	}
+	out := run()
 	require.Len(t, tester.Calls(), 1)
 	assert.Contains(t, tester.Calls()[0].Prompt, "original batch findings")
-	assert.Contains(t, out.String(), "Skipping job 20 (review closed)")
-	assert.NotContains(t, out.String(), "Batch 2/2")
+	assert.Contains(t, out, "Skipping job 20 (review closed)")
+	assert.NotContains(t, out, "Batch 2/2")
+
+	assert.Contains(t, run(20), "Batch 1/1 (jobs 20)")
+	assert.Len(t, tester.Calls(), 2)
 }
 
 func TestFixBatchContinuesAfterMissingReview(t *testing.T) {
