@@ -633,7 +633,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemonapi.DaemonEndpoint, repoRoot 
 		cmd.Printf(" done!\n\n")
 		cmd.Println("Analysis result:")
 		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(review.Output)
+		cmd.Println(streamfmt.SanitizeBlock(review.Output))
 		cmd.Println(strings.Repeat("-", 60))
 		cmd.Println()
 	}
