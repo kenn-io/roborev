@@ -308,7 +308,7 @@ func TestListJobsElapsedPagesKeepJobStartedInTheSameSecondAsReference(t *testing
 	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	asOf := base.Add(500 * time.Millisecond)
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done', started_at = ?, finished_at = ? WHERE id = ?`,
-		preciseTimestampAt(base.Add(-100*time.Second)), preciseTimestampAt(base), jobs[0].ID)
+		PreciseTimestampAt(base.Add(-100*time.Second)), PreciseTimestampAt(base), jobs[0].ID)
 	require.NoError(t, err)
 	sort := WithSort(JobSort{Column: JobSortElapsed, AsOf: asOf})
 
@@ -320,7 +320,7 @@ func TestListJobsElapsedPagesKeepJobStartedInTheSameSecondAsReference(t *testing
 	// The last queued job starts 300ms after the reference time, in the same
 	// second. As of the reference time it has not started.
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', started_at = ? WHERE id = ?`,
-		preciseTimestampAt(asOf.Add(300*time.Millisecond)), jobs[1].ID)
+		PreciseTimestampAt(asOf.Add(300*time.Millisecond)), jobs[1].ID)
 	require.NoError(t, err)
 
 	last := first[len(first)-1]
@@ -337,10 +337,10 @@ func TestListJobsElapsedPagesKeepJobCompletedInTheSameSecondAsReference(t *testi
 	asOf := time.Now()
 	// As of asOf, the running job has run 10s and the done job ran 9.5s.
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', started_at = ? WHERE id = ?`,
-		preciseTimestampAt(asOf.Add(-10*time.Second)), jobs[0].ID)
+		PreciseTimestampAt(asOf.Add(-10*time.Second)), jobs[0].ID)
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done', started_at = ?, finished_at = ? WHERE id = ?`,
-		preciseTimestampAt(asOf.Add(-20*time.Second)), preciseTimestampAt(asOf.Add(-10500*time.Millisecond)), jobs[1].ID)
+		PreciseTimestampAt(asOf.Add(-20*time.Second)), PreciseTimestampAt(asOf.Add(-10500*time.Millisecond)), jobs[1].ID)
 	require.NoError(t, err)
 	sort := WithSort(JobSort{Column: JobSortElapsed, Ascending: true, AsOf: asOf})
 
@@ -483,9 +483,9 @@ func TestListJobsElapsedPagesAcrossPanelStart(t *testing.T) {
 	db := openTestDB(t)
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	ids := seedSortJobs(t, db, base)
-	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET started_at = NULL, finished_at = ? WHERE id = ?`, preciseTimestampAt(base.Add(time.Minute)), ids[5])
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET started_at = NULL, finished_at = ? WHERE id = ?`, PreciseTimestampAt(base.Add(time.Minute)), ids[5])
 	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET started_at = ? WHERE panel_role = 'member'`, preciseTimestampAt(base.Add(3*time.Minute)))
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET started_at = ? WHERE panel_role = 'member'`, PreciseTimestampAt(base.Add(3*time.Minute)))
 	require.NoError(t, err)
 	for _, ascending := range []bool{true, false} {
 		for _, asOf := range []time.Time{base.Add(2 * time.Minute), base.Add(4 * time.Minute)} {

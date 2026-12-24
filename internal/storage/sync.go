@@ -582,7 +582,7 @@ var jobsToSyncQuery = `
 		AND j.id > ?
 		AND j.uuid IS NOT NULL
 		AND COALESCE(j.source, '') != '` + JobSourceScheduled + `'
-		AND (j.synced_at IS NULL OR ` + sqliteNormalizedTimestampExpr("j.updated_at") + ` > ` + sqliteNormalizedTimestampExpr("j.synced_at") + `)
+		AND (j.synced_at IS NULL OR ` + SqliteNormalizedTimestampExpr("j.updated_at") + ` > ` + SqliteNormalizedTimestampExpr("j.synced_at") + `)
 		ORDER BY j.id
 		LIMIT ?
 	`
@@ -631,26 +631,26 @@ func (db *DB) jobsToSync(machineID uuid.UUID, afterID int64, limit int) ([]Synca
 		if dirtyFiles.Valid {
 			j.DirtyFiles = decodeDirtyFiles(dirtyFiles.String)
 		}
-		j.EnqueuedAt = parseSQLiteTime(enqueuedAt)
+		j.EnqueuedAt = ParseSQLiteTime(enqueuedAt)
 		j.EnqueuedAtRaw = enqueuedAt
 		if startedAt != "" {
-			t := parseSQLiteTime(startedAt)
+			t := ParseSQLiteTime(startedAt)
 			if !t.IsZero() {
 				j.StartedAt = &t
 			}
 		}
 		j.StartedAtRaw = startedAt
 		if finishedAt != "" {
-			t := parseSQLiteTime(finishedAt)
+			t := ParseSQLiteTime(finishedAt)
 			if !t.IsZero() {
 				j.FinishedAt = &t
 			}
 		}
 		j.FinishedAtRaw = finishedAt
 		if commitTimestamp != "" {
-			j.CommitTimestamp = parseSQLiteTime(commitTimestamp)
+			j.CommitTimestamp = ParseSQLiteTime(commitTimestamp)
 		}
-		j.UpdatedAt = parseSQLiteTime(updatedAt)
+		j.UpdatedAt = ParseSQLiteTime(updatedAt)
 		j.UpdatedAtRaw = updatedAt
 
 		jobs = append(jobs, j)
@@ -660,7 +660,7 @@ func (db *DB) jobsToSync(machineID uuid.UUID, afterID int64, limit int) ([]Synca
 
 // MarkJobSynced updates the synced_at timestamp for a job
 func (db *DB) MarkJobSynced(jobID int64) error {
-	now := preciseTimestampAt(time.Now())
+	now := PreciseTimestampAt(time.Now())
 	_, err := db.Exec(`UPDATE review_jobs SET synced_at = ? WHERE id = ?`, now, jobID)
 	return err
 }
@@ -743,7 +743,7 @@ func (db *DB) MarkJobsSynced(marks []JobSyncMark) error {
 	if len(marks) == 0 {
 		return nil
 	}
-	now := preciseTimestampAt(time.Now())
+	now := PreciseTimestampAt(time.Now())
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin mark jobs synced: %w", err)
@@ -860,11 +860,11 @@ func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64,
 			return nil, fmt.Errorf("scan review: %w", err)
 		}
 
-		r.JobEnqueuedAt = parseSQLiteTime(enqueuedAt)
+		r.JobEnqueuedAt = ParseSQLiteTime(enqueuedAt)
 		r.JobEnqueuedAtRaw = enqueuedAt
 		r.UpdatedAtRaw = updatedAt
-		r.CreatedAt = parseSQLiteTime(createdAt)
-		r.UpdatedAt = parseSQLiteTime(updatedAt)
+		r.CreatedAt = ParseSQLiteTime(createdAt)
+		r.UpdatedAt = ParseSQLiteTime(updatedAt)
 		if verdictBool.Valid {
 			r.VerdictBool = new(verdictBool.Bool)
 		}
@@ -896,7 +896,7 @@ func (db *DB) MarkReviewsSynced(reviews []SyncableReview) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	now := preciseTimestampAt(time.Now())
+	now := PreciseTimestampAt(time.Now())
 	for _, r := range reviews {
 		if _, err := tx.Exec(`UPDATE reviews SET synced_at = ?
 		WHERE id = ? AND uuid = ? AND updated_at = ? AND closed = ? AND updated_by_machine_id = ?
@@ -966,7 +966,7 @@ func (db *DB) commentsToSync(machineID uuid.UUID, afterID int64, limit int) ([]S
 		if jobID.Valid {
 			r.JobID = jobID.Int64
 		}
-		r.CreatedAt = parseSQLiteTime(createdAt)
+		r.CreatedAt = ParseSQLiteTime(createdAt)
 		responses = append(responses, r)
 	}
 	return responses, rows.Err()
@@ -1073,12 +1073,12 @@ var upsertPulledJobSQL = func() string {
 			worker_id = CASE WHEN ? THEN review_jobs.worker_id ELSE NULL END,
 			synced_at = ?
 		WHERE (? OR review_jobs.status NOT IN ('applied', 'rebased')
-			OR ` + sqliteNormalizedTimestampExpr("review_jobs.updated_at") + ` < ` + sqliteNormalizedTimestampExpr("excluded.updated_at") + `)
+			OR ` + SqliteNormalizedTimestampExpr("review_jobs.updated_at") + ` < ` + SqliteNormalizedTimestampExpr("excluded.updated_at") + `)
 		AND NOT (` + strings.Join(unchanged, "\n\t\t\tAND ") + `)`
 }()
 
 func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID int64, commitID *int64) (bool, error) {
-	now := preciseTimestampAt(time.Now())
+	now := PreciseTimestampAt(time.Now())
 	dirtyFilesJSON, err := encodeDirtyFiles(j.DirtyFiles)
 	if err != nil {
 		return false, err
@@ -1095,7 +1095,7 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("find pulled job attempt: %w", err)
 	}
-	attemptOrder := compareJobAttempts(parseSQLiteTime(enqueuedAt), sourceMachineID, j.EnqueuedAt, j.SourceMachineID)
+	attemptOrder := compareJobAttempts(ParseSQLiteTime(enqueuedAt), sourceMachineID, j.EnqueuedAt, j.SourceMachineID)
 	if err == nil && attemptOrder > 0 {
 		return false, nil
 	}
@@ -1199,7 +1199,7 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	if err != nil {
 		return false, fmt.Errorf("find job for review: %w", err)
 	}
-	attemptOrder := compareJobAttempts(parseSQLiteTime(enqueuedAt), sourceMachineID, r.JobEnqueuedAt, r.JobSourceMachineID)
+	attemptOrder := compareJobAttempts(ParseSQLiteTime(enqueuedAt), sourceMachineID, r.JobEnqueuedAt, r.JobSourceMachineID)
 	if attemptOrder > 0 {
 		return false, nil
 	}
@@ -1221,11 +1221,11 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	}
 	// SQLite datetime() discards subsecond precision. Compare the stored
 	// timestamp directly so edits uploaded in the same second still arrive.
-	if sameReview && !parseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
+	if sameReview && !ParseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
 		return false, nil
 	}
 	if hasReview && !sameReview {
-		if parseSQLiteTime(reviewCreatedAt).After(r.CreatedAt) {
+		if ParseSQLiteTime(reviewCreatedAt).After(r.CreatedAt) {
 			return false, nil
 		}
 	}
@@ -1260,7 +1260,7 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		}
 	}
 
-	now := preciseTimestampAt(time.Now())
+	now := PreciseTimestampAt(time.Now())
 	// A remote machine on an older release may have stored a verdict for
 	// output that never reviewed the code (an unreadable diff). Do not
 	// re-import that verdict; the row stays unrated here as it would locally.

@@ -30,8 +30,8 @@ type CostOptions struct {
 	Since       time.Time // zero = all time; else enqueued_at >= Since
 }
 
-// hasCost is the SQL predicate for a row carrying a recorded dollar cost. It
-// gates total_usd; costComplete gates the priced numerator (jobs_with_cost). Requires
+// HasCost is the SQL predicate for a row carrying a recorded dollar cost. It
+// gates total_usd; CostComplete gates the priced numerator (jobs_with_cost). Requires
 // review_jobs aliased as "j".
 //
 // The flag alone is not enough: rows written while agentsview reported cost in a
@@ -39,38 +39,38 @@ type CostOptions struct {
 // them would report $0 spend at full coverage while real money went unrecorded.
 // json_extract yields NULL for both an absent key and an explicit null, while a
 // genuine free run stores 0 and still counts.
-const hasCost = "json_valid(j.token_usage) AND " +
+const HasCost = "json_valid(j.token_usage) AND " +
 	"COALESCE(json_extract(j.token_usage, '$.has_cost'), 0) " +
 	"AND json_extract(j.token_usage, '$.cost_usd') IS NOT NULL"
 
-// costComplete narrows hasCost to rows whose dollars cover every expected
+// CostComplete narrows HasCost to rows whose dollars cover every expected
 // provider session, matching tokens.Usage.CostComplete. A priced row missing a
 // session still adds to total_usd but stays out of jobs_with_cost, so coverage
 // reads partial. Requires review_jobs aliased as "j".
-const costComplete = hasCost + " AND " +
+const CostComplete = HasCost + " AND " +
 	"COALESCE(json_extract(j.token_usage, '$.expected_provider_sessions'), 0) <= " +
 	"COALESCE(json_array_length(j.token_usage, '$.provider_session_ids'), 0)"
 
-// agentRanByUsage is the fallback agent-ran signal: a token_usage blob that
+// AgentRanByUsage is the fallback agent-ran signal: a token_usage blob that
 // records real consumption — a cost flag, output tokens, peak context, or a
 // dollar figure. Only an agent run can produce any of these, so it backs
 // eligibility for rows whose agent_invoked marker is absent: rows from before
 // the column existed, rows backfilled from token_usage, or remote rows synced
 // before the marker was added. Requires review_jobs aliased as "j".
-const agentRanByUsage = "json_valid(j.token_usage) AND (" +
+const AgentRanByUsage = "json_valid(j.token_usage) AND (" +
 	"json_extract(j.token_usage, '$.has_cost') " +
 	"OR json_extract(j.token_usage, '$.total_output_tokens') > 0 " +
 	"OR json_extract(j.token_usage, '$.peak_context_tokens') > 0 " +
 	"OR json_extract(j.token_usage, '$.cache_creation_tokens') > 0 " +
 	"OR json_extract(j.token_usage, '$.cost_usd') > 0)"
 
-// costEligible is the shared eligibility predicate: a terminal job where an
+// CostEligible is the shared eligibility predicate: a terminal job where an
 // agent actually ran. It gates total_usd and jobs_with_cost so
 // coverage cannot exceed 100%. Requires review_jobs aliased as "j".
 //
 // "An agent ran" is the agent_invoked marker — the worker sets it immediately
 // before the agent call, after all pre-agent gates, and it syncs across
-// machines — or a token_usage blob proving consumption (agentRanByUsage), which
+// machines — or a token_usage blob proving consumption (AgentRanByUsage), which
 // covers rows predating the marker. Terminal rows that never run an agent (panel
 // synthesis passthrough/all-failed/all-passed, or a job that failed a pre-agent
 // gate) carry neither signal and stay out of the denominator, so coverage is not
@@ -80,29 +80,29 @@ const costTerminal = "j.started_at IS NOT NULL AND j.finished_at IS NOT NULL " +
 	"AND j.status IN ('done','applied','rebased','failed','canceled','skipped')"
 
 const (
-	agentRan     = "j.agent_invoked = 1 OR (" + agentRanByUsage + ")"
-	costEligible = costTerminal + " AND (" + agentRan + ")"
+	AgentRan     = "j.agent_invoked = 1 OR (" + AgentRanByUsage + ")"
+	CostEligible = costTerminal + " AND (" + AgentRan + ")"
 )
 
 // A dropped attempt counts even while its retry is queued or running.
-const aggregateEligible = "j.attempt_dropped = 1 OR " + costEligible
+const AggregateEligible = "j.attempt_dropped = 1 OR " + CostEligible
 
 // GetCostAggregate computes approximate agent spend for the given scope on a
 // fresh read.
 func (db *DB) GetCostAggregate(opts CostOptions) (CostAggregate, error) {
-	return costAggregate(db, opts)
+	return AggregateCost(db, opts)
 }
 
-// costAggregate computes approximate agent spend against any querier, so callers
+// AggregateCost computes approximate agent spend against any querier, so callers
 // can share a read snapshot (e.g. GetSummary's transaction). Panel member rows
 // are included — spend is per-row, not row-count.
-func costAggregate(q querier, opts CostOptions) (CostAggregate, error) {
-	from, sincePredicate := aggregateJobScope(!opts.Since.IsZero(), len(opts.RepoPaths) > 0, opts.Branch != "" || opts.BranchEmpty)
+func AggregateCost(q Querier, opts CostOptions) (CostAggregate, error) {
+	from, sincePredicate := AggregateJobScope(!opts.Since.IsZero(), len(opts.RepoPaths) > 0, opts.Branch != "" || opts.BranchEmpty)
 	var conditions []string
 	var args []any
 
 	if opts.History != nil {
-		clause, values := opts.History.filter()
+		clause, values := opts.History.Filter()
 		conditions = append(conditions, clause)
 		args = append(args, values...)
 	} else if len(opts.RepoPaths) > 0 {
@@ -131,11 +131,11 @@ func costAggregate(q querier, opts CostOptions) (CostAggregate, error) {
 
 	query := `
 		SELECT
-			COALESCE(SUM(CASE WHEN ` + aggregateEligible + ` THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN ` + costEligible + `
-				AND j.attempt_dropped = 0 AND ` + costComplete + ` THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN ` + costEligible + `
-				AND ` + hasCost + `
+			COALESCE(SUM(CASE WHEN ` + AggregateEligible + ` THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN ` + CostEligible + `
+				AND j.attempt_dropped = 0 AND ` + CostComplete + ` THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN ` + CostEligible + `
+				AND ` + HasCost + `
 				THEN json_extract(j.token_usage, '$.cost_usd') ELSE 0 END), 0)
 		` + from + `
 		` + where

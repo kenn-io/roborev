@@ -258,7 +258,7 @@ func TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot(t *testing.T) {
 		{name: "session_id changed", diverge: set(`session_id = 's2'`)},
 		{name: "attempt dropped", diverge: set(`attempt_dropped = 1`)},
 		{name: "agent_invoked changed", diverge: set(`agent_invoked = 0`)},
-		{name: "enqueue time changed", diverge: set(`enqueued_at = ?`, preciseTimestampAt(time.Now().Add(time.Hour)))},
+		{name: "enqueue time changed", diverge: set(`enqueued_at = ?`, PreciseTimestampAt(time.Now().Add(time.Hour)))},
 		{name: "producing machine changed", unpushed: true, diverge: set(`source_machine_id = ?`, testUUID("other-executor"))},
 		{name: "agent changed", diverge: set(`agent = 'claude'`)},
 		{name: "model changed", diverge: set(`model = 'gpt-5'`)},

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -63,7 +64,7 @@ func TestExperimentReportRoute(t *testing.T) {
 			if tc.status != http.StatusOK {
 				return
 			}
-			var report storage.ExperimentReport
+			var report reports.ExperimentReport
 			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &report))
 			assert := assert.New(t)
 			assert.Equal("example-v1", report.ID)

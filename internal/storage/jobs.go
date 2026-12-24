@@ -28,7 +28,7 @@ const preservePrebuiltRubricSQL = `CASE WHEN source IN ('` + JobSourceCI + `', '
 
 // SQLite evaluates both assignments against the attempt being discarded.
 var resetAgentInvocationSQL = `attempt_dropped = CASE WHEN ` +
-	strings.ReplaceAll(agentRan, "j.", "") +
+	strings.ReplaceAll(AgentRan, "j.", "") +
 	` THEN 1 ELSE attempt_dropped END, agent_invoked = 0`
 
 // preciseTimestampLayout is a fixed-width timestamp layout used for the
@@ -37,26 +37,26 @@ var resetAgentInvocationSQL = `attempt_dropped = CASE WHEN ` +
 //   - The 9-digit padded fractional seconds avoid the RFC3339Nano quirk
 //     of stripping trailing zeros (".5" vs ".500000000"), which would
 //     break lexicographic SQL comparison around fractional widths.
-//   - Callers must format in UTC (see preciseTimestampAt). Mixing local
+//   - Callers must format in UTC (see PreciseTimestampAt). Mixing local
 //     offsets would break comparison during DST fall-back, where the
 //     same local clock time repeats with different UTC offsets.
 const preciseTimestampLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
-// preciseTimestampAt keeps retry boundaries ordered and attempt boundaries
+// PreciseTimestampAt keeps retry boundaries ordered and attempt boundaries
 // distinct even when two attempts start within the same second. finished_at
 // uses it too, so a job's elapsed time keeps the sub-second precision of its
 // start, and the elapsed sort measures a job the same way before and after it
 // finishes. Always normalizes to UTC so DST fall-back can't produce two
 // ordered-differently-but-equal local strings.
-func preciseTimestampAt(t time.Time) string {
+func PreciseTimestampAt(t time.Time) string {
 	return t.UTC().Format(preciseTimestampLayout)
 }
 
-// parseSQLiteTime parses a time string from SQLite which may be in different formats.
+// ParseSQLiteTime parses a time string from SQLite which may be in different formats.
 // Handles RFC3339 (what we write), SQLite datetime('now') format, and timezone variants.
 // Returns zero time for empty strings. Logs a warning for non-empty unrecognized formats
 // to surface driver/schema issues instead of silently producing zero times.
-func parseSQLiteTime(s string) time.Time {
+func ParseSQLiteTime(s string) time.Time {
 	if s == "" {
 		return time.Time{}
 	}
@@ -155,12 +155,12 @@ func (db *DB) EnqueueJob(opts EnqueueOpts) (*ReviewJob, error) {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	job, err := db.insertJobTx(ctx, tx, opts, uid, machineID, now)
+	job, err := db.InsertJobTx(ctx, tx, opts, uid, machineID, now)
 	if err != nil {
 		return nil, err
 	}
 	if opts.Experiment != nil {
-		if err := insertExperimentAssignmentTx(ctx, tx, ReviewUnitJob, uid, opts.Experiment, machineID, now); err != nil {
+		if err := InsertExperimentAssignmentTx(ctx, tx, ReviewUnitJob, uid, opts.Experiment, machineID, now); err != nil {
 			return nil, err
 		}
 	}
@@ -221,11 +221,11 @@ func (db *DB) EnqueuePostCommitJob(ctx context.Context, opts EnqueueOpts) (*Revi
 		return nil, true, nil
 	}
 
-	job, err := db.insertJobTx(ctx, conn, opts, uuid.New(), machineID, now)
+	job, err := db.InsertJobTx(ctx, conn, opts, uuid.New(), machineID, now)
 	if err != nil {
 		return nil, false, err
 	}
-	if err := insertExperimentAssignmentTx(ctx, conn, ReviewUnitJob, *job.UUID, opts.Experiment, machineID, now); err != nil {
+	if err := InsertExperimentAssignmentTx(ctx, conn, ReviewUnitJob, *job.UUID, opts.Experiment, machineID, now); err != nil {
 		return nil, false, err
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
@@ -249,7 +249,7 @@ func hasNonCanceledJob(
 			return false, err
 		}
 	}
-	filter, args := repoIDFilter(ids)
+	filter, args := RepoIDFilter(ids)
 	var exists bool
 	err := conn.QueryRowContext(ctx, `
 		SELECT EXISTS (
@@ -280,10 +280,10 @@ func JobTypeForEnqueue(opts EnqueueOpts) string {
 	}
 }
 
-// insertJobTx inserts one review_jobs row via exec and returns the built
+// InsertJobTx inserts one review_jobs row via exec and returns the built
 // ReviewJob. The caller supplies uid/machineID/now so a multi-row panel
 // transaction shares one timestamp/machine id and assigns one uuid per row.
-func (db *DB) insertJobTx(ctx context.Context, exec execer, opts EnqueueOpts, uid, machineID uuid.UUID, now time.Time) (*ReviewJob, error) {
+func (db *DB) InsertJobTx(ctx context.Context, exec execer, opts EnqueueOpts, uid, machineID uuid.UUID, now time.Time) (*ReviewJob, error) {
 	reasoning := opts.Reasoning
 	if reasoning == "" {
 		reasoning = "thorough"
@@ -612,7 +612,7 @@ func (db *DB) enqueuePanelRunTx(ctx context.Context, exec execer, members []Enqu
 		// m is a loop copy; enforcing the role here does not mutate the
 		// caller's slice. Members are members regardless of what the caller set.
 		m.PanelRole = PanelRoleMember
-		job, err := db.insertJobTx(ctx, exec, m, uuid.New(), machineID, now)
+		job, err := db.InsertJobTx(ctx, exec, m, uuid.New(), machineID, now)
 		if err != nil {
 			return nil, nil, fmt.Errorf("insert panel member %d: %w", m.PanelMemberIndex, err)
 		}
@@ -625,7 +625,7 @@ func (db *DB) enqueuePanelRunTx(ctx context.Context, exec execer, members []Enqu
 	synthesis.JobType = JobTypeSynthesis
 	synthesis.PanelRole = PanelRoleSynthesis
 	synthesis.ClaimBlocked = true
-	synthJob, err := db.insertJobTx(ctx, exec, synthesis, uuid.New(), machineID, now)
+	synthJob, err := db.InsertJobTx(ctx, exec, synthesis, uuid.New(), machineID, now)
 	if err != nil {
 		return nil, nil, fmt.Errorf("insert panel synthesis: %w", err)
 	}
@@ -634,7 +634,7 @@ func (db *DB) enqueuePanelRunTx(ctx context.Context, exec execer, members []Enqu
 		if !ok {
 			return nil, nil, errors.New("panel experiment storage does not support queries")
 		}
-		if err := insertExperimentAssignmentTx(
+		if err := InsertExperimentAssignmentTx(
 			ctx, store, ReviewUnitPanel, *synthesis.PanelRunUUID,
 			synthesis.Experiment, machineID, now,
 		); err != nil {
@@ -723,7 +723,7 @@ const foregroundReviewCandidate = `(
  )))`
 
 func claimCandidateArgs(now time.Time) []any {
-	return []any{preciseTimestampAt(now), JobSourceRebuttal, JobSourceRebuttal, queuePausedStateKey, shutdownDrainingStateKey}
+	return []any{PreciseTimestampAt(now), JobSourceRebuttal, JobSourceRebuttal, queuePausedStateKey, shutdownDrainingStateKey}
 }
 
 func foregroundReviewArgs() []any {
@@ -768,7 +768,7 @@ func (db *DB) claimJobAttempt(
 	}()
 
 	now := time.Now()
-	nowStr := preciseTimestampAt(now)
+	nowStr := PreciseTimestampAt(now)
 	// retry_not_before is stored UTC + fixed-width nano (see
 	// preciseTimestampLayout) so the SQL comparison stays monotonic with
 	// time. Format the comparison value the same way.
@@ -777,7 +777,7 @@ func (db *DB) claimJobAttempt(
 	err = conn.QueryRowContext(ctx, `UPDATE review_jobs
 	 SET status = 'running', worker_id = ?, started_at = ?, updated_at = ?, session_isolated = 0
 	 WHERE id = (SELECT candidate.id FROM review_jobs candidate WHERE `+claimCandidate+`
-	 ORDER BY `+claimPriority+`, `+sqliteNormalizedTimestampExpr("enqueued_at")+`, id LIMIT 1)
+	 ORDER BY `+claimPriority+`, `+SqliteNormalizedTimestampExpr("enqueued_at")+`, id LIMIT 1)
 	 RETURNING id`, args...).Scan(&claimedID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil // No jobs available
@@ -865,7 +865,7 @@ func releaseContestedSession(
 
 // SaveJobPrompt stores the prompt for a running job
 func (db *DB) SaveJobPrompt(jobID int64, prompt string) error {
-	return setJobContent(context.Background(), db, jobID, jobContentPrompt, prompt)
+	return SetJobContent(context.Background(), db, jobID, jobContentPrompt, prompt)
 }
 
 // MarkJobAgentInvoked records that an agent was actually invoked for this
@@ -873,7 +873,7 @@ func (db *DB) SaveJobPrompt(jobID int64, prompt string) error {
 // immediately before the agent runs — after all pre-agent gates (prompt size,
 // worktree creation) — so jobs that fail a gate are never marked. agent_invoked
 // is the authoritative, synced "an agent ran" signal for cost eligibility (see
-// costEligible); command_line stays a local display/debug field. Attempt resets
+// CostEligible); command_line stays a local display/debug field. Attempt resets
 // clear both. Set fresh on each run.
 //
 // The update is scoped to the current attempt (status='running' and the given
@@ -1186,7 +1186,7 @@ func (db *DB) SaveJobSessionIDWithCLI(
 
 // SaveJobPatch stores the generated patch for a completed fix job
 func (db *DB) SaveJobPatch(jobID int64, patch string) error {
-	return setJobContent(context.Background(), db, jobID, jobContentPatch, patch)
+	return SetJobContent(context.Background(), db, jobID, jobContentPatch, patch)
 }
 
 // SaveJobTokenUsage stores a JSON blob of token consumption data, scoped to
@@ -1402,7 +1402,7 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 	// Set status=done and store the patch in the same transaction.
 	result, err := conn.ExecContext(ctx,
 		`UPDATE review_jobs SET status = 'done', finished_at = ?, updated_at = ? WHERE id = ? AND status = 'running'`,
-		preciseTimestampAt(finished), now, jobID)
+		PreciseTimestampAt(finished), now, jobID)
 	if err != nil {
 		return err
 	}
@@ -1414,7 +1414,7 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 	if rows == 0 {
 		return nil // Job was canceled
 	}
-	if err := setJobContent(ctx, conn, jobID, jobContentPatch, patch); err != nil {
+	if err := SetJobContent(ctx, conn, jobID, jobContentPatch, patch); err != nil {
 		return err
 	}
 
@@ -1566,7 +1566,7 @@ func (db *DB) completeJob(
 		SET status = 'done', finished_at = ?, updated_at = ?,
 		    min_severity = COALESCE(NULLIF(?, ''), min_severity)
 		WHERE id = ? AND status = 'running'
-	`, preciseTimestampAt(finished), now, normalizeMinSeverityForWrite(completion.MinSeverity), jobID)
+	`, PreciseTimestampAt(finished), now, normalizeMinSeverityForWrite(completion.MinSeverity), jobID)
 	if err != nil {
 		return err
 	}
@@ -1620,7 +1620,7 @@ func (db *DB) completeJob(
 		if err != nil || digest != source.ContentDigest {
 			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
 		}
-		if _, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, machineID, preciseTimestampAt(finished)); err != nil {
+		if _, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, machineID, PreciseTimestampAt(finished)); err != nil {
 			return err
 		}
 	}
@@ -1664,7 +1664,7 @@ func (db *DB) FailJobAttempt(ctx context.Context, jobID int64, workerID, started
 func (db *DB) failJob(ctx context.Context, jobID int64, errorMsg, predicate string, attemptArgs ...any) (bool, error) {
 	finished := time.Now()
 	now := finished.Format(time.RFC3339)
-	args := append([]any{preciseTimestampAt(finished), errorMsg, now, jobID}, attemptArgs...)
+	args := append([]any{PreciseTimestampAt(finished), errorMsg, now, jobID}, attemptArgs...)
 	result, err := db.ExecContext(ctx, `UPDATE review_jobs SET status = 'failed', finished_at = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'running'`+predicate, args...)
 	if err != nil {
 		return false, err
@@ -1685,7 +1685,7 @@ func (db *DB) SkipJob(ctx context.Context, jobID int64, workerID, reason string)
 		UPDATE review_jobs
 		SET status = 'skipped', skip_reason = ?, finished_at = ?, updated_at = ?
 		WHERE id = ? AND status = 'running' AND worker_id = ?
-	`, sanitizeSkipReason(reason), preciseTimestampAt(finished), finished.Format(time.RFC3339), jobID, workerID)
+	`, sanitizeSkipReason(reason), PreciseTimestampAt(finished), finished.Format(time.RFC3339), jobID, workerID)
 	if err != nil {
 		return false, err
 	}
@@ -1699,7 +1699,7 @@ func (db *DB) SkipJob(ctx context.Context, jobID int64, workerID, reason string)
 // CancelScheduledForReview cancels only the specified running attempt while review demand remains.
 func (db *DB) CancelScheduledForReview(ctx context.Context, jobID int64, workerID, startedAt string) (bool, error) {
 	now := time.Now()
-	args := []any{preciseTimestampAt(now), now.Format(time.RFC3339), jobID, JobSourceScheduled, workerID, startedAt}
+	args := []any{PreciseTimestampAt(now), now.Format(time.RFC3339), jobID, JobSourceScheduled, workerID, startedAt}
 	args = append(args, claimCandidateArgs(now)...)
 	args = append(args, foregroundReviewArgs()...)
 	result, err := db.ExecContext(ctx, `UPDATE review_jobs SET status = 'canceled', finished_at = ?, updated_at = ?
@@ -1720,7 +1720,7 @@ func (db *DB) CancelJob(jobID int64) error {
 		UPDATE review_jobs
 		SET status = 'canceled', finished_at = ?, updated_at = ?
 		WHERE id = ? AND status IN ('queued', 'running')
-	`, preciseTimestampAt(finished), now, jobID)
+	`, PreciseTimestampAt(finished), now, jobID)
 	if err != nil {
 		return err
 	}
@@ -1874,11 +1874,11 @@ func (db *DB) ReenqueueJobWithRequest(
 	// PostgreSQL stores microseconds. Advance beyond the stored attempt at
 	// that precision even if this machine's clock is behind its predecessor.
 	nextAttempt := now.Truncate(time.Microsecond)
-	previousAttempt := parseSQLiteTime(previousEnqueuedAt).Truncate(time.Microsecond)
+	previousAttempt := ParseSQLiteTime(previousEnqueuedAt).Truncate(time.Microsecond)
 	if !nextAttempt.After(previousAttempt) {
 		nextAttempt = previousAttempt.Add(time.Microsecond)
 	}
-	enqueuedAt := preciseTimestampAt(nextAttempt)
+	enqueuedAt := PreciseTimestampAt(nextAttempt)
 	updatedAt := now.Format(time.RFC3339)
 
 	// Preserve the archive, but do not restore an earlier attempt as this
@@ -2114,7 +2114,7 @@ func (db *DB) getJobByIDTx(
 func (db *DB) RetryJob(jobID int64, workerID string, maxRetries int, retryBackoff time.Duration) (bool, error) {
 	var notBefore any
 	if retryBackoff > 0 {
-		notBefore = preciseTimestampAt(time.Now().Add(retryBackoff))
+		notBefore = PreciseTimestampAt(time.Now().Add(retryBackoff))
 	}
 
 	var result sql.Result
@@ -2487,15 +2487,15 @@ func findingCountsDiffContentExpr(includeFindings bool) string {
 			THEN ` + jobDiffExpr + ` ELSE NULL END`
 }
 
-// logicalCodeReviewJobSQL is shared by finding outcomes and insights excerpts.
+// LogicalCodeReviewJobSQL is shared by finding outcomes and insights excerpts.
 // The legacy diff check reads presence without loading the diff payload.
-const logicalCodeReviewJobSQL = `(j.job_type IN ('review','range','dirty','synthesis')
+const LogicalCodeReviewJobSQL = `(j.job_type IN ('review','range','dirty','synthesis')
  OR (COALESCE(j.job_type,'')='' AND (j.commit_id IS NOT NULL OR j.git_ref='dirty' OR instr(j.git_ref,'..')>0
  OR EXISTS (SELECT 1 FROM job_content legacy_content WHERE legacy_content.job_id=j.id AND legacy_content.diff_content IS NOT NULL))))`
 
 func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([]string, []any) {
 	if o.repoIDsSet {
-		clause, values := repoIDFilter(o.repoIDs)
+		clause, values := RepoIDFilter(o.repoIDs)
 		conditions = append(conditions, clause)
 		args = append(args, values...)
 	}
@@ -2539,7 +2539,7 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 			"julianday(j.finished_at) BETWEEN julianday(?) AND julianday(?)",
 			"rv.verdict_bool = 0",
 			"COALESCE(j.error, '') = ''",
-			logicalCodeReviewJobSQL)
+			LogicalCodeReviewJobSQL)
 		since := o.failedReviewsSince.UTC().Format(time.RFC3339Nano)
 		asOf := o.failedReviewsAsOf.UTC().Format(time.RFC3339Nano)
 		args = append(args, since, asOf, since, asOf)
@@ -2704,8 +2704,8 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 	if o.beforeCursor != nil {
 		conditions = append(conditions, "("+
 			"(EXISTS (SELECT 1 FROM review_jobs cursor WHERE cursor.id = ?) AND ("+
-			sqliteNormalizedTimestampExpr("j.enqueued_at")+", j.id) < (SELECT "+
-			sqliteNormalizedTimestampExpr("cursor.enqueued_at")+", cursor.id "+
+			SqliteNormalizedTimestampExpr("j.enqueued_at")+", j.id) < (SELECT "+
+			SqliteNormalizedTimestampExpr("cursor.enqueued_at")+", cursor.id "+
 			"FROM review_jobs cursor WHERE cursor.id = ?)) OR "+
 			"(NOT EXISTS (SELECT 1 FROM review_jobs cursor WHERE cursor.id = ?) AND j.id < ?))")
 		args = append(args, *o.beforeCursor, *o.beforeCursor, *o.beforeCursor, *o.beforeCursor)
@@ -2784,7 +2784,7 @@ func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, option
 		} else {
 			queryFilters += " AND " + condition
 		}
-		filterArgs = append(filterArgs, preciseTimestampAt(options.sort.AsOf))
+		filterArgs = append(filterArgs, PreciseTimestampAt(options.sort.AsOf))
 	}
 	jobsTable := "review_jobs j"
 	if options.closed != nil && *options.closed && (options.sort.Column == "" || options.sort.Column == JobSortEnqueuedAt) &&
@@ -2863,7 +2863,7 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 	}
 	// ListJobs has no context parameter; use a background context at this boundary.
 	ctx := context.Background()
-	var q querier = db.DB
+	var q Querier = db.DB
 	var tx *sql.Tx
 	cached := options.sort.Column == JobSortClosed || options.sort.Column == JobSortCost ||
 		options.sort.Column == JobSortFindings || (options.sort.Column == JobSortVerdict && options.includeFindings) ||
@@ -3495,7 +3495,7 @@ func (db *DB) MarkClassifyAsSkippedDesign(classifyJobID int64, workerID, reason,
 		  AND source = 'auto_design'
 		  AND status = 'running'
 		  AND worker_id = ?
-	`, sanitizeSkipReason(reason), nullString(errorDetail), preciseTimestampAt(finished), now, classifyJobID, workerID)
+	`, sanitizeSkipReason(reason), nullString(errorDetail), PreciseTimestampAt(finished), now, classifyJobID, workerID)
 	if err != nil {
 		return err
 	}
@@ -3519,7 +3519,7 @@ func (db *DB) ListJobsByStatus(repoID int64, status JobStatus) ([]ReviewJob, err
 		       COALESCE(skip_reason, ''), COALESCE(source, ''), enqueued_at
 		FROM review_jobs
 		WHERE repo_id = ? AND status = ?
-		ORDER BY `+sqliteNormalizedTimestampExpr("enqueued_at")+` DESC
+		ORDER BY `+SqliteNormalizedTimestampExpr("enqueued_at")+` DESC
 	`, repoID, string(status))
 	if err != nil {
 		return nil, err
@@ -3538,7 +3538,7 @@ func (db *DB) ListJobsByStatus(repoID int64, status JobStatus) ([]ReviewJob, err
 			id := commitID
 			j.CommitID = &id
 		}
-		j.EnqueuedAt = parseSQLiteTime(enq)
+		j.EnqueuedAt = ParseSQLiteTime(enq)
 		out = append(out, j)
 	}
 	return out, rows.Err()
@@ -3695,7 +3695,7 @@ func (db *DB) GetPanelMemberReviews(panelRunUUID uuid.UUID) ([]BatchReviewResult
 	return getPanelMemberReviews(db, panelRunUUID)
 }
 
-func getPanelMemberReviews(q querier, panelRunUUID uuid.UUID) ([]BatchReviewResult, error) {
+func getPanelMemberReviews(q Querier, panelRunUUID uuid.UUID) ([]BatchReviewResult, error) {
 	if panelRunUUID == uuid.Nil() {
 		return nil, nil
 	}
@@ -3754,7 +3754,7 @@ type PanelSummary struct {
 }
 
 // memberHasCost is the priced-row predicate for panel members: the unaliased
-// counterpart of hasCost in cost.go, and subject to the same rule that a
+// counterpart of HasCost in cost.go, and subject to the same rule that a
 // has_cost flag with no cost_usd carries no dollars and is not priced.
 const memberHasCost = "json_valid(token_usage) AND json_extract(token_usage, '$.has_cost') " +
 	"AND json_extract(token_usage, '$.cost_usd') IS NOT NULL"
@@ -3808,7 +3808,7 @@ func (db *DB) GetPanelSummaries(runUUIDs []uuid.UUID) (map[uuid.UUID]PanelSummar
 		s.MembersWithCost = membersWithCost
 		s.MembersCostComplete = s.MembersTotal > 0 && membersWithCost == s.MembersTotal
 		if firstStartedAt.Valid {
-			t := parseSQLiteTime(firstStartedAt.String)
+			t := ParseSQLiteTime(firstStartedAt.String)
 			s.FirstStartedAt = &t
 		}
 		out[s.PanelRunUUID] = s

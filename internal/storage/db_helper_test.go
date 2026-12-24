@@ -257,6 +257,6 @@ func enqueueJobBeforeSessionCLIMigration(t *testing.T, db *DB, repoID, commitID 
 // checks MarkReviewsSynced applies.
 func markReviewSynced(t *testing.T, db *DB, reviewID int64) {
 	t.Helper()
-	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET synced_at = ? WHERE id = ?`, preciseTimestampAt(time.Now()), reviewID)
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET synced_at = ? WHERE id = ?`, PreciseTimestampAt(time.Now()), reviewID)
 	require.NoError(t, err)
 }

@@ -18,10 +18,10 @@ var ErrReviewNotLegacy = errors.New("review already has a structured document")
 // ErrInvalidReviewDocument identifies rejected conversion input.
 var ErrInvalidReviewDocument = errors.New("invalid review document")
 
-// restoreLegacyReviews is a forward migration after the original archive migration.
+// RestoreLegacyReviews is a forward migration after the original archive migration.
 // Unresolved archive records remain optional conversion inputs. Repeated opens
 // never replace active reviews.
-func (db *DB) restoreLegacyReviews() error {
+func (db *DB) RestoreLegacyReviews() error {
 	restored, unstructured := 0, 0
 	var after int64
 	machineID, err := db.GetMachineID()

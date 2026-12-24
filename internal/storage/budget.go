@@ -15,7 +15,7 @@ func (db *DB) GetBudgetSpend(day time.Time) (CostAggregate, error) {
 	start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
 	rows, err := db.Query(`SELECT COALESCE(j.token_usage, '')
   FROM review_jobs j
-  WHERE `+costEligible+`
+  WHERE `+CostEligible+`
    AND datetime(j.finished_at) >= datetime(?) AND datetime(j.finished_at) < datetime(?)`,
 		start.Format(time.RFC3339), start.AddDate(0, 0, 1).Format(time.RFC3339))
 	if err != nil {

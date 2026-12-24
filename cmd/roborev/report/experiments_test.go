@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest/realdaemon"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 )
 
 func TestExperimentsReportReservedIDs(t *testing.T) {
@@ -36,7 +37,7 @@ func TestExperimentsReportReservedIDs(t *testing.T) {
 			cmd.SilenceUsage, cmd.SilenceErrors = true, true
 			cmd.SetArgs([]string{id, "--json"})
 			require.NoError(t, cmd.Execute())
-			var report storage.ExperimentReport
+			var report reports.ExperimentReport
 			require.NoError(t, json.Unmarshal(out.Bytes(), &report))
 			assert.Equal(t, id, report.ID)
 			assert.Equal(t, 1, report.Default.Subjects)
@@ -44,37 +45,37 @@ func TestExperimentsReportReservedIDs(t *testing.T) {
 	}
 }
 
-func experimentReportFixture() storage.ExperimentReport {
-	return storage.ExperimentReport{
+func experimentReportFixture() reports.ExperimentReport {
+	return reports.ExperimentReport{
 		ID: "example-v1", Ratio: new(.5), AsOf: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), MinSubjects: 4,
 		// Four standalone units and a panel with completed synthesis and a
 		// pending advisory member account for six invoked components.
-		Default: storage.ExperimentArmReport{
+		Default: reports.ExperimentArmReport{
 			Subjects: 4, ReviewUnits: 5, TerminalUnits: 4, PendingUnits: 1,
-			AttributionCompleteUnits: 5, OutputUnits: 5, CanonicalStatuses: storage.ExperimentCanonicalStatuses{Done: 5},
-			Cost: storage.ExperimentCostCoverage{EligibleComponents: 6, PricedComponents: 0, Reason: "Complete terminal components and full cost coverage are required; run backfill-tokens for missing recorded dollars."},
+			AttributionCompleteUnits: 5, OutputUnits: 5, CanonicalStatuses: reports.ExperimentCanonicalStatuses{Done: 5},
+			Cost: reports.ExperimentCostCoverage{EligibleComponents: 6, PricedComponents: 0, Reason: "Complete terminal components and full cost coverage are required; run backfill-tokens for missing recorded dollars."},
 		},
-		Experiment: storage.ExperimentArmReport{
+		Experiment: reports.ExperimentArmReport{
 			Subjects: 4, ReviewUnits: 4, TerminalUnits: 4, AttributionCompleteUnits: 4, OutputUnits: 4,
-			CanonicalStatuses: storage.ExperimentCanonicalStatuses{Done: 4},
-			Cost:              storage.ExperimentCostCoverage{EligibleComponents: 4, Reason: "Complete terminal components and full cost coverage are required; run backfill-tokens for missing recorded dollars."},
+			CanonicalStatuses: reports.ExperimentCanonicalStatuses{Done: 4},
+			Cost:              reports.ExperimentCostCoverage{EligibleComponents: 4, Reason: "Complete terminal components and full cost coverage are required; run backfill-tokens for missing recorded dollars."},
 		},
-		Integrity: storage.ExperimentIntegrity{Complete: true},
-		Allocation: storage.ExperimentAllocation{
+		Integrity: reports.ExperimentIntegrity{Complete: true},
+		Allocation: reports.ExperimentAllocation{
 			DefaultSubjects: 4, ExperimentalSubjects: 4, ExpectedDefault: new(4.0), ExpectedExperimental: new(4.0),
 			ChiSquare: new(0.0), PValue: new(1.0), Approximate: true,
 		},
-		Method: storage.ExperimentReportMethod{Resamples: 4096, Confidence: .95, Exploratory: true, OutcomeBasis: "latest retained attempts"},
-		Metrics: []storage.ExperimentMetricComparison{
+		Method: reports.ExperimentReportMethod{Resamples: 4096, Confidence: .95, Exploratory: true, OutcomeBasis: "latest retained attempts"},
+		Metrics: []reports.ExperimentMetricComparison{
 			{
 				Metric: "cost_per_review", State: "not enough data", Reason: "Required metric coverage is incomplete.",
-				Default:    storage.ExperimentMetricValue{ExpectedUnits: 5, Coverage: new(0.0)},
-				Experiment: storage.ExperimentMetricValue{ExpectedUnits: 4, Coverage: new(0.0)},
+				Default:    reports.ExperimentMetricValue{ExpectedUnits: 5, Coverage: new(0.0)},
+				Experiment: reports.ExperimentMetricValue{ExpectedUnits: 4, Coverage: new(0.0)},
 			},
 			{
-				Metric: "duration_p50_seconds", Default: storage.ExperimentMetricValue{Value: new(10.0), Subjects: 4, Units: 5, ExpectedUnits: 5, Coverage: new(1.0), Complete: true},
-				Experiment: storage.ExperimentMetricValue{Value: new(5.0), Subjects: 4, Units: 4, ExpectedUnits: 4, Coverage: new(1.0), Complete: true},
-				Delta:      new(-5.0), Interval: &storage.ExperimentInterval{Low: -6, High: -4}, PValue: new(2.0 / 70), RandomizationThreshold: new(3.0), Permutations: 70, State: "better",
+				Metric: "duration_p50_seconds", Default: reports.ExperimentMetricValue{Value: new(10.0), Subjects: 4, Units: 5, ExpectedUnits: 5, Coverage: new(1.0), Complete: true},
+				Experiment: reports.ExperimentMetricValue{Value: new(5.0), Subjects: 4, Units: 4, ExpectedUnits: 4, Coverage: new(1.0), Complete: true},
+				Delta:      new(-5.0), Interval: &reports.ExperimentInterval{Low: -6, High: -4}, PValue: new(2.0 / 70), RandomizationThreshold: new(3.0), Permutations: 70, State: "better",
 				Reason: "Exploratory, unadjusted comparison.",
 			},
 		},
@@ -152,7 +153,7 @@ func TestExperimentsReport(t *testing.T) {
 			}
 			require.NoError(t, err)
 			if tc.name == "json bounds" {
-				var got storage.ExperimentReport
+				var got reports.ExperimentReport
 				require.NoError(t, json.Unmarshal(out.Bytes(), &got))
 				expected, err := json.Marshal(experimentReportFixture())
 				require.NoError(t, err)
@@ -188,8 +189,8 @@ func TestFormatExperimentReport(t *testing.T) {
 
 	// Each distinct reason appears once while each metric retains its status.
 	report.Metrics = append(report.Metrics,
-		storage.ExperimentMetricComparison{Metric: "job_failure_rate", State: "not enough data", Reason: "Required metric coverage is incomplete."},
-		storage.ExperimentMetricComparison{Metric: "findings_low_per_review", State: "no detectable difference", Reason: "Exploratory, unadjusted comparison.", Default: report.Metrics[1].Default, Experiment: report.Metrics[1].Default, Delta: new(0.0), Interval: &storage.ExperimentInterval{Low: -1, High: 1}, PValue: new(1.0), RandomizationThreshold: new(1.0), Permutations: 70},
+		reports.ExperimentMetricComparison{Metric: "job_failure_rate", State: "not enough data", Reason: "Required metric coverage is incomplete."},
+		reports.ExperimentMetricComparison{Metric: "findings_low_per_review", State: "no detectable difference", Reason: "Exploratory, unadjusted comparison.", Default: report.Metrics[1].Default, Experiment: report.Metrics[1].Default, Delta: new(0.0), Interval: &reports.ExperimentInterval{Low: -1, High: 1}, PValue: new(1.0), RandomizationThreshold: new(1.0), Permutations: 70},
 	)
 	out = formatExperimentReport(report)
 	for _, reason := range []string{
@@ -237,16 +238,16 @@ func TestFormatExperimentReportSuccess(t *testing.T) {
 			assert.Contains(t, out, "Minimum improvement was not established.")
 			assert.Contains(t, out, "job_failure_rate <= +0: bar met")
 
-			incomplete := storage.ExperimentMetricCoverageIncompleteReason
+			incomplete := reports.ExperimentMetricCoverageIncompleteReason
 			report.Success.Reason = incomplete
-			report.Success.Guards = []storage.ExperimentGuardResult{
+			report.Success.Guards = []reports.ExperimentGuardResult{
 				{Guard: "cost_per_review <= 0", State: "not enough data", Reason: "cost_per_review: " + incomplete},
-				{Guard: "job_failure_rate <= 0", State: "not enough data", Reason: storage.ExperimentSuccessGatedReason},
-				{Guard: "off_plan_rate <= 0", State: "not enough data", Reason: storage.ExperimentSuccessGatedReason},
+				{Guard: "job_failure_rate <= 0", State: "not enough data", Reason: reports.ExperimentSuccessGatedReason},
+				{Guard: "off_plan_rate <= 0", State: "not enough data", Reason: reports.ExperimentSuccessGatedReason},
 			}
 			out = formatExperimentReport(report)
 			assert.Contains(t, out, "\n  "+incomplete+"\n  cost_per_review <= 0: not enough data; cost_per_review: "+incomplete+"\n")
-			assert.NotContains(t, out, storage.ExperimentSuccessGatedReason)
+			assert.NotContains(t, out, reports.ExperimentSuccessGatedReason)
 			assert.Contains(t, out, "  job_failure_rate <= 0: not enough data\n  off_plan_rate <= 0: not enough data\n")
 
 			report.Method.Exploratory, report.Method.Adjusted = false, true
@@ -254,14 +255,14 @@ func TestFormatExperimentReportSuccess(t *testing.T) {
 		}},
 		{"TestFormatExperimentReportSuccessUnavailableDetails", func(t *testing.T) {
 			report := experimentReportFixture()
-			report.Success = &storage.ExperimentSuccessResult{State: "not enough data", Reason: "Stored success definition is invalid."}
+			report.Success = &reports.ExperimentSuccessResult{State: "not enough data", Reason: "Stored success definition is invalid."}
 			out := formatExperimentReport(report)
 			assert.Contains(t, out, "Success bar across enrolled repositories (exploratory, unadjusted look): not enough data\n  Stored success definition is invalid.")
 			assert.NotContains(t, out, "not enough data (  by at least )")
-			report.Success = &storage.ExperimentSuccessResult{Metric: "cost_per_review", Direction: "lower", MinEffect: "10%", State: "not enough data", Reason: "cost_per_review: " + storage.ExperimentMetricCoverageIncompleteReason, Guards: []storage.ExperimentGuardResult{{Guard: "cost_per_review <= 0", State: "not enough data", Reason: "cost_per_review: " + storage.ExperimentMetricCoverageIncompleteReason}}}
+			report.Success = &reports.ExperimentSuccessResult{Metric: "cost_per_review", Direction: "lower", MinEffect: "10%", State: "not enough data", Reason: "cost_per_review: " + reports.ExperimentMetricCoverageIncompleteReason, Guards: []reports.ExperimentGuardResult{{Guard: "cost_per_review <= 0", State: "not enough data", Reason: "cost_per_review: " + reports.ExperimentMetricCoverageIncompleteReason}}}
 			out = formatExperimentReport(report)
-			assert.Contains(t, out, "  cost_per_review: "+storage.ExperimentMetricCoverageIncompleteReason+"\n  cost_per_review <= 0: not enough data; cost_per_review: "+storage.ExperimentMetricCoverageIncompleteReason+"\n")
-			report.Success.Reason = storage.ExperimentSuccessGuardUnavailableReason
+			assert.Contains(t, out, "  cost_per_review: "+reports.ExperimentMetricCoverageIncompleteReason+"\n  cost_per_review <= 0: not enough data; cost_per_review: "+reports.ExperimentMetricCoverageIncompleteReason+"\n")
+			report.Success.Reason = reports.ExperimentSuccessGuardUnavailableReason
 			report.Success.Guards[0].Guard = "cost_per_review <= +0%"
 			report.Success.Guards[0].Reason = "Relative guard is unavailable for a zero or undefined default baseline."
 			out = formatExperimentReport(report)
@@ -270,10 +271,10 @@ func TestFormatExperimentReportSuccess(t *testing.T) {
 		{"TestFormatExperimentReportSuccessSeparatedGuardReasons", func(t *testing.T) {
 			report := experimentReportFixture()
 			shared := "Raw endpoint 0.2 exceeds bound 0.05."
-			report.Success = &storage.ExperimentSuccessResult{
+			report.Success = &reports.ExperimentSuccessResult{
 				Metric: "cost_per_review", Direction: "lower", MinEffect: "10%",
-				State: "bar not met", Reason: storage.ExperimentSuccessGuardsFailedReason,
-				Guards: []storage.ExperimentGuardResult{
+				State: "bar not met", Reason: reports.ExperimentSuccessGuardsFailedReason,
+				Guards: []reports.ExperimentGuardResult{
 					{Guard: "job_failure_rate <= +0.05", State: "bar not met", Reason: shared},
 					{Guard: "off_plan_rate <= +0.05", State: "bar met", Reason: "Bound met."},
 					{Guard: "fail_verdict_rate <= +0.05", State: "bar not met", Reason: shared},
@@ -281,7 +282,7 @@ func TestFormatExperimentReportSuccess(t *testing.T) {
 			}
 			out := formatExperimentReport(report)
 			assert.Contains(t, out, "Success bar across enrolled repositories (exploratory, unadjusted look): bar not met (cost_per_review lower by at least 10%)\n"+
-				"  "+storage.ExperimentSuccessGuardsFailedReason+"\n"+
+				"  "+reports.ExperimentSuccessGuardsFailedReason+"\n"+
 				"  job_failure_rate <= +0.05: bar not met; "+shared+"\n"+
 				"  off_plan_rate <= +0.05: bar met; Bound met.\n"+
 				"  fail_verdict_rate <= +0.05: bar not met; "+shared+"\n")

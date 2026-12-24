@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 )
 
 const ReviewProjectionSchemaVersion = 1
@@ -84,7 +85,7 @@ func (s *Server) humaGetReviewProjection(
 	if hasJob {
 		job, err = s.db.GetJobByIDContext(ctx, input.JobID)
 	} else {
-		job, err = s.db.GetLatestLogicalReviewJob(input.Repo, input.Branch)
+		job, err = reports.GetLatestLogicalReviewJob(s.db, input.Repo, input.Branch)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, huma.Error404NotFound("review not found")

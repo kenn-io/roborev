@@ -225,7 +225,7 @@ func TestNewerAttemptReplacesLaterAppliedState(t *testing.T) {
 			t.Parallel()
 			env := setupJobEnv(t, t.TempDir(), "applied-before-pull")
 			oldTime := env.job.EnqueuedAt
-			_, err := env.db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type = 'fix', status = ?, updated_at = ? WHERE id = ?`, status, preciseTimestampAt(oldTime.Add(2*time.Hour)), env.job.ID)
+			_, err := env.db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type = 'fix', status = ?, updated_at = ? WHERE id = ?`, status, PreciseTimestampAt(oldTime.Add(2*time.Hour)), env.job.ID)
 			require.NoError(t, err)
 			incoming := PulledJob{
 				UUID: *env.job.UUID, SourceMachineID: testUUID("new-executor"), GitRef: env.job.GitRef,

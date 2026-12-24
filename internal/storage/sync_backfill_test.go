@@ -219,7 +219,7 @@ func TestUpsertPulledJobMergesMetadata(t *testing.T) {
 	assert.Equal("openai", got.requestedProvider.String)
 	assert.Equal("/worktrees/my-branch", got.worktree)
 	assert.Equal(JobSourceCI, got.source)
-	assert.True(parseSQLiteTime(got.updatedAt).Equal(base))
+	assert.True(ParseSQLiteTime(got.updatedAt).Equal(base))
 
 	newer := base.Add(time.Minute)
 	pulled.Model, pulled.Provider, pulled.RequestedModel, pulled.RequestedProvider = "", "", "", ""
@@ -233,7 +233,7 @@ func TestUpsertPulledJobMergesMetadata(t *testing.T) {
 	assert.False(got.requestedProvider.Valid)
 	assert.Equal("/worktrees/my-branch", got.worktree)
 	assert.Equal(JobSourceCI, got.source)
-	assert.True(parseSQLiteTime(got.updatedAt).Equal(newer), "newer update must be persisted")
+	assert.True(ParseSQLiteTime(got.updatedAt).Equal(newer), "newer update must be persisted")
 }
 
 func TestGetJobsToSync_IncludesMetadataFields(t *testing.T) {

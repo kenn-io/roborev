@@ -407,7 +407,7 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 			// agent_invoked: authoritative, synced "an agent ran" signal for cost
 			// eligibility. Rows that predate the column keep the default FALSE and
 			// are not backfilled — a historical run that recorded token usage is
-			// still counted via the token_usage fallback in costEligible.
+			// still counted via the token_usage fallback in CostEligible.
 			if _, err = p.pool.Exec(ctx, `ALTER TABLE review_jobs ADD COLUMN IF NOT EXISTS agent_invoked BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
 				return fmt.Errorf("v17 migration (add agent_invoked): %w", err)
 			}

@@ -25,7 +25,7 @@ const searchFeedSelect = `
 	       COALESCE(NULLIF(j.review_type, ''), 'default'),
 	       COALESCE(j.panel_role, ''),
 	       COALESCE(CAST(NULLIF(j.panel_run_uuid, '') AS TEXT), ''),
-	       ` + resultAgentExpr + `,
+	       ` + ResultAgentExpr + `,
 	       COALESCE(rv.closed, 0),
 	       j.finished_at,
 	       rv.output,
@@ -235,7 +235,7 @@ func scanSearchReviewSource(scanner sqlScanner) (SearchReviewSource, ReviewJob, 
 	}
 	source.Closed = closed != 0
 	if finishedAt.Valid {
-		source.FinishedAt = parseSQLiteTime(finishedAt.String)
+		source.FinishedAt = ParseSQLiteTime(finishedAt.String)
 	}
 	if structuredOutput.Valid && structuredOutput.String != "" {
 		if err := json.Unmarshal([]byte(structuredOutput.String), &source.StructuredOutput); err != nil {

@@ -181,7 +181,7 @@ func TestIntegrationConcurrentRerunsWithTiedTimes(t *testing.T) { //nolint:paral
 			b := env.setupNode("rerun-one", "tied-attempt-repository", "1h")
 			c := env.setupNode("rerun-two", "tied-attempt-repository", "1h")
 			job, _ := createCompletedReview(t, a.DB, a.Repo.ID, "abc123", "Author", "Subject", "original prompt", "Original result.")
-			_, err := a.DB.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ? WHERE id = ?`, preciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
+			_, err := a.DB.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ? WHERE id = ?`, PreciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
 			require.NoError(t, err)
 			for _, node := range []testNode{a, b, c} {
 				_, err := node.Worker.SyncNow()
@@ -271,7 +271,7 @@ func TestIntegrationPendingReviewEditSurvivesAttemptRepair(t *testing.T) { //nol
 			// parent's original enqueue time in PostgreSQL. The producer's
 			// upgrade republishes the real attempt without changing review UUID.
 			repaired := job.EnqueuedAt.Add(time.Hour).Truncate(time.Microsecond)
-			_, err = a.DB.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ?, synced_at = NULL WHERE id = ?`, preciseTimestampAt(repaired), job.ID)
+			_, err = a.DB.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ?, synced_at = NULL WHERE id = ?`, PreciseTimestampAt(repaired), job.ID)
 			require.NoError(t, err)
 			producer, err := a.DB.GetMachineID()
 			require.NoError(t, err)
@@ -412,7 +412,7 @@ func TestIntegrationReviewEditAfterPushSurvivesRepairPull(t *testing.T) { //noli
 			require.NoError(t, err)
 			var importedID int64
 			require.NoError(t, b.DB.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&importedID))
-			_, err = a.DB.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ?, synced_at = NULL WHERE id = ?`, preciseTimestampAt(job.EnqueuedAt.Add(time.Hour)), job.ID)
+			_, err = a.DB.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ?, synced_at = NULL WHERE id = ?`, PreciseTimestampAt(job.EnqueuedAt.Add(time.Hour)), job.ID)
 			require.NoError(t, err)
 			_, err = a.Worker.SyncNow()
 			require.NoError(t, err)

@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -68,7 +69,7 @@ Examples:
 			if !findings && (cmd.Flags().Changed("by") || cmd.Flags().Changed("min-samples")) {
 				return cli.UsageError(cmd, fmt.Errorf("--by and --min-samples require --findings"))
 			}
-			if err := storage.ValidateFindingOptions(findings, groupBy, 0); err != nil {
+			if err := reports.ValidateFindingOptions(findings, groupBy, 0); err != nil {
 				return cli.ValidationError(cmd, err)
 			}
 			if minSamples < 1 {
@@ -127,7 +128,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)
 			}
-			summary, err := session.DecodeDaemonResponse[storage.Summary](resp, "fetch summary")
+			summary, err := session.DecodeDaemonResponse[reports.Summary](resp, "fetch summary")
 			if err != nil {
 				return err
 			}
@@ -144,7 +145,7 @@ Examples:
 
 	cmd.Flags().BoolVar(&findings, "findings", false, "show version-bound finding outcomes")
 	cmd.Flags().StringVar(&groupBy, "by", "", "group findings by severity, review-type, agent, model, arm, or member (default severity)")
-	cmd.Flags().IntVar(&minSamples, "min-samples", storage.DefaultFindingMinSamples, "minimum labeled findings for displaying a rate")
+	cmd.Flags().IntVar(&minSamples, "min-samples", reports.DefaultFindingMinSamples, "minimum labeled findings for displaying a rate")
 	cmd.Flags().StringVar(&repoPath, "repo", "", "scope to a single repo (default: current repo)")
 	cmd.Flags().StringVar(&branch, "branch", "", "scope to a single branch")
 	cmd.Flags().StringVar(&since, "since", "7d", "time window (e.g. 24h, 7d, 30d)")
@@ -155,7 +156,7 @@ Examples:
 	return cmd
 }
 
-func printSummary(cmd *cobra.Command, s storage.Summary) {
+func printSummary(cmd *cobra.Command, s reports.Summary) {
 	repoLabel := s.RepoPath
 	if repoLabel != "" {
 		repoLabel = filepath.Base(repoLabel)
@@ -294,7 +295,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	}
 }
 
-func printCISummary(cmd *cobra.Command, ci storage.CISummary) {
+func printCISummary(cmd *cobra.Command, ci reports.CISummary) {
 	cmd.Println("CI Run Health")
 	cmd.Printf("  Panels: %d | Active: %d | Finalized: %d | Retired unposted: %d\n",
 		ci.TotalPanels, ci.ActivePanels, ci.PostedPanels, ci.RetiredUnpostedPanels)
@@ -345,7 +346,7 @@ func formatCICost(cost storage.CostAggregate) string {
 
 // repoLabels returns display labels for repos, disambiguating duplicate names
 // by prepending parent directory components until all labels are unique.
-func repoLabels(repos []storage.RepoSummary) []string {
+func repoLabels(repos []reports.RepoSummary) []string {
 	labels := make([]string, len(repos))
 	// Track how many path components each label uses (1 = basename only)
 	depth := make([]int, len(repos))
@@ -463,7 +464,7 @@ func nonZeroFindingCounts(items []findingCountPart) []string {
 }
 
 // printFindingSummary keeps unavailable rates separate from raw counts.
-func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
+func printFindingSummary(cmd *cobra.Command, f *reports.FindingStats) {
 	cmd.Printf("Finding outcomes by %s (as of %s)\n", f.GroupBy, f.AsOf.UTC().Format(time.RFC3339))
 	labeled := fmt.Sprintf("%d/%d", f.Total.Labeled, f.Total.Findings)
 	if f.EligibleFindings != f.Total.Findings {
@@ -620,13 +621,13 @@ func formatFindingSpend(cost storage.CostAggregate, amount float64) string {
 	return fmt.Sprintf("≥$%.2f (%d/%d priced)", amount, cost.JobsWithCost, cost.JobsTotal)
 }
 
-func memberRepoLabels(rows []storage.MemberStatsRow) ([]string, bool) {
+func memberRepoLabels(rows []reports.MemberStatsRow) ([]string, bool) {
 	seen := map[string]int{}
-	var distinct []storage.RepoSummary
+	var distinct []reports.RepoSummary
 	for _, row := range rows {
 		if _, ok := seen[row.RepoPath]; !ok {
 			seen[row.RepoPath] = len(distinct)
-			distinct = append(distinct, storage.RepoSummary{Path: row.RepoPath})
+			distinct = append(distinct, reports.RepoSummary{Path: row.RepoPath})
 		}
 	}
 	if len(distinct) <= 1 {
@@ -640,7 +641,7 @@ func memberRepoLabels(rows []storage.MemberStatsRow) ([]string, bool) {
 	return labels, true
 }
 
-func printMemberFindingSummary(cmd *cobra.Command, stats *storage.MemberStats) {
+func printMemberFindingSummary(cmd *cobra.Command, stats *reports.MemberStats) {
 	cmd.Println("Panel member contribution")
 	if stats.SkippedPanelRuns > 0 {
 		cmd.Printf("  Excluded %d panel run(s) from attribution and member spend (source attribution unavailable).\n", stats.SkippedPanelRuns)

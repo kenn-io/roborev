@@ -19,17 +19,18 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 )
 
 func TestRepoLabels(t *testing.T) {
 	tests := []struct {
 		name  string
-		repos []storage.RepoSummary
+		repos []reports.RepoSummary
 		want  []string
 	}{
 		{
 			name: "unique basenames",
-			repos: []storage.RepoSummary{
+			repos: []reports.RepoSummary{
 				{Path: "/home/user/project-a"},
 				{Path: "/home/user/project-b"},
 			},
@@ -37,7 +38,7 @@ func TestRepoLabels(t *testing.T) {
 		},
 		{
 			name: "duplicate basenames different parents",
-			repos: []storage.RepoSummary{
+			repos: []reports.RepoSummary{
 				{Path: "/home/user/code/roborev"},
 				{Path: "/home/user/worktrees/roborev"},
 			},
@@ -45,7 +46,7 @@ func TestRepoLabels(t *testing.T) {
 		},
 		{
 			name: "duplicate basenames same parent",
-			repos: []storage.RepoSummary{
+			repos: []reports.RepoSummary{
 				{Path: "/a/worktrees/roborev"},
 				{Path: "/b/worktrees/roborev"},
 			},
@@ -53,7 +54,7 @@ func TestRepoLabels(t *testing.T) {
 		},
 		{
 			name: "uses Name field when set",
-			repos: []storage.RepoSummary{
+			repos: []reports.RepoSummary{
 				{Name: "my-repo", Path: "/home/user/my-repo"},
 				{Path: "/home/user/other-repo"},
 			},
@@ -61,7 +62,7 @@ func TestRepoLabels(t *testing.T) {
 		},
 		{
 			name: "duplicate custom names preserved with path context",
-			repos: []storage.RepoSummary{
+			repos: []reports.RepoSummary{
 				{Name: "app", Path: "/home/alice/src/app"},
 				{Name: "app", Path: "/home/bob/src/app"},
 			},
@@ -69,14 +70,14 @@ func TestRepoLabels(t *testing.T) {
 		},
 		{
 			name: "single repo",
-			repos: []storage.RepoSummary{
+			repos: []reports.RepoSummary{
 				{Path: "/home/user/project"},
 			},
 			want: []string{"project"},
 		},
 		{
 			name: "three duplicates with shared parents",
-			repos: []storage.RepoSummary{
+			repos: []reports.RepoSummary{
 				{Path: "/x/a/repo"},
 				{Path: "/y/a/repo"},
 				{Path: "/z/b/repo"},
@@ -137,7 +138,7 @@ func TestRepoLabels_Windows(t *testing.T) {
 	}
 	// Repos that differ only by drive letter — splitPath drops the volume,
 	// so disambiguation must fall back to full paths.
-	repos := []storage.RepoSummary{
+	repos := []reports.RepoSummary{
 		{Path: `C:\work\repo`},
 		{Path: `D:\work\repo`},
 	}
@@ -179,24 +180,24 @@ func TestPrintFindingSummary(t *testing.T) {
 	cmd := SummaryCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	f := storage.FindingStats{
+	f := reports.FindingStats{
 		GroupBy:           "severity",
 		MinSamples:        5,
 		LogicalReviews:    3,
 		StructuredReviews: 2,
 		MissingDocuments:  1,
 		EligibleFindings:  3,
-		Rebuttals:         storage.RebuttalCoverage{Valid: 2, Invalid: 1},
-		Total:             storage.FindingOutcomeCounts{Findings: 4, Labeled: 2, Confirmed: 1, Refuted: 1, Unlabeled: 2, FailingReviews: 1, ClosedReviews: 1},
+		Rebuttals:         reports.RebuttalCoverage{Valid: 2, Invalid: 1},
+		Total:             reports.FindingOutcomeCounts{Findings: 4, Labeled: 2, Confirmed: 1, Refuted: 1, Unlabeled: 2, FailingReviews: 1, ClosedReviews: 1},
 		Cost:              storage.CostAggregate{TotalUSD: 3, JobsTotal: 2, JobsWithCost: 1},
-		Rows: []storage.FindingStatsRow{{
+		Rows: []reports.FindingStatsRow{{
 			Key: "high", Reviews: 2, StructuredReviews: 2, Findings: 4, Labeled: 2, Confirmed: 1, Refuted: 1, Unlabeled: 2,
 			RateState: "below_minimum", FailingReviews: 1, ClosedReviews: 1,
 			Cost:             storage.CostAggregate{TotalUSD: 3, JobsTotal: 2, JobsWithCost: 1},
 			CostPerConfirmed: new(3.0),
 		}},
 	}
-	printSummary(cmd, storage.Summary{CI: &storage.CISummary{TotalPanels: 1}, Findings: &f})
+	printSummary(cmd, reports.Summary{CI: &reports.CISummary{TotalPanels: 1}, Findings: &f})
 	assert.Contains(t, out.String(), "CI Run Health")
 	assert.NotContains(t, out.String(), "No review data")
 	assert.Contains(t, out.String(), "Labeled findings: 2/4 (2/3 rebuttal-eligible)\n")
@@ -219,7 +220,7 @@ func TestPrintFindingSummary(t *testing.T) {
 	f.Cost.TotalUSD = 0
 	f.Rows[0].CostPerConfirmed = nil
 	f.MissingDocuments = 0
-	f.Rebuttals = storage.RebuttalCoverage{}
+	f.Rebuttals = reports.RebuttalCoverage{}
 	f.EligibleFindings = 4
 	printFindingSummary(cmd, &f)
 	assert.NotContains(t, out.String(), "Retained spend")
@@ -234,7 +235,7 @@ func TestPrintFindingSummaryCleanReviewSpend(t *testing.T) {
 	cmd := SummaryCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	f := storage.FindingStats{
+	f := reports.FindingStats{
 		GroupBy:           "severity",
 		MinSamples:        5,
 		LogicalReviews:    1,
@@ -259,7 +260,7 @@ func TestPrintFindingSummaryOverlapNote(t *testing.T) {
 		cmd := SummaryCmd()
 		var out bytes.Buffer
 		cmd.SetOut(&out)
-		printFindingSummary(cmd, &storage.FindingStats{GroupBy: group, LogicalReviews: 1, Rows: []storage.FindingStatsRow{{Key: "a", Reviews: 1}}})
+		printFindingSummary(cmd, &reports.FindingStats{GroupBy: group, LogicalReviews: 1, Rows: []reports.FindingStatsRow{{Key: "a", Reviews: 1}}})
 		if group == "severity" {
 			assert.Contains(t, out.String(), "several severity cells; each review's resolution counts once per cell", group)
 		} else {
@@ -277,7 +278,7 @@ func TestSummaryFindingRequest(t *testing.T) {
 		}
 		assert.Equal(t, "/api/summary", r.URL.Path)
 		queries <- r.URL.RawQuery
-		assert.NoError(t, json.MarshalWrite(w, storage.Summary{Findings: &storage.FindingStats{GroupBy: "agent", MinSamples: 2}}))
+		assert.NoError(t, json.MarshalWrite(w, reports.Summary{Findings: &reports.FindingStats{GroupBy: "agent", MinSamples: 2}}))
 	}))
 	defer server.Close()
 	clitest.PatchServerAddr(t, server.URL)
@@ -312,13 +313,13 @@ func TestPrintMemberFindingSummary(t *testing.T) {
 	cmd.SetOut(&out)
 
 	// Single repo: omit Repo column; show spend + lower bound + skipped panel note.
-	single := &storage.FindingStats{
+	single := &reports.FindingStats{
 		GroupBy:           "member",
 		LogicalReviews:    2,
 		StructuredReviews: 2,
-		Members: &storage.MemberStats{
+		Members: &reports.MemberStats{
 			SkippedPanelRuns: 1,
-			Rows: []storage.MemberStatsRow{{
+			Rows: []reports.MemberStatsRow{{
 				RepoPath: "/synthetic/alpha", PanelName: "careful", MemberName: "correctness",
 				Runs: 2, AttributedRuns: 1, SkippedRuns: 1, StructuredRuns: 1, FindingsRaised: 3,
 				Cited: 2, Agreed: 1, Solo: 1,
@@ -341,10 +342,10 @@ func TestPrintMemberFindingSummary(t *testing.T) {
 
 	// Multi-repo without usable spend: show disambiguated Repo column, omit spend columns.
 	out.Reset()
-	multi := &storage.FindingStats{
+	multi := &reports.FindingStats{
 		GroupBy: "member",
-		Members: &storage.MemberStats{
-			Rows: []storage.MemberStatsRow{
+		Members: &reports.MemberStats{
+			Rows: []reports.MemberStatsRow{
 				{RepoPath: "/synthetic/team-a/app", PanelName: "p", MemberName: "m", Runs: 1, AttributedRuns: 1},
 				{RepoPath: "/synthetic/team-b/app", PanelName: "p", MemberName: "m", Runs: 1, AttributedRuns: 1},
 			},
@@ -362,12 +363,12 @@ func TestPrintFindingSummaryRefuteReasons(t *testing.T) {
 	cmd := SummaryCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	reasons := storage.RefuteReasonCounts{FalsePositive: 1, Spurious: 2, RiskAccepted: 3, Unspecified: 4, Absent: 3, Conflicting: 1}
-	f := storage.FindingStats{
+	reasons := reports.RefuteReasonCounts{FalsePositive: 1, Spurious: 2, RiskAccepted: 3, Unspecified: 4, Absent: 3, Conflicting: 1}
+	f := reports.FindingStats{
 		GroupBy: "severity",
-		Kata:    &storage.FindingKataCoverage{State: "available", Eligible: 10, Mapped: 8, Readable: 8, Labeled: 6, Refutes: 6, ExplicitReasons: 6, Unmapped: 2},
-		Total:   storage.FindingOutcomeCounts{Findings: 10, Labeled: 10, Refuted: 10, RefuteReasons: reasons},
-		Rows:    []storage.FindingStatsRow{{Key: "high", Findings: 10, Labeled: 10, Refuted: 10, RefuteReasons: reasons}},
+		Kata:    &reports.FindingKataCoverage{State: "available", Eligible: 10, Mapped: 8, Readable: 8, Labeled: 6, Refutes: 6, ExplicitReasons: 6, Unmapped: 2},
+		Total:   reports.FindingOutcomeCounts{Findings: 10, Labeled: 10, Refuted: 10, RefuteReasons: reasons},
+		Rows:    []reports.FindingStatsRow{{Key: "high", Findings: 10, Labeled: 10, Refuted: 10, RefuteReasons: reasons}},
 	}
 	printFindingSummary(cmd, &f)
 	text := out.String()
@@ -381,13 +382,13 @@ func TestPrintFindingSummaryRefuteReasons(t *testing.T) {
 	// When Kata reads all time out or turn stale/incomplete, show unavailable
 	// coverage, retain anomaly counts, and explain local rebuttal fallback.
 	out.Reset()
-	printFindingSummary(cmd, &storage.FindingStats{
+	printFindingSummary(cmd, &reports.FindingStats{
 		GroupBy: "severity",
-		Kata: &storage.FindingKataCoverage{
+		Kata: &reports.FindingKataCoverage{
 			State: "unavailable", Eligible: 5, Unavailable: 5, Incomplete: 2, Stale: 1,
 		},
-		Total: storage.FindingOutcomeCounts{Findings: 5, Unlabeled: 5},
-		Rows:  []storage.FindingStatsRow{{Key: "high", Findings: 5, Unlabeled: 5}},
+		Total: reports.FindingOutcomeCounts{Findings: 5, Unlabeled: 5},
+		Rows:  []reports.FindingStatsRow{{Key: "high", Findings: 5, Unlabeled: 5}},
 	})
 	unavailText := out.String()
 	assert.Contains(t, unavailText, "Kata replies (unavailable): 0/5 mapped, 0/5 readable | labeled: 0 | explicit reasons: 0/0 refutes")
@@ -396,13 +397,13 @@ func TestPrintFindingSummaryRefuteReasons(t *testing.T) {
 
 	// Partial Kata coverage notes fallback for affected findings.
 	out.Reset()
-	printFindingSummary(cmd, &storage.FindingStats{
+	printFindingSummary(cmd, &reports.FindingStats{
 		GroupBy: "severity",
-		Kata: &storage.FindingKataCoverage{
+		Kata: &reports.FindingKataCoverage{
 			State: "partial", Eligible: 4, Mapped: 2, Readable: 2, Unavailable: 2, Stale: 2,
 		},
-		Total: storage.FindingOutcomeCounts{Findings: 4, Unlabeled: 4},
-		Rows:  []storage.FindingStatsRow{{Key: "medium", Findings: 4, Unlabeled: 4}},
+		Total: reports.FindingOutcomeCounts{Findings: 4, Unlabeled: 4},
+		Rows:  []reports.FindingStatsRow{{Key: "medium", Findings: 4, Unlabeled: 4}},
 	})
 	partialText := out.String()
 	assert.Contains(t, partialText, "Kata replies (partial): 2/4 mapped, 2/4 readable")
@@ -411,10 +412,10 @@ func TestPrintFindingSummaryRefuteReasons(t *testing.T) {
 
 	// When Kata is disabled (Kata == nil) and no findings are refuted, omit Kata lines and refute columns.
 	out.Reset()
-	printFindingSummary(cmd, &storage.FindingStats{
+	printFindingSummary(cmd, &reports.FindingStats{
 		GroupBy: "severity",
-		Total:   storage.FindingOutcomeCounts{Findings: 2, Unlabeled: 2},
-		Rows:    []storage.FindingStatsRow{{Key: "low", Findings: 2, Unlabeled: 2}},
+		Total:   reports.FindingOutcomeCounts{Findings: 2, Unlabeled: 2},
+		Rows:    []reports.FindingStatsRow{{Key: "low", Findings: 2, Unlabeled: 2}},
 	})
 	assert.NotContains(t, out.String(), "Refutes:")
 	assert.NotContains(t, out.String(), "False-positive")
@@ -425,8 +426,8 @@ func TestPrintSummaryOverview(t *testing.T) {
 	cmd := SummaryCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	printSummary(cmd, storage.Summary{
-		Overview: storage.OverviewStats{
+	printSummary(cmd, reports.Summary{
+		Overview: reports.OverviewStats{
 			Total: 21, Done: 1, Failed: 2, Canceled: 3, Skipped: 4, Queued: 5, Running: 6,
 		},
 		Cost: storage.CostAggregate{JobsTotal: 1, TotalUSD: 0.25},

@@ -235,7 +235,7 @@ func (db *DB) reviewOrigin(ctx context.Context, path string) (string, error) {
 // RepoReviewState reads the shared setting, falling back to a pre-existing
 // checkout setting until the user changes the repository's state.
 func (db *DB) RepoReviewState(ctx context.Context, rootPath string) (string, error) {
-	path := normalizeRepoPathBestEffort(rootPath)
+	path := NormalizeRepoPathBestEffort(rootPath)
 	origin, err := db.reviewOrigin(ctx, path)
 	if err != nil {
 		return "", err
@@ -261,7 +261,7 @@ func validateRepoReviewState(value string) (string, error) {
 
 // SetRepoReviewState stores a repository's review state; "" clears it.
 func (db *DB) SetRepoReviewState(ctx context.Context, rootPath, state string) error {
-	path := normalizeRepoPathBestEffort(rootPath)
+	path := NormalizeRepoPathBestEffort(rootPath)
 	origin, err := db.reviewOrigin(ctx, path)
 	if err != nil {
 		return err
