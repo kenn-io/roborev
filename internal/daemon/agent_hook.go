@@ -81,6 +81,9 @@ func resolveTrackedRepo(
 		Identity: repo.Identity,
 		Name:     repo.Name,
 	}
+	if root, err := gitrepo.Root(ctx, path); err == nil {
+		path = root
+	}
 	snooze, err := db.ActiveAgentHookSnooze(
 		repo.RootPath, path, branch, time.Now(),
 	)

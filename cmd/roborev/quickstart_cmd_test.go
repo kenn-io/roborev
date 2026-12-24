@@ -56,7 +56,7 @@ func TestDetectStateUsesGlobalWorkflowReviewAgent(t *testing.T) {
 
 	assert.Equal(statusOK, configured.Status)
 	assert.Contains(configured.Details, "claude-code")
-	assert.Equal("roborev init --agent claude-code", repoConfig.FixCommand)
+	assert.Equal("roborev config set --local agent claude-code", repoConfig.FixCommand)
 }
 
 func TestCheckConfiguredAgentAcceptsRepoLevelReviewAgent(t *testing.T) {
@@ -264,6 +264,18 @@ func newTempGitRepo(t *testing.T) string {
 	cmd.Dir = dir
 	require.NoError(t, cmd.Run())
 	return dir
+}
+
+func TestDetectStateMissingHookOnExcludedBranch(t *testing.T) {
+	setupFastPolling(t)
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	repo := newTempGitRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(`excluded_branch_patterns = ["*"]`), 0o600))
+	got := quickstartCheckByID(t, detectState(t.Context(), repo, true), "post_commit_hook")
+	assert.Equal(t, statusMissing, got.Status)
+	assert.Equal(t, "roborev install-hook", got.FixCommand)
+	assert.Contains(t, got.Details, "commits are not auto-reviewed; branch")
+	assert.Contains(t, got.Details, "excluded")
 }
 
 func TestDetectStateAutomaticReviews(t *testing.T) {

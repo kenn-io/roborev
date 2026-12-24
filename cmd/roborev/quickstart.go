@@ -64,7 +64,7 @@ func detectState(ctx context.Context, repoRoot string, inGitRepo bool) quickstar
 
 	registered, repo := checkRepoRegistered(ctx, repoRoot, inGitRepo, daemonUp)
 	hook := checkPostCommitHook(ctx, repoRoot, inGitRepo)
-	if hook.Status == statusOK {
+	if inGitRepo {
 		var reason, state string
 		if repo != nil && repo.ReviewState != nil {
 			state = *repo.ReviewState
@@ -80,7 +80,10 @@ func detectState(ctx context.Context, repoRoot string, inGitRepo bool) quickstar
 			}
 		}
 		if reason != "" {
-			hook.Status, hook.Details = "disabled", reason
+			hook.Details += "; " + reason
+			if hook.Status == statusOK {
+				hook.Status = "disabled"
+			}
 		}
 	}
 	checks := []quickstartCheck{
@@ -226,7 +229,7 @@ func checkRepoConfig(repoRoot string, inGitRepo bool, agent string) quickstartCh
 	}
 	c.Status = statusMissing
 	c.Details = "no per-repo .roborev.toml (using global defaults)"
-	c.FixCommand = fmt.Sprintf("roborev init --agent %s", agent)
+	c.FixCommand = fmt.Sprintf("roborev config set --local agent %s", agent)
 	return c
 }
 

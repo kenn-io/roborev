@@ -41,15 +41,17 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	)
 	require.Equal(t, http.StatusOK, set.Code, set.Body.String())
 
-	resolvePath := "/api/repos/resolve?path=" + url.QueryEscape(repo.Root) +
-		"&branch=" + url.QueryEscape("feature/api")
-	resolved := serveHuma(t, server, http.MethodGet, resolvePath, nil)
-	require.Equal(t, http.StatusOK, resolved.Code)
-	var metadata ResolveRepoOutput
-	require.NoError(t, json.Unmarshal(resolved.Body.Bytes(), &metadata.Body))
-	require.NotNil(t, metadata.Body.Repo)
-	require.NotNil(t, metadata.Body.Repo.AgentHookSnoozedUntil)
-	assert.Equal(until, *metadata.Body.Repo.AgentHookSnoozedUntil)
+	for _, path := range []string{repo.Root, sub} {
+		resolvePath := "/api/repos/resolve?path=" + url.QueryEscape(path) +
+			"&branch=" + url.QueryEscape("feature/api")
+		resolved := serveHuma(t, server, http.MethodGet, resolvePath, nil)
+		require.Equal(t, http.StatusOK, resolved.Code)
+		var metadata ResolveRepoOutput
+		require.NoError(t, json.Unmarshal(resolved.Body.Bytes(), &metadata.Body))
+		require.NotNil(t, metadata.Body.Repo)
+		require.NotNil(t, metadata.Body.Repo.AgentHookSnoozedUntil)
+		assert.Equal(until, *metadata.Body.Repo.AgentHookSnoozedUntil)
+	}
 
 	other := serveHuma(
 		t, server, http.MethodGet,
