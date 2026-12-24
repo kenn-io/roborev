@@ -96,7 +96,7 @@ func jobSortKeys(sort JobSort, includeFindings bool) ([]string, []any) {
 	case JobSortRepo:
 		return []string{"r.name", "COALESCE(j.branch, '')"}, nil
 	case JobSortAgent:
-		return []string{"j.agent"}, nil
+		return []string{resultAgentExpr}, nil
 	case JobSortReviewType:
 		return []string{jobReviewTypeLabelExpr}, nil
 	case JobSortStatus:

@@ -3,6 +3,7 @@ package storage
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -658,4 +659,29 @@ func TestPulledJobSortKeysOnFirstRead(t *testing.T) {
 		require.Len(t, jobs, 1)
 		assert.InDelta(t, tc.want, jobs[0].SortKey[0], 0.00001)
 	}
+}
+
+func TestJobSortPanelResultAgent(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	ids := seedSortJobs(t, db, time.Now().UTC())
+	parentID := ids[len(ids)-1]
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET agent = 'alpha', structured_output = json_set(structured_output, '$.source_labels', json_array('alpha')) WHERE job_id = ?`, parentID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET model = 'synth-model', panel_member_config_json = '' WHERE id = ?`, parentID)
+	require.NoError(t, err)
+	sort := WithSort(JobSort{Column: JobSortAgent, Ascending: true})
+	jobs, err := db.ListJobs("", "", 0, 0, sort)
+	require.NoError(t, err)
+	require.NotEmpty(t, jobs)
+	assert.Equal(t, parentID, jobs[0].ID)
+
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET panel_member_config_json = '{"instructions":"Verify findings"}' WHERE id = ?`, parentID)
+	require.NoError(t, err)
+	jobs, err = db.ListJobs("", "", 0, 0, sort)
+	require.NoError(t, err)
+	i := slices.IndexFunc(jobs, func(job ReviewJob) bool { return job.ID == parentID })
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, "codex", jobs[i].Agent)
+	assert.Equal(t, "synth-model", jobs[i].Model)
 }
