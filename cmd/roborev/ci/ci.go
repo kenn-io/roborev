@@ -27,6 +27,7 @@ import (
 	glpkg "go.kenn.io/roborev/internal/gitlab"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/review"
+	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 func Cmd() *cobra.Command {
@@ -394,7 +395,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	}
 
 	// Output to stdout (even on all-failed, for CI logs)
-	fmt.Println(synthesis.Output)
+	fmt.Println(streamfmt.SanitizeBlock(synthesis.Output))
 
 	// Post as PR/MR comment if requested
 	if opts.comment {
