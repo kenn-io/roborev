@@ -925,6 +925,19 @@ func TestPerFileAnalysisWait(t *testing.T) {
 	}
 }
 
+func TestAnalysisResultStdout(t *testing.T) {
+	repo, _ := setupTestEnvironment(t)
+	repo.CommitFile("a.go", "package a", "initial")
+	ts, _ := newMockServer(t, MockServerOpts{ReviewOutput: "analysis answer"})
+	cmd, _ := newTestCmd(t)
+	cmd.SetOut(nil)
+	out, progress := captureStdoutStderr(t, func() {
+		require.NoError(t, runAnalyzeAndFix(cmd, mustParseEndpoint(t, ts.URL), repo.Dir, 1, analyze.GetType("refactor"), analyzeOptions{fixAgent: "test"}))
+	})
+	assert.Contains(t, out, "analysis answer")
+	assert.Contains(t, progress, "Waiting for analysis")
+}
+
 func TestPerFileAnalysisFix(t *testing.T) {
 	ts, _ := newMockServer(t, MockServerOpts{
 		OnJobs: perFileJobs(t, storage.JobStatusFailed, storage.JobStatusCanceled),

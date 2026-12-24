@@ -141,11 +141,11 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	}
 
 	if !quiet {
-		cmd.Printf("Review (by %s)\n", review.Agent)
-		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(streamfmt.SanitizeBlock(reviewText(review, all, ep)))
+		fmt.Fprintf(cmd.OutOrStdout(), "Review (by %s)\n", review.Agent)
+		fmt.Fprintln(cmd.OutOrStdout(), strings.Repeat("-", 60))
+		fmt.Fprintln(cmd.OutOrStdout(), streamfmt.SanitizeBlock(reviewText(review, all, ep)))
 		if review.Job != nil && review.Job.IsReadableReview() {
-			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventReviewViewed)
+			reportCLIActionOutput(cmd.OutOrStdout(), telemetry.EventReviewViewed)
 		}
 	}
 

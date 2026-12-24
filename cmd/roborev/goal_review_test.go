@@ -237,27 +237,27 @@ func TestGoalReviewCLIFindingsAndMalformedOutput(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, plan), []byte("### Task 1: Change\n"), 0o600))
 			cmd := reviewCmd()
 			cmd.SetContext(t.Context())
-			var output bytes.Buffer
-			cmd.SetOut(&output)
-			cmd.SetErr(&output)
-			err := runGoalReviewWithRunner(cmd, repo.Dir, goalreview.AgentOptions{Agent: "pi"}, true, false, false, false, &spec, &plan,
-				goalReviewTestRunner(func(snapshot goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
-					if malformed {
-						return nil, fmt.Errorf("findings array is malformed")
-					}
-					findings := goalreview.Check(snapshot)
-					require.NotEmpty(t, findings)
-					findings[0].Message = "missing\u202e task"
-					return findings, nil
-				}))
+			var err error
+			output, _ := captureStdoutStderr(t, func() {
+				err = runGoalReviewWithRunner(cmd, repo.Dir, goalreview.AgentOptions{Agent: "pi"}, true, false, false, false, &spec, &plan,
+					goalReviewTestRunner(func(snapshot goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+						if malformed {
+							return nil, fmt.Errorf("findings array is malformed")
+						}
+						findings := goalreview.Check(snapshot)
+						require.NotEmpty(t, findings)
+						findings[0].Message = "missing\u202e task"
+						return findings, nil
+					}))
+			})
 			if malformed {
 				require.ErrorContains(t, err, "findings array")
 			} else {
 				var exit *exitError
 				require.ErrorAs(t, err, &exit)
 				assert.Equal(t, 1, exit.code)
-				assert.Contains(t, output.String(), "medium:")
-				assert.Contains(t, output.String(), "missing task")
+				assert.Contains(t, output, "medium:")
+				assert.Contains(t, output, "missing task")
 			}
 		})
 	}

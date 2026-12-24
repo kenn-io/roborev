@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/experimentfmt"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -202,6 +203,10 @@ func TestExperimentsReport(t *testing.T) {
 			t.Cleanup(srv.Close)
 			patchServerAddr(t, srv.URL)
 			cmd := reportExperimentCmd()
+			if tc.name == "human" {
+				assert.Equal(t, experimentfmt.Report(experimentReportFixture()), runForStdout(t, cmd, "example-v1"))
+				return
+			}
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetErr(&out)
@@ -227,7 +232,7 @@ func TestExperimentsReport(t *testing.T) {
 
 func TestFormatExperimentReport(t *testing.T) {
 	report := experimentReportFixture()
-	out := formatExperimentReport(report)
+	out := experimentfmt.Report(report)
 	assert := assert.New(t)
 	assert.Contains(out, "example-v1")
 	assert.Contains(out, "subjects=4")
@@ -254,7 +259,7 @@ func TestFormatExperimentReport(t *testing.T) {
 		storage.ExperimentMetricComparison{Metric: "job_failure_rate", State: "not enough data", Reason: "Required metric coverage is incomplete."},
 		storage.ExperimentMetricComparison{Metric: "findings_low_per_review", State: "no detectable difference", Reason: "Exploratory, unadjusted comparison.", Default: report.Metrics[1].Default, Experiment: report.Metrics[1].Default, Delta: new(0.0), Interval: &storage.ExperimentInterval{Low: -1, High: 1}, PValue: new(1.0), RandomizationThreshold: new(1.0), Permutations: 70},
 	)
-	out = formatExperimentReport(report)
+	out = experimentfmt.Report(report)
 	for _, reason := range []string{
 		report.Default.Cost.Reason,
 		"Required metric coverage is incomplete.",
@@ -272,7 +277,7 @@ func TestFormatExperimentReport(t *testing.T) {
 	metric.State, metric.Reason = "not enough data", "Required metric coverage is incomplete."
 	metric.Delta, metric.Interval, metric.PValue, metric.RandomizationThreshold = nil, nil, nil, nil
 	metric.Permutations = 0
-	out = formatExperimentReport(report)
+	out = experimentfmt.Report(report)
 	assert.Contains(out, "subjects=4, units=4/5, coverage=80.0%")
 	assert.Contains(out, "duration_p50_seconds: not enough data")
 	assert.NotContains(out, "95% randomization threshold=")
@@ -294,7 +299,7 @@ func TestFormatExperimentReportSuccess(t *testing.T) {
 		{"heading and gated reasons", func(t *testing.T) {
 			report := experimentReportFixture()
 			require.NoError(t, json.Unmarshal([]byte(`{"success":{"metric":"cost_per_review","direction":"lower","min_effect":"20%","state":"bar not met","reason":"Minimum improvement was not established.","guards":[{"guard":"job_failure_rate <= +0","state":"bar met","reason":"Bound met."}]}}`), &report))
-			out := formatExperimentReport(report)
+			out := experimentfmt.Report(report)
 			assert.Contains(t, out, "Success bar across enrolled repositories (exploratory, unadjusted look): bar not met")
 			assert.Contains(t, out, "cost_per_review lower by at least 20%")
 			assert.Contains(t, out, "Minimum improvement was not established.")
@@ -307,27 +312,27 @@ func TestFormatExperimentReportSuccess(t *testing.T) {
 				{Guard: "job_failure_rate <= 0", State: "not enough data", Reason: storage.ExperimentSuccessGatedReason},
 				{Guard: "off_plan_rate <= 0", State: "not enough data", Reason: storage.ExperimentSuccessGatedReason},
 			}
-			out = formatExperimentReport(report)
+			out = experimentfmt.Report(report)
 			assert.Contains(t, out, "\n  "+incomplete+"\n  cost_per_review <= 0: not enough data; cost_per_review: "+incomplete+"\n")
 			assert.NotContains(t, out, storage.ExperimentSuccessGatedReason)
 			assert.Contains(t, out, "  job_failure_rate <= 0: not enough data\n  off_plan_rate <= 0: not enough data\n")
 
 			report.Method.Exploratory, report.Method.Adjusted = false, true
-			assert.Contains(t, formatExperimentReport(report), "Success bar across enrolled repositories: bar not met")
+			assert.Contains(t, experimentfmt.Report(report), "Success bar across enrolled repositories: bar not met")
 		}},
 		{"TestFormatExperimentReportSuccessUnavailableDetails", func(t *testing.T) {
 			report := experimentReportFixture()
 			report.Success = &storage.ExperimentSuccessResult{State: "not enough data", Reason: "Stored success definition is invalid."}
-			out := formatExperimentReport(report)
+			out := experimentfmt.Report(report)
 			assert.Contains(t, out, "Success bar across enrolled repositories (exploratory, unadjusted look): not enough data\n  Stored success definition is invalid.")
 			assert.NotContains(t, out, "not enough data (  by at least )")
 			report.Success = &storage.ExperimentSuccessResult{Metric: "cost_per_review", Direction: "lower", MinEffect: "10%", State: "not enough data", Reason: "cost_per_review: " + storage.ExperimentMetricCoverageIncompleteReason, Guards: []storage.ExperimentGuardResult{{Guard: "cost_per_review <= 0", State: "not enough data", Reason: "cost_per_review: " + storage.ExperimentMetricCoverageIncompleteReason}}}
-			out = formatExperimentReport(report)
+			out = experimentfmt.Report(report)
 			assert.Contains(t, out, "  cost_per_review: "+storage.ExperimentMetricCoverageIncompleteReason+"\n  cost_per_review <= 0: not enough data; cost_per_review: "+storage.ExperimentMetricCoverageIncompleteReason+"\n")
 			report.Success.Reason = storage.ExperimentSuccessGuardUnavailableReason
 			report.Success.Guards[0].Guard = "cost_per_review <= +0%"
 			report.Success.Guards[0].Reason = "Relative guard is unavailable for a zero or undefined default baseline."
-			out = formatExperimentReport(report)
+			out = experimentfmt.Report(report)
 			assert.Contains(t, out, "  "+report.Success.Reason+"\n  cost_per_review <= +0%: not enough data; "+report.Success.Guards[0].Reason+"\n")
 		}},
 		{"TestFormatExperimentReportSuccessSeparatedGuardReasons", func(t *testing.T) {
@@ -342,7 +347,7 @@ func TestFormatExperimentReportSuccess(t *testing.T) {
 					{Guard: "fail_verdict_rate <= +0.05", State: "bar not met", Reason: shared},
 				},
 			}
-			out := formatExperimentReport(report)
+			out := experimentfmt.Report(report)
 			assert.Contains(t, out, "Success bar across enrolled repositories (exploratory, unadjusted look): bar not met (cost_per_review lower by at least 10%)\n"+
 				"  "+storage.ExperimentSuccessGuardsFailedReason+"\n"+
 				"  job_failure_rate <= +0.05: bar not met; "+shared+"\n"+

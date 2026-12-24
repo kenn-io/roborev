@@ -31,8 +31,7 @@ func TestSearchCmdUsesGlobalDefaults(t *testing.T) {
 		}},
 	})
 
-	_, _, err := executeSearchCmd(t, "memory leak")
-	require.NoError(t, err)
+	assert.Contains(t, runForStdout(t, searchCmd(), "memory leak"), "No matching reviews.")
 	assert.Equal(t, 1, calls)
 }
 
@@ -69,8 +68,7 @@ func TestSearchCmdAgentOutputReportsResultsAndDegradation(t *testing.T) {
 			writeSearchResponse(t, w, response)
 		}},
 	})
-	output, _, err := executeSearchCmd(t, "related race", "--agent")
-	require.NoError(t, err)
+	output := runForStdout(t, searchCmd(), "related race", "--agent")
 	assert.Equal(t, "OK search count=1 query=\"related race\" mode=lexical partial=true bounded=true degraded=\"semantic search is unavailable\" bounded_reason=\"semantic candidate ceiling exhausted\"\n"+
 		"- job=42 review=9 score=0.5 state=closed matched=lexical repo=acme/widgets ref=main verdict=unknown excerpt=\"Lock the shared map.\\nNext line.\"\n", output)
 }
@@ -378,7 +376,7 @@ func TestSearchCmdEmptySearchTelemetry(t *testing.T) {
 			if mode == "json" || mode == "agent" {
 				args = append(args, "--"+mode)
 			}
-			_, output := captureStdoutStderr(t, func() {
+			output, _ := captureStdoutStderr(t, func() {
 				cliOutputIsTerminal = func(w io.Writer) bool {
 					if w == os.Stdout {
 						return mode == "stdout terminal"
@@ -390,7 +388,7 @@ func TestSearchCmdEmptySearchTelemetry(t *testing.T) {
 				require.NoError(t, cmd.Execute())
 			})
 			drainCLIReports()
-			if mode == "human" {
+			if mode == "stdout terminal" {
 				assert.Contains(t, output, "No matching reviews.")
 				require.Len(t, rec.telemetryPosts(), 1)
 				assert.JSONEq(t, `{"event":"search_empty","properties":{"surface":"cli"}}`, rec.telemetryPosts()[0].body)

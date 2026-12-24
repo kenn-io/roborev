@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -165,9 +166,9 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 		return err
 	}
 	if opts.agentOutput {
-		printSearchAgentResults(cmd, *response.JSON200)
+		printSearchAgentResults(cmd.OutOrStdout(), *response.JSON200)
 	} else {
-		printSearchResults(cmd, *response.JSON200)
+		printSearchResults(cmd.OutOrStdout(), *response.JSON200)
 	}
 	for _, hint := range response.JSON200.Hints {
 		cmd.PrintErrln("Hint: " + sanitizeSearchSingleLine(hint.Message))
@@ -243,22 +244,22 @@ func searchRequestQuery(query string, opts searchOpts) generated.SearchReviewsQu
 	return params
 }
 
-func printSearchAgentResults(cmd *cobra.Command, response generated.SearchResponse) {
-	cmd.Printf("OK search count=%d query=%s mode=%s partial=%t bounded=%t",
+func printSearchAgentResults(out io.Writer, response generated.SearchResponse) {
+	fmt.Fprintf(out, "OK search count=%d query=%s mode=%s partial=%t bounded=%t",
 		len(response.Hits), searchAgentValue(response.Query), searchAgentValue(response.Mode), response.Partial, response.Bounded)
 	if response.Degraded {
-		cmd.Printf(" degraded=%s", searchAgentValue(pointerText(response.DegradedReason, "reason unavailable")))
+		fmt.Fprintf(out, " degraded=%s", searchAgentValue(pointerText(response.DegradedReason, "reason unavailable")))
 	}
 	if response.Bounded {
-		cmd.Printf(" bounded_reason=%s", searchAgentValue(pointerText(response.BoundedReason, "candidate limit reached")))
+		fmt.Fprintf(out, " bounded_reason=%s", searchAgentValue(pointerText(response.BoundedReason, "candidate limit reached")))
 	}
-	cmd.Println()
+	fmt.Fprintln(out)
 	for _, hit := range response.Hits {
 		state := "open"
 		if hit.Closed {
 			state = "closed"
 		}
-		cmd.Printf("- job=%d review=%d score=%g state=%s matched=%s repo=%s ref=%s verdict=%s excerpt=%s\n",
+		fmt.Fprintf(out, "- job=%d review=%d score=%g state=%s matched=%s repo=%s ref=%s verdict=%s excerpt=%s\n",
 			hit.JobID, hit.ReviewID, hit.Score, state, searchAgentValue(strings.Join(hit.MatchedIn, ",")),
 			searchAgentValue(hit.RepoName), searchAgentValue(hit.GitRef),
 			searchAgentValue(pointerText(hit.Verdict, "unknown")), searchAgentValue(hit.Excerpt))
@@ -275,28 +276,28 @@ func searchAgentValue(value string) string {
 	return value
 }
 
-func printSearchResults(cmd *cobra.Command, response generated.SearchResponse) {
-	cmd.Printf("Mode: %s\n", sanitizeSearchSingleLine(response.Mode))
+func printSearchResults(out io.Writer, response generated.SearchResponse) {
+	fmt.Fprintf(out, "Mode: %s\n", sanitizeSearchSingleLine(response.Mode))
 	if response.Degraded {
-		cmd.Printf("Degraded: %s\n", sanitizeSearchSingleLine(pointerText(response.DegradedReason, "reason unavailable")))
+		fmt.Fprintf(out, "Degraded: %s\n", sanitizeSearchSingleLine(pointerText(response.DegradedReason, "reason unavailable")))
 	}
 	if response.Bounded {
-		cmd.Printf("Bounded: %s\n", sanitizeSearchSingleLine(pointerText(response.BoundedReason, "candidate limit reached")))
+		fmt.Fprintf(out, "Bounded: %s\n", sanitizeSearchSingleLine(pointerText(response.BoundedReason, "candidate limit reached")))
 	}
 	if response.Partial {
-		cmd.Println("Search may not include every review.")
+		fmt.Fprintln(out, "Search may not include every review.")
 	}
-	cmd.Printf("Coverage: %s\n", formatSearchCoverage(response.Coverage))
+	fmt.Fprintf(out, "Coverage: %s\n", formatSearchCoverage(response.Coverage))
 
 	if len(response.Hits) == 0 {
-		cmd.Println("No matching reviews.")
-		reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventSearchEmpty)
+		fmt.Fprintln(out, "No matching reviews.")
+		reportCLIActionOutput(out, telemetry.EventSearchEmpty)
 		return
 	}
-	cmd.Println()
+	fmt.Fprintln(out)
 	for index, hit := range response.Hits {
 		if index > 0 {
-			cmd.Println()
+			fmt.Fprintln(out)
 		}
 		state := "open"
 		if hit.Closed {
@@ -311,11 +312,11 @@ func printSearchResults(cmd *cobra.Command, response generated.SearchResponse) {
 		if matched == "" {
 			matched = "none"
 		}
-		cmd.Printf("Job %d / Review %d | %s | %s | %s/%s\n",
+		fmt.Fprintf(out, "Job %d / Review %d | %s | %s | %s/%s\n",
 			hit.JobID, hit.ReviewID, sanitizeSearchSingleLine(hit.RepoName),
 			sanitizeSearchSingleLine(hit.GitRef), verdict, state)
-		cmd.Printf("Score: %g | Matched: %s\n", hit.Score, matched)
-		cmd.Println(sanitizeSearchExcerpt(hit.Excerpt))
+		fmt.Fprintf(out, "Score: %g | Matched: %s\n", hit.Score, matched)
+		fmt.Fprintln(out, sanitizeSearchExcerpt(hit.Excerpt))
 	}
 }
 

@@ -508,6 +508,19 @@ func newPollingTestServer(t *testing.T, statuses []storage.JobStatus) (*httptest
 	return s, &pollCount
 }
 
+func TestWaitForPromptJobStdout(t *testing.T) {
+	review := stubReview(123, "test-agent", "task answer")
+	server := newRunTestServer(t, mockServerConfig{jobs: []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}}, review: &review})
+	patchServerAddr(t, server.URL)
+	cmd, _ := newTestCmd(t)
+	cmd.SetOut(nil)
+	out, progress := captureStdoutStderr(t, func() {
+		require.NoError(t, waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, false, time.Millisecond))
+	})
+	assert.Contains(t, out, "task answer")
+	assert.Contains(t, progress, "done!")
+}
+
 func TestWaitForPromptJob(t *testing.T) {
 	review := stubReview(123, "test-agent", "Result")
 
