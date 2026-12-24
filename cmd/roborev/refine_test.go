@@ -943,6 +943,30 @@ exit 1
 	assert.Empty(t, parent.Run("-C", "vendor/sub", "branch", "--list", "feature"))
 }
 
+func TestCommitWithHookRetryPreservesNestedSubmoduleEdit(t *testing.T) {
+	parent, source := newRepoWithSubmodule(t)
+	parent.Run("-C", "vendor/sub", "-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "inner")
+	parent.Run("-C", "vendor/sub", "commit", "-m", "add inner")
+	parent.Run("commit", "-am", "update outer")
+	parent.Run("-C", "vendor/sub", "config", "submodule.inner.ignore", "all")
+	parent.Run("-C", "vendor/sub", "config", "submodule.recurse", "true")
+	keep := filepath.Join(parent.Dir, "vendor/sub/inner/sub.txt")
+	require.NoError(t, os.WriteFile(keep, []byte("keep\n"), 0o644))
+	hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout --no-recurse-submodules -b feature
+exit 1
+`
+	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+	requireCommitRefused(t, parent, "vendor/sub")
+	assert.NotEmpty(t, parent.Run("-C", "vendor/sub", "branch", "--list", "feature"))
+	got, err := os.ReadFile(keep)
+	require.NoError(t, err)
+	assert.Equal(t, "keep\n", string(got))
+}
+
 func TestCommitWithHookRetrySubmoduleBranchOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name string

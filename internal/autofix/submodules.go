@@ -343,7 +343,7 @@ func restoreRefineSubmoduleWorktree(
 ) error {
 	submodulePath := filepath.Join(repoPath, filepath.FromSlash(path))
 	// A hook may have switched branches. Reset only the original branch.
-	args := []string{"-C", submodulePath, "-c", "core.hooksPath=" + os.DevNull, "checkout", "--force"}
+	args := []string{"-C", submodulePath, "-c", "core.hooksPath=" + os.DevNull, "checkout", "--force", "--no-recurse-submodules"}
 	if state.branch == "" {
 		args = append(args, "--detach")
 	} else {
