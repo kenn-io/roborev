@@ -2517,9 +2517,12 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	if !attached {
 		classification = wp.classify(agent.CanonicalName(agentName), errorMsg)
 	}
+	separate := separateCodexProvider(agentName, job.Provider, cfg)
+	// Each provider words a rejected key its own way after the status.
+	rejectedKey := separate && strings.Contains(errorMsg, "401 Unauthorized:")
 	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
-		(classification.SignIn || agent.IsSignInError(errorMsg)) {
-		if separateCodexProvider(agentName, job.Provider, cfg) {
+		(classification.SignIn || agent.IsSignInError(errorMsg) || rejectedKey) {
+		if separate {
 			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName,
 				fmt.Sprintf("Codex provider %q authentication failed; check the daemon's Codex login or the provider's API key\n\nDetails: %s", strings.TrimSpace(job.Provider), errorMsg))
 			return

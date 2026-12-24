@@ -19,7 +19,7 @@ type experimentPanelMemberKey struct {
 	index int
 }
 
-func validatePanelRerunProviders(cfg *config.Config, members []storage.EnqueueOpts, synth storage.EnqueueOpts) error {
+func validatePanelRerunProviders(cfg *config.Config, repoPath string, members []storage.EnqueueOpts, synth storage.EnqueueOpts) error {
 	for _, opts := range append(members, synth) {
 		snapshot := jobFallbacks(&storage.ReviewJob{PanelMemberConfigJSON: opts.PanelMemberConfigJSON})
 		if err := validateFallbackProviders(snapshot.Fallbacks, cfg); err != nil {
@@ -27,8 +27,11 @@ func validatePanelRerunProviders(cfg *config.Config, members []storage.EnqueueOp
 		}
 		var selected agent.Agent
 		if len(snapshot.Fallbacks) > 0 && agent.CanonicalName(opts.Agent) == "codex" {
-			resolution := agent.WorkflowConfig{GlobalConfig: cfg, PreferredAgent: opts.Agent, BackupAgent: opts.BackupAgent}
-			var err error
+			repoCfg, err := panelRerunRepoConfig(repoPath, opts)
+			if err != nil {
+				return err
+			}
+			resolution := agent.WorkflowConfig{RepoConfig: repoCfg, GlobalConfig: cfg, PreferredAgent: opts.Agent, BackupAgent: opts.BackupAgent}
 			selected, err = panelPrimaryWithFallbacks(fallbackResolution(resolution, opts.Provider), snapshot.Fallbacks)
 			if err != nil {
 				return err
@@ -39,6 +42,26 @@ func validatePanelRerunProviders(cfg *config.Config, members []storage.EnqueueOp
 		}
 	}
 	return nil
+}
+
+// panelRerunRepoConfig returns the repository settings the worker will use to
+// find the job's agents. Like the worker, it ignores an unreadable config file.
+func panelRerunRepoConfig(repoPath string, opts storage.EnqueueOpts) (*config.RepoConfig, error) {
+	job := &storage.ReviewJob{
+		RepoPath: repoPath, WorktreePath: opts.WorktreePath, Source: opts.Source,
+		CIBaseBranch: opts.CIBaseBranch, PanelMemberConfigJSON: opts.PanelMemberConfigJSON,
+	}
+	if hasSuppliedReviewSettings(job) {
+		return nil, nil
+	}
+	if repoCfg, snapshotted, err := ciACPRepoConfig(job); err != nil || snapshotted {
+		return repoCfg, err
+	}
+	repoCfg, err := config.LoadRepoConfig(GoalReviewConfigRepoPath(job))
+	if err != nil {
+		return nil, nil
+	}
+	return repoCfg, nil
 }
 
 func restoreExperimentPanelPlan(
@@ -238,7 +261,7 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*Re
 			fmt.Sprintf("restore panel experiment plan: %v", err))
 	}
 
-	if err := validatePanelRerunProviders(s.configWatcher.Config(), memberOpts, synthOpts); err != nil {
+	if err := validatePanelRerunProviders(s.configWatcher.Config(), job.RepoPath, memberOpts, synthOpts); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	_, synthJob, replayed, err := s.db.EnqueuePanelRerun(memberOpts, synthOpts, requestID, job.ID)

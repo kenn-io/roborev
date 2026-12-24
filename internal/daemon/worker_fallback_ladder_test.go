@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"encoding/json/v2"
+	"os"
+	"path/filepath"
 	"testing"
 	"uuid"
 
@@ -254,7 +256,7 @@ func TestCodexFallbackProvider(t *testing.T) {
 		require.Equal(t, want, config.FallbackTarget{Agent: next.Agent, Provider: next.Provider, Model: next.Model})
 	}
 	cfg.Agent.Codex.Providers = nil
-	require.ErrorContains(t, validatePanelRerunProviders(cfg, nil, opts), "unknown Codex provider")
+	require.ErrorContains(t, validatePanelRerunProviders(cfg, tc.TmpDir, nil, opts), "unknown Codex provider")
 }
 
 func TestFrozenPanelCodexFailover(t *testing.T) {
@@ -304,9 +306,27 @@ func TestPanelCodexRerunWithAvailableFallback(t *testing.T) {
 	job, err := tc.DB.EnqueueJob(members[0])
 	require.NoError(t, err)
 	opts := panelRerunMemberOpts(*job, uuid.New(), "", nil, "")
-	require.NoError(t, validatePanelRerunProviders(cfg, []storage.EnqueueOpts{opts}, storage.EnqueueOpts{Agent: "test"}))
+	require.NoError(t, validatePanelRerunProviders(cfg, tc.TmpDir, []storage.EnqueueOpts{opts}, storage.EnqueueOpts{Agent: "test"}))
 	cfg.PiCmd = "missing-pi"
-	require.Error(t, validatePanelRerunProviders(cfg, []storage.EnqueueOpts{opts}, storage.EnqueueOpts{Agent: "test"}))
+	require.Error(t, validatePanelRerunProviders(cfg, tc.TmpDir, []storage.EnqueueOpts{opts}, storage.EnqueueOpts{Agent: "test"}))
+}
+
+func TestPanelCodexRerunWithRepositoryFallback(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	cfg := openRouterConfig()
+	cfg.CodexCmd = "missing-codex"
+	const acp = `"acp":{"local":{"Command":"go"}}`
+	fallbacks := `"fallbacks":[{"agent":"acp.local"}]`
+	opts := storage.EnqueueOpts{Agent: "codex", Provider: "openrouter", Model: "vendor/model", PanelMemberConfigJSON: "{" + fallbacks + "}"}
+	synthesis := storage.EnqueueOpts{Agent: "test"}
+	repo := t.TempDir()
+	require.Error(t, validatePanelRerunProviders(cfg, repo, []storage.EnqueueOpts{opts}, synthesis))
+	saved := opts
+	saved.Source = storage.JobSourceCI
+	saved.PanelMemberConfigJSON = "{" + fallbacks + "," + acp + "}"
+	require.NoError(t, validatePanelRerunProviders(cfg, repo, []storage.EnqueueOpts{saved}, synthesis))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte("[acp.local]\ncommand = \"go\"\n"), 0o600))
+	require.NoError(t, validatePanelRerunProviders(cfg, repo, []storage.EnqueueOpts{opts}, synthesis))
 }
 
 func TestCodexFallbackAfterProviderRemoved(t *testing.T) {
