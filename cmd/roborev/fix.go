@@ -799,7 +799,7 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 	seen := make(map[int64]bool)
 
 	for {
-		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen)
+		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen, fixNoticeWriter(cmd, opts.quiet))
 		if err != nil {
 			return err
 		}
@@ -832,7 +832,7 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 // repository that are not in seen, oldest first unless newestFirst.
 func discoverOpenJobIDs(
 	ctx context.Context, roots currentRepoRoots, branch string,
-	allBranches, explicitBranch, newestFirst bool, seen map[int64]bool,
+	allBranches, explicitBranch, newestFirst bool, seen map[int64]bool, out io.Writer,
 ) ([]int64, error) {
 	// When the branch was auto-resolved (not passed via --branch), skip the
 	// API-level branch filter so jobs from merged branches are included.
@@ -850,7 +850,7 @@ func discoverOpenJobIDs(
 	if !allBranches {
 		jobs = filterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
 	}
-	jobs, err = dropOtherCloneJobsMissingHere(ctx, roots, jobs)
+	jobs, err = dropMissingHereAndReport(ctx, roots, jobs, seen, out)
 	if err != nil {
 		return nil, err
 	}
@@ -865,6 +865,38 @@ func discoverOpenJobIDs(
 		slices.Reverse(ids)
 	}
 	return ids, nil
+}
+
+func fixNoticeWriter(cmd *cobra.Command, quiet bool) io.Writer {
+	if quiet {
+		return io.Discard
+	}
+	return cmd.OutOrStderr()
+}
+
+// dropMissingHereAndReport drops reviews that don't apply to this clone and,
+// on the first discovery pass, says how many default-branch reviews that hid.
+func dropMissingHereAndReport(
+	ctx context.Context, roots currentRepoRoots, jobs []storage.ReviewJob,
+	seen map[int64]bool, out io.Writer,
+) ([]storage.ReviewJob, error) {
+	before := countDefaultBranchReviews(jobs)
+	kept, err := dropOtherCloneJobsMissingHere(ctx, roots, jobs)
+	skipped := before - countDefaultBranchReviews(kept)
+	if err == nil && skipped > 0 && len(seen) == 0 {
+		fmt.Fprintf(out, "Skipped %d default-branch review(s) of commits not on your local branch; pull to include them.\n", skipped)
+	}
+	return kept, err
+}
+
+func countDefaultBranchReviews(jobs []storage.ReviewJob) int {
+	count := 0
+	for _, job := range jobs {
+		if job.Source == storage.JobSourceCIBranch {
+			count++
+		}
+	}
+	return count
 }
 
 // dropOtherCloneJobsMissingHere removes other clones' reviews of commits this
@@ -1256,7 +1288,7 @@ func runFixList(
 		return err
 	}
 
-	jobIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, nil)
+	jobIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, nil, cmd.OutOrStderr())
 	if err != nil {
 		return err
 	}
@@ -1679,7 +1711,7 @@ func runFixBatch(cmd *cobra.Command, jobIDs []int64, branch string, allBranches,
 
 	seen := make(map[int64]bool)
 	for {
-		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen)
+		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen, fixNoticeWriter(cmd, opts.quiet))
 		if err != nil {
 			return err
 		}

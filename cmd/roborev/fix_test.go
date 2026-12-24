@@ -4802,3 +4802,20 @@ func TestDefaultBranchReviewLists(t *testing.T) {
 		assert.Contains(t, out, base[:7]+".."+head[:7])
 	}
 }
+
+func TestFixListUnpulledReview(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	head := repo.HeadSHA()
+	ref := head + ".." + repo.Run("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "fetched")
+	job := storage.ReviewJob{
+		ID: 44, RepoPath: repo.Dir, Branch: currentBranch(t, repo), GitRef: ref,
+		Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F"),
+	}
+	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job}).Build()
+	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		return runFixList(cmd, "", false, false, false, false)
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Skipped 1 default-branch review")
+	assert.Contains(t, strings.ToLower(out), "pull")
+}
