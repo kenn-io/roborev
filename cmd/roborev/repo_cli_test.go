@@ -442,5 +442,62 @@ func TestDoctorExplicitRepo(t *testing.T) {
 	require.NoError(t, cmd.Flags().Set("repo", repo.Root))
 	path, err := cli.DoctorRepoRoot(cmd)
 	require.NoError(t, err)
-	assert.Equal(t, repo.Root, path)
+	want, err := filepath.EvalSymlinks(repo.Root)
+	require.NoError(t, err)
+	assert.Equal(t, want, path)
+}
+
+func TestRepoRenameSyncedName(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.Mkdir("project", 0o755))
+	var body struct {
+		Identifier string
+		ByPath     bool `json:"by_path"`
+	}
+	cli.NewMockDaemon(t, cli.MockRefineHooks{Routes: map[string]http.HandlerFunc{
+		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("by_path") == "true" {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"status":404,"detail":"repository not found"}`)
+				return
+			}
+			assert.Equal(t, "project", r.URL.Query().Get("identifier"))
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"repo":{"id":1,"name":"project","root_path":"example.org/team/project","created_at":"2026-01-01T00:00:00Z"}}`)
+		},
+		"/api/repos/rename": func(w http.ResponseWriter, r *http.Request) {
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{}`)
+		},
+	}})
+	cmd := cli.RepoCmd()
+	cmd.SetArgs([]string{"rename", "project", "renamed"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "project", body.Identifier)
+	assert.False(t, body.ByPath)
+}
+
+func TestDoctorExplicitRepoSymlinks(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	sub := filepath.Join(repo.Root, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	outside := t.TempDir()
+	alias := filepath.Join(outside, "alias")
+	escape := filepath.Join(repo.Root, "escape")
+	if err := os.Symlink(sub, alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	require.NoError(t, os.Symlink(outside, escape))
+	cmd := cli.DoctorCmd()
+	require.NoError(t, cmd.Flags().Set("repo", escape))
+	_, err := cli.DoctorRepoRoot(cmd)
+	assert.Error(t, err)
+	require.NoError(t, cmd.Flags().Set("repo", alias))
+	want, err := filepath.EvalSymlinks(repo.Root)
+	require.NoError(t, err)
+	got, err := cli.DoctorRepoRoot(cmd)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }

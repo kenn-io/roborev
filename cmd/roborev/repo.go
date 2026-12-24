@@ -337,7 +337,7 @@ Examples:
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
-			if stats != nil {
+			if stats != nil && filepath.IsAbs(stats.Repo.RootPath) {
 				identifier = stats.Repo.RootPath
 			}
 			result, err := api.RenameRepo(cmd.Context(), &generated.RenameRepoRequestOptions{

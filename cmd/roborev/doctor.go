@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -146,26 +146,24 @@ func doctorRepoRoot(cmd *cobra.Command) (string, error) {
 		return "", err
 	}
 	if cmd.Flags().Changed("repo") {
-		if _, err := os.Stat(path); err != nil {
+		if path == "" {
+			return "", validationErr(cmd, errors.New("--repo cannot be empty"))
+		}
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
 			return "", validationErr(cmd, err)
 		}
-		root, err := findRepoRootFrom(path)
+		root, err := findRepoRootFrom(resolved)
 		if err != nil {
 			return "", validationErr(cmd, fmt.Errorf("%s: %w", path, err))
 		}
 		return root, nil
 	}
-	if path, err = os.Getwd(); err != nil {
-		return "", err
+	root, err := findRepoRoot(defaultRepoResolver{ctx: cmd.Context()})
+	if errors.Is(err, errNotGitRepository) {
+		return "", nil
 	}
-	root, err := findRepoRootFrom(path)
-	if err != nil {
-		if errors.Is(err, errNotGitRepository) {
-			return "", nil
-		}
-		return "", err
-	}
-	return root, nil
+	return root, err
 }
 
 func buildDoctorReport(env *doctorEnv) doctorReport {
