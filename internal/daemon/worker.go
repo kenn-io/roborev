@@ -2750,7 +2750,9 @@ func (wp *WorkerPool) resolveBackupModel(job *storage.ReviewJob) string {
 	// applies: an inherited global default_backup_model must not be
 	// persisted for a mispaired ACP backup agent, or the failover attempt
 	// would hand ACP a model it never advertised and fail again.
-	resolution.PreferredAgent = ""
+	if len(jobFallbacks(job).Fallbacks) > 0 {
+		resolution.PreferredAgent = ""
+	}
 	return resolution.ModelForSelectedAgent(backup, "")
 }
 
@@ -3255,9 +3257,9 @@ func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob,
 		target = config.FallbackTarget{Agent: backup, Model: wp.resolveBackupModel(job)}
 		primary := s.Progress.Primary
 		primary.Agent = agent.CanonicalName(primary.Agent)
-		// Legacy cross-agent synthesis backups inherit the provider. Record
+		// Legacy cross-agent panel backups inherit the provider. Record
 		// the switch so a failure ends the run and a rerun restores the primary.
-		if !explicit && job.JobType == storage.JobTypeSynthesis {
+		if !explicit && job.PanelRole != "" {
 			explicit = true
 			target.Provider = current.Provider
 		}
