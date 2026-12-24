@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -61,7 +62,7 @@ func TestGoalReviewDaemonEnqueue(t *testing.T) {
 				requests := make(chan daemon.EnqueueRequest, 1)
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/api/ping" {
-						newMockRefineState().handlePing(w, r)
+						clitest.NewMockRefineState().HandlePing(w, r)
 						return
 					}
 					assert.Equal("/api/enqueue", r.URL.Path)
@@ -80,13 +81,13 @@ func TestGoalReviewDaemonEnqueue(t *testing.T) {
 						return
 					}
 					time.Sleep(31 * time.Second)
-					respondJSON(w, http.StatusCreated, storage.ReviewJob{ID: 7, Agent: "claude", JobType: storage.JobTypeGoalReview})
+					clitest.RespondJSON(w, http.StatusCreated, storage.ReviewJob{ID: 7, Agent: "claude", JobType: storage.JobTypeGoalReview})
 				}))
 				originalTransport := http.DefaultTransport
 				http.DefaultTransport = server.Client().Transport
 				t.Cleanup(func() { http.DefaultTransport = originalTransport })
-				patchServerAddr(t, "http://127.0.0.1:7373")
-				cmd, output := newTestCmd(t)
+				clitest.PatchServerAddr(t, "http://127.0.0.1:7373")
+				cmd, output := clitest.NewTestCmd(t)
 				ctx := t.Context()
 				if tc.cancel {
 					var cancel context.CancelFunc
@@ -127,7 +128,7 @@ func goalReviewTestRunner(run func(goalreview.Snapshot, prompt.SnapshotResult) (
 func TestGoalReviewCLI(t *testing.T) {
 	for _, flags := range [][]string{{"--dirty"}, {"--branch"}, {"--since", "HEAD"}, {"--base", "main"}, {"--sha", "HEAD"}, {"--panel", "none"}, {"--min-severity", "high"}, {"HEAD"}} {
 		t.Run(flags[0], func(t *testing.T) {
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			cmd := reviewCmd()
 			cmd.SetArgs(append([]string{"--repo", repo.Dir, "--type", "goal", "--local", "--agent", "test"}, flags...))
 			err := cmd.Execute()
@@ -136,7 +137,7 @@ func TestGoalReviewCLI(t *testing.T) {
 		})
 	}
 	t.Run("spec flag only for goal", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		cmd := reviewCmd()
 		cmd.SetArgs([]string{"--repo", repo.Dir, "--local", "--spec", "design.md"})
 		err := cmd.Execute()
@@ -144,7 +145,7 @@ func TestGoalReviewCLI(t *testing.T) {
 	})
 	t.Run("local spec and linked plan", func(t *testing.T) {
 		registerGoalReviewPi(t)
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		spec := "docs/superpowers/specs/feature-design.md"
 		plan := "docs/superpowers/plans/feature.md"
 		for name, text := range map[string]string{spec: "# Feature\n", plan: "**Spec:** `" + spec + "`\n**Goal:** Feature\n### Task 1: Change\n"} {
@@ -196,7 +197,7 @@ printf '{"type":"result","result":%s}\n' "$CLAUDE_RESULT"
 
 func TestGoalReviewCLIAcceptsPromptAboveInlineBudget(t *testing.T) {
 	registerGoalReviewPi(t)
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	spec := "design.md"
 	marker := "last complete requirement evidence"
 	content := strings.Repeat("complete requirement evidence\n", 500) + marker + "\n"
@@ -231,7 +232,7 @@ func TestGoalReviewCLIFindingsAndMalformedOutput(t *testing.T) {
 	for _, malformed := range []bool{false, true} {
 		t.Run(fmt.Sprint(malformed), func(t *testing.T) {
 			registerGoalReviewPi(t)
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			spec := "design.md"
 			plan := "plan.md"
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, spec), []byte("# Feature\n"), 0o600))

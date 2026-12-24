@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/secretref"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -137,7 +138,7 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stubServiceRecovery(t)
+			clitest.StubServiceRecovery(t)
 			dir := t.TempDir()
 			t.Setenv("ROBOREV_DATA_DIR", dir)
 
@@ -148,7 +149,7 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			}
 			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 				if pid == os.Getpid() {
-					return ownedDaemonService(t), nil
+					return clitest.OwnedDaemonService(t), nil
 				}
 				return nil, nil
 			}
@@ -200,7 +201,7 @@ func TestDaemonStartAndRestartShowWebUIURL(t *testing.T) {
 				func() (*daemon.RuntimeInfo, error) { return tc.info, tc.err },
 			)
 
-			output := captureStdout(t, func() {
+			output := clitest.CaptureStdout(t, func() {
 				cmd := daemonCmd()
 				cmd.SetArgs([]string{tc.command})
 				require.NoError(t, cmd.Execute())
@@ -235,7 +236,7 @@ func TestDaemonRestartExplainsWebDisabledReason(t *testing.T) {
 			},
 		)
 
-		output := captureStdout(t, func() {
+		output := clitest.CaptureStdout(t, func() {
 			cmd := daemonCmd()
 			cmd.SetArgs([]string{"restart"})
 			require.NoError(t, cmd.Execute())
@@ -247,7 +248,7 @@ func TestDaemonRestartExplainsWebDisabledReason(t *testing.T) {
 
 func stubDaemonRestartOutput(t *testing.T) {
 	t.Helper()
-	stubServiceRecovery(t)
+	clitest.StubServiceRecovery(t)
 	lifecycle.RestartThroughService = false
 }
 
@@ -281,10 +282,10 @@ func TestDaemonRestartThroughLaunchdJob(t *testing.T) {
 		{name: "unmanaged", unmanaged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stubServiceRecovery(t)
+			clitest.StubServiceRecovery(t)
 			lifecycle.RestartThroughService = true
 			lifecycle.ServiceRestartCommand = "launchctl kickstart -k"
-			owner := ownedDaemonService(t)
+			owner := clitest.OwnedDaemonService(t)
 			runtimeInfo := &daemon.RuntimeInfo{PID: os.Getpid()}
 			if tc.stale {
 				runtimeInfo.PID = 1 << 30
@@ -302,13 +303,13 @@ func TestDaemonRestartThroughLaunchdJob(t *testing.T) {
 			var calls []string
 			lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
 				assert.Same(t, runtimeInfo, info)
-				assertRecoveryLock(t, tc.unmanaged || tc.stale)
+				clitest.AssertRecoveryLock(t, tc.unmanaged || tc.stale)
 				calls = append(calls, "drain")
 				return nil
 			}
 			lifecycle.StartDaemonService = func(_ context.Context, unit string) error {
 				assert.Equal(t, owner.Unit, unit)
-				assertRecoveryLock(t, false)
+				clitest.AssertRecoveryLock(t, false)
 				calls = append(calls, "kickstart")
 				return nil
 			}
@@ -320,19 +321,19 @@ func TestDaemonRestartThroughLaunchdJob(t *testing.T) {
 			withDaemonCommandDependencies(t,
 				func() error { calls = append(calls, "ensure"); return nil },
 				func() error {
-					assertRecoveryLock(t, tc.unmanaged || tc.stale)
+					clitest.AssertRecoveryLock(t, tc.unmanaged || tc.stale)
 					calls = append(calls, "stop")
 					return nil
 				},
 				func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist },
 			)
 			var commandErr error
-			output := captureStdout(t, func() {
+			output := clitest.CaptureStdout(t, func() {
 				cmd := daemonCmd()
 				cmd.SetArgs([]string{"restart"})
 				commandErr = cmd.ExecuteContext(t.Context())
 			})
-			assertRecoveryLock(t, true)
+			clitest.AssertRecoveryLock(t, true)
 			require.NoError(t, commandErr)
 			assert.Contains(t, output, "Daemon restarted")
 			if tc.unmanaged || tc.stale {
@@ -363,13 +364,13 @@ func TestDaemonRestartChecksEveryRuntime(t *testing.T) {
 		{name: "two unmanaged", firstUnmanaged: true, secondKind: "unmanaged"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stubServiceRecovery(t)
+			clitest.StubServiceRecovery(t)
 			lifecycle.RestartThroughService = true
 			lifecycle.ServiceRestartCommand = "launchctl kickstart -k"
 			// Simulate launchd, which owns every process of a job.
 			lifecycle.ServiceDescription = "launchd job"
 			lifecycle.UnitRunsRoborev = func(string) bool { return true }
-			first := ownedDaemonService(t)
+			first := clitest.OwnedDaemonService(t)
 			second := *first
 			second.MainPID = secondPID
 			if tc.single {
@@ -452,7 +453,7 @@ func TestDaemonRestartChecksEveryRuntime(t *testing.T) {
 				assert.Equal(t, runtimes, stopped)
 				assert.Equal(t, []string{"drain", "drain", "ensure"}, calls)
 			}
-			assertRecoveryLock(t, true)
+			clitest.AssertRecoveryLock(t, true)
 		})
 	}
 }
@@ -474,9 +475,9 @@ func controlledDaemonPID(t *testing.T) int {
 }
 
 func TestDaemonRestartOnlyStopsValidatedRuntimes(t *testing.T) {
-	stubServiceRecovery(t)
+	clitest.StubServiceRecovery(t)
 	lifecycle.RestartThroughService = true
-	owner := ownedDaemonService(t)
+	owner := clitest.OwnedDaemonService(t)
 	validated := &daemon.RuntimeInfo{PID: os.Getpid()}
 	late := &daemon.RuntimeInfo{PID: controlledDaemonPID(t)}
 	oldList := lifecycle.ListAllRuntimes
@@ -513,7 +514,7 @@ func TestDaemonRestartOnlyStopsValidatedRuntimes(t *testing.T) {
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
 	assert.Equal(t, []*daemon.RuntimeInfo{validated}, stopped)
 	assert.Equal(t, 1, listCalls)
-	assertRecoveryLock(t, true)
+	clitest.AssertRecoveryLock(t, true)
 }
 
 func TestDaemonRestartRunningPolicy(t *testing.T) {
@@ -535,7 +536,7 @@ func TestDaemonRestartRunningPolicy(t *testing.T) {
 			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
 			interruptDaemon = func(got *daemon.RuntimeInfo) error { assert.Same(t, info, got); interruptCalls++; return nil }
 			if service {
-				owner := ownedDaemonService(t)
+				owner := clitest.OwnedDaemonService(t)
 				lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { return owner, nil }
 				lifecycle.StartDaemonService = func(context.Context, string) error { return nil }
 				lifecycle.ServiceMainPID = func(context.Context, string) (int, error) { return 200, nil }

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/requestsigning"
@@ -91,7 +92,7 @@ func TestRemoteShowRequiresCommentsBeforeOutput(t *testing.T) {
 			cmd.SetOut(&output)
 			cmd.SetErr(&notices)
 			var commandErr error
-			stdout, stderr := captureStdoutStderr(t, func() { commandErr = cmd.Execute() })
+			stdout, stderr := clitest.CaptureStdoutStderr(t, func() { commandErr = cmd.Execute() })
 			mu.Lock()
 			assert.Equal([]string{"job_id=42"}, queries)
 			mu.Unlock()

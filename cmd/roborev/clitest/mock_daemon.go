@@ -1,4 +1,6 @@
-package main
+// Package clitest holds the fixtures that command tests share: a mock daemon, Git
+// repositories, output capture, and stubs for daemon discovery and startup.
+package clitest
 
 import (
 	"bytes"
@@ -27,7 +29,7 @@ import (
 // MockDaemon encapsulates a mock daemon server and its state.
 type MockDaemon struct {
 	Server *httptest.Server
-	State  *mockRefineState
+	State  *MockRefineState
 	hooks  MockRefineHooks
 	t      *testing.T
 }
@@ -35,7 +37,7 @@ type MockDaemon struct {
 // NewMockDaemon creates a new mock daemon.
 func NewMockDaemon(t *testing.T, hooks MockRefineHooks) *MockDaemon {
 	t.Helper()
-	state := newMockRefineState()
+	state := NewMockRefineState()
 
 	mux := http.NewServeMux()
 
@@ -50,10 +52,10 @@ func NewMockDaemon(t *testing.T, hooks MockRefineHooks) *MockDaemon {
 		{"/api/review", http.MethodGet, hooks.OnReview, state.handleReview},
 		{"/api/comments", http.MethodGet, hooks.OnComments, state.handleComments},
 		{"/api/status", http.MethodGet, hooks.OnStatus, state.handleStatus},
-		{"/api/ping", http.MethodGet, hooks.OnPing, state.handlePing},
+		{"/api/ping", http.MethodGet, hooks.OnPing, state.HandlePing},
 		{"/api/comment", "", hooks.OnComment, state.handleComment},
 		{"/api/review/close", "", hooks.OnReviewClose, state.handleReviewClose},
-		{"/", "", func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
+		{"/", "", func(w http.ResponseWriter, r *http.Request, state *MockRefineState) bool {
 			if h, ok := hooks.Routes[r.URL.Path]; ok {
 				h(w, r)
 				return true
@@ -116,29 +118,32 @@ func (m *MockDaemon) Close() {
 	}
 }
 
-// functionalMockAgent is a configurable mock agent that accepts behavior as a function.
-type functionalMockAgent struct {
-	nameVal    string
-	reviewFunc func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error)
+// FunctionalMockAgent is a configurable mock agent that accepts behavior as a function.
+type FunctionalMockAgent struct {
+	NameVal    string
+	ReviewFunc func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error)
 }
 
-func (f *functionalMockAgent) Name() string { return f.nameVal }
+func (f *FunctionalMockAgent) Name() string { return f.NameVal }
 
-func (f *functionalMockAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-	if f.reviewFunc == nil {
+func (f *FunctionalMockAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
+	if f.ReviewFunc == nil {
 		panic("functionalMockAgent.Review called with nil reviewFunc — set reviewFunc before use")
 	}
-	return f.reviewFunc(ctx, repoPath, commitSHA, prompt, output)
+	return f.ReviewFunc(ctx, repoPath, commitSHA, prompt, output)
 }
 
-func (f *functionalMockAgent) WithReasoning(level agent.ReasoningLevel) agent.Agent { return f }
-func (f *functionalMockAgent) WithAgentic(agentic bool) agent.Agent                 { return f }
-func (f *functionalMockAgent) WithModel(model string) agent.Agent                   { return f }
-func (f *functionalMockAgent) CommandLine() string                                  { return "" }
+func (f *FunctionalMockAgent) WithReasoning(level agent.ReasoningLevel) agent.Agent { return f }
+
+func (f *FunctionalMockAgent) WithAgentic(agentic bool) agent.Agent { return f }
+
+func (f *FunctionalMockAgent) WithModel(model string) agent.Agent { return f }
+
+func (f *FunctionalMockAgent) CommandLine() string { return "" }
 
 // mockHook overrides one mock daemon endpoint. It returns true if it handled
 // the request; false falls through to the mock state's default handler.
-type mockHook = func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool
+type mockHook = func(w http.ResponseWriter, r *http.Request, state *MockRefineState) bool
 
 // MockRefineHooks allows overriding specific endpoints in the mock refine handler.
 type MockRefineHooks struct {
@@ -149,28 +154,28 @@ type MockRefineHooks struct {
 	Routes map[string]http.HandlerFunc
 }
 
-// mockRefineState tracks state for simulating the full refine loop
-type mockRefineState struct {
-	mu            sync.Mutex
-	reviews       map[string]*storage.Review   // SHA -> review
-	jobs          map[int64]*storage.ReviewJob // jobID -> job
-	responses     map[int64][]storage.Response // jobID -> responses
+// MockRefineState tracks state for simulating the full refine loop
+type MockRefineState struct {
+	Mu            sync.Mutex
+	Reviews       map[string]*storage.Review   // SHA -> review
+	Jobs          map[int64]*storage.ReviewJob // JobID -> job
+	responses     map[int64][]storage.Response // JobID -> responses
 	closedIDs     []int64                      // job IDs that were closed
-	nextJobID     int64
+	NextJobID     int64
 	enqueuedRefs  []string // git refs that were enqueued for review
-	respondCalled []struct {
-		jobID     int64
+	RespondCalled []struct {
+		JobID     int64
 		responder string
 		response  string
 	}
 }
 
-func newMockRefineState() *mockRefineState {
-	return &mockRefineState{
-		reviews:   make(map[string]*storage.Review),
-		jobs:      make(map[int64]*storage.ReviewJob),
+func NewMockRefineState() *MockRefineState {
+	return &MockRefineState{
+		Reviews:   make(map[string]*storage.Review),
+		Jobs:      make(map[int64]*storage.ReviewJob),
 		responses: make(map[int64][]storage.Response),
-		nextJobID: 1,
+		NextJobID: 1,
 	}
 }
 
@@ -183,7 +188,7 @@ func mockMethodNotAllowed(w http.ResponseWriter) {
 	})
 }
 
-func (state *mockRefineState) handleStatus(w http.ResponseWriter, r *http.Request) {
+func (state *MockRefineState) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mockMethodNotAllowed(w)
 		return
@@ -193,7 +198,7 @@ func (state *mockRefineState) handleStatus(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-func (state *mockRefineState) handlePing(w http.ResponseWriter, r *http.Request) {
+func (state *MockRefineState) HandlePing(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mockMethodNotAllowed(w)
 		return
@@ -206,7 +211,7 @@ func (state *mockRefineState) handlePing(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (state *mockRefineState) handleReview(w http.ResponseWriter, r *http.Request) {
+func (state *MockRefineState) handleReview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mockMethodNotAllowed(w)
 		return
@@ -214,15 +219,15 @@ func (state *mockRefineState) handleReview(w http.ResponseWriter, r *http.Reques
 	sha := r.URL.Query().Get("sha")
 	jobIDStr := r.URL.Query().Get("job_id")
 
-	state.mu.Lock()
+	state.Mu.Lock()
 	var review *storage.Review
 	if sha != "" {
-		review = state.reviews[sha]
+		review = state.Reviews[sha]
 	} else if jobIDStr != "" {
 		var jobID int64
 		_, _ = fmt.Sscanf(jobIDStr, "%d", &jobID)
 		// Find review by job ID
-		for _, rev := range state.reviews {
+		for _, rev := range state.Reviews {
 			if rev.JobID == jobID {
 				review = rev
 				break
@@ -234,7 +239,7 @@ func (state *mockRefineState) handleReview(w http.ResponseWriter, r *http.Reques
 	if review != nil {
 		reviewCopy = *review
 	}
-	state.mu.Unlock()
+	state.Mu.Unlock()
 
 	if review == nil {
 		w.WriteHeader(http.StatusNotFound)
@@ -243,7 +248,7 @@ func (state *mockRefineState) handleReview(w http.ResponseWriter, r *http.Reques
 	_ = json.NewEncoder(w).Encode(reviewCopy)
 }
 
-func (state *mockRefineState) handleComments(w http.ResponseWriter, r *http.Request) {
+func (state *MockRefineState) handleComments(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mockMethodNotAllowed(w)
 		return
@@ -251,18 +256,18 @@ func (state *mockRefineState) handleComments(w http.ResponseWriter, r *http.Requ
 	jobIDStr := r.URL.Query().Get("job_id")
 	var jobID int64
 	_, _ = fmt.Sscanf(jobIDStr, "%d", &jobID)
-	state.mu.Lock()
+	state.Mu.Lock()
 	// Copy slice under lock before encoding
 	origResponses := state.responses[jobID]
 	responses := make([]storage.Response, len(origResponses))
 	copy(responses, origResponses)
-	state.mu.Unlock()
+	state.Mu.Unlock()
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"responses": responses,
 	})
 }
 
-func (state *mockRefineState) handleComment(w http.ResponseWriter, r *http.Request) {
+func (state *MockRefineState) handleComment(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		mockMethodNotAllowed(w)
 		return
@@ -273,9 +278,9 @@ func (state *mockRefineState) handleComment(w http.ResponseWriter, r *http.Reque
 		Response  string `json:"response"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	state.mu.Lock()
-	state.respondCalled = append(state.respondCalled, struct {
-		jobID     int64
+	state.Mu.Lock()
+	state.RespondCalled = append(state.RespondCalled, struct {
+		JobID     int64
 		responder string
 		response  string
 	}{req.JobID, req.Responder, req.Response})
@@ -287,13 +292,13 @@ func (state *mockRefineState) handleComment(w http.ResponseWriter, r *http.Reque
 		Response:  req.Response,
 	}
 	state.responses[req.JobID] = append(state.responses[req.JobID], resp)
-	state.mu.Unlock()
+	state.Mu.Unlock()
 
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func (state *mockRefineState) handleReviewClose(w http.ResponseWriter, r *http.Request) {
+func (state *MockRefineState) handleReviewClose(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		mockMethodNotAllowed(w)
 		return
@@ -303,22 +308,22 @@ func (state *mockRefineState) handleReviewClose(w http.ResponseWriter, r *http.R
 		Closed bool  `json:"closed"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	state.mu.Lock()
+	state.Mu.Lock()
 	if req.Closed {
 		state.closedIDs = append(state.closedIDs, req.JobID)
 		// Update the review in state
-		for _, rev := range state.reviews {
+		for _, rev := range state.Reviews {
 			if rev.JobID == req.JobID {
 				rev.Closed = true
 				break
 			}
 		}
 	}
-	state.mu.Unlock()
+	state.Mu.Unlock()
 	w.WriteHeader(http.StatusOK)
 }
 
-func (state *mockRefineState) handleEnqueue(w http.ResponseWriter, r *http.Request) {
+func (state *MockRefineState) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		mockMethodNotAllowed(w)
 		return
@@ -329,42 +334,42 @@ func (state *mockRefineState) handleEnqueue(w http.ResponseWriter, r *http.Reque
 		Agent    string `json:"agent"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	state.mu.Lock()
+	state.Mu.Lock()
 	state.enqueuedRefs = append(state.enqueuedRefs, req.GitRef)
 
 	job := &storage.ReviewJob{
-		ID:     state.nextJobID,
+		ID:     state.NextJobID,
 		GitRef: req.GitRef,
 		Agent:  req.Agent,
 		Status: storage.JobStatusDone,
 	}
-	state.jobs[job.ID] = job
-	state.nextJobID++
-	state.mu.Unlock()
+	state.Jobs[job.ID] = job
+	state.NextJobID++
+	state.Mu.Unlock()
 
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(job)
 }
 
-func (state *mockRefineState) handleJobs(w http.ResponseWriter, r *http.Request) {
+func (state *MockRefineState) handleJobs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mockMethodNotAllowed(w)
 		return
 	}
-	state.mu.Lock()
+	state.Mu.Lock()
 	var jobs []storage.ReviewJob
-	for _, job := range state.jobs {
+	for _, job := range state.Jobs {
 		jobs = append(jobs, *job)
 	}
-	state.mu.Unlock()
-	writeJobs(w, jobs)
+	state.Mu.Unlock()
+	WriteJobs(w, jobs)
 }
 
-// daemonFromHandler wraps a legacy http.Handler in a MockDaemon. Status and
+// DaemonFromHandler wraps a legacy http.Handler in a MockDaemon. Status and
 // ping keep the mock state's defaults.
-func daemonFromHandler(t *testing.T, handler http.Handler) *MockDaemon {
+func DaemonFromHandler(t *testing.T, handler http.Handler) *MockDaemon {
 	t.Helper()
-	serve := func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+	serve := func(w http.ResponseWriter, r *http.Request, _ *MockRefineState) bool {
 		handler.ServeHTTP(w, r)
 		return true
 	}
@@ -374,11 +379,11 @@ func daemonFromHandler(t *testing.T, handler http.Handler) *MockDaemon {
 	})
 }
 
-// removeAllDaemonFiles removes all daemon runtime files from the runtime
+// RemoveAllDaemonFiles removes all daemon runtime files from the runtime
 // directory. Tests use this to simulate daemon death: once the runtime
 // files are gone, GetDaemonEndpoint falls back to the ServerAddr global,
 // which can be pointed at a dead address.
-func removeAllDaemonFiles(t *testing.T) {
+func RemoveAllDaemonFiles(t *testing.T) {
 	t.Helper()
 	runtimeDir := daemon.RuntimeStore().Dir
 	if runtimeDir == "" {
@@ -397,8 +402,8 @@ func removeAllDaemonFiles(t *testing.T) {
 
 var chdirMutex sync.Mutex
 
-// runWithOutput runs a cobra command within a specific directory and returns its output.
-func runWithOutput(t *testing.T, dir string, fn func(cmd *cobra.Command) error) (string, error) {
+// RunWithOutput runs a cobra command within a specific directory and returns its output.
+func RunWithOutput(t *testing.T, dir string, fn func(cmd *cobra.Command) error) (string, error) {
 	t.Helper()
 
 	chdirMutex.Lock()
@@ -418,4 +423,14 @@ func runWithOutput(t *testing.T, dir string, fn func(cmd *cobra.Command) error) 
 	cmd.SetOut(&output)
 	err = fn(cmd)
 	return output.String(), err
+}
+
+// WriteJSON encodes data as JSON to the response writer.
+func WriteJSON(w http.ResponseWriter, data any) {
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+// WriteJobs writes the daemon's job list response.
+func WriteJobs(w http.ResponseWriter, jobs []storage.ReviewJob) {
+	WriteJSON(w, map[string]any{"jobs": append([]storage.ReviewJob{}, jobs...), "has_more": false})
 }

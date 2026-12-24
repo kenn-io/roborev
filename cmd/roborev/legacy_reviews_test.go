@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -23,7 +24,7 @@ import (
 func TestLegacyReviewCommands(t *testing.T) {
 	archiveID := uuid.New()
 	dbPath := filepath.Join(t.TempDir(), "reviews.db")
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -82,7 +83,7 @@ func TestLegacyReviewCommands(t *testing.T) {
 func TestLegacyReviewsResolvesDatabaseInCallerDirectory(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var target daemon.LegacyMaintenanceTarget
 		assert.NoError(t, json.UnmarshalRead(r.Body, &target))
 		assert.Equal(t, filepath.Join(dir, "reviews.db"), target.DB)
@@ -97,7 +98,7 @@ func TestLegacyReviewsResolvesDatabaseInCallerDirectory(t *testing.T) {
 }
 
 func TestLegacyReviewsExportSchemasAcceptFaithfulConversions(t *testing.T) {
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, err := w.Write([]byte(`{"sqlite_records":[],"postgres_records":[]}`))
 		assert.NoError(t, err)

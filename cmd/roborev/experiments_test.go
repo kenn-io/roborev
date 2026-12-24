@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -30,7 +31,7 @@ func setupExperimentServer(t *testing.T) (*storage.DB, *storage.Repo, *httptest.
 	t.Cleanup(func() { _ = server.Close() })
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
-	patchServerAddr(t, httpServer.URL)
+	clitest.PatchServerAddr(t, httpServer.URL)
 	return db, repo, httpServer
 }
 
@@ -42,7 +43,7 @@ workflows = ["ci"]
 [experiments.session-v1.config]
 reuse_review_session = true
 `
-	env := setupConfigEnv(t, definition, "")
+	env := clitest.SetupConfigEnv(t, definition, "")
 	global, err := config.LoadGlobal()
 	require.NoError(t, err)
 	selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{Global: global, Workflow: config.ExperimentWorkflowCI, Subject: config.ExperimentSubject{Repository: "example", Branch: "feature"}})
@@ -174,7 +175,7 @@ func TestExperimentsReport(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "Bearer "+key, r.Header.Get("Authorization"))
 				if r.URL.Path == "/api/ping" {
-					writeJSON(w, map[string]any{"ok": true, "service": "roborev"})
+					clitest.WriteJSON(w, map[string]any{"ok": true, "service": "roborev"})
 					return
 				}
 				requests++
@@ -199,10 +200,10 @@ func TestExperimentsReport(t *testing.T) {
 					_, _ = w.Write([]byte(tc.body))
 					return
 				}
-				writeJSON(w, experimentReportFixture())
+				clitest.WriteJSON(w, experimentReportFixture())
 			}))
 			t.Cleanup(srv.Close)
-			patchServerAddr(t, srv.URL)
+			clitest.PatchServerAddr(t, srv.URL)
 			cmd := reportExperimentCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
@@ -282,7 +283,7 @@ func TestFormatExperimentReport(t *testing.T) {
 }
 
 func TestReportExperimentGrammarPath(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	root := newRootCmd()
 	cmd := grammarCommand(t, root, "report experiment")
 	assert.False(t, cmd.Hidden)

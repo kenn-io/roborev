@@ -8,6 +8,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 )
 
 func TestReviewTypeFlagCompletion(t *testing.T) {
@@ -23,7 +25,7 @@ func TestReviewTypeFlagCompletion(t *testing.T) {
 }
 
 func TestAgentFlagCompletionIncludesNamedACPAgents(t *testing.T) {
-	env := setupConfigEnv(t,
+	env := clitest.SetupConfigEnv(t,
 		"[acp.goose]\ncommand = 'goose'\n",
 		"[acp.foo]\ncommand = 'foo-acp'\n",
 	)
@@ -40,7 +42,7 @@ func TestAgentFlagCompletionIncludesNamedACPAgents(t *testing.T) {
 }
 
 func TestAgentFlagCompletionDiscoversRepoACPAgentFromNestedDirectory(t *testing.T) {
-	env := setupConfigEnv(t, "", "[acp.goose]\ncommand = 'goose'\n")
+	env := clitest.SetupConfigEnv(t, "", "[acp.goose]\ncommand = 'goose'\n")
 	nested := filepath.Join(env.RepoDir, "nested", "directory")
 	require.NoError(t, os.MkdirAll(nested, 0o755))
 	t.Chdir(nested)
@@ -55,8 +57,8 @@ func TestAgentFlagCompletionDiscoversRepoACPAgentFromNestedDirectory(t *testing.
 }
 
 func TestAgentFlagCompletionUsesCommandRepoFlag(t *testing.T) {
-	env := setupConfigEnv(t, "", "[acp.goose]\ncommand = 'goose'\n")
-	other := setupConfigEnv(t, "", "[acp.foo]\ncommand = 'foo-acp'\n")
+	env := clitest.SetupConfigEnv(t, "", "[acp.goose]\ncommand = 'goose'\n")
+	other := clitest.SetupConfigEnv(t, "", "[acp.foo]\ncommand = 'foo-acp'\n")
 	t.Chdir(env.RepoDir)
 	cmd := reviewCmd()
 	require.NoError(t, cmd.Flags().Set("repo", other.RepoDir))

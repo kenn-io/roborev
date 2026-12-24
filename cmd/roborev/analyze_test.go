@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt/analyze"
@@ -26,8 +27,8 @@ import (
 )
 
 func TestExpandAndReadFilesGlobSkipsDirectoryLink(t *testing.T) {
-	root := writeTestFiles(t, map[string]string{"local.go": "package local\n"})
-	outside := writeTestFiles(t, map[string]string{"other.go": "package other\n"})
+	root := clitest.WriteTestFiles(t, map[string]string{"local.go": "package local\n"})
+	outside := clitest.WriteTestFiles(t, map[string]string{"other.go": "package other\n"})
 	if err := os.Symlink(outside, filepath.Join(root, "external")); err != nil {
 		t.Skipf("cannot create directory link: %v", err)
 	}
@@ -37,7 +38,7 @@ func TestExpandAndReadFilesGlobSkipsDirectoryLink(t *testing.T) {
 }
 
 func TestExpandAndReadFilesCheckoutCase(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	sha := repo.CommitFile("src/sample.go", "package src\n", "add sample")
 	root, err := pathresolve.EvalSymlinks(repo.Dir)
 	require.NoError(t, err)
@@ -52,7 +53,7 @@ func TestExpandAndReadFilesCheckoutCase(t *testing.T) {
 }
 
 func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	sha := repo.CommitFile("a.go", "package a\n", "add a")
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(repo.Dir, link); err != nil {
@@ -86,7 +87,7 @@ func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
 }
 
 func TestExpandAndReadFilesLinkedSubdir(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	sha := repo.CommitFile("src/pkg/app.go", "app", "add app")
 	root, err := pathresolve.EvalSymlinks(repo.Dir)
 	require.NoError(t, err)
@@ -105,7 +106,7 @@ func TestExpandAndReadFilesLinkedSubdir(t *testing.T) {
 }
 
 func TestExpandAndReadFilesLinkedAncestor(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("old/pkg/app.go", "old", "add old")
 	repo.WriteFile("app.go", "app")
 	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "old")))
@@ -127,7 +128,7 @@ func TestExpandAndReadFilesLinkedAncestor(t *testing.T) {
 }
 
 func TestExpandAndReadFilesGitIgnore(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("svc/app.go", "tracked", "add app")
 	repo.WriteFile(".gitignore", "app.go\n*.json\nlocal/\n")
 	repo.WriteFile("svc/app.go", "edited")
@@ -150,8 +151,8 @@ func TestExpandAndReadFilesGitIgnore(t *testing.T) {
 }
 
 func TestExpandAndReadFilesNestedRepos(t *testing.T) {
-	repo := newTestGitRepo(t)
-	source := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
+	source := clitest.NewGitRepo(t)
 	source.CommitFile("app.go", "tracked", "add app")
 	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "sub")
 	repo.WriteFile(".gitignore", "clone/\n")
@@ -177,8 +178,8 @@ func TestExpandAndReadFilesNestedRepos(t *testing.T) {
 }
 
 func TestExpandAndReadFilesSubmoduleWithoutGit(t *testing.T) {
-	repo := newTestGitRepo(t)
-	source := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
+	source := clitest.NewGitRepo(t)
 	source.CommitFile("app.go", "tracked", "add app")
 	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "sub")
 	require.NoError(t, os.Remove(filepath.Join(repo.Dir, "sub", ".git")))
@@ -190,13 +191,13 @@ func TestExpandAndReadFilesSubmoduleWithoutGit(t *testing.T) {
 }
 
 func TestExpandAndReadFilesCheckoutInPlainFolder(t *testing.T) {
-	dir := writeTestFiles(t, map[string]string{
+	dir := clitest.WriteTestFiles(t, map[string]string{
 		"app/.gitignore":       "credentials.json\n",
 		"app/app.go":           "app",
 		"app/credentials.json": "private",
 		"lib/lib.go":           "lib",
 	})
-	newTestGitRepo(t).Run("init", filepath.Join(dir, "app"))
+	clitest.NewGitRepo(t).Run("init", filepath.Join(dir, "app"))
 
 	for _, pattern := range []string{".", "./..."} {
 		files, err := expandAndReadFiles(t.Context(), dir, dir, []string{pattern})
@@ -209,7 +210,7 @@ func TestExpandAndReadFilesCheckoutInPlainFolder(t *testing.T) {
 }
 
 func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.WriteFile(".gitignore", "clone/\n")
 	repo.Run("init", "clone")
 	repo.WriteFile("clone/app.go", "private")
@@ -234,7 +235,7 @@ func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
 }
 
 func TestExpandAndReadFilesGlobSkipsIgnoredFileReplacingFolder(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("data.json/app.go", "app", "add app")
 	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "data.json")))
 	repo.WriteFile(".gitignore", "data.json\n")
@@ -247,7 +248,7 @@ func TestExpandAndReadFilesGlobSkipsIgnoredFileReplacingFolder(t *testing.T) {
 }
 
 func TestExpandAndReadFilesFolderBecameFile(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("old/app.go", "app", "add app")
 	repo.CommitFile("old/pkg/app.go", "app", "add pkg")
 	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "old")))
@@ -263,7 +264,7 @@ func TestExpandAndReadFilesColon(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("colon in filename")
 	}
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.WriteFile(".gitignore", "*.go\n")
 	repo.WriteFile(":private.go", "private")
 	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"."})
@@ -272,7 +273,7 @@ func TestExpandAndReadFilesColon(t *testing.T) {
 }
 
 func TestExpandAndReadFilesLinks(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("old/app.go", "app", "add app")
 	repo.WriteFile(".gitignore", "private/\n")
 	repo.WriteFile("private/app.go", "secret")
@@ -298,7 +299,7 @@ func TestExpandAndReadFilesLinks(t *testing.T) {
 }
 
 func TestExpandAndReadFilesGlobbedLinks(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.WriteFile(".gitignore", "private/\n")
 	repo.WriteFile("private/app.go", "secret")
 	repo.WriteFile("app.go", "app")
@@ -313,7 +314,7 @@ func TestExpandAndReadFilesGlobbedLinks(t *testing.T) {
 }
 
 func TestExpandAndReadFilesDirectoryCase(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("src/app.go", "app", "add app")
 	want := map[string]string{filepath.Join("SRC", "app.go"): "app"}
 	if _, err := os.Stat(filepath.Join(repo.Dir, "SRC")); os.IsNotExist(err) {
@@ -328,7 +329,7 @@ func TestExpandAndReadFilesDirectoryCase(t *testing.T) {
 }
 
 func TestExpandAndReadFilesExcludedPermissions(t *testing.T) {
-	dir := writeTestFiles(t, map[string]string{"app.go": "app", "vendor/lib.go": "lib"})
+	dir := clitest.WriteTestFiles(t, map[string]string{"app.go": "app", "vendor/lib.go": "lib"})
 	locked := filepath.Join(dir, "vendor")
 	require.NoError(t, os.Chmod(locked, 0))
 	t.Cleanup(func() { require.NoError(t, os.Chmod(locked, 0o700)) })
@@ -350,12 +351,12 @@ func TestExpandAndReadFilesPlainLinks(t *testing.T) {
 }
 
 func TestExpandAndReadFilesUnrelatedPaths(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("locked/app.go", "locked", "add locked")
 	repo.WriteFile("svc/app.go", "app")
 	repo.Run("init", "broken")
 	repo.WriteFile("broken/.git/config", "[")
-	plain := writeTestFiles(t, map[string]string{"svc/app.go": "app", "locked/app.go": "locked"})
+	plain := clitest.WriteTestFiles(t, map[string]string{"svc/app.go": "app", "locked/app.go": "locked"})
 	for _, dir := range []string{repo.Dir, plain} {
 		locked := filepath.Join(dir, "locked")
 		require.NoError(t, os.Chmod(locked, 0))
@@ -370,7 +371,7 @@ func TestExpandAndReadFilesUnrelatedPaths(t *testing.T) {
 
 func TestExpandAndReadFilesInaccessibleLiteral(t *testing.T) {
 	const path = "pages/[id]/index.tsx"
-	dir := writeTestFiles(t, map[string]string{path: "literal", "pages/i/index.tsx": "other"})
+	dir := clitest.WriteTestFiles(t, map[string]string{path: "literal", "pages/i/index.tsx": "other"})
 	locked := filepath.Join(dir, "pages/[id]")
 	require.NoError(t, os.Chmod(locked, 0))
 	t.Cleanup(func() { require.NoError(t, os.Chmod(locked, 0o700)) })
@@ -383,7 +384,7 @@ func TestExpandAndReadFilesInaccessibleLiteral(t *testing.T) {
 }
 
 func TestExpandAndReadFiles(t *testing.T) {
-	tmpDir := writeTestFiles(t, map[string]string{
+	tmpDir := clitest.WriteTestFiles(t, map[string]string{
 		"pages/[id]/index.tsx": "literal",
 		"pages/i/index.tsx":    "other",
 		"pages/d/index.tsx":    "third",
@@ -474,7 +475,7 @@ func TestExpandAndReadFiles(t *testing.T) {
 }
 
 func TestExpandAndReadFilesDanglingBracketedLink(t *testing.T) {
-	dir := writeTestFiles(t, map[string]string{"i.go": "other"})
+	dir := clitest.WriteTestFiles(t, map[string]string{"i.go": "other"})
 	if err := os.Symlink("missing.go", filepath.Join(dir, "[id].go")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
@@ -484,7 +485,7 @@ func TestExpandAndReadFilesDanglingBracketedLink(t *testing.T) {
 }
 
 func TestExpandAndReadFilesGlobInBracketedDir(t *testing.T) {
-	dir := writeTestFiles(t, map[string]string{
+	dir := clitest.WriteTestFiles(t, map[string]string{
 		"[id]/index.tsx": "literal",
 		"i/index.tsx":    "other",
 	})
@@ -498,7 +499,7 @@ func TestExpandAndReadFilesGlobInEscapedDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows uses backslashes as separators")
 	}
-	dir := writeTestFiles(t, map[string]string{"my dir/main.go": "source"})
+	dir := clitest.WriteTestFiles(t, map[string]string{"my dir/main.go": "source"})
 	files, err := expandAndReadFiles(t.Context(), dir, dir, []string{`my\ dir/*.go`})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"my dir/main.go": "source"}, files)
@@ -515,7 +516,7 @@ func TestExpandAndReadFilesGlobInLiteralDir(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			dir := writeTestFiles(t, map[string]string{
+			dir := clitest.WriteTestFiles(t, map[string]string{
 				workDir + "/main.go": "literal",
 				"abc/other.go":       "other",
 			})
@@ -528,7 +529,7 @@ func TestExpandAndReadFilesGlobInLiteralDir(t *testing.T) {
 }
 
 func TestExpandAndReadFilesHiddenRoot(t *testing.T) {
-	dir := writeTestFiles(t, map[string]string{
+	dir := clitest.WriteTestFiles(t, map[string]string{
 		".dotfiles/main.go":           "package main",
 		".dotfiles/.hidden/secret.go": "package hidden",
 	})
@@ -539,7 +540,7 @@ func TestExpandAndReadFilesHiddenRoot(t *testing.T) {
 }
 
 func TestExpandAndReadFilesJavaScriptModules(t *testing.T) {
-	tmpDir := writeTestFiles(t, map[string]string{
+	tmpDir := clitest.WriteTestFiles(t, map[string]string{
 		"lib/index.mjs": "export default 1",
 		"lib/index.cjs": "module.exports = 1",
 	})
@@ -551,7 +552,7 @@ func TestExpandAndReadFilesJavaScriptModules(t *testing.T) {
 }
 
 func TestExpandAndReadFilesRecursive(t *testing.T) {
-	tmpDir := writeTestFiles(t, map[string]string{
+	tmpDir := clitest.WriteTestFiles(t, map[string]string{
 		"main.go":           "package main",
 		"cmd/app/app.go":    "package app",
 		"internal/util.go":  "package internal",
@@ -578,7 +579,7 @@ func TestExpandAndReadFiles_ShellExpanded(t *testing.T) {
 	// Simulate shell-expanded globs: the shell expands *.go in a subdirectory
 	// into individual relative file paths like "helper.go", "helper_test.go".
 	// workDir is the subdirectory where the shell ran; repoRoot is the repo root.
-	tmpDir := writeTestFiles(t, map[string]string{
+	tmpDir := clitest.WriteTestFiles(t, map[string]string{
 		"main.go":            "package main\n",
 		"sub/helper.go":      "package sub\n",
 		"sub/helper_test.go": "package sub\n// test\n",
@@ -598,7 +599,7 @@ func TestExpandAndReadFiles_ShellExpanded(t *testing.T) {
 func TestExpandAndReadFiles_RecursiveFromSubdir(t *testing.T) {
 	// ./... should walk from repoRoot and return all source files,
 	// even when workDir is a subdirectory.
-	tmpDir := writeTestFiles(t, map[string]string{
+	tmpDir := clitest.WriteTestFiles(t, map[string]string{
 		"main.go":       "package main\n",
 		"sub/helper.go": "package sub\n",
 	})
@@ -704,18 +705,18 @@ func TestWaitForAnalysisJob_Timeout(t *testing.T) {
 	// Test that context timeout is respected
 	// JobIDStart: 43 means the initial job ID (without enqueue) is 42.
 	// DoneAfterPolls: 999 ensures it stays "queued" long enough for timeout.
-	ts, _ := newMockServer(t, MockServerOpts{
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		JobIDStart:     43,
 		DoneAfterPolls: 999,
 	})
-	// patchServerAddr not strictly needed as we pass ts.URL to waitForAnalysisJob,
+	// PatchServerAddr not strictly needed as we pass ts.URL to waitForAnalysisJob,
 	// but good practice if waitForAnalysisJob used the global.
 	// Here waitForAnalysisJob takes the url arg.
 
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the job stays queued, so only the context ends the poll
 	defer cancel()
 
-	_, err := waitForAnalysisJob(ctx, mustParseEndpoint(t, ts.URL), 42)
+	_, err := waitForAnalysisJob(ctx, clitest.MustParseEndpoint(t, ts.URL), 42)
 	require.Error(t, err, "expected timeout error")
 	require.ErrorContains(t, err, "context deadline exceeded", "expected context deadline error")
 }
@@ -753,7 +754,7 @@ func TestMarkJobClosed(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ts := mockCloseServer(t, 123, tt.statusCode)
 			defer ts.Close()
-			patchServerAddr(t, ts.URL)
+			clitest.PatchServerAddr(t, ts.URL)
 
 			err := markJobClosed(t.Context(), ts.URL, 123)
 
@@ -771,7 +772,7 @@ func TestRunFixAgent(t *testing.T) {
 	tmpDir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, ".git"), 0o755))
 
-	cmd, output := newTestCmd(t)
+	cmd, output := clitest.NewTestCmd(t)
 
 	// Use the built-in test agent
 	err := runFixAgent(cmd, tmpDir, "test", "", "fast", "Fix the issues", false)
@@ -817,7 +818,7 @@ func TestBuildCommitPromptWithCommitMetadata(t *testing.T) {
 }
 
 func TestListAnalysisTypes(t *testing.T) {
-	cmd, output := newTestCmd(t)
+	cmd, output := clitest.NewTestCmd(t)
 
 	err := listAnalysisTypes(cmd)
 	require.NoError(t, err, "listAnalysisTypes failed: %v")
@@ -844,7 +845,7 @@ func TestListAnalysisTypes(t *testing.T) {
 }
 
 func TestShowAnalysisPrompt(t *testing.T) {
-	cmd, output := newTestCmd(t)
+	cmd, output := clitest.NewTestCmd(t)
 
 	err := showAnalysisPrompt(cmd, "test-fixtures")
 	require.NoError(t, err, "showAnalysisPrompt failed")
@@ -866,7 +867,7 @@ func TestShowAnalysisPrompt(t *testing.T) {
 }
 
 func TestShowAnalysisPromptUnknown(t *testing.T) {
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 
 	err := showAnalysisPrompt(cmd, "unknown-type")
 	require.Error(t, err, "expected error for unknown type")
@@ -901,7 +902,7 @@ func perFileJobs(t *testing.T, first, second storage.JobStatus) http.HandlerFunc
 			return
 		}
 		polled[job.ID-1].Store(true)
-		writeJobs(w, []storage.ReviewJob{job})
+		clitest.WriteJobs(w, []storage.ReviewJob{job})
 	}
 }
 
@@ -915,14 +916,14 @@ func TestPerFileAnalysisWait(t *testing.T) {
 		{storage.JobStatusCanceled, true, "job 1: prompt was canceled"},
 	} {
 		t.Run(string(tc.first), func(t *testing.T) {
-			ts, _ := newMockServer(t, MockServerOpts{
+			ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 				OnJobs: perFileJobs(t, tc.first, storage.JobStatusDone),
 			})
-			patchServerAddr(t, ts.URL)
-			cmd, output := newTestCmd(t)
+			clitest.PatchServerAddr(t, ts.URL)
+			cmd, output := clitest.NewTestCmd(t)
 			files := map[string]string{"a.go": "package a", "b.go": "package b"}
 			opts := analyzeOptions{wait: true, quiet: tc.quiet}
-			err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize)
+			err := runPerFileAnalysis(t.Context(), cmd, clitest.MustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize)
 
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.NotContains(t, err.Error(), "job 2")
@@ -936,13 +937,13 @@ func TestPerFileAnalysisWait(t *testing.T) {
 }
 
 func TestPerFileAnalysisFix(t *testing.T) {
-	ts, _ := newMockServer(t, MockServerOpts{
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		OnJobs: perFileJobs(t, storage.JobStatusFailed, storage.JobStatusCanceled),
 	})
-	patchServerAddr(t, ts.URL)
-	cmd, output := newTestCmd(t)
+	clitest.PatchServerAddr(t, ts.URL)
+	cmd, output := clitest.NewTestCmd(t)
 	files := map[string]string{"a.go": "package a", "b.go": "package b"}
-	err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, analyzeOptions{fix: true}, config.DefaultMaxPromptSize)
+	err := runPerFileAnalysis(t.Context(), cmd, clitest.MustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, analyzeOptions{fix: true}, config.DefaultMaxPromptSize)
 
 	require.ErrorContains(t, err, "job 1 (a.go): analysis failed")
 	require.ErrorContains(t, err, "job 2 (b.go): analysis failed")
@@ -950,9 +951,9 @@ func TestPerFileAnalysisFix(t *testing.T) {
 }
 
 func TestPerFileAnalysis(t *testing.T) {
-	ts, state := newMockServer(t, MockServerOpts{})
+	ts, state := clitest.NewMockServer(t, clitest.MockServerOpts{})
 
-	tmpDir := writeTestFiles(t, map[string]string{
+	tmpDir := clitest.WriteTestFiles(t, map[string]string{
 		"a.go": "package a\n",
 		"b.go": "package b\n",
 		"c.go": "package c\n",
@@ -961,10 +962,10 @@ func TestPerFileAnalysis(t *testing.T) {
 	files, err := expandAndReadFiles(t.Context(), tmpDir, tmpDir, []string{"*.go"})
 	require.NoError(t, err, "expandAndReadFiles")
 
-	cmd, output := newTestCmd(t)
+	cmd, output := clitest.NewTestCmd(t)
 
 	analysisType := analyze.GetType("refactor")
-	err = runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), tmpDir, analysisType, files, analyzeOptions{quiet: false}, config.DefaultMaxPromptSize)
+	err = runPerFileAnalysis(t.Context(), cmd, clitest.MustParseEndpoint(t, ts.URL), tmpDir, analysisType, files, analyzeOptions{quiet: false}, config.DefaultMaxPromptSize)
 	require.NoError(t, err, "runPerFileAnalysis")
 
 	// Should have created 3 jobs (one per file)
@@ -978,7 +979,7 @@ func TestPerFileAnalysis(t *testing.T) {
 func TestEnqueueAnalysisJob(t *testing.T) {
 	for _, fix := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fix=%t", fix), func(t *testing.T) {
-			ts, _ := newMockServer(t, MockServerOpts{
+			ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 				JobIDStart: 42,
 				OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
 					var req daemon.EnqueueRequest
@@ -995,7 +996,7 @@ func TestEnqueueAnalysisJob(t *testing.T) {
 				},
 			})
 
-			job, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), "/repo", "test prompt", "", "test-fixtures", nil, analyzeOptions{agentName: "test", fix: fix})
+			job, err := enqueueAnalysisJob(t.Context(), clitest.MustParseEndpoint(t, ts.URL), "/repo", "test prompt", "", "test-fixtures", nil, analyzeOptions{agentName: "test", fix: fix})
 			require.NoError(t, err, "enqueueAnalysisJob")
 
 			assert.Equal(t, int64(42), job.ID, "job.ID")
@@ -1005,7 +1006,7 @@ func TestEnqueueAnalysisJob(t *testing.T) {
 
 func TestEnqueueAnalysisJobRecordsMetadata(t *testing.T) {
 	var got daemon.EnqueueRequest
-	ts, _ := newMockServer(t, MockServerOpts{
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
 			w.WriteHeader(http.StatusCreated)
@@ -1014,7 +1015,7 @@ func TestEnqueueAnalysisJobRecordsMetadata(t *testing.T) {
 	})
 
 	_, err := enqueueAnalysisJob(
-		t.Context(), mustParseEndpoint(t, ts.URL), "/repo", "prompt", "", "refactor",
+		t.Context(), clitest.MustParseEndpoint(t, ts.URL), "/repo", "prompt", "", "refactor",
 		[]string{filepath.Join("pkg", "b.go"), filepath.Join("pkg", "a.go")},
 		analyzeOptions{analysisCommitSHA: "head-sha"},
 	)
@@ -1023,7 +1024,7 @@ func TestEnqueueAnalysisJobRecordsMetadata(t *testing.T) {
 	assert.Equal(t, []string{"pkg/a.go", "pkg/b.go"}, got.AnalysisFiles)
 	assert.Equal(t, "head-sha", got.AnalysisCommitSHA)
 
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	sha := repo.CommitFile("a.go", "package a\n", "add a")
 	assert.Equal(t, sha, analysisCommitSHAForFiles(t.Context(), repo.Dir, map[string]string{
 		"a.go": "package a\n",
@@ -1038,7 +1039,7 @@ func TestEnqueueAnalysisJobRecordsMetadata(t *testing.T) {
 }
 
 func TestRunAnalysisFromSymlinkedSubdir(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	sha := repo.CommitFile("src/app.go", "package app\n", "add app")
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(filepath.Join(repo.Dir, "src"), link); err != nil {
@@ -1047,8 +1048,8 @@ func TestRunAnalysisFromSymlinkedSubdir(t *testing.T) {
 	t.Chdir(link)
 
 	var got daemon.EnqueueRequest
-	NewMockDaemon(t, MockRefineHooks{
-		OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 				http.Error(w, "invalid request", http.StatusBadRequest)
 				return true
@@ -1058,7 +1059,7 @@ func TestRunAnalysisFromSymlinkedSubdir(t *testing.T) {
 			return true
 		},
 	})
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 	cmd.SetContext(t.Context())
 	require.NoError(t, runAnalysis(cmd, "refactor", []string{"app.go"}, analyzeOptions{quiet: true}))
 	assert.Equal(t, []string{"src/app.go"}, got.AnalysisFiles)
@@ -1069,7 +1070,7 @@ func TestAnalysisAttributionModes(t *testing.T) {
 	capture := func(t *testing.T, run func(daemon.DaemonEndpoint) error) []daemon.EnqueueRequest {
 		t.Helper()
 		requests := make([]daemon.EnqueueRequest, 0, 2)
-		ts, _ := newMockServer(t, MockServerOpts{
+		ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 			OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
 				var req daemon.EnqueueRequest
 				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
@@ -1082,15 +1083,15 @@ func TestAnalysisAttributionModes(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(storage.ReviewJob{ID: int64(len(requests)), Agent: "test", Status: storage.JobStatusQueued})
 			},
 		})
-		require.NoError(t, run(mustParseEndpoint(t, ts.URL)))
+		require.NoError(t, run(clitest.MustParseEndpoint(t, ts.URL)))
 		return requests
 	}
 
 	t.Run("single embedded", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		sha := repo.CommitFile("a.go", "package a\n", "add a")
 		requests := capture(t, func(ep daemon.DaemonEndpoint) error {
-			cmd, _ := newTestCmd(t)
+			cmd, _ := clitest.NewTestCmd(t)
 			return runSingleAnalysis(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), map[string]string{"a.go": "package a\n"}, analyzeOptions{quiet: true}, config.DefaultMaxPromptSize)
 		})
 		require.Len(t, requests, 1)
@@ -1099,12 +1100,12 @@ func TestAnalysisAttributionModes(t *testing.T) {
 	})
 
 	t.Run("per-file embedded", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.CommitFile("a.go", "package a\n", "add a")
 		repo.CommitFile("b.go", "package b\n", "add b")
 		sha := repo.HeadSHA()
 		requests := capture(t, func(ep daemon.DaemonEndpoint) error {
-			cmd, _ := newTestCmd(t)
+			cmd, _ := clitest.NewTestCmd(t)
 			return runPerFileAnalysis(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), map[string]string{
 				"a.go": "package a\n",
 				"b.go": "package b\n",
@@ -1121,7 +1122,7 @@ func TestAnalysisAttributionModes(t *testing.T) {
 		sha := repo.HeadSHA()
 		repo.Checkout("main")
 
-		cmd, _ := newTestCmd(t)
+		cmd, _ := clitest.NewTestCmd(t)
 		opts := analyzeOptions{branch: "feature", baseBranch: "main", quiet: true}
 		files, revision, err := getBranchFiles(t.Context(), cmd, repo.Dir, opts)
 		require.NoError(t, err)
@@ -1145,7 +1146,7 @@ func TestAnalysisAttributionModes(t *testing.T) {
 	})
 
 	t.Run("dirty and path-only inputs leave SHA empty", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		sha := repo.CommitFile("a.go", "package a\n", "add a")
 		require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "a.go"), []byte("dirty\n"), 0o644))
 		for _, tc := range []struct {
@@ -1158,7 +1159,7 @@ func TestAnalysisAttributionModes(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				requests := capture(t, func(ep daemon.DaemonEndpoint) error {
-					cmd, _ := newTestCmd(t)
+					cmd, _ := clitest.NewTestCmd(t)
 					return runSingleAnalysis(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), tc.files, analyzeOptions{analysisCommitSHA: sha, quiet: true}, tc.max)
 				})
 				require.Len(t, requests, 1)
@@ -1169,11 +1170,11 @@ func TestAnalysisAttributionModes(t *testing.T) {
 }
 
 func TestEnqueueSecurityAnalysisJobUsesSecurityReviewType(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("main.go", "package main", "initial")
 
 	var gotReviewType string
-	ts, _ := newMockServer(t, MockServerOpts{
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
 			var req daemon.EnqueueRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -1188,14 +1189,14 @@ func TestEnqueueSecurityAnalysisJobUsesSecurityReviewType(t *testing.T) {
 		},
 	})
 
-	_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "test prompt", "", "security", nil, analyzeOptions{agentName: "test"})
+	_, err := enqueueAnalysisJob(t.Context(), clitest.MustParseEndpoint(t, ts.URL), repo.Dir, "test prompt", "", "security", nil, analyzeOptions{agentName: "test"})
 	require.NoError(t, err, "enqueueAnalysisJob")
 
 	assert.Equal(t, "security", gotReviewType, "security analysis should resolve security workflow config")
 }
 
 func TestEnqueueAnalysisJobAppliesAnalyzeConfig(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("main.go", "package main", "initial")
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".roborev.toml"), []byte(`
 [analyze.refactor]
@@ -1205,7 +1206,7 @@ reasoning = "low"
 `), 0o644))
 
 	var got daemon.EnqueueRequest
-	ts, _ := newMockServer(t, MockServerOpts{
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
 			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&got)) {
 				w.WriteHeader(http.StatusBadRequest)
@@ -1221,7 +1222,7 @@ reasoning = "low"
 		},
 	})
 
-	_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "test prompt", "", "refactor", nil, analyzeOptions{})
+	_, err := enqueueAnalysisJob(t.Context(), clitest.MustParseEndpoint(t, ts.URL), repo.Dir, "test prompt", "", "refactor", nil, analyzeOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, "gemini", got.Agent)
 	assert.Equal(t, "low", got.Reasoning)
@@ -1230,14 +1231,14 @@ reasoning = "low"
 
 func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 	// Create a real git repo so GetCurrentBranch returns a known value
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.SetHeadBranch("test-current")
 	repo.CommitFile("init.go", "package main", "initial")
 
 	captureBranch := func(t *testing.T) (mock *httptest.Server, gotBranch *string) {
 		t.Helper()
 		var branch string
-		ts, _ := newMockServer(t, MockServerOpts{
+		ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 			OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
 				var req daemon.EnqueueRequest
 				_ = json.NewDecoder(r.Body).Decode(&req)
@@ -1252,7 +1253,7 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 	t.Run("no branch flag uses current branch", func(t *testing.T) {
 		ts, gotBranch := captureBranch(t)
 
-		_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", nil, analyzeOptions{})
+		_, err := enqueueAnalysisJob(t.Context(), clitest.MustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", nil, analyzeOptions{})
 		require.NoError(t, err, "enqueueAnalysisJob")
 		assert.Equal(t, "test-current", *gotBranch, "expected branch 'test-current'")
 	})
@@ -1260,7 +1261,7 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 	t.Run("branch=HEAD uses current branch", func(t *testing.T) {
 		ts, gotBranch := captureBranch(t)
 
-		_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", nil, analyzeOptions{branch: "HEAD"})
+		_, err := enqueueAnalysisJob(t.Context(), clitest.MustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", nil, analyzeOptions{branch: "HEAD"})
 		require.NoError(t, err, "enqueueAnalysisJob")
 		assert.Equal(t, "test-current", *gotBranch, "expected branch 'test-current'")
 	})
@@ -1268,14 +1269,14 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 	t.Run("named branch overrides current branch", func(t *testing.T) {
 		ts, gotBranch := captureBranch(t)
 
-		_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", nil, analyzeOptions{branch: "feature-xyz"})
+		_, err := enqueueAnalysisJob(t.Context(), clitest.MustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", nil, analyzeOptions{branch: "feature-xyz"})
 		require.NoError(t, err, "enqueueAnalysisJob")
 		assert.Equal(t, "feature-xyz", *gotBranch, "expected branch 'feature-xyz'")
 	})
 }
 
-func setupBranchTestRepo(t *testing.T) *TestGitRepo {
-	repo := newTestGitRepo(t)
+func setupBranchTestRepo(t *testing.T) *clitest.GitRepo {
+	repo := clitest.NewGitRepo(t)
 	repo.SetHeadBranch("main")
 	repo.CommitFile("base.go", "package main", "base")
 
@@ -1296,7 +1297,7 @@ func TestGetBranchFilesNonUTF8Path(t *testing.T) {
 			blob := strings.TrimSpace(repo.Run("rev-parse", "HEAD:new.go"))
 			repo.Run("update-index", "--add", "--cacheinfo", "100644", blob, "zz\xff"+ext)
 			repo.Run("commit", "-m", "add non-UTF-8 name")
-			cmd, _ := newTestCmd(t)
+			cmd, _ := clitest.NewTestCmd(t)
 
 			files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main"})
 			if ext == ".md" {
@@ -1313,7 +1314,7 @@ func TestGetBranchFilesNonUTF8Path(t *testing.T) {
 }
 
 func TestGetBranchFiles(t *testing.T) {
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 
 	t.Run("fix refuses another branch", func(t *testing.T) {
 		repo := setupBranchTestRepo(t)
@@ -1349,7 +1350,7 @@ func TestGetBranchFiles(t *testing.T) {
 	})
 
 	t.Run("includes JavaScript modules and skips documentation", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.SetHeadBranch("main")
 		repo.CommitFile("old.mjs", "export default 0", "add old module")
 		repo.CheckoutNewBranch("modules")
@@ -1383,7 +1384,7 @@ func TestGetBranchFiles(t *testing.T) {
 	})
 
 	t.Run("uses exact paths surviving on the named branch", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.SetHeadBranch("main")
 		repo.CommitFile("rule.go", "package neighbor", "add unchanged neighbor")
 		repo.CommitFile("old.go", "package old", "add old file")
@@ -1446,7 +1447,7 @@ func TestGetBranchFiles(t *testing.T) {
 		// Feature branch tracks upstream/main; merge-base must be taken
 		// against upstream/main, not origin/main, so commits already
 		// merged upstream aren't re-analyzed.
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.SetHeadBranch("main")
 		staleOriginSHA := repo.CommitFile("a.go", "package main", "u1")
 		upstreamSHA := repo.CommitFile("b.go", "package main", "u2")
@@ -1475,7 +1476,7 @@ func TestGetBranchFiles(t *testing.T) {
 	})
 
 	t.Run("blocks local main tracking non-origin upstream", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.SetHeadBranch("main")
 		mainSHA := repo.CommitFile("a.go", "package main", "initial")
 		repo.AddRemote("upstream", "/dev/null")
@@ -1527,15 +1528,15 @@ func TestAnalyzeBranchFlagValidation(t *testing.T) {
 
 func TestAnalyzeJSONOutput(t *testing.T) {
 	t.Run("invalid UTF-8 filename", func(t *testing.T) {
-		ts, _ := newMockServer(t, MockServerOpts{Agent: "test-agent"})
-		ep := mustParseEndpoint(t, ts.URL)
+		ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{Agent: "test-agent"})
+		ep := clitest.MustParseEndpoint(t, ts.URL)
 		files := map[string]string{"b\xff\xfe.go": "package b"}
 		for _, perFile := range []bool{false, true} {
 			run := runSingleAnalysis
 			if perFile {
 				run = runPerFileAnalysis
 			}
-			cmd, output := newTestCmd(t)
+			cmd, output := clitest.NewTestCmd(t)
 			require.NoError(t, run(t.Context(), cmd, ep, t.TempDir(), analyze.GetType("refactor"), files, analyzeOptions{jsonOutput: true}, config.DefaultMaxPromptSize))
 			var result AnalyzeResult
 			require.NoError(t, json.Unmarshal(output.Bytes(), &result))
@@ -1548,16 +1549,16 @@ func TestAnalyzeJSONOutput(t *testing.T) {
 	})
 
 	t.Run("single analysis JSON output", func(t *testing.T) {
-		ts, _ := newMockServer(t, MockServerOpts{Agent: "test-agent"})
+		ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{Agent: "test-agent"})
 
-		tmpDir := writeTestFiles(t, map[string]string{"test.go": "package main"})
+		tmpDir := clitest.WriteTestFiles(t, map[string]string{"test.go": "package main"})
 
 		files := map[string]string{"test.go": "package main"}
 		analysisType := analyze.GetType("refactor")
 
-		cmd, output := newTestCmd(t)
+		cmd, output := clitest.NewTestCmd(t)
 
-		err := runSingleAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), tmpDir, analysisType, files, analyzeOptions{jsonOutput: true}, config.DefaultMaxPromptSize)
+		err := runSingleAnalysis(t.Context(), cmd, clitest.MustParseEndpoint(t, ts.URL), tmpDir, analysisType, files, analyzeOptions{jsonOutput: true}, config.DefaultMaxPromptSize)
 		require.NoError(t, err, "runSingleAnalysis: %v")
 
 		var result AnalyzeResult
@@ -1571,20 +1572,20 @@ func TestAnalyzeJSONOutput(t *testing.T) {
 	})
 
 	t.Run("per-file analysis JSON output", func(t *testing.T) {
-		ts, _ := newMockServer(t, MockServerOpts{Agent: "test-agent"})
+		ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{Agent: "test-agent"})
 
 		files := map[string]string{
 			"a.go": "package a",
 			"b.go": "package b",
 			"c.go": "package c",
 		}
-		tmpDir := writeTestFiles(t, files)
+		tmpDir := clitest.WriteTestFiles(t, files)
 
 		analysisType := analyze.GetType("complexity")
 
-		cmd, output := newTestCmd(t)
+		cmd, output := clitest.NewTestCmd(t)
 
-		err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), tmpDir, analysisType, files, analyzeOptions{jsonOutput: true}, config.DefaultMaxPromptSize)
+		err := runPerFileAnalysis(t.Context(), cmd, clitest.MustParseEndpoint(t, ts.URL), tmpDir, analysisType, files, analyzeOptions{jsonOutput: true}, config.DefaultMaxPromptSize)
 		require.NoError(t, err, "runPerFileAnalysis")
 
 		var result AnalyzeResult
@@ -1612,7 +1613,7 @@ func assertFilesExist(t *testing.T, files map[string]string, wantKeys []string) 
 }
 
 func TestEnqueueAnalysisJobInvalidUTF8(t *testing.T) {
-	ts, _ := newMockServer(t, MockServerOpts{
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
 			var req daemon.EnqueueRequest
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
@@ -1623,7 +1624,7 @@ func TestEnqueueAnalysisJobInvalidUTF8(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(storage.ReviewJob{ID: 42})
 		},
 	})
-	ep := mustParseEndpoint(t, ts.URL)
+	ep := clitest.MustParseEndpoint(t, ts.URL)
 	_, err := enqueueAnalysisJob(t.Context(), ep, "/repo", "caf\xe9", "", "refactor", []string{"b\xe9.go"}, analyzeOptions{agentName: "test", analysisCommitSHA: "head-sha"})
 	require.NoError(t, err)
 	_, err = enqueueAnalysisJob(t.Context(), ep, "/repo", "prompt", "", "refactor", nil, analyzeOptions{agentName: "test", branch: "caf\xe9"})

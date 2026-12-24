@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -22,7 +23,7 @@ import (
 )
 
 func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	repo.Run("branch", "-M", "main")
 	repo.Run("checkout", "-b", "first")
 	first := repo.CommitFile("first.go", "package source\n", "First change")
@@ -30,7 +31,7 @@ func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 	repo.Run("checkout", "-b", "second")
 	second := repo.CommitFile("second.go", "package source\n", "Second change")
 	repo.Run("checkout", "main")
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 	verdict := "F"
 	firstTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	secondTime := firstTime.Add(time.Minute)
@@ -39,17 +40,17 @@ func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 		{ID: 2, GitRef: second, Branch: "second", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: &verdict, FinishedAt: &secondTime},
 	}
 	pending := storage.ReviewJob{ID: 7, GitRef: first, Status: storage.JobStatusRunning, JobType: storage.JobTypeReview}
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("id") != "" {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
 			if r.URL.Query().Get("git_ref") == first {
-				writeJobs(w, []storage.ReviewJob{pending})
+				clitest.WriteJobs(w, []storage.ReviewJob{pending})
 				return
 			}
-			writeJobs(w, jobs)
+			clitest.WriteJobs(w, jobs)
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }).Build()
 	old := daemon.WaitOutageLimit
@@ -61,7 +62,7 @@ func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
 	var err error
-	output := captureOutput(t, func() error {
+	output := clitest.CaptureOutput(t, func() error {
 		err = runRefineAllBranches(cmd, refineOptions{allBranches: true, quiet: true, agentName: name, maxIterations: 2, unsafeFlagChanged: true})
 		return nil
 	})
@@ -78,13 +79,13 @@ func TestRefineAllBranchesPreservesCallerChangesDuringPlanning(t *testing.T) {
 		t.Run(map[bool]string{false: "file edits", true: "branch switch"}[branchChange], func(t *testing.T) {
 			originalUnsafe := agent.AllowUnsafeAgents()
 			t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			repo.Run("branch", "-M", "main")
 			repo.Run("checkout", "-b", "feature")
 			head := repo.CommitFile("next.go", "package source\n", "Add next source")
 			repo.Run("branch", "caller")
 			repo.Run("checkout", "main")
-			chdir(t, repo.Dir)
+			clitest.Chdir(t, repo.Dir)
 			verdict := "F"
 			job := storage.ReviewJob{ID: 7, GitRef: head, Branch: "feature", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: &verdict}
 			review := &storage.Review{
@@ -92,13 +93,13 @@ func TestRefineAllBranchesPreservesCallerChangesDuringPlanning(t *testing.T) {
 				VerdictBool: testutil.ReviewFixtureVerdict("High: missing cancellation"),
 				Output:      "High: missing cancellation",
 			}
-			_ = newMockDaemonBuilder(t).
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithJobs([]storage.ReviewJob{job}).
 				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, review)
+					clitest.WriteJSON(w, review)
 				}).
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).Build()
 
 			calls := 0
@@ -142,13 +143,13 @@ func TestRefineAllBranchesPreservesCallerChangesDuringPlanning(t *testing.T) {
 }
 
 func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	repo.Run("branch", "-M", "main")
 	base := repo.HeadSHA()
 	repo.CheckoutNewBranch("feature")
 	head := repo.CommitFile("next.go", "package source\n", "Feature")
 	repo.AddRemote("origin", "https://example.com/team/project.git")
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 	db := testutil.OpenTestDB(t)
 	other, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:team/project", "remote")
 	require.NoError(t, err)
@@ -167,7 +168,7 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	want := fail(other.ID, head, "feature")
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
-	daemonFromHandler(t, server.Handler())
+	clitest.DaemonFromHandler(t, server.Handler())
 	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
 	require.NoError(t, err)
 	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, nil)
@@ -181,7 +182,7 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	fail(other.ID, head, "missing")
 	fail(other.ID, head, "main")
 	for _, all := range []bool{false, true} {
-		cmd, out := newTestCmd(t)
+		cmd, out := clitest.NewTestCmd(t)
 		cmd.SetContext(t.Context())
 		require.NoError(t, runRefineList(cmd, refineOptions{allBranches: all}))
 		assert.Contains(t, out.String(), fmt.Sprintf("Job #%d\n", want))
@@ -196,18 +197,18 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	t.Cleanup(func() { agent.Unregister(name) })
 	for _, opts := range []refineOptions{{since: base}, {allBranches: true}} {
 		opts.planOnly, opts.agentName, opts.quiet = true, name, true
-		cmd, out := newTestCmd(t)
+		cmd, out := clitest.NewTestCmd(t)
 		cmd.SetContext(t.Context())
 		require.NoError(t, runRefinePlanOnly(cmd, opts))
 		assert.Contains(t, out.String(), "Check cancellation before starting work")
 	}
 
 	// Stop at discovery without allowing a fix iteration.
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 	cmd.SetContext(t.Context())
 	previous := agent.AllowUnsafeAgents()
 	t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
-	output := captureOutput(t, func() error {
+	output := clitest.CaptureOutput(t, func() error {
 		err = runRefineAllBranches(cmd, refineOptions{allBranches: true, agentName: name, maxIterations: 0, unsafeFlagChanged: true})
 		return nil
 	})
@@ -216,19 +217,19 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 }
 
 func TestRefineReusesOpenRangeFailureAcrossClones(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
 	repo.CheckoutNewBranch("feature")
 	head := repo.CommitFile("next.go", "package source\n", "Feature")
 	repo.AddRemote("origin", "https://example.com/team/project.git")
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 	db := testutil.OpenTestDB(t)
 	other, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:team/project", "remote")
 	require.NoError(t, err)
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
 	handler := server.Handler()
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/enqueue" {
 			http.Error(w, "requested fresh review", http.StatusConflict)
 			return

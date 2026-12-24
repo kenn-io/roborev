@@ -3,7 +3,6 @@ package main
 // Tests for daemon client functions (GetCommentsForJob, waitForReview, FindJobForCommit)
 
 import (
-	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,19 +12,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/storage"
 )
-
-// writeJSON encodes data as JSON to the response writer.
-func writeJSON(w http.ResponseWriter, data any) {
-	json.NewEncoder(w).Encode(data)
-}
-
-// writeJobs writes the daemon's job list response.
-func writeJobs(w http.ResponseWriter, jobs []storage.ReviewJob) {
-	writeJSON(w, map[string]any{"jobs": append([]storage.ReviewJob{}, jobs...), "has_more": false})
-}
 
 // newMockHandler creates a handler that asserts method and path, then writes a response.
 // response can be a byte slice (for raw output) or any other type (encoded as JSON).
@@ -41,7 +31,7 @@ func newMockHandler(t *testing.T, method, path string, response any, status int)
 			if b, ok := response.([]byte); ok {
 				_, _ = w.Write(b)
 			} else {
-				writeJSON(w, response)
+				clitest.WriteJSON(w, response)
 			}
 		}
 	}
@@ -85,7 +75,7 @@ func mockSequenceHandler(t *testing.T, steps ...MockStep) http.HandlerFunc {
 			assert.Equal(t, v, got)
 		}
 
-		writeJobs(w, step.Jobs)
+		clitest.WriteJobs(w, step.Jobs)
 	}
 }
 
@@ -105,7 +95,7 @@ func TestGetCommentsForJob(t *testing.T) {
 			baseHandler(w, r)
 		}
 
-		daemonFromHandler(t, http.HandlerFunc(handler))
+		clitest.DaemonFromHandler(t, http.HandlerFunc(handler))
 
 		responses, err := session.GetCommentsForJob(42)
 		require.NoError(t, err)
@@ -115,7 +105,7 @@ func TestGetCommentsForJob(t *testing.T) {
 
 	t.Run("returns error on non-200", func(t *testing.T) {
 		handler := newMockHandler(t, "GET", "/api/comments", nil, http.StatusInternalServerError)
-		daemonFromHandler(t, handler)
+		clitest.DaemonFromHandler(t, handler)
 
 		_, err := session.GetCommentsForJob(42)
 		require.Error(t, err)
@@ -301,7 +291,7 @@ func TestFindJobForCommit(t *testing.T) {
 				handler = mockSequenceHandler(t, steps...)
 			}
 
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "true", r.URL.Query().Get("omit_stats"))
 				handler(w, r)
 			}))

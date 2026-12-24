@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/testenv"
@@ -342,10 +343,10 @@ func TestClaudeUsesConfiguredAPIKey(t *testing.T) {
 		run            func(*testing.T)
 	}{
 		{"goal review", `{"findings":[]}`, func(t *testing.T) {
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			spec := "design.md"
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, spec), []byte("# Feature\n"), 0o600))
-			cmd, output := newTestCmd(t)
+			cmd, output := clitest.NewTestCmd(t)
 			cmd.SetContext(t.Context())
 
 			err := runGoalReview(cmd, repo.Dir, goalreview.AgentOptions{Agent: "claude"}, true, false, false, false, &spec, nil)
@@ -357,7 +358,7 @@ func TestClaudeUsesConfiguredAPIKey(t *testing.T) {
 			require.NoError(t, h.run(runOpts{Agent: "claude"}))
 		}},
 		{"fix", `OK`, func(t *testing.T) {
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			a, err := resolveFixAgent(repo.Dir, fixOptions{agentName: "claude"})
 			require.NoError(t, err)
 			_, err = a.Review(t.Context(), repo.Dir, "HEAD", "fix", nil)

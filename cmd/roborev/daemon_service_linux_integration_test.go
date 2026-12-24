@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -305,7 +306,7 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 				}
 			}
 			var stdout bytes.Buffer
-			var stderr syncBuffer
+			var stderr clitest.SyncBuffer
 			cli.Stdout, cli.Stderr = &stdout, &stderr
 			if scenario == "daemon start" {
 				require.NoError(t, cli.Run())

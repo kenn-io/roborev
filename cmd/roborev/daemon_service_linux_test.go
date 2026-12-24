@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/version"
@@ -67,7 +68,7 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 		{outcome: "readiness failure", wantError: "replacement readiness", stops: 1, starts: 1},
 	} {
 		t.Run(tc.outcome, func(t *testing.T) {
-			stubServiceRecovery(t)
+			clitest.StubServiceRecovery(t)
 			var progress bytes.Buffer
 			cli.LifecycleOut, cli.Verbose = &progress, false
 			original := &daemon.RuntimeInfo{PID: os.Getpid(), Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
@@ -250,7 +251,7 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 				assert.Contains(t, progress.String(), "systemctl --user restart fixture.service")
 			}
 			assert.Zero(t, detached)
-			assertRecoveryLock(t, true)
+			clitest.AssertRecoveryLock(t, true)
 		})
 	}
 }
@@ -266,7 +267,7 @@ func TestRecoverDaemonLeavesUnrelatedWrapperChildUnmanaged(t *testing.T) {
 		{name: "custom-named roborev unit", unit: "roborev-work.service"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stubServiceRecovery(t)
+			clitest.StubServiceRecovery(t)
 			var progress bytes.Buffer
 			cli.LifecycleOut, cli.Verbose = &progress, false
 			original := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
@@ -319,7 +320,7 @@ func TestRecoverDaemonWaitsForVanishedOwner(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				stubServiceRecovery(t)
+				clitest.StubServiceRecovery(t)
 				oldRun := lifecycle.RunSystemctl
 				t.Cleanup(func() { lifecycle.RunSystemctl = oldRun })
 				lifecycle.RunSystemctl = func(_ context.Context, args ...string) ([]byte, error) {
@@ -373,7 +374,7 @@ func TestRecoverDaemonWaitsForVanishedOwner(t *testing.T) {
 
 func TestManagedRecoveryBlocksCompetingColdStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stubServiceRecovery(t)
+		clitest.StubServiceRecovery(t)
 		var progress bytes.Buffer
 		cli.LifecycleOut, cli.Verbose = &progress, false
 		old := &daemon.RuntimeInfo{PID: os.Getpid(), Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
@@ -438,8 +439,8 @@ func TestManagedRecoveryBlocksCompetingColdStart(t *testing.T) {
 
 func TestEnsureDaemonReadsOwnershipBeforeProbe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		isolateDaemonSelection(t)
-		stubServiceRecovery(t)
+		clitest.IsolateDaemonSelection(t)
+		clitest.StubServiceRecovery(t)
 		t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "")
 		oldRun := lifecycle.RunSystemctl
 		t.Cleanup(func() { lifecycle.RunSystemctl = oldRun })
@@ -473,7 +474,7 @@ func TestEnsureDaemonReadsOwnershipBeforeProbe(t *testing.T) {
 }
 
 func TestRecoverDaemonKeepsUnreplaceableServiceWithoutLock(t *testing.T) {
-	stubServiceRecovery(t)
+	clitest.StubServiceRecovery(t)
 	var progress bytes.Buffer
 	cli.LifecycleOut = &progress
 	release, err := daemon.RuntimeStore().AcquireStartLock(t.Context())
@@ -497,12 +498,12 @@ func TestRecoverDaemonKeepsUnreplaceableServiceWithoutLock(t *testing.T) {
 }
 
 func TestSystemdRestartThroughUnit(t *testing.T) {
-	stubServiceRecovery(t)
+	clitest.StubServiceRecovery(t)
 	info := &daemon.RuntimeInfo{PID: os.Getpid()}
 	oldList := lifecycle.ListAllRuntimes
 	t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
 	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
-	owner := ownedDaemonService(t)
+	owner := clitest.OwnedDaemonService(t)
 	owner.Unit = "fixture.service"
 	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { return owner, nil }
 	var calls []string
@@ -544,12 +545,12 @@ func TestSystemdRestartRefusalsAndForeignUnits(t *testing.T) {
 		{name: "unreadable unit of another name restarts detached", unit: "roborev-work.service", lookupErr: &lifecycle.ManagedRecoveryError{Unit: "roborev-work.service", Cause: errors.New("show failed")}, wantCalls: []string{"drain", "ensure"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stubServiceRecovery(t)
+			clitest.StubServiceRecovery(t)
 			info := &daemon.RuntimeInfo{PID: os.Getpid()}
 			oldList := lifecycle.ListAllRuntimes
 			t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
 			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
-			owner := ownedDaemonService(t)
+			owner := clitest.OwnedDaemonService(t)
 			owner.Unit = tc.unit
 			if tc.wrapper {
 				owner.MainPID = os.Getppid()
@@ -593,18 +594,18 @@ func TestTakeOverFollowsSharedUnitRule(t *testing.T) {
 		wantDrain bool
 	}{
 		{
-			name: "holder wrapper child of accepted unit is owned", self: ownedDaemonService,
+			name: "holder wrapper child of accepted unit is owned", self: clitest.OwnedDaemonService,
 			holder: &lifecycle.DaemonService{Unit: "roborev-work.service", MainPID: -1},
 		},
 		{name: "self wrapper child of accepted unit proceeds", self: func(t *testing.T) *lifecycle.DaemonService {
-			s := ownedDaemonService(t)
+			s := clitest.OwnedDaemonService(t)
 			s.Unit, s.MainPID, s.ServiceType = "roborev-work.service", -1, "exec"
 			return s
 		}, holder: &lifecycle.DaemonService{Unit: "terminal.service", MainPID: -1}, wantDrain: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				stubServiceRecovery(t)
+				clitest.StubServiceRecovery(t)
 				lifecycle.UnitRunsRoborev = func(unit string) bool {
 					return unit == "roborev.service" || unit == "roborev-work.service"
 				}

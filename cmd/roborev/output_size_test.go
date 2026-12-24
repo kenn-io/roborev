@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -40,7 +41,7 @@ func TestJobMetadataOutputSize(t *testing.T) {
 		{"status", statusCmd, []string{"--json"}, 10, 25000},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			NewMockDaemon(t, MockRefineHooks{OnGetJobs: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockRefineHooks{OnGetJobs: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 				assert.Equal(t, "true", r.URL.Query().Get("omit_prompt"))
 				server.Handler().ServeHTTP(w, r)
 				return true
@@ -49,7 +50,7 @@ func TestJobMetadataOutputSize(t *testing.T) {
 			}}})
 			cmd := tt.command()
 			cmd.SetArgs(tt.args)
-			output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+			output := clitest.CaptureStdout(t, func() { require.NoError(t, cmd.Execute()) })
 			var jobs []map[string]any
 			if tt.name == "list" {
 				require.NoError(t, json.Unmarshal([]byte(output), &jobs))

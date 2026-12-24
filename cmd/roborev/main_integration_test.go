@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -25,15 +26,15 @@ import (
 func TestRunRefineAgentErrorRetriesWithoutApplyingChanges(t *testing.T) {
 	repoDir, headSHA := setupRefineRepo(t)
 
-	md := NewMockDaemon(t, MockRefineHooks{})
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
 	defer md.Close()
 
-	md.State.reviews[headSHA] = &storage.Review{
+	md.State.Reviews[headSHA] = &storage.Review{
 		ID: 1, JobID: 7, Output: "**Bug found**: fail", VerdictBool: new(0), Closed: false,
 	}
 
 	// Use 2 iterations so we can verify retry behavior
-	agent.Register(&functionalMockAgent{nameVal: "test", reviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
+	agent.Register(&clitest.FunctionalMockAgent{NameVal: "test", ReviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
 		return "", fmt.Errorf("test agent failure")
 	}})
 	defer agent.Register(agent.NewTestAgent())
@@ -43,7 +44,7 @@ func TestRunRefineAgentErrorRetriesWithoutApplyingChanges(t *testing.T) {
 
 	ctx := defaultTestRunContext(t, repoDir)
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		// With 2 iterations and a failing agent, should exhaust iterations
 		err := runRefine(t.Context(), ctx, refineOptions{agentName: "test", maxIterations: 2, quiet: true})
 		require.Error(t, err)
@@ -64,28 +65,28 @@ func TestRunRefineAgentErrorRetriesWithoutApplyingChanges(t *testing.T) {
 	assert.Contains(t, output, "=== Refinement iteration 2/2 ===")
 }
 
-func handleMockRefineGetJobs(t *testing.T) func(w http.ResponseWriter, r *http.Request, s *mockRefineState) bool {
-	return func(w http.ResponseWriter, r *http.Request, s *mockRefineState) bool {
+func handleMockRefineGetJobs(t *testing.T) func(w http.ResponseWriter, r *http.Request, s *clitest.MockRefineState) bool {
+	return func(w http.ResponseWriter, r *http.Request, s *clitest.MockRefineState) bool {
 		q := r.URL.Query()
 		if idStr := q.Get("id"); idStr != "" {
 			var jobID int64
 			fmt.Sscanf(idStr, "%d", &jobID)
-			s.mu.Lock()
-			job, ok := s.jobs[jobID]
+			s.Mu.Lock()
+			job, ok := s.Jobs[jobID]
 			if !ok {
-				s.mu.Unlock()
-				writeJobs(w, nil)
+				s.Mu.Unlock()
+				clitest.WriteJobs(w, nil)
 				return true
 			}
 			jobCopy := *job
-			s.mu.Unlock()
-			writeJobs(w, []storage.ReviewJob{jobCopy})
+			s.Mu.Unlock()
+			clitest.WriteJobs(w, []storage.ReviewJob{jobCopy})
 			return true
 		}
 		if gitRef := q.Get("git_ref"); gitRef != "" {
-			s.mu.Lock()
+			s.Mu.Lock()
 			var job *storage.ReviewJob
-			for _, j := range s.jobs {
+			for _, j := range s.Jobs {
 				if j.GitRef == gitRef {
 					job = j
 					break
@@ -93,17 +94,17 @@ func handleMockRefineGetJobs(t *testing.T) func(w http.ResponseWriter, r *http.R
 			}
 			if job == nil {
 				job = &storage.ReviewJob{
-					ID:       s.nextJobID,
+					ID:       s.NextJobID,
 					GitRef:   gitRef,
 					Agent:    "test",
 					Status:   storage.JobStatusDone,
 					RepoPath: q.Get("repo"),
 				}
-				s.jobs[job.ID] = job
-				s.nextJobID++
+				s.Jobs[job.ID] = job
+				s.NextJobID++
 			}
-			if _, ok := s.reviews[gitRef]; !ok {
-				s.reviews[gitRef] = &storage.Review{
+			if _, ok := s.Reviews[gitRef]; !ok {
+				s.Reviews[gitRef] = &storage.Review{
 					VerdictBool: testutil.ReviewFixtureVerdict("**Bug**: fix failed"),
 					ID:          job.ID + 1000,
 					JobID:       job.ID,
@@ -111,8 +112,8 @@ func handleMockRefineGetJobs(t *testing.T) func(w http.ResponseWriter, r *http.R
 				}
 			}
 			jobCopy := *job
-			s.mu.Unlock()
-			writeJobs(w, []storage.ReviewJob{jobCopy})
+			s.Mu.Unlock()
+			clitest.WriteJobs(w, []storage.ReviewJob{jobCopy})
 			return true
 		}
 		return false // fall through to base handler
@@ -130,10 +131,10 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 	var capturedEnqueueAgent string
 	var enqueueCount int
 
-	md := NewMockDaemon(t, MockRefineHooks{
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		OnEnqueue: func(
 			w http.ResponseWriter, r *http.Request,
-			state *mockRefineState,
+			state *clitest.MockRefineState,
 		) bool {
 			var req daemon.EnqueueRequest
 			json.NewDecoder(r.Body).Decode(&req)
@@ -141,25 +142,25 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 			capturedEnqueueAgent = req.Agent
 			enqueueCount++
 
-			state.mu.Lock()
-			jobID := state.nextJobID
+			state.Mu.Lock()
+			jobID := state.NextJobID
 			job := &storage.ReviewJob{
 				ID:     jobID,
 				GitRef: req.GitRef,
 				Agent:  req.Agent,
 				Status: storage.JobStatusDone,
 			}
-			state.jobs[jobID] = job
-			state.nextJobID++
+			state.Jobs[jobID] = job
+			state.NextJobID++
 
 			// Create a passing review for the branch review
-			state.reviews[req.GitRef] = &storage.Review{
+			state.Reviews[req.GitRef] = &storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("No issues found."),
 				ID:          jobID + 1000,
 				JobID:       jobID,
 				Output:      "No issues found.",
 			}
-			state.mu.Unlock()
+			state.Mu.Unlock()
 
 			w.WriteHeader(http.StatusCreated)
 			json.NewEncoder(w).Encode(job)
@@ -171,38 +172,38 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 		// review flow.
 		OnGetJobs: func(
 			w http.ResponseWriter, r *http.Request,
-			s *mockRefineState,
+			s *clitest.MockRefineState,
 		) bool {
 			q := r.URL.Query()
-			s.mu.Lock()
-			defer s.mu.Unlock()
+			s.Mu.Lock()
+			defer s.Mu.Unlock()
 
 			if idStr := q.Get("id"); idStr != "" {
 				var jobID int64
 				fmt.Sscanf(idStr, "%d", &jobID)
-				if job, ok := s.jobs[jobID]; ok {
-					writeJobs(w, []storage.ReviewJob{*job})
+				if job, ok := s.Jobs[jobID]; ok {
+					clitest.WriteJobs(w, []storage.ReviewJob{*job})
 				} else {
-					writeJobs(w, nil)
+					clitest.WriteJobs(w, nil)
 				}
 				return true
 			}
 
 			gitRef := q.Get("git_ref")
 			var jobs []storage.ReviewJob
-			for _, j := range s.jobs {
+			for _, j := range s.Jobs {
 				if gitRef == "" || j.GitRef == gitRef {
 					jobs = append(jobs, *j)
 				}
 			}
-			writeJobs(w, jobs)
+			clitest.WriteJobs(w, jobs)
 			return true
 		},
 	})
 	defer md.Close()
 
 	// Per-commit review passes — so refine reaches the branch review
-	md.State.reviews[headSHA] = &storage.Review{
+	md.State.Reviews[headSHA] = &storage.Review{
 		VerdictBool: testutil.ReviewFixtureVerdict("No issues found."),
 		ID:          1, JobID: 7, Output: "No issues found.",
 	}
@@ -235,23 +236,23 @@ func TestRefineLoopStaysOnFailedFixChain(t *testing.T) {
 	oldestCommit := commitList[0]
 	newestCommit := commitList[1]
 
-	md := NewMockDaemon(t, MockRefineHooks{
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		OnGetJobs: handleMockRefineGetJobs(t),
 	})
 	defer md.Close()
 
-	md.State.nextJobID = 100
-	md.State.reviews[oldestCommit] = &storage.Review{
+	md.State.NextJobID = 100
+	md.State.Reviews[oldestCommit] = &storage.Review{
 		VerdictBool: testutil.ReviewFixtureVerdict("**Bug**: old failure"),
 		ID:          1, JobID: 1, Output: "**Bug**: old failure", Closed: false,
 	}
-	md.State.reviews[newestCommit] = &storage.Review{
+	md.State.Reviews[newestCommit] = &storage.Review{
 		VerdictBool: testutil.ReviewFixtureVerdict("**Bug**: new failure"),
 		ID:          2, JobID: 2, Output: "**Bug**: new failure", Closed: false,
 	}
 
 	var changeCount int
-	agent.Register(&functionalMockAgent{nameVal: "test", reviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
+	agent.Register(&clitest.FunctionalMockAgent{NameVal: "test", ReviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
 		changeCount++
 		change := fmt.Sprintf("fix %d", changeCount)
 		if err := os.WriteFile(filepath.Join(repoPath, "fix.txt"), []byte(change), 0o644); err != nil {
@@ -269,7 +270,7 @@ func TestRefineLoopStaysOnFailedFixChain(t *testing.T) {
 	err := runRefine(t.Context(), ctx, refineOptions{agentName: "test", maxIterations: 2, quiet: true})
 	require.Error(t, err)
 
-	for _, call := range md.State.respondCalled {
-		assert.NotEqual(t, int64(2), call.jobID, "expected to stay on failed fix chain; saw response for newer commit job 2")
+	for _, call := range md.State.RespondCalled {
+		assert.NotEqual(t, int64(2), call.JobID, "expected to stay on failed fix chain; saw response for newer commit job 2")
 	}
 }

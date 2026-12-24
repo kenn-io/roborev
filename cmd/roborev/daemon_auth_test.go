@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -71,7 +72,7 @@ func TestAuthExplicitURLHelpers(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	patchServerAddr(t, server.URL)
+	clitest.PatchServerAddr(t, server.URL)
 	ctx := t.Context()
 	review, err := fetchReview(ctx, server.URL, 23)
 	require.NoError(t, err)
@@ -120,7 +121,7 @@ func TestAuthConfigDenialStopsEnqueueProbe(t *testing.T) {
 	}))
 	defer server.Close()
 
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	sha := repo.Run("rev-parse", "HEAD")
 	err := enqueueIfNeeded(t.Context(), server.URL, repo.Dir, sha)
 	require.ErrorIs(t, err, daemon.ErrClientConfig)
@@ -145,7 +146,7 @@ func TestAuthCloseAndCancelMapUnauthorized(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":"daemon authentication required"}`))
 			}))
 			defer server.Close()
-			patchServerAddr(t, server.URL)
+			clitest.PatchServerAddr(t, server.URL)
 
 			err := tc.call(server.URL)
 			require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
@@ -210,7 +211,7 @@ func TestAuthEnqueueStopsOnAccessErrors(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			patchServerAddr(t, server.URL)
+			clitest.PatchServerAddr(t, server.URL)
 			err := enqueueIfNeeded(t.Context(), server.URL, t.TempDir(), "abc123")
 			wantErr := daemon.ErrDaemonAccessDenied
 			if tc.badConfig {
@@ -244,7 +245,7 @@ func TestAuthFixRecoveryStopsOnAccessErrors(t *testing.T) {
 }
 
 func TestAuthHookKeepsCapturedEndpoint(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	repo.CommitFile("file.txt", "content", "initial")
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`), 0o600))
 	var received atomic.Bool
@@ -282,7 +283,7 @@ func TestAuthFixStopsOnDeniedRequests(t *testing.T) {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 				require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`), 0o600))
-				repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+				repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == tc.path && (!tc.legacy || r.URL.Query().Get("commit_id") != "") {
 						w.WriteHeader(http.StatusUnauthorized)
@@ -299,10 +300,10 @@ func TestAuthFixStopsOnDeniedRequests(t *testing.T) {
 					}
 				}))
 				defer server.Close()
-				patchServerAddr(t, server.URL)
+				clitest.PatchServerAddr(t, server.URL)
 				tester := agent.NewTestAgent()
 				tracker := &fixSessionTracker{base: tester, out: io.Discard}
-				cmd, _ := newTestCmd(t)
+				cmd, _ := clitest.NewTestCmd(t)
 				var err error
 				if mode == "batch" {
 					err = processFixBatch(t.Context(), cmd, currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}, []int64{23}, 0, fixOptions{agentName: "test", quiet: true}, tracker)

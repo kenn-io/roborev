@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/update"
@@ -271,7 +272,7 @@ func TestUpdateCommandCoordinatesDaemonThatAppearsBeforeInstall(t *testing.T) {
 
 func TestUpdateCommandCoordinatesDaemonThatAppearsAfterInstall(t *testing.T) {
 	stubUpdateCommand(t)
-	stubServiceRecovery(t)
+	clitest.StubServiceRecovery(t)
 	lifecycle.RestartThroughService = false
 	var discoveries atomic.Int32
 	var prepareCalls atomic.Int32
@@ -685,17 +686,17 @@ func TestUpdateCommandThroughLaunchdJob(t *testing.T) {
 		{name: "ownership error after install", appeared: true, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stubServiceRecovery(t)
+			clitest.StubServiceRecovery(t)
 			stubUpdateCommand(t)
 			lifecycle.RestartThroughService = true
-			owner := ownedDaemonService(t)
+			owner := clitest.OwnedDaemonService(t)
 			binDir := t.TempDir()
 			binary := lifecycle.UpdatedRoborevBinary(binDir)
 			require.NoError(t, os.WriteFile(binary, nil, 0o600))
 			var prepareCalls atomic.Int32
 			endpoint := updateTestEndpoint(t, updateDaemonHandler(0, &prepareCalls, nil, nil))
 			repairHooksForUpdateCommand = func(context.Context, string, repairHookRunner) error {
-				assertRecoveryLock(t, true)
+				clitest.AssertRecoveryLock(t, true)
 				return nil
 			}
 			installed, restarted := false, false
@@ -706,7 +707,7 @@ func TestUpdateCommandThroughLaunchdJob(t *testing.T) {
 				return &daemon.RuntimeInfo{PID: os.Getpid(), Network: endpoint.Network, Address: endpoint.Address}, nil
 			}
 			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
-				assertRecoveryLock(t, false)
+				clitest.AssertRecoveryLock(t, false)
 				assert.Equal(t, os.Getpid(), pid)
 				if tc.refused {
 					return nil, errors.New("job unreadable")
@@ -722,14 +723,14 @@ func TestUpdateCommandThroughLaunchdJob(t *testing.T) {
 			}
 			restartUpdatedDaemonForCommand = func(_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo, got *lifecycle.DaemonService) error {
 				assert.Equal(t, os.Getpid(), previous.PID)
-				assertRecoveryLock(t, false)
+				clitest.AssertRecoveryLock(t, false)
 				assert.Same(t, owner, got)
 				restarted = true
 				return nil
 			}
 			var out bytes.Buffer
 			err := runControlledUpdate(t.Context(), strings.NewReader(""), &out, &update.UpdateInfo{LatestVersion: "v1.1.0"}, binDir, policyWait, true, false)
-			assertRecoveryLock(t, true)
+			clitest.AssertRecoveryLock(t, true)
 			if tc.refused {
 				if tc.appeared {
 					require.ErrorContains(t, err, "binary installed")
@@ -751,10 +752,10 @@ func TestUpdateCommandThroughLaunchdJob(t *testing.T) {
 }
 
 func TestUpdateRediscoverAfterConfirmation(t *testing.T) {
-	stubServiceRecovery(t)
+	clitest.StubServiceRecovery(t)
 	info := stubUpdateCommand(t)
 	lifecycle.RestartThroughService = true
-	owner := ownedDaemonService(t)
+	owner := clitest.OwnedDaemonService(t)
 	var shutdowns atomic.Int32
 	endpoint := updateTestEndpoint(t, updateDaemonHandler(0, nil, nil, &shutdowns))
 	previous := &daemon.RuntimeInfo{PID: 1 << 30, Network: endpoint.Network, Address: endpoint.Address}
@@ -789,7 +790,7 @@ func TestUpdateRediscoverAfterConfirmation(t *testing.T) {
 }
 
 func TestUpdateCancellationWhileWaitingForRecovery(t *testing.T) {
-	stubServiceRecovery(t)
+	clitest.StubServiceRecovery(t)
 	info := stubUpdateCommand(t)
 	lifecycle.RestartThroughService = true
 	endpoint := updateTestEndpoint(t, updateDaemonHandler(0, nil, nil, nil))

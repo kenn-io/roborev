@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
@@ -45,7 +46,7 @@ func TestEnqueueIfNeeded(t *testing.T) {
 				switch r.URL.Path {
 				case "/api/jobs":
 					checks.Add(1)
-					writeJobs(w, []storage.ReviewJob{})
+					clitest.WriteJobs(w, []storage.ReviewJob{})
 				case "/api/enqueue":
 					enqueues.Add(1)
 					var req daemon.EnqueueRequest
@@ -58,7 +59,7 @@ func TestEnqueueIfNeeded(t *testing.T) {
 				}
 			}))
 			defer ts.Close()
-			patchServerAddr(t, ts.URL)
+			clitest.PatchServerAddr(t, ts.URL)
 
 			require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Path(), sha))
 			assert.EqualValues(t, 1, checks.Load())
@@ -84,7 +85,7 @@ func withFreshTestAgent(t *testing.T) *agent.TestAgent {
 func TestRunFixBatch_CountCapGroupsIntoTwoTwoOne(t *testing.T) {
 	tester := withFreshTestAgent(t)
 
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 
 	jobs := []storage.ReviewJob{
 		{ID: 1, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
@@ -93,7 +94,7 @@ func TestRunFixBatch_CountCapGroupsIntoTwoTwoOne(t *testing.T) {
 		{ID: 4, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 		{ID: 5, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 	}
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithJobs(jobs).
 		WithReview(1, "F1: missing error handling").
 		WithReview(2, "F2: unused variable").
@@ -102,7 +103,7 @@ func TestRunFixBatch_CountCapGroupsIntoTwoTwoOne(t *testing.T) {
 		WithReview(5, "F5: leak").
 		Build()
 
-	_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		opts := fixOptions{agentName: "test", quiet: true}
 		base, err := resolveFixAgent(repo.Dir, opts)
 		if err != nil {
@@ -129,21 +130,21 @@ func TestRunFixBatch_CountCapGroupsIntoTwoTwoOne(t *testing.T) {
 func TestRunFix_ResumeChainsSessionAcrossSingleJobCalls(t *testing.T) {
 	tester := withFreshTestAgent(t)
 
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 
 	jobs := []storage.ReviewJob{
 		{ID: 11, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 		{ID: 12, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 		{ID: 13, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 	}
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithJobs(jobs).
 		WithReview(11, "Issue 1").
 		WithReview(12, "Issue 2").
 		WithReview(13, "Issue 3").
 		Build()
 
-	_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		opts := fixOptions{agentName: "test", quiet: true, resume: true}
 		base, err := resolveFixAgent(repo.Dir, opts)
 		if err != nil {
@@ -171,12 +172,12 @@ func TestFixCmdResumeExistingSession(t *testing.T) {
 	for _, mode := range []string{"single", "batch"} {
 		t.Run(mode, func(t *testing.T) {
 			tester := withFreshTestAgent(t)
-			repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+			repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 			jobs := []storage.ReviewJob{
 				{ID: 11, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 				{ID: 12, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 			}
-			newMockDaemonBuilder(t).WithJobs(jobs).
+			clitest.NewMockDaemonBuilder(t).WithJobs(jobs).
 				WithReview(11, "Issue 1").
 				WithReview(12, "Issue 2").
 				Build()
@@ -186,7 +187,7 @@ func TestFixCmdResumeExistingSession(t *testing.T) {
 			if mode == "batch" {
 				args = append(args, "--batch-size", "1")
 			}
-			out, err := runWithOutput(t, repo.Dir, func(parent *cobra.Command) error {
+			out, err := clitest.RunWithOutput(t, repo.Dir, func(parent *cobra.Command) error {
 				cmd := fixCmd()
 				cmd.SetOut(parent.OutOrStdout())
 				cmd.SetArgs(args)
@@ -210,12 +211,12 @@ func TestFixCmdResumeExistingSessionStopsWhenFirstCallFails(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			tester := withFreshTestAgent(t)
 			tester.Fail = true
-			repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+			repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 			jobs := []storage.ReviewJob{
 				{ID: 11, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 				{ID: 12, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 			}
-			newMockDaemonBuilder(t).WithJobs(jobs).
+			clitest.NewMockDaemonBuilder(t).WithJobs(jobs).
 				WithReview(11, "Issue 1").
 				WithReview(12, "Issue 2").
 				Build()
@@ -225,7 +226,7 @@ func TestFixCmdResumeExistingSessionStopsWhenFirstCallFails(t *testing.T) {
 				// Batch mode otherwise warns and continues past a failed batch.
 				args = append(args, "--batch-size", "1")
 			}
-			_, err := runWithOutput(t, repo.Dir, func(parent *cobra.Command) error {
+			_, err := clitest.RunWithOutput(t, repo.Dir, func(parent *cobra.Command) error {
 				cmd := fixCmd()
 				cmd.SetOut(parent.OutOrStdout())
 				cmd.SetArgs(args)
@@ -243,17 +244,17 @@ func TestFixCmdResumeExistingSessionStopsWhenFirstCallFails(t *testing.T) {
 func TestRunFix_BatchSizeAndResumeCombined(t *testing.T) {
 	tester := withFreshTestAgent(t)
 
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 
 	jobs := make([]storage.ReviewJob, 6)
-	builder := newMockDaemonBuilder(t)
+	builder := clitest.NewMockDaemonBuilder(t)
 	for i := range 6 {
 		jobs[i] = storage.ReviewJob{ID: int64(20 + i), Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"}
 		builder = builder.WithReview(int64(20+i), fmt.Sprintf("issue %d", i))
 	}
 	_ = builder.WithJobs(jobs).Build()
 
-	_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		opts := fixOptions{agentName: "test", quiet: true, resume: true}
 		base, err := resolveFixAgent(repo.Dir, opts)
 		if err != nil {
@@ -291,7 +292,7 @@ func (a resumeDirAgent) CheckSessionResume(sessionID, dir string) error {
 func TestRunFixBatch_ChecksResumeInCurrentWorktree(t *testing.T) {
 	withFreshTestAgent(t)
 
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	worktree := filepath.Join(t.TempDir(), "linked")
 	repo.Run("worktree", "add", "--detach", worktree)
 
@@ -299,14 +300,14 @@ func TestRunFixBatch_ChecksResumeInCurrentWorktree(t *testing.T) {
 		{ID: 41, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 		{ID: 42, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 	}
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithJobs(jobs).
 		WithReview(41, "issue 1").
 		WithReview(42, "issue 2").
 		Build()
 
 	var dirs []string
-	_, err := runWithOutput(t, worktree, func(cmd *cobra.Command) error {
+	_, err := clitest.RunWithOutput(t, worktree, func(cmd *cobra.Command) error {
 		tracker := &fixSessionTracker{
 			enabled: true,
 			base:    resumeDirAgent{TestAgent: agent.NewTestAgent(), dirs: &dirs},
@@ -426,17 +427,17 @@ func TestRunFix_ResumeCascadeBrokenOnError(t *testing.T) {
 		agent.Register(agent.NewTestAgent())
 	})
 
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 
 	jobs := make([]storage.ReviewJob, 6)
-	builder := newMockDaemonBuilder(t)
+	builder := clitest.NewMockDaemonBuilder(t)
 	for i := range 6 {
 		jobs[i] = storage.ReviewJob{ID: int64(30 + i), Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"}
 		builder = builder.WithReview(int64(30+i), fmt.Sprintf("issue %d", i))
 	}
 	_ = builder.WithJobs(jobs).Build()
 
-	_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		opts := fixOptions{agentName: "test", quiet: true, resume: true}
 		base, err := resolveFixAgent(repo.Dir, opts)
 		if err != nil {
@@ -485,9 +486,9 @@ func TestRunFix_ResumeWithNonSessionAgentWarnsOnce(t *testing.T) {
 		agent.Register(agent.NewTestAgent())
 	})
 
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithJobs([]storage.ReviewJob{
 			{ID: 50, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 			{ID: 51, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
@@ -496,7 +497,7 @@ func TestRunFix_ResumeWithNonSessionAgentWarnsOnce(t *testing.T) {
 		WithReview(51, "f").
 		Build()
 
-	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		opts := fixOptions{agentName: "test", resume: true}
 		base, err := resolveFixAgent(repo.Dir, opts)
 		if err != nil {
@@ -525,9 +526,9 @@ func TestRunFix_QuietSuppressesResumeAndUnsupportedWarnings(t *testing.T) {
 		agent.Register(agent.NewTestAgent())
 	})
 
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithJobs([]storage.ReviewJob{
 			{ID: 60, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 			{ID: 61, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
@@ -536,7 +537,7 @@ func TestRunFix_QuietSuppressesResumeAndUnsupportedWarnings(t *testing.T) {
 		WithReview(61, "f").
 		Build()
 
-	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		opts := fixOptions{agentName: "test", quiet: true, resume: true}
 		base, err := resolveFixAgent(repo.Dir, opts)
 		if err != nil {
@@ -566,19 +567,19 @@ func (a unresumableTestAgent) CheckSessionResume(id, dir string) error {
 
 func TestRunFix_ResumeWarningPrintsInsideTheBatchItAffects(t *testing.T) {
 	withFreshTestAgent(t)
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 
 	jobs := []storage.ReviewJob{
 		{ID: 31, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 		{ID: 32, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
 	}
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithJobs(jobs).
 		WithReview(31, "Issue 1").
 		WithReview(32, "Issue 2").
 		Build()
 
-	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		opts := fixOptions{agentName: "test", resume: true}
 		base, err := resolveFixAgent(repo.Dir, fixOptions{agentName: "test"})
 		if err != nil {

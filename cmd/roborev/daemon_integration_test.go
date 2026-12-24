@@ -14,13 +14,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -67,12 +67,12 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 	}()
 
 	// Wait for daemon to start (check if DB file is created)
-	require.True(t, waitFor(t, 5*time.Second, func() bool {
+	require.True(t, clitest.WaitFor(t, 5*time.Second, func() bool {
 		_, err := os.Stat(dbPath)
 		return err == nil
 	}), "timed out waiting for database creation")
 
-	// Verify DB was created (redundant with waitFor success, but keeps original intent)
+	// Verify DB was created (redundant with WaitFor success, but keeps original intent)
 	require.FileExists(t, dbPath, "expected database to be created")
 
 	// Check that daemon didn't exit early with an error
@@ -99,7 +99,7 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 
 	// CI starts disabled in the minimal config. Enable it without restarting.
 	assert.NoError(t, os.WriteFile(configPath, []byte("max_workers = 1\n[ci]\nenabled = true\n"), 0o644))
-	assert.True(t, waitFor(t, 5*time.Second, func() bool {
+	assert.True(t, clitest.WaitFor(t, 5*time.Second, func() bool {
 		data, err := os.ReadFile(filepath.Join(filepath.Dir(dbPath), "daemon.log"))
 		return err == nil && bytes.Contains(data, []byte("CI poller started on reload"))
 	}), "daemon never started the CI poller after enabling CI")
@@ -136,21 +136,9 @@ func setupTestDaemon(t *testing.T) (string, string) {
 	return dbPath, configPath
 }
 
-func waitFor(t *testing.T, timeout time.Duration, check func() bool) bool {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if check() {
-			return true
-		}
-		time.Sleep(50 * time.Millisecond) //nolint:kennlint // sleeptest: daemon startup shows only through its files and HTTP endpoint
-	}
-	return false
-}
-
 func waitForDaemonReady(t *testing.T, timeout time.Duration, pid int) bool {
 	t.Helper()
-	return waitFor(t, timeout, func() bool {
+	return clitest.WaitFor(t, timeout, func() bool {
 		runtimes, err := daemon.ListAllRuntimes()
 		if err == nil {
 			for _, rt := range runtimes {
@@ -183,9 +171,9 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 	// Important: Set ROBOREV_DATA_DIR so it writes runtime files under our tmpDir
 	cmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+tmpDir)
 
-	// Capture output for debugging. Use syncBuffer: assertion message
+	// Capture output for debugging. Use SyncBuffer: assertion message
 	// arguments call String() while the exec copy goroutine still writes.
-	outputBuffer := new(syncBuffer)
+	outputBuffer := new(clitest.SyncBuffer)
 	cmd.Stdout = outputBuffer
 	cmd.Stderr = outputBuffer
 
@@ -199,7 +187,7 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 	// This package runs concurrently with the full repository under the race
 	// detector. Daemon startup can spend several seconds opening and migrating
 	// its isolated database while the runner is saturated.
-	if !waitFor(t, 30*time.Second, func() bool {
+	if !clitest.WaitFor(t, 30*time.Second, func() bool {
 		_, err := os.Stat(daemonJSON)
 		return err == nil
 	}) {
@@ -284,26 +272,6 @@ func TestDaemonSignalCleanup(t *testing.T) {
 	assert.True(t, cleanupCalled, "signal cleanup must run before Execute returns")
 }
 
-// syncBuffer is a goroutine-safe bytes.Buffer for capturing subprocess
-// output: the exec stdout-copy goroutine writes while assertion message
-// arguments read, and those arguments are evaluated even on success.
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
 // TestDaemonLifecycleEndToEnd exercises the real daemon binary on every OS,
 // including Windows: spawn, runtime publication, liveness probe, a
 // DB-backed API endpoint, and HTTP shutdown (the production stop path).
@@ -322,7 +290,7 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 		"--addr", "127.0.0.1:0",
 	)
 	cmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+tmpDir)
-	outputBuffer := new(syncBuffer)
+	outputBuffer := new(clitest.SyncBuffer)
 	cmd.Stdout = outputBuffer
 	cmd.Stderr = outputBuffer
 	require.NoError(t, cmd.Start(), "failed to start daemon")
@@ -339,7 +307,7 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 		startupTimeout = 2 * time.Minute
 	}
 	var info *daemon.RuntimeInfo
-	require.True(t, waitFor(t, startupTimeout, func() bool {
+	require.True(t, clitest.WaitFor(t, startupTimeout, func() bool {
 		read, err := daemon.ReadRuntimeForPID(pid)
 		if err != nil {
 			return false
@@ -407,7 +375,7 @@ type isolatedUpdateDaemon struct {
 	cmd      *exec.Cmd
 	endpoint daemon.DaemonEndpoint
 	exit     *daemonExit
-	output   *syncBuffer
+	output   *clitest.SyncBuffer
 }
 
 func TestUpdateDrainCutoverIntegration(t *testing.T) {
@@ -437,7 +405,7 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			active := enqueueUpdateJob(t, old.endpoint, repo.Path(), firstSHA)
 			waitForUpdateJobStatus(t, old.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
 			// A job counts as running before its agent starts, so wait for the agent too.
-			require.True(t, waitFor(t, 10*time.Second, func() bool {
+			require.True(t, clitest.WaitFor(t, 10*time.Second, func() bool {
 				_, err := os.Stat(release + ".started")
 				return err == nil
 			}), "the review agent never started")
@@ -566,7 +534,7 @@ func startIsolatedUpdateDaemon(
 		"--addr", addr,
 	}, args...)...)
 	cmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+dataDir)
-	output := new(syncBuffer)
+	output := new(clitest.SyncBuffer)
 	cmd.Stdout = output
 	cmd.Stderr = output
 	require.NoError(t, cmd.Start())
@@ -808,7 +776,7 @@ func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 		)
 		runCmd.Dir = worktreeDir
 		runCmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+dataDir)
-		output := new(syncBuffer)
+		output := new(clitest.SyncBuffer)
 		runCmd.Stdout = output
 		runCmd.Stderr = output
 		require.NoError(t, runCmd.Start())

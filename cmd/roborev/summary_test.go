@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -151,7 +152,7 @@ func TestSummaryFindingValidationBeforeDaemon(t *testing.T) {
 		assert.Empty(t, r.URL.Path, "unexpected daemon request")
 	}))
 	defer server.Close()
-	patchServerAddr(t, server.URL)
+	clitest.PatchServerAddr(t, server.URL)
 	old := lifecycle.ParsedServerEndpoint
 	lifecycle.ParsedServerEndpoint = nil
 	t.Cleanup(func() { lifecycle.ParsedServerEndpoint = old })
@@ -279,7 +280,7 @@ func TestSummaryFindingRequest(t *testing.T) {
 		assert.NoError(t, json.MarshalWrite(w, storage.Summary{Findings: &storage.FindingStats{GroupBy: "agent", MinSamples: 2}}))
 	}))
 	defer server.Close()
-	patchServerAddr(t, server.URL)
+	clitest.PatchServerAddr(t, server.URL)
 	old := lifecycle.ParsedServerEndpoint
 	lifecycle.ParsedServerEndpoint = nil
 	t.Cleanup(func() { lifecycle.ParsedServerEndpoint = old })
@@ -436,12 +437,12 @@ func TestPrintSummaryOverview(t *testing.T) {
 }
 
 func TestReportCheckoutScope(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	t.Chdir(repo.Dir)
 	queries := make(chan url.Values, 1)
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		queries <- r.URL.Query()
-		writeJSON(w, struct{}{})
+		clitest.WriteJSON(w, struct{}{})
 	}))
 	for _, report := range []func() *cobra.Command{summaryCmd, costCmd} {
 		for _, args := range [][]string{{}, {"--repo", repo.Dir}} {

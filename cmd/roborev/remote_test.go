@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
@@ -241,6 +242,6 @@ func TestRemoteCLIListOutsideGitUsesNativeSigning(t *testing.T) {
 	t.Cleanup(func() { lifecycle.ServerAddr = oldAddr; lifecycle.ParsedServerEndpoint = oldEndpoint })
 	cmd := listCmd()
 	cmd.SetArgs([]string{"--json"})
-	output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+	output := clitest.CaptureStdout(t, func() { require.NoError(t, cmd.Execute()) })
 	assert.Contains(t, output, "[]")
 }

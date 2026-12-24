@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
@@ -58,13 +59,13 @@ func TestWaitForJobCompletionReturnsNotFoundImmediately(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/jobs":
 			jobCalls++
-			writeJobs(w, nil)
+			clitest.WriteJobs(w, nil)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer server.Close()
-	patchServerAddr(t, server.URL)
+	clitest.PatchServerAddr(t, server.URL)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
@@ -98,13 +99,13 @@ func TestAuthJobPollingStopsOnTerminalDenial(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if r.URL.Path == "/api/jobs" && tc.status != "" {
-					writeJobs(w, []storage.ReviewJob{{ID: 23, Status: tc.status}})
+					clitest.WriteJobs(w, []storage.ReviewJob{{ID: 23, Status: tc.status}})
 					return
 				}
 				w.WriteHeader(http.StatusUnauthorized)
 			}))
 			defer server.Close()
-			patchServerAddr(t, server.URL)
+			clitest.PatchServerAddr(t, server.URL)
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			review, err := session.WaitForJobCompletion(ctx, server.URL, 23, io.Discard)
@@ -120,7 +121,7 @@ func TestAuthJobPollingStopsOnTerminalDenial(t *testing.T) {
 }
 
 func TestWaitForJobCompletionRecoversWhenRuntimeAppears(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	oldTransport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = oldTransport })
 	var jobCalls, reviewCalls int
@@ -139,10 +140,10 @@ func TestWaitForJobCompletionRecoversWhenRuntimeAppears(t *testing.T) {
 			switch r.URL.Path {
 			case "/api/jobs":
 				jobCalls++
-				writeJobs(w, []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}})
+				clitest.WriteJobs(w, []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}})
 			case "/api/review":
 				reviewCalls++
-				writeJSON(w, storage.Review{JobID: 123, Output: "completed"})
+				clitest.WriteJSON(w, storage.Review{JobID: 123, Output: "completed"})
 			default:
 				http.NotFound(w, r)
 			}
@@ -177,7 +178,7 @@ func TestWaitForJobCompletionRecoversWhenRuntimeAppears(t *testing.T) {
 }
 
 func TestWaitForJobCompletionPropagatesDiscoveryError(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	wantErr := errors.New("runtime directory read failed")
 	var discoveries int
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
@@ -195,7 +196,7 @@ func TestWaitForJobCompletionPropagatesDiscoveryError(t *testing.T) {
 }
 
 func TestWaitForJobCompletionStopsWhenDaemonMoves(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	var discoveries int
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		discoveries++
