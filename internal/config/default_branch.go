@@ -85,6 +85,6 @@ func readDefaultBranchConfig(ctx context.Context, repoPath string, pinCommit boo
 			return found
 		}
 	}
-	found.Config, found.Raw, found.Err = LoadRepoConfigFromRefWithRaw(repoPath, found.FilesRef())
+	found.Config, found.Raw, found.Err = LoadRepoConfigFromRefWithRaw(ctx, repoPath, found.FilesRef())
 	return found
 }

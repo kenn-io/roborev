@@ -206,10 +206,10 @@ func (m model) availableRerunAgents(job *storage.ReviewJob) ([]string, error) {
 	// Bubble Tea updates carry no context, and a CI job's policy needs Git.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	tools, err := daemon.ReviewJobTools(ctx, job, repoPath, cfg)
-	if err != nil {
-		return nil, err
-	}
+	// The daemon checks the policy again with current settings. If it can't be
+	// read here, or the TUI's settings predate the review type, offer every
+	// agent and let the daemon refuse.
+	tools, _ := daemon.ReviewJobTools(ctx, job, repoPath, cfg)
 	current := agent.StorageNameFromConfig(agent.CanonicalName(job.Agent), repoCfg, cfg)
 	var available []string
 	for _, name := range agent.AvailableNamesFromConfig(repoCfg, cfg) {

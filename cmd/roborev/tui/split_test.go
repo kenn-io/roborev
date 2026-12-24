@@ -7634,6 +7634,12 @@ func TestRerunAgentPickerFiltersAgentsWithoutStrictTools(t *testing.T) { //nolin
 	require.NoError(t, err)
 	assert.Contains(t, options, "picker-structured", "without a tool policy both agents qualify")
 
+	m.jobs[0].ReviewType = "added-after-startup"
+	options, err = m.availableRerunAgents(&m.jobs[0])
+	require.NoError(t, err)
+	assert.Contains(t, options, "picker-structured", "the daemon decides about a type the TUI does not know")
+	m.jobs[0].ReviewType = "custom"
+
 	require.NoError(t, os.WriteFile(configPath, []byte("[review.types.custom]\ntemplate = \"custom.md\"\n[review.types.custom.tools]\nmode = \"read-only\"\n"), 0o600))
 
 	options, err = m.availableRerunAgents(&m.jobs[0])
