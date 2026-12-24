@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -95,14 +96,8 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 	if err != nil {
 		return err
 	}
-	if len(jobs) == 0 {
-		cmd.Println("No failed reviews to plan.")
-		return nil
-	}
 	if !opts.newestFirst {
-		for i, j := 0, len(jobs)-1; i < j; i, j = i+1, j-1 {
-			jobs[i], jobs[j] = jobs[j], jobs[i]
-		}
+		slices.Reverse(jobs)
 	}
 	failed := make(map[string]bool)
 	planned := 0
@@ -150,18 +145,14 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 // Match mergeBase..HEAD, including side branches merged after the base.
 func inRefinePlanRange(ctx context.Context, repoPath, mergeBase string, job storage.ReviewJob) (bool, error) {
 	var endpoint string
+	var err error
 	if job.Source == storage.JobSourceCIBranch {
-		var err error
 		endpoint, err = defaultReviewEndpoint(ctx, repoPath, job)
-		if err != nil || endpoint == "" {
-			return false, err
-		}
 	} else {
-		var ok bool
-		endpoint, ok = refinePlanReviewEndpoint(job.GitRef)
-		if !ok {
-			return false, nil
-		}
+		endpoint, _ = refinePlanReviewEndpoint(job.GitRef)
+	}
+	if err != nil || endpoint == "" {
+		return false, err
 	}
 	sha, err := git.ResolveCommitCtx(ctx, repoPath, endpoint)
 	if err != nil {
