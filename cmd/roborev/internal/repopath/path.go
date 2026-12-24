@@ -106,10 +106,10 @@ func Lookup(ctx context.Context, api *roborevclient.Client, arg, root string) (*
 
 func nestedRepoError(exact, enclosing *generated.GetRepoResponse) error {
 	return fmt.Errorf("%s is stored as repository %q, but Git now resolves it to repository %q at %s\n"+
-		"To select %q, temporarily rename %s on disk and retry with that full path.\n"+
+		"To select %q, pass its name. If both repositories share that name, first run `roborev repo rename %s <new-name>`.\n"+
 		"To select %q, pass %s",
 		exact.Repo.RootPath, exact.Repo.Name, enclosing.Repo.Name, enclosing.Repo.RootPath,
-		exact.Repo.Name, exact.Repo.RootPath,
+		exact.Repo.Name, enclosing.Repo.RootPath,
 		enclosing.Repo.Name, enclosing.Repo.RootPath)
 }
 

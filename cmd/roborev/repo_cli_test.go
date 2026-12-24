@@ -311,7 +311,7 @@ func TestRepoNestedStoredPathInLinkedWorktree(t *testing.T) {
 	nested := filepath.Join(linked, "component")
 	require.NoError(t, os.Mkdir(nested, 0o755))
 	t.Chdir(nested)
-	for _, missing := range []string{linked, repo.Dir} {
+	for missing, enclosing := range map[string]string{linked: repo.Dir, repo.Dir: linked} {
 		t.Run(filepath.Base(missing), func(t *testing.T) {
 			cli.NewMockDaemon(t, cli.MockRefineHooks{Routes: map[string]http.HandlerFunc{
 				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
@@ -331,7 +331,7 @@ func TestRepoNestedStoredPathInLinkedWorktree(t *testing.T) {
 			for _, args := range [][]string{{"delete", "--cascade", "--yes", "."}, {"show", nested}} {
 				cmd := cli.RepoCmd()
 				cmd.SetArgs(args)
-				assert.ErrorContains(t, cmd.Execute(), "temporarily rename "+nested+" on disk")
+				assert.ErrorContains(t, cmd.Execute(), "pass its name. If both repositories share that name, first run `roborev repo rename "+enclosing+" <new-name>`")
 			}
 		})
 	}
@@ -399,7 +399,7 @@ func TestRepoNestedStoredPath(t *testing.T) {
 			command.SetArgs(tc.args)
 			err := command.Execute()
 			if tc.want == "" {
-				require.ErrorContains(t, err, fmt.Sprintf("temporarily rename %s on disk", nested))
+				require.ErrorContains(t, err, fmt.Sprintf("To select \"component\", pass its name. If both repositories share that name, first run `roborev repo rename %s <new-name>`", root))
 				assert.True(t, strings.HasSuffix(err.Error(), "pass "+root), err.Error())
 			} else {
 				require.NoError(t, err)
