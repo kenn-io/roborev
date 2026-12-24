@@ -682,10 +682,9 @@ Finished review jobs with a verdict and historical legacy reviews are exported.
 Legacy reviews without a recorded verdict use `"unknown"`, including panel
 members. Their original Markdown remains available in the content profile. Task,
 fix, insights, compact, queued, running, failed, and canceled jobs are excluded.
-Goal reviews are exported with a `null` `commit_sha` because they don't review a
-specific commit. Panel reviews export as one top-level synthesis review with
-completed member reviews nested under `subagents`; member reviews do not appear
-as separate top-level rows.
+Goal reviews are exported with a `null` `commit_sha`. Panel reviews export as
+one top-level synthesis review with completed member reviews nested under
+`subagents`; member reviews do not appear as separate top-level rows.
 
 The export window filters on `completed_at`. Date-only bounds are interpreted as
 UTC days, so `--since 2026-06-01 --until 2026-06-30` includes reviews from the
@@ -774,15 +773,14 @@ by more than your sync delay so those changes are not missed.
 After upgrading, run one full export without `--cursor` or `--updated-since` to
 correct reviews exported by older releases: `source_machine_id` on any review,
 `repo`, which held the raw remote address, `commit_sha`, which was `null` on
-panel reviews of a single commit, and `agent` and `model`, which named the unused
-synthesis agent and its model on panel reviews copied from a single reviewer.
-Copied reviews now name that reviewer in `agent` and have a `null` `model`.
-Reviews already stamped with the local machine remain indistinguishable from
-local reviews.
+panel reviews of a single commit, and `agent` and `model`, which named the
+unused synthesis agent and its model on panel reviews copied from a single
+reviewer. Reviews already stamped with the local machine remain
+indistinguishable from local reviews.
 
 That full export also adds goal reviews, which older releases left out. Resuming
 from a saved `next_cursor` skips any goal review that completed before the
-cursor's position, because the cursor moves forward by `completed_at`.
+cursor's position.
 
 !!! warning "Review content may be sensitive"
 
