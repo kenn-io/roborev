@@ -1275,9 +1275,24 @@ func runRefineList(
 	} else if branch == "" {
 		branch = gitrepo.CurrentBranch(ctx, worktreeRoot)
 	}
-	failed, err := queryRefineBranchFailures(ctx, worktreeRoot, branch)
-	if err != nil {
-		return err
+	var failed []storage.ReviewJob
+	if !opts.allBranches && branch == "" {
+		failed, err = queryRefineFailures(ctx, worktreeRoot, branch)
+		if err != nil {
+			return err
+		}
+		matcher, err := git.NewHeadAncestryMatcherCtx(ctx, worktreeRoot, "HEAD")
+		if err != nil {
+			return err
+		}
+		failed = slices.DeleteFunc(failed, func(job storage.ReviewJob) bool {
+			return !matcher.Matches(job.GitRef)
+		})
+	} else {
+		failed, err = queryRefineBranchFailures(ctx, worktreeRoot, branch)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Reverse for oldest-first by default (API returns newest first)
