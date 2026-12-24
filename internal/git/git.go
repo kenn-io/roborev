@@ -1734,6 +1734,9 @@ func GetRangeDiffCtx(
 	return string(out), nil
 }
 
+// ExcludeLocalKataPathspec omits local kata overrides from untracked files.
+const ExcludeLocalKataPathspec = ":(exclude,glob)**/.kata.local.toml"
+
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
 // untracked working-tree changes before review diff exclusions are applied.
 func GetDirtyFilesChanged(repoPath string) ([]string, error) {
@@ -1742,7 +1745,25 @@ func GetDirtyFilesChanged(repoPath string) ([]string, error) {
 
 // GetDirtyFilesChangedCtx lists uncommitted paths, including untracked files.
 func GetDirtyFilesChangedCtx(ctx context.Context, repoPath string) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "status", "--porcelain=v1", "-z", "-uall")
+	return statusFiles(ctx, repoPath, "-uall")
+}
+
+// HasReviewableDirtyChanges reports whether any change survives the review
+// exclusions. Local kata overrides are excluded only while untracked.
+func HasReviewableDirtyChanges(repoPath string, excludes ...string) (bool, error) {
+	pathspec := ReviewPathspecArgs(excludes...)
+	tracked, err := statusFiles(context.Background(), repoPath, "-uno", pathspec...)
+	if err != nil || len(tracked) > 0 {
+		return len(tracked) > 0, err
+	}
+	all, err := statusFiles(context.Background(), repoPath, "-uall", append(pathspec, ExcludeLocalKataPathspec)...)
+	return len(all) > 0, err
+}
+
+// statusFiles lists the paths git status reports, including rename sources.
+func statusFiles(ctx context.Context, repoPath, untracked string, pathspec ...string) ([]string, error) {
+	args := []string{"status", "--porcelain=v1", "-z", untracked, "--"}
+	cmd := newGitCmdContext(ctx, append(args, pathspec...)...)
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1936,7 +1957,7 @@ func GetDirtyDiff(
 	// reviews. A tracked .kata.local.toml is deliberately not excluded
 	// anywhere (it steers kata binding resolution, so committing or
 	// modifying it must stay visible to review).
-	lsArgs = append(lsArgs, ":(exclude,glob)**/.kata.local.toml")
+	lsArgs = append(lsArgs, ExcludeLocalKataPathspec)
 	lsArgs = append(lsArgs, extra...)
 	cmd := newGitCmd(lsArgs...)
 	cmd.Dir = repoPath
