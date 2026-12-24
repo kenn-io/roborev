@@ -45,7 +45,6 @@ linters:
           packagesize:
             ceilings:
               - go.kenn.io/roborev/cmd/roborev/tui=49000
-              - go.kenn.io/roborev/internal/agent=31000
               - go.kenn.io/roborev/internal/daemon=60500
           benchtest:
             enabled: true

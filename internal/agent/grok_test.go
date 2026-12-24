@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
 )
 
 func TestGrokBuildArgs(t *testing.T) {
@@ -297,7 +299,7 @@ if [ -z "$prompt" ] || [ ! -f "$prompt" ]; then
 fi
 printf '%s\n' '` + strings.Join(tt.stdout, "' '") + `'
 `
-				cmdPath = writeTempCommand(t, script)
+				cmdPath = agenttest.WriteTempCommand(t, script)
 			} else {
 				mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, StdoutLines: tt.stdout})
 				cmdPath, argsFile = mock.CmdPath, mock.ArgsFile
@@ -626,7 +628,7 @@ func captureLog(t *testing.T) *bytes.Buffer {
 }
 
 func TestGrokSandboxRefusalFallsBackToWorkspace(t *testing.T) {
-	a := NewGrokAgent(writeTempCommand(t, grokSandboxRefusalScript))
+	a := NewGrokAgent(agenttest.WriteTempCommand(t, grokSandboxRefusalScript))
 	for name, run := range grokEntryPoints(t) {
 		t.Run(name, func(t *testing.T) {
 			logs := captureLog(t)
@@ -638,7 +640,7 @@ func TestGrokSandboxRefusalFallsBackToWorkspace(t *testing.T) {
 }
 
 func TestGrokSandboxRefusalWithExplicitProfileFails(t *testing.T) {
-	a := NewGrokAgent(writeTempCommand(t, grokSandboxRefusalScript))
+	a := NewGrokAgent(agenttest.WriteTempCommand(t, grokSandboxRefusalScript))
 	a.Sandbox = "read-only"
 	for name, run := range grokEntryPoints(t) {
 		t.Run(name, func(t *testing.T) {
@@ -653,7 +655,7 @@ func TestGrokSandboxRefusalWithExplicitProfileFails(t *testing.T) {
 }
 
 func TestGrokOtherFailureDoesNotFallBack(t *testing.T) {
-	a := NewGrokAgent(writeTempCommand(t, `#!/bin/sh
+	a := NewGrokAgent(agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 echo "error: Not signed in" >&2
 exit 1

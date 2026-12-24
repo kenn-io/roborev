@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -375,7 +376,7 @@ func (a *CodexAgent) review(
 	// and a linked worktree inherits the trust of its main repository. That
 	// file can start MCP servers, so an untrusted checkout must not get the
 	// user config's trust list.
-	untrusted := a.sandbox == nil && untrustedCheckout(ctx)
+	untrusted := a.sandbox == nil && launch.UntrustedCheckout(ctx)
 	if untrusted && !runAgent.IgnoreUserConfig {
 		clone := *runAgent
 		clone.IgnoreUserConfig = true
@@ -465,7 +466,7 @@ func (a *CodexAgent) review(
 	}
 	stdoutDiagnostics := newCodexDiagnosticCapture()
 
-	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
+	runResult, runErr := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name:         "codex",
 		Command:      command,
 		Args:         args,
@@ -475,7 +476,7 @@ func (a *CodexAgent) review(
 		Stdin:        strings.NewReader(prompt),
 		Output:       output,
 		StreamStderr: true,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+		Parse: func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			return a.parseStreamJSON(io.TeeReader(r, stdoutDiagnostics), sw, schemaPath != "")
 		},
 	})
@@ -490,7 +491,7 @@ func (a *CodexAgent) review(
 				formatCodexNoJSONWaitError(runResult), runResult.Stderr, stdoutDiagnostics,
 			)
 		}
-		return "", formatStreamingCLIWaitError("codex", runResult, runResult.Stderr)
+		return "", launch.FormatStreamingCLIWaitError("codex", runResult, runResult.Stderr)
 	}
 
 	if runResult.ParseErr != nil {
@@ -600,7 +601,7 @@ func preferLimitClassification(current, candidate LimitClassification) LimitClas
 	return current
 }
 
-func formatCodexNoJSONWaitError(runResult streamingCLIResult) error {
+func formatCodexNoJSONWaitError(runResult launch.StreamingCLIResult) error {
 	return fmt.Errorf(
 		"codex failed: %w (parse error: %w)%s",
 		runResult.WaitErr,
@@ -609,7 +610,7 @@ func formatCodexNoJSONWaitError(runResult streamingCLIResult) error {
 	)
 }
 
-func formatCodexNoJSONError(runResult streamingCLIResult) error {
+func formatCodexNoJSONError(runResult launch.StreamingCLIResult) error {
 	return fmt.Errorf(
 		"codex CLI did not emit valid --json events; upgrade codex or check CLI compatibility: %w%s",
 		errNoCodexJSON,
@@ -617,7 +618,7 @@ func formatCodexNoJSONError(runResult streamingCLIResult) error {
 	)
 }
 
-func codexNoJSONDiagnostics(runResult streamingCLIResult) string {
+func codexNoJSONDiagnostics(runResult launch.StreamingCLIResult) string {
 	var detail strings.Builder
 	if stderr := runResult.Stderr; stderr != "" {
 		fmt.Fprintf(&detail, "\nstderr: %s", stderr)
@@ -740,7 +741,7 @@ func codexMissingAuthHint(msg string) string {
 // With finalMessageOnly, only the last agent_message after the last tool event
 // counts: --output-schema constrains Codex's final response, and earlier
 // messages are free-form.
-func (a *CodexAgent) parseStreamJSON(r io.Reader, sw *syncWriter, finalMessageOnly bool) (string, error) {
+func (a *CodexAgent) parseStreamJSON(r io.Reader, sw *launch.SyncWriter, finalMessageOnly bool) (string, error) {
 	var validEventsParsed bool
 	agentMessages := newTrailingReviewText()
 	var streamFailure error

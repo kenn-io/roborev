@@ -8,13 +8,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 // TestUntrustedCheckoutAgentEnv checks the environment an agent process
 // receives in an untrusted checkout: variables that would make an agent CLI
 // trust or load the checkout's configuration are removed or overridden.
 func TestUntrustedCheckoutAgentEnv(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	t.Setenv("COPILOT_ALLOW_ALL", "true")
 	t.Setenv("GITHUB_COPILOT_PROMPT_MODE_WORKSPACE_MCP", "true")
 	t.Setenv("GEMINI_CLI_TRUST_WORKSPACE", "true")
@@ -35,7 +38,7 @@ func TestUntrustedCheckoutAgentEnv(t *testing.T) {
 			})
 			ctx := t.Context()
 			if tt.untrusted {
-				ctx = WithUntrustedCheckout(ctx)
+				ctx = launch.WithUntrustedCheckout(ctx)
 			}
 			_, err := NewKiloAgent(mock.CmdPath).Review(ctx, t.TempDir(), "HEAD", "prompt", nil)
 			require.NoError(t, err)
@@ -67,7 +70,7 @@ func TestUntrustedCheckoutAgentEnv(t *testing.T) {
 // an empty data directory in an untrusted checkout, so a workspace trust grant
 // saved in the user's data directory does not apply to it.
 func TestCursorUntrustedCheckoutUsesEmptyDataDir(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	userData := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(userData, "trusted"), nil, 0o600))
 	t.Setenv("CURSOR_DATA_DIR", userData)
@@ -82,7 +85,7 @@ func TestCursorUntrustedCheckoutUsesEmptyDataDir(t *testing.T) {
 			capture := filepath.Join(t.TempDir(), "data")
 			// The fake exits nonzero, failing the review, unless
 			// CURSOR_DATA_DIR names a directory it can list.
-			command := writeTempCommand(t, `#!/bin/sh
+			command := agenttest.WriteTempCommand(t, `#!/bin/sh
 set -e
 [ -n "$CURSOR_DATA_DIR" ]
 [ -d "$CURSOR_DATA_DIR" ]
@@ -92,7 +95,7 @@ echo '{"type":"result","result":"ok"}'
 `)
 			ctx := t.Context()
 			if tt.untrusted {
-				ctx = WithUntrustedCheckout(ctx)
+				ctx = launch.WithUntrustedCheckout(ctx)
 			}
 			_, err := NewCursorAgent(command).Review(ctx, t.TempDir(), "HEAD", "prompt", nil)
 			require.NoError(t, err)

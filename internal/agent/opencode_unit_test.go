@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 func TestOpenCodeModelFlag(t *testing.T) {
@@ -56,7 +58,7 @@ func TestParseOpenCodeJSON(t *testing.T) {
 
 	var outputBuf strings.Builder
 	result, err := parseOpenCodeJSON(
-		strings.NewReader(lines), newSyncWriter(&outputBuf),
+		strings.NewReader(lines), launch.NewSyncWriter(&outputBuf),
 	)
 	require.NoError(t, err)
 	assert.Equal(t, " Part two.", result)

@@ -13,10 +13,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
 )
 
 func TestCopilotHelpFlags(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	for _, tt := range []struct {
 		name, helpOutput string
@@ -38,7 +40,7 @@ func TestCopilotHelpFlags(t *testing.T) {
 }
 
 func TestCopilotPlanningRestrictsTools(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	withUnsafeAgents(t, true)
 	assert := assert.New(t)
 
@@ -62,7 +64,7 @@ case ",$tools," in
 esac
 printf 'Read-only plan\n'
 `, argsPath, writeAttemptPath)
-	command := writeTempCommand(t, script)
+	command := agenttest.WriteTempCommand(t, script)
 	a := NewCopilotAgent(command).WithAgentic(true)
 
 	result, err := RunPlan(t.Context(), a, repoPath, "HEAD", "plan", io.Discard, nil)
@@ -77,7 +79,7 @@ printf 'Read-only plan\n'
 }
 
 func TestCopilotPlanningFailsClosedWithoutAvailableTools(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	withUnsafeAgents(t, true)
 
 	mock := mockAgentCLI(t, MockCLIOpts{
@@ -93,7 +95,7 @@ func TestCopilotPlanningFailsClosedWithoutAvailableTools(t *testing.T) {
 }
 
 func TestCopilotReviewJSONOutput(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	tests := []struct {
 		name               string
@@ -157,7 +159,7 @@ func TestCopilotReviewJSONOutput(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var cmdPath, argsFile, stdinFile string
 			if tt.noTrailingNewline {
-				cmdPath = writeTempCommand(t, fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *--help*) echo %q; exit 0;; esac\nprintf '%%s\\n%%s' '%s' '%s'\n",
+				cmdPath = agenttest.WriteTempCommand(t, fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *--help*) echo %q; exit 0;; esac\nprintf '%%s\\n%%s' '%s' '%s'\n",
 					tt.helpOutput, tt.stdoutLines[0], tt.stdoutLines[1]))
 			} else {
 				mock := mockAgentCLI(t, MockCLIOpts{
@@ -244,7 +246,7 @@ func TestCopilotCommandLineUsesPreviewArgs(t *testing.T) {
 }
 
 func TestCopilotReview(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	tests := []struct {
 		name       string
@@ -315,7 +317,7 @@ func TestCopilotReview(t *testing.T) {
 }
 
 func TestCopilotReviewPermissionFlags(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	tests := []struct {
 		name           string
@@ -419,8 +421,8 @@ func readFileContent(t *testing.T, path string) string {
 }
 
 func TestCopilotCanceledJSONOutputKeepsPartialResponse(t *testing.T) {
-	skipIfWindows(t)
-	cmdPath := writeTempCommand(t, `#!/bin/sh
+	agenttest.SkipIfWindows(t)
+	cmdPath := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$*" in *--help*) echo "--output-format"; exit 0;; esac
 printf '%s\n%s' \
 '{"type":"assistant.message","data":{"messageId":"msg-1","content":"Partial review","toolRequests":[]}}' \

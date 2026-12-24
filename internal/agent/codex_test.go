@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent/agenttest"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/sandbox"
 )
@@ -209,7 +211,7 @@ exit 1
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			supported, err := codexSupportsThreadSource(t.Context(), writeTempCommand(t, tt.script), false)
+			supported, err := codexSupportsThreadSource(t.Context(), agenttest.WriteTempCommand(t, tt.script), false)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, supported)
 		})
@@ -338,7 +340,7 @@ func TestCodexSandboxCommandLine(t *testing.T) {
 }
 
 func TestCodexSupportsDangerousFlagAllowsNonZeroHelp(t *testing.T) {
-	cmdPath := writeTempCommand(t, "#!/bin/sh\necho \"usage "+codexDangerousFlag+"\"; exit 1\n")
+	cmdPath := agenttest.WriteTempCommand(t, "#!/bin/sh\necho \"usage "+codexDangerousFlag+"\"; exit 1\n")
 
 	supported, err := codexSupportsDangerousFlag(t.Context(), cmdPath, false)
 	require.NoError(t, err)
@@ -346,7 +348,7 @@ func TestCodexSupportsDangerousFlagAllowsNonZeroHelp(t *testing.T) {
 }
 
 func TestCodexSupportsIgnoreUserConfigDetectsSupport(t *testing.T) {
-	cmdPath := writeTempCommand(t, `#!/bin/sh
+	cmdPath := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$*" in
   "exec --ignore-user-config --help") echo "usage --ignore-user-config"; exit 0;;
 esac
@@ -380,7 +382,7 @@ esac
 echo "unexpected args: $*" >&2
 exit 1
 `, tc.errorMsg)
-			cmdPath := writeTempCommand(t, script)
+			cmdPath := agenttest.WriteTempCommand(t, script)
 
 			supported, err := codexSupportsIgnoreUserConfig(t.Context(), cmdPath)
 			require.NoError(t, err)
@@ -460,7 +462,7 @@ func TestCodexReviewArgs(t *testing.T) {
 }
 
 func TestCodexReviewUsesIgnoreUserConfigForPreflightChecks(t *testing.T) {
-	cmdPath := writeTempCommand(t, `#!/bin/sh
+	cmdPath := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$*" in
   *--help*)
     case "$*" in
@@ -507,7 +509,7 @@ func TestCodexUntrustedCheckoutIgnoresUserConfig(t *testing.T) {
 			a = WithCodexUserConfigIgnored(a, tt.configured).(*CodexAgent)
 			ctx := t.Context()
 			if tt.untrusted {
-				ctx = WithUntrustedCheckout(ctx)
+				ctx = launch.WithUntrustedCheckout(ctx)
 			}
 
 			_, err := a.Review(ctx, t.TempDir(), "deadbeef", "prompt", nil)
@@ -654,7 +656,7 @@ func TestCodexReviewMissingAuthIsPermanent(t *testing.T) {
 }
 
 func TestCodexReviewTimeoutClosesStdoutPipe(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "descendant.pid")
@@ -671,7 +673,7 @@ func TestCodexReviewTimeoutClosesStdoutPipe(t *testing.T) {
 		}
 	})
 
-	cmdPath := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
+	cmdPath := agenttest.WriteTempCommand(t, fmt.Sprintf(`#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 case "$*" in *--help*) echo "usage --sandbox"; exit 0;; esac
 (
@@ -941,7 +943,7 @@ func TestCodexParseStreamJSON(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf strings.Builder
-			w := newSyncWriter(&buf) // Always initialize
+			w := launch.NewSyncWriter(&buf) // Always initialize
 
 			result, err := a.parseStreamJSON(strings.NewReader(tt.input), w, tt.finalMessageOnly)
 			if tt.wantErr != nil {
@@ -1163,7 +1165,7 @@ func TestCodexDiagnosticCapturePreservesOutputAndClassifiesTail(t *testing.T) {
 }
 
 func TestCodexReviewMarksCommandStartupErrorUnavailable(t *testing.T) {
-	cmdPath := writeTempCommand(t, `#!/bin/sh
+	cmdPath := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$*" in
   *--help*) mv "$0" "$0.gone"; echo "usage --sandbox"; exit 0;;
 esac
@@ -1199,7 +1201,7 @@ func TestCodexSandboxRefusesInvalidPreconditions(t *testing.T) {
 }
 
 func TestCodexSandboxRepoContainment(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	work := t.TempDir()
 	t.Setenv("CODEX_HOME", t.TempDir())
 	repo := filepath.Join(work, "repo")
@@ -1237,7 +1239,7 @@ func TestCodexSandboxRepoContainment(t *testing.T) {
 }
 
 func TestCodexSandboxSymlinkLogin(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	if _, err := exec.LookPath("/usr/bin/python3"); err != nil {
 		t.Skip("requires /usr/bin/python3 for credential capture")
 	}
@@ -1264,7 +1266,7 @@ func TestCodexSandboxCleansHomeWhenJobCommandFails(t *testing.T) {
 	repo := filepath.Join(dir, "repo")
 	require.NoError(t, os.Mkdir(repo, 0o700))
 	marker := filepath.Join(dir, "executed")
-	command := writeTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\n: >'"+marker+"'\n")
+	command := agenttest.WriteTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\n: >'"+marker+"'\n")
 	t.Setenv("PATH", dir)
 	t.Setenv("CODEX_HOME", t.TempDir())
 	a := NewCodexAgent(command).WithSandbox(&CodexSandbox{Job: sandbox.Job{WorkDir: dir, MemoryMax: 1 << 30}})

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/procutil"
 )
@@ -293,7 +294,7 @@ var claudeUntrustedCheckoutArgs = []string{"--setting-sources", "user", "--stric
 // in an untrusted checkout. Strict and bare sessions already skip project
 // configuration with --restricted or --bare.
 func withUntrustedCheckoutArgs(ctx context.Context, args []string) []string {
-	if !untrustedCheckout(ctx) {
+	if !launch.UntrustedCheckout(ctx) {
 		return args
 	}
 	return append(args, claudeUntrustedCheckoutArgs...)
@@ -371,7 +372,7 @@ func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt st
 		return "", err
 	}
 
-	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
+	runResult, runErr := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name:    "claude",
 		Command: a.Command,
 		Args:    args,
@@ -379,7 +380,7 @@ func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt st
 		Env:     env,
 		Stdin:   strings.NewReader(prompt),
 		Output:  output,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+		Parse: func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			if sw == nil {
 				return parseStreamJSON(r, nil)
 			}
@@ -391,7 +392,7 @@ func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt st
 	}
 
 	if runResult.WaitErr != nil {
-		return "", formatDetailedCLIWaitError(runResult, detailedCLIWaitErrorOptions{
+		return "", launch.FormatDetailedCLIWaitError(runResult, launch.DetailedCLIWaitErrorOptions{
 			AgentName:     a.Name(),
 			Stderr:        runResult.Stderr,
 			PartialOutput: runResult.Result,
@@ -527,41 +528,6 @@ func parseStreamJSON(r io.Reader, output io.Writer) (string, error) {
 	return "", nil
 }
 
-// filterEnv returns a copy of env with the specified key removed
-func filterEnv(env []string, keys ...string) []string {
-	result := make([]string, 0, len(env))
-	for _, e := range env {
-		k, _, _ := strings.Cut(e, "=")
-		strip := envKeyIn(keys, k)
-		if !strip {
-			result = append(result, e)
-		}
-	}
-	return result
-}
-
-// envKeysAreCaseInsensitive reports whether the platform treats environment
-// variable names case-insensitively. It is a variable so tests can exercise
-// both behaviours on any host.
-var envKeysAreCaseInsensitive = runtime.GOOS == "windows"
-
-// envKeyIn reports whether key names any entry of keys, matching the way the
-// platform resolves environment variables. Windows lookups are
-// case-insensitive: a process that sets GitLab_Token can read it back as
-// GITLAB_TOKEN, so an exact comparison would leave a credential in the child
-// environment while roborev still resolves it for API calls.
-func envKeyIn(keys []string, key string) bool {
-	if !envKeysAreCaseInsensitive {
-		return slices.Contains(keys, key)
-	}
-	for _, k := range keys {
-		if strings.EqualFold(k, key) {
-			return true
-		}
-	}
-	return false
-}
-
 // claudeStripKeys lists every Anthropic-related env var that roborev
 // strips from the inherited environment before launching Claude. Keeping
 // this in one place means Review and ClassifyWithSchema cannot drift on
@@ -597,7 +563,7 @@ func expandEnvStrict(s string) (string, bool) {
 // injects a validated block. Never forwards ANTHROPIC_API_KEY to a
 // third-party proxy.
 func buildClaudeEnv(baseEnv []string, model, baseURL string) ([]string, error) {
-	env := filterEnv(baseEnv, claudeStripKeys...)
+	env := launch.FilterEnv(baseEnv, claudeStripKeys...)
 	if baseURL != "" {
 		// Route Claude Code to an OpenAI/Anthropic-compatible proxy
 		// (Ollama, LiteLLM, etc.). Pin all tier aliases to the same
@@ -763,10 +729,10 @@ func parseClaudeClassifyStream(r io.Reader) (jsontext.Value, error) {
 // schemaWaitError keeps parsed stream diagnostics on failed schema calls.
 func (a *ClaudeAgent) schemaWaitError(waitErr error, stdout []byte, stderr string) error {
 	_, parseErr := parseStreamJSON(bytes.NewReader(stdout), nil)
-	return formatDetailedCLIWaitError(streamingCLIResult{
+	return launch.FormatDetailedCLIWaitError(launch.StreamingCLIResult{
 		ParseErr: parseErr,
 		WaitErr:  waitErr,
-	}, detailedCLIWaitErrorOptions{
+	}, launch.DetailedCLIWaitErrorOptions{
 		AgentName: a.Name(),
 		Stderr:    strings.TrimSpace(stderr),
 	})
@@ -844,7 +810,7 @@ func (a *ClaudeAgent) runSchema(
 	args, env []string,
 	out io.Writer,
 ) (jsontext.Value, error) {
-	res := runBufferedCLI(ctx, bufferedCLISpec{
+	res := launch.RunBufferedCLI(ctx, launch.BufferedCLISpec{
 		Command:      a.runCommand(),
 		Args:         args,
 		Dir:          repoPath,

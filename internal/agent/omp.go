@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -291,19 +292,19 @@ func (a *OmpAgent) runSchema(ctx context.Context, repoPath, prompt string, schem
 // run starts one omp print-mode run in repoPath. A non-nil schema adds
 // --output-schema; classify runs a turn with no tools apart from yield and no
 // session.
-func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema jsontext.Value, classify bool, output io.Writer) (streamingCLIResult, ompStream, error) {
+func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema jsontext.Value, classify bool, output io.Writer) (launch.StreamingCLIResult, ompStream, error) {
 	var stream ompStream
 	// omp has no mode that ignores project configuration: it reads the
 	// checkout's SYSTEM.md, which replaces its system prompt, and merges its
 	// .omp/config.yml.
-	if untrustedCheckout(ctx) {
-		return streamingCLIResult{}, stream, errors.New("omp cannot review an untrusted checkout: it has no mode that ignores project configuration")
+	if launch.UntrustedCheckout(ctx) {
+		return launch.StreamingCLIResult{}, stream, errors.New("omp cannot review an untrusted checkout: it has no mode that ignores project configuration")
 	}
 	// --cwd is resolved against the launch directory, so it gets an absolute
 	// path.
 	workDir, err := filepath.Abs(repoPath)
 	if err != nil {
-		return streamingCLIResult{}, stream, fmt.Errorf("resolve omp working directory: %w", err)
+		return launch.StreamingCLIResult{}, stream, fmt.Errorf("resolve omp working directory: %w", err)
 	}
 	var resumeArgs []string
 	if a.SessionID != "" && !classify {
@@ -314,14 +315,14 @@ func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema json
 			// Only rebuttal assessments run read-only with a session id
 			// (planning clears it), and a fresh session would judge a
 			// finding it never produced.
-			return streamingCLIResult{}, stream, fmt.Errorf("omp session cannot be resumed (%w); a rebuttal needs the original review conversation", reason)
+			return launch.StreamingCLIResult{}, stream, fmt.Errorf("omp session cannot be resumed (%w); a rebuttal needs the original review conversation", reason)
 		}
 	}
 	command := a.Command
 	if !filepath.IsAbs(command) && strings.ContainsAny(command, `/\`) {
 		absCmd, err := filepath.Abs(command)
 		if err != nil {
-			return streamingCLIResult{}, stream, fmt.Errorf("resolve omp command: %w", err)
+			return launch.StreamingCLIResult{}, stream, fmt.Errorf("resolve omp command: %w", err)
 		}
 		command = absCmd
 	}
@@ -331,7 +332,7 @@ func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema json
 	// directory of its own, which holds at most the output schema.
 	launchDir, err := os.MkdirTemp("", "roborev-omp-")
 	if err != nil {
-		return streamingCLIResult{}, stream, fmt.Errorf("create omp launch directory: %w", err)
+		return launch.StreamingCLIResult{}, stream, fmt.Errorf("create omp launch directory: %w", err)
 	}
 	defer os.RemoveAll(launchDir)
 	agentic := !classify && effectiveAgentic(ctx, a.Agentic)
@@ -339,19 +340,19 @@ func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema json
 	case schema != nil:
 		if err := ompCheckVersion(ctx, command, launchDir, ompSchemaMinVersion,
 			"schema-constrained omp runs need omp "+ompSchemaMinVersion+" or later, which has --output-schema"); err != nil {
-			return streamingCLIResult{}, stream, err
+			return launch.StreamingCLIResult{}, stream, err
 		}
 	case !agentic:
 		if err := ompCheckVersion(ctx, command, launchDir, ompReadOnlyMinVersion,
 			"omp reviews need omp "+ompReadOnlyMinVersion+" or later, which limits a run to read-only tools"); err != nil {
-			return streamingCLIResult{}, stream, err
+			return launch.StreamingCLIResult{}, stream, err
 		}
 	}
 	// omp reads a non-TTY stdin as prompt text, so the prompt goes in a file
 	// and stdin stays empty.
 	promptPath, cleanup, err := createPromptFile("omp", prompt)
 	if err != nil {
-		return streamingCLIResult{}, stream, err
+		return launch.StreamingCLIResult{}, stream, err
 	}
 	defer cleanup()
 	var args []string
@@ -365,7 +366,7 @@ func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema json
 		// not start with "{" as a path.
 		schemaPath := filepath.Join(launchDir, "output-schema.json")
 		if err := os.WriteFile(schemaPath, schema, 0o600); err != nil {
-			return streamingCLIResult{}, stream, fmt.Errorf("write omp output schema: %w", err)
+			return launch.StreamingCLIResult{}, stream, fmt.Errorf("write omp output schema: %w", err)
 		}
 		args = append(args, "--output-schema", schemaPath)
 		if agentic {
@@ -385,10 +386,10 @@ func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema json
 	}
 	args = append(args, "--cwd", workDir, "@"+promptPath, instruction)
 
-	result, err := runStreamingCLI(ctx, streamingCLISpec{
+	result, err := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name: "omp", Command: command, Args: args,
 		Dir: launchDir, Output: output, StreamStderr: true, DrainStdout: true,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+		Parse: func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			if err := scanStreamJSONLines(r, sw, stream.observe); err != nil {
 				return stream.Text, fmt.Errorf("read omp stream: %w", err)
 			}
@@ -403,7 +404,7 @@ func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema json
 
 // ompRunError reports why an omp run failed. JSON mode writes the provider's
 // message and the reason for a stop only to the event stream.
-func ompRunError(result streamingCLIResult, stream ompStream) error {
+func ompRunError(result launch.StreamingCLIResult, stream ompStream) error {
 	var reason string
 	if stream.StopReason != "" {
 		reason = ": " + stream.StopReason
@@ -426,7 +427,7 @@ func ompRunError(result streamingCLIResult, stream ompStream) error {
 	case reason != "":
 		return fmt.Errorf("omp failed: %w%s\nstderr: %s", result.WaitErr, reason, result.Stderr)
 	default:
-		return formatStreamingCLIWaitError("omp", result, result.Stderr)
+		return launch.FormatStreamingCLIWaitError("omp", result, result.Stderr)
 	}
 }
 
@@ -531,7 +532,7 @@ func (s *ompStream) observeStopReason(line string) {
 func ompCheckVersion(ctx context.Context, command, launchDir, minVersion, need string) error {
 	cmd := procutil.CommandContext(ctx, command, "--version")
 	cmd.Dir = launchDir
-	configureSubprocess(ctx, cmd)
+	launch.ConfigureSubprocess(ctx, cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("check omp version: %w", procutil.WithStderr(err))

@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
 )
 
 func TestPiReviewMissingSessionFailsBeforeLaunch(t *testing.T) {
@@ -27,7 +29,7 @@ func TestPiReviewWithSchemaMissingSessionFailsBeforeLaunch(t *testing.T) {
 }
 
 func TestPiStructuredReviewCreatesAndResumesSession(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()
 	t.Setenv("PI_CODING_AGENT_DIR", dataDir)
@@ -64,7 +66,7 @@ if [ "$mode" = json ]; then
 fi
 printf '%s\n' "$result" > "$output"
 `
-	a := NewPiAgent(writeTempCommand(t, script))
+	a := NewPiAgent(agenttest.WriteTempCommand(t, script))
 	repoDir := t.TempDir()
 	capture := NewSessionCaptureWriter(&bytes.Buffer{}, nil, nil)
 	result, err := a.ReviewWithSchema(t.Context(), repoDir, "HEAD", "original review", jsontext.Value(`{}`), capture)
