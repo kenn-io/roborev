@@ -535,7 +535,6 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 
 	// A final fix can still have a deferred review. Recover and observe it
 	// without permitting another fix or enqueueing a new branch review.
-refineLoop:
 	for iteration := 1; iteration <= opts.maxIterations || stall.pendingFixSHA != ""; {
 		// Get commits on current branch
 		commits, err := git.GetCommitsSince(repoPath, mergeBase)
@@ -553,27 +552,18 @@ refineLoop:
 			reviewCommits = slices.DeleteFunc(slices.Clone(commits), func(sha string) bool { return skippedFixes[sha] })
 		}
 
-		// Check pending jobs first so reviews that finish during the check
-		// are visible when we list completed reviews.
-		afterRangePass := func(rangeRef string) (pending bool, err error) {
+		afterRangePass := func(rangeRef string) error {
 			refs := append(slices.Clone(reviewCommits), rangeRef)
-			job, err := findPendingJobForBranch(ctx, client, repoPath, refs)
-			if err != nil {
-				return false, fmt.Errorf("error checking pending jobs: %w", err)
-			}
 			stall.reset()
-			currentFailedReview = nil
-			if job != nil {
-				return true, nil
-			}
+			var err error
 			currentFailedReview, err = findFailedReviewForBranch(ctx, client, repoPath, refs, skippedReviews)
 			if err != nil {
-				return false, fmt.Errorf("error finding reviews: %w", err)
+				return fmt.Errorf("error finding reviews: %w", err)
 			}
 			if currentFailedReview == nil {
 				fmt.Println("\nAll reviews passed! Branch is ready.")
 			}
-			return false, nil
+			return nil
 		}
 
 		// Recover and observe the pending fix before selecting any other
@@ -629,11 +619,7 @@ refineLoop:
 					if pendingReview.Verdict() == "P" && reviewRangeCoversRefineRange(
 						ctx, repoPath, pendingRef, mergeBase, headSHA,
 					) {
-						pending, err := afterRangePass(rangeRef)
-						if pending {
-							continue refineLoop
-						}
-						if err != nil || currentFailedReview == nil {
+						if err := afterRangePass(rangeRef); err != nil || currentFailedReview == nil {
 							return err
 						}
 						break
@@ -786,11 +772,7 @@ refineLoop:
 				}
 				verdict := review.Verdict()
 				if verdict == "P" {
-					pending, err := afterRangePass(rangeRef)
-					if pending {
-						continue refineLoop
-					}
-					if err != nil || currentFailedReview == nil {
+					if err := afterRangePass(rangeRef); err != nil || currentFailedReview == nil {
 						return err
 					}
 				} else {
@@ -1004,8 +986,6 @@ refineLoop:
 		}
 		verdict := review.Verdict()
 		if verdict == "P" {
-			carriedAttempts = nil
-			chainHead = ""
 			fmt.Println("New commit passed review!")
 			if err := client.MarkReviewClosed(ctx, review.JobID); err != nil {
 				fmt.Printf("Warning: failed to close review (job %d): %v\n", review.JobID, err)
@@ -1571,6 +1551,10 @@ func resolveAllowUnsafeAgents(flag bool, flagChanged bool, cfg *config.Config) b
 	return true
 }
 
+func isRefineReview(job storage.ReviewJob) bool {
+	return job.IsReadableReview() && !job.IsGoalReviewJob() && !job.IsCIReview()
+}
+
 // findFailedReviewForBranch finds an open failed review for any of the given commits.
 // Iterates oldest to newest so earlier commits are fixed before later ones.
 // Passing reviews are closed automatically.
@@ -1582,7 +1566,7 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 	}
 	byCommit := make(map[string][]int64)
 	for _, job := range slices.Backward(jobs) {
-		if job.IsReadableReview() && !job.IsGoalReviewJob() && !job.IsCIReview() {
+		if isRefineReview(job) {
 			byCommit[job.GitRef] = append(byCommit[job.GitRef], job.ID)
 		}
 	}
@@ -1614,7 +1598,7 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 func findPendingJobForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string) (*storage.ReviewJob, error) {
 	for _, sha := range commits {
 		job, err := client.FindPendingJobForRef(ctx, repoPath, sha)
-		if err != nil || job != nil {
+		if err != nil || (job != nil && isRefineReview(*job)) {
 			return job, err
 		}
 	}

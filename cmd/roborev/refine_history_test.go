@@ -330,7 +330,8 @@ func TestRefineBranchWaitStopsAfterOutage(t *testing.T) {
 	})
 	var unreachable *daemon.DaemonUnreachableError
 	require.ErrorAs(t, err, &unreachable)
-	assert.EqualValues(t, 10, unreachable.JobID)
+	require.EqualValues(t, 9, unreachable.JobID)
+	assert.Equal(t, base+".."+repo.HeadSHA(), d.jobs[unreachable.JobID].GitRef)
 	assert.NotContains(t, err.Error(), "branch review failed")
 }
 
@@ -622,11 +623,10 @@ func TestIncompletePanelRefine(t *testing.T) {
 
 func TestRefineFailuresDuringPassingBranchReview(t *testing.T) {
 	for _, tc := range []struct {
-		name               string
-		pending, sameRange bool
+		name      string
+		sameRange bool
 	}{
 		{name: "completed commit"},
-		{name: "pending commit behind a pass", pending: true},
 		{name: "older failure on the same range", sameRange: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -644,13 +644,6 @@ func TestRefineFailuresDuringPassingBranchReview(t *testing.T) {
 						return
 					}
 					d.addReview(100, head, "High: late cancellation failure")
-					if tc.pending {
-						d.recovery = "pending"
-						job := d.jobs[100]
-						job.Status = storage.JobStatusRunning
-						d.jobs[100] = job
-						d.addReview(101, head, "No issues found.")
-					}
 				}
 			}
 			var prompt string

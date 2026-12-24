@@ -164,9 +164,10 @@ func (m *mockDaemonClient) WithReview(sha string, jobID int64, output string, cl
 
 func (m *mockDaemonClient) WithJob(id int64, gitRef string, status storage.JobStatus) *mockDaemonClient {
 	m.jobs[id] = &storage.ReviewJob{
-		ID:     id,
-		GitRef: gitRef,
-		Status: status,
+		JobType: storage.JobTypeReview,
+		ID:      id,
+		GitRef:  gitRef,
+		Status:  status,
 	}
 	return m
 }
@@ -434,6 +435,18 @@ func TestFindPendingJobForBranch(t *testing.T) {
 		commits   []string
 		wantJobID int64
 	}{
+		{
+			name: "skips background fixes, goal reviews, and CI reviews",
+			setup: func(c *mockDaemonClient) {
+				c.WithJob(1, "fix", storage.JobStatusQueued).
+					WithJob(2, "goal", storage.JobStatusRunning).
+					WithJob(3, "ci", storage.JobStatusQueued)
+				c.jobs[1].JobType = storage.JobTypeFix
+				c.jobs[2].JobType = storage.JobTypeGoalReview
+				c.jobs[3].Source = storage.JobSourceCIBranch
+			},
+			commits: []string{"fix", "goal", "ci"},
+		},
 		{
 			name: "finds running job",
 			setup: func(c *mockDaemonClient) {
