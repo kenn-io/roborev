@@ -667,6 +667,21 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 	assert.Equal(synthAgent, parent.Agent)
 	assert.Equal("synthesis-model", parent.Model)
 
+	server := &Server{db: tc.DB}
+	lookup, err := server.humaListJobs(t.Context(), &ListJobsInput{ID: synth.ID})
+	require.NoError(t, err)
+	require.Len(t, lookup.Body.Jobs, 1)
+	assert.Equal(memberAgent, lookup.Body.Jobs[0].Agent)
+	assert.Empty(lookup.Body.Jobs[0].Model)
+	web, err := server.humaGetReviewProjection(t.Context(), &ReviewProjectionInput{JobID: synth.ID})
+	require.NoError(t, err)
+	assert.Equal(memberAgent, web.Body.Job.Agent)
+	assert.Empty(web.Body.Job.Model)
+	source, err := tc.DB.GetSearchDocumentForJob(t.Context(), synth.ID)
+	require.NoError(t, err)
+	require.NotNil(t, source)
+	assert.Equal(memberAgent, source.Agent)
+
 	jobs, err := tc.DB.ListJobs("", "", 0, 0, storage.WithExcludePanelRole(storage.PanelRoleMember))
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
