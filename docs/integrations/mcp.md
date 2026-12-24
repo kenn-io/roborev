@@ -217,7 +217,7 @@ catalog. Budget increases require an explicit reviewed edit.
 | `roborev_skills` | List bundled how-to guides, or read one by its exact `name` |
 | `roborev_add_comment` | Add a comment with `job_id`, `commenter`, and `comment` |
 | `roborev_close_review` | Close an existing review by `job_id` |
-| `roborev_snooze` | Snooze or resume reminders using `repo_path`, `worktree_path`, `branch`, `enabled`, and an RFC3339 `snoozed_until` when enabled. `worktree_path` can be any directory in the checkout. If that path no longer points to a directory in the checkout, resume from the checkout root |
+| `roborev_snooze` | Snooze or resume reminders using `repo_path`, `worktree_path`, `branch`, `enabled`, and an RFC3339 `snoozed_until` when enabled. `worktree_path` can be any directory in the checkout |
 | `roborev_complete_fix` | Complete the exact `fix_session_id` UUID supplied by Agent Hook |
 | `roborev_status` | Daemon version, queue counts, and worker usage |
 | `roborev_list_repos` | Tracked repositories with job counts; returns the `root_path` used by other tools |

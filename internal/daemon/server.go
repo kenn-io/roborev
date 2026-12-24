@@ -2527,12 +2527,10 @@ func (s *Server) humaSetAgentHookSnooze(
 	}
 	resp := &AgentHookSnoozeOutput{}
 	if !req.Enabled {
-		deleted, err := s.db.ClearAgentHookSnooze(
-			req.RepoPath, req.WorktreePath, req.Branch,
-		)
-		if err == nil && rootErr == nil && root != req.WorktreePath {
-			_, err = s.db.ClearAgentHookSnooze(req.RepoPath, root, req.Branch)
+		if rootErr != nil {
+			root = req.WorktreePath
 		}
+		err := s.db.ClearAgentHookSnooze(req.RepoPath, root, req.Branch)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound("repository is not tracked")
 		}
@@ -2540,9 +2538,6 @@ func (s *Server) humaSetAgentHookSnooze(
 			return nil, huma.Error500InternalServerError(
 				fmt.Sprintf("clear agent hook snooze: %v", err),
 			)
-		}
-		if deleted == 0 && rootErr != nil {
-			return nil, huma.Error400BadRequest("worktree_path is not in a Git checkout; resume from the checkout root")
 		}
 		return resp, nil
 	}
