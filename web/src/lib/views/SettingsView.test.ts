@@ -551,7 +551,9 @@ describe("SettingsView", () => {
   it("disables every control for a remote session", async () => {
     await renderLoaded(false);
     expect(
-      screen.getByText("Settings can only be changed from this computer."),
+      screen.getByText(
+        "Settings can be changed only on the daemon's computer, without a web token or proxy.",
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
