@@ -389,7 +389,7 @@ func TestRefineIgnoresAutomaticDesignReviews(t *testing.T) {
 	require.NoError(t, err)
 	opts := storage.EnqueueOpts{RepoID: owner.ID, GitRef: head, Branch: "feature", JobType: storage.JobTypeReview, ReviewType: "design", Source: storage.JobSourceAutoDesign}
 	pass := completeRefineReview(t, db, opts, "No issues found.")
-	opts.Source = "auto_design_duplicate"
+	opts.Source = storage.JobSourceAutoDesignDuplicate
 	completeRefineReview(t, db, opts, "High: duplicate finding")
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })

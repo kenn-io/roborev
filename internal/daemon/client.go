@@ -377,7 +377,7 @@ func (c *HTTPClient) WaitForReview(ctx context.Context, jobID int64) (*storage.R
 // IsRefineReview reports whether refine can use this local code review.
 func IsRefineReview(job storage.ReviewJob) bool {
 	return job.IsReadableReview() && !job.IsGoalReviewJob() && !job.IsCIReview() &&
-		job.Source != storage.JobSourceAutoDesign && job.Source != "auto_design_duplicate"
+		job.Source != storage.JobSourceAutoDesign && job.Source != storage.JobSourceAutoDesignDuplicate
 }
 
 func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error) {
