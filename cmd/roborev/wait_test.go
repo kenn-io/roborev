@@ -270,11 +270,10 @@ func TestWaitNumericFallbackToJobID(t *testing.T) {
 	setupFastPolling(t)
 
 	repo := newTestGitRepo(t)
-	repo.CommitFile("file.txt", "content", "initial commit")
+	repo.CommitFile("subdir/42", "content", "initial commit")
 
 	// "42" is not a valid git ref, so the wait command should fall back to
 	// treating it as a numeric job ID and query by id (not git_ref).
-	var lastJobsQuery string
 	mock := mockConfig{
 		Jobs: []storage.ReviewJob{{ID: 42, GitRef: "abc", Agent: "test", Status: "done"}},
 		Review: &storage.Review{
@@ -282,17 +281,16 @@ func TestWaitNumericFallbackToJobID(t *testing.T) {
 			ID:          1, JobID: 42, Agent: "test", Output: "No issues found.",
 		},
 		OnJobsQuery: func(r *http.Request) {
-			lastJobsQuery = r.URL.RawQuery
+			assert.Equal(t, "42", r.URL.Query().Get("id"))
 		},
 	}
 
 	daemonFromHandler(t, newWaitMockHandler(mock))
 	chdir(t, repo.Dir)
+	t.Chdir("subdir")
 
 	_, err := runWait(t, "42", "--quiet")
 	require.NoError(t, err)
-	// The final poll should query by id=42, not git_ref=42
-	assert.Contains(t, lastJobsQuery, "id=42")
 }
 
 func TestWaitMultipleJobIDs(t *testing.T) {

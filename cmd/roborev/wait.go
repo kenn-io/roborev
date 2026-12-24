@@ -89,6 +89,7 @@ Examples:
 			// daemon contact deferred until actually needed)
 			var jobID int64
 			var ref string // git ref to resolve via findJobForCommit
+			repoRoot, _ := gitrepo.Root(ctx, ".")
 
 			if shaFlag != "" {
 				ref = shaFlag
@@ -103,7 +104,7 @@ Examples:
 					jobID = id
 				} else {
 					// Try to resolve as git ref first (handles numeric SHAs like "123456")
-					if _, err := gitrepo.Resolve(ctx, ".", arg); err == nil {
+					if _, err := gitrepo.Resolve(ctx, repoRoot, arg); err == nil {
 						ref = arg
 					}
 					if ref == "" {
@@ -124,7 +125,7 @@ Examples:
 			// Validate git ref before contacting daemon
 			var sha string
 			if ref != "" {
-				resolved, err := gitrepo.Resolve(ctx, ".", ref)
+				resolved, err := gitrepo.Resolve(ctx, repoRoot, ref)
 				if err != nil {
 					if outsideWaitRepository(ctx) {
 						return outsideRepositoryError("wait")
@@ -143,7 +144,7 @@ Examples:
 			if sha != "" && jobID == 0 {
 				mainRoot, _ := gitrepo.MainRoot(ctx, ".")
 				if mainRoot == "" {
-					mainRoot, _ = gitrepo.Root(ctx, ".")
+					mainRoot = repoRoot
 				}
 				job, err := findJobForCommit(ctx, mainRoot, sha)
 				if err != nil {
@@ -213,7 +214,7 @@ func waitMultiple(
 			resolved = append(resolved, resolvedArg{jobID: id})
 		} else {
 			// Try git ref first
-			if sha, err := gitrepo.Resolve(ctx, ".", arg); err == nil {
+			if sha, err := gitrepo.Resolve(ctx, repoRoot, arg); err == nil {
 				resolved = append(resolved, resolvedArg{sha: sha, ref: arg})
 			} else {
 				id, err := strconv.ParseInt(arg, 10, 64)
