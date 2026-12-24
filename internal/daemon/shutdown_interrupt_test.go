@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -75,27 +74,4 @@ func TestInterruptShutdownGateFailureKeepsDaemonRunning(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, response.Code)
 	assert.False(t, server.shutdownDraining)
 	assert.False(t, server.workerPool.stopped)
-}
-
-func TestRequestInterruptShutdownRejectsOlderDaemon(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/shutdown/interrupt", r.URL.Path)
-		http.NotFound(w, r)
-	}))
-	defer server.Close()
-	ep, err := ParseEndpoint(server.Listener.Addr().String())
-	require.NoError(t, err)
-	err = requestDaemonShutdown(t.Context(), ep, func() bool { return false }, true)
-	require.ErrorIs(t, err, ErrInterruptUnsupported)
-}
-
-func TestRequestDaemonShutdownReportsDaemonError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, `{"detail":"list running jobs: synthetic"}`, http.StatusConflict)
-	}))
-	defer server.Close()
-	ep, err := ParseEndpoint(server.Listener.Addr().String())
-	require.NoError(t, err)
-	err = requestDaemonShutdown(t.Context(), ep, func() bool { return false }, true)
-	require.ErrorContains(t, err, "list running jobs: synthetic")
 }

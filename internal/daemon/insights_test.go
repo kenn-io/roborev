@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/rebuttal"
@@ -172,7 +173,7 @@ func TestHandleEnqueueInsightsBuildsPromptServerSide(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Branch:   "main",
@@ -221,7 +222,7 @@ func TestHandleEnqueueInsightsIncludesGlobalAndRepoGuidelines(t *testing.T) {
 	)
 
 	since := time.Now().Add(-24 * time.Hour)
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Agent:    "test",
@@ -248,7 +249,7 @@ func TestHandleEnqueueInsightsSkipsWhenNoFailingReviewsMatch(t *testing.T) {
 	repoDir := filepath.Join(tmpDir, "repo")
 	testutil.InitTestGitRepo(t, repoDir)
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Agent:    "test",
@@ -292,7 +293,7 @@ func TestHandleEnqueueInsightsNoBranchIncludesAllBranches(t *testing.T) {
 
 	since := time.Now().Add(-24 * time.Hour)
 	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue",
-		EnqueueRequest{
+		daemonapi.EnqueueRequest{
 			RepoPath: repoDir,
 			GitRef:   "insights",
 			Agent:    "test",
@@ -606,7 +607,7 @@ func TestInsightsLinkedWorktreeGuidelines(t *testing.T) {
 	repo.RunGit("worktree", "add", "-b", "feature", linked)
 	repo.WriteFile(".roborev.toml", `review_guidelines = "Main disk rule"`)
 	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`review_guidelines = "Linked disk rule"`), 0o644))
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: linked, GitRef: "insights", Agent: "test", JobType: storage.JobTypeInsights,
 		Since: time.Now().Add(-time.Hour).Format(time.RFC3339),
 	})

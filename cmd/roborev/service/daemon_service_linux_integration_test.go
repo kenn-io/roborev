@@ -21,7 +21,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/update"
@@ -111,11 +111,11 @@ func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 	job, err := readUpdateJob(t.Context(), original.Endpoint, active.ID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusRunning, job.Status)
-	assert.True(t, daemon.ProcessExists(original.Cmd.Process.Pid))
+	assert.True(t, daemonapi.ProcessExists(original.Cmd.Process.Pid))
 	require.NoError(t, os.WriteFile(release, nil, 0o600))
 	require.NoError(t, starter.Wait(), "%s", output.String())
 	clitest.WaitForIsolatedUpdateDaemonExit(t, original, 10*time.Second)
-	info, err := daemon.GetAnyRunningDaemon()
+	info, err := daemonapi.GetAnyRunningDaemon()
 	require.NoError(t, err)
 	assert.Equal(t, serviceMainPIDForTest(t, unit), info.PID)
 	out, err := exec.CommandContext(t.Context(), "systemctl", "--user", "show", "--property=NRestarts", "--value", unit).Output()
@@ -206,8 +206,8 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 				}
 				output, err := exec.CommandContext(ctx, "systemctl", append([]string{"--user", "stop"}, units...)...).CombinedOutput()
 				assert.NoError(t, err, "%s", output)
-				if info, err := daemon.GetAnyRunningDaemon(); err == nil {
-					assert.NoError(t, daemon.KillDaemon(info))
+				if info, err := daemonapi.GetAnyRunningDaemon(); err == nil {
+					assert.NoError(t, daemonapi.KillDaemon(info))
 				}
 				assert.NoError(t, os.Remove(unitPath))
 				if socketActivated {
@@ -222,10 +222,10 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 			}
 			output, err := starter.CombinedOutput()
 			require.NoError(t, err, "%s", output)
-			var original *daemon.RuntimeInfo
+			var original *daemonapi.RuntimeInfo
 			// The daemon publishes its runtime record from a separate process.
 			require.Eventually(t, func() bool {
-				original, err = daemon.GetAnyRunningDaemon()
+				original, err = daemonapi.GetAnyRunningDaemon()
 				return err == nil
 			}, 15*time.Second, 50*time.Millisecond)
 			switch scenario {
@@ -287,7 +287,7 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 				lifecycle.StartDaemonForEnsure = func() error { detached++; return nil }
 				require.NoError(t, lifecycle.RecoverDaemon(original, os.ErrNotExist, false))
 				assert.Zero(t, detached)
-				replacement, err := daemon.GetAnyRunningDaemon()
+				replacement, err := daemonapi.GetAnyRunningDaemon()
 				require.NoError(t, err)
 				assert.NotEqual(t, original.PID, replacement.PID)
 				assertDaemonUpdateVersion(t, replacement.Endpoint(), "v-new")
@@ -321,7 +321,7 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 				pauseOutput, pauseErr := exec.CommandContext(t.Context(), cliBinary, "pause").CombinedOutput()
 				require.NoError(t, pauseErr, "%s", pauseOutput)
 				assert.Contains(t, string(pauseOutput), "systemctl --user restart "+unit)
-				current, err := daemon.GetAnyRunningDaemon()
+				current, err := daemonapi.GetAnyRunningDaemon()
 				require.NoError(t, err)
 				assert.Equal(t, original.PID, current.PID, "unsupported responsive units keep their daemon")
 				status, err := current.Endpoint().APIClient(time.Second).GetStatus(t.Context())
@@ -330,7 +330,7 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 				restartOutput, restartErr := exec.CommandContext(t.Context(), cliBinary, "daemon", "restart").CombinedOutput()
 				require.Error(t, restartErr)
 				assert.Contains(t, string(restartOutput), "systemctl --user restart "+unit)
-				current, err = daemon.GetAnyRunningDaemon()
+				current, err = daemonapi.GetAnyRunningDaemon()
 				require.NoError(t, err)
 				assert.Equal(t, original.PID, current.PID, "restart refuses an unsupported unit before shutdown")
 				return
@@ -363,7 +363,7 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 				err = cli.Run()
 				require.NoError(t, err, "%s", stderr.String())
 			}
-			replacement, err := daemon.GetAnyRunningDaemon()
+			replacement, err := daemonapi.GetAnyRunningDaemon()
 			require.NoError(t, err)
 			assert.NotEqual(t, original.PID, replacement.PID)
 			expectedVersion := "v-new"
@@ -392,25 +392,25 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 
 // assertUnitReplacement checks that a new daemon runs as the unit's main
 // process, so it outlives the command that restarted it.
-func assertUnitReplacement(t *testing.T, original *daemon.RuntimeInfo, unit, version string) {
+func assertUnitReplacement(t *testing.T, original *daemonapi.RuntimeInfo, unit, version string) {
 	t.Helper()
-	replacement, err := daemon.GetAnyRunningDaemon()
+	replacement, err := daemonapi.GetAnyRunningDaemon()
 	require.NoError(t, err)
 	assert.NotEqual(t, original.PID, replacement.PID)
 	assert.Equal(t, replacement.PID, serviceMainPIDForTest(t, unit))
 	assertDaemonUpdateVersion(t, replacement.Endpoint(), version)
-	runtimes, err := daemon.ListJudgedRuntimes()
+	runtimes, err := daemonapi.ListJudgedRuntimes()
 	require.NoError(t, err)
 	assert.Len(t, runtimes, 1)
 }
 
 // assertUpdateThroughUnit runs the update command in process with the release
 // download replaced by installing newBinary at the unit's ExecStart path.
-func assertUpdateThroughUnit(t *testing.T, original *daemon.RuntimeInfo, unit, link, newBinary string) {
+func assertUpdateThroughUnit(t *testing.T, original *daemonapi.RuntimeInfo, unit, link, newBinary string) {
 	t.Helper()
 	info := stubUpdateCommand(t)
 	info.LatestVersion = "v-new"
-	lifecycle.ListAllRuntimes = daemon.ListJudgedRuntimes
+	lifecycle.ListAllRuntimes = daemonapi.ListJudgedRuntimes
 	performUpdateForCommand = func(context.Context, *update.UpdateInfo, update.Reporter) error {
 		installRoborev(t, newBinary, link)
 		return nil
@@ -433,7 +433,7 @@ func assertUpdateThroughUnit(t *testing.T, original *daemon.RuntimeInfo, unit, l
 	assertUnitReplacement(t, original, unit, "v-new")
 }
 
-func assertVanishedSocketPauseRefused(t *testing.T, original *daemon.RuntimeInfo, unit, dataDir, releaseReview string, queued storage.ReviewJob) {
+func assertVanishedSocketPauseRefused(t *testing.T, original *daemonapi.RuntimeInfo, unit, dataDir, releaseReview string, queued storage.ReviewJob) {
 	t.Helper()
 	db, err := storage.OpenReadOnly(filepath.Join(dataDir, "reviews.db"))
 	require.NoError(t, err)
@@ -450,7 +450,7 @@ func assertVanishedSocketPauseRefused(t *testing.T, original *daemon.RuntimeInfo
 		return owner, err
 	}
 	missed := false
-	lifecycle.GetAnyRunningDaemonForStart = func(ctx context.Context) (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemonForStart = func(ctx context.Context) (*daemonapi.RuntimeInfo, error) {
 		if !missed {
 			// The real daemon exits after ownership is captured. Its socket
 			// remains active, and its queued review has not been claimed.
@@ -458,7 +458,7 @@ func assertVanishedSocketPauseRefused(t *testing.T, original *daemon.RuntimeInfo
 			missed = true
 			return nil, os.ErrNotExist
 		}
-		return daemon.GetAnyRunningDaemonContext(ctx)
+		return daemonapi.GetAnyRunningDaemonContext(ctx)
 	}
 	paused := true
 	lifecycle.PendingStartPause = &paused
@@ -472,10 +472,10 @@ func assertVanishedSocketPauseRefused(t *testing.T, original *daemon.RuntimeInfo
 
 // stopDuringHeldReview stops a daemon that is running a held review and leaves
 // its queued reviews unclaimed.
-func stopDuringHeldReview(t *testing.T, db *storage.DB, info *daemon.RuntimeInfo, releaseReview string) {
+func stopDuringHeldReview(t *testing.T, db *storage.DB, info *daemonapi.RuntimeInfo, releaseReview string) {
 	t.Helper()
 	killed := make(chan error, 1)
-	go func() { killed <- daemon.KillDaemon(info) }()
+	go func() { killed <- daemonapi.KillDaemon(info) }()
 	// Release the active review only when the daemon drains, so its worker
 	// cannot claim the queued review.
 	waitForShutdownDrain(t, db)
@@ -495,7 +495,7 @@ func waitForShutdownDrain(t *testing.T, db *storage.DB) {
 
 // assertSocketReplacementKept triggers socket activation after the old daemon
 // exits and before recovery starts the unit.
-func assertSocketReplacementKept(t *testing.T, original *daemon.RuntimeInfo, unit, listen, dataDir, releaseReview string, queued storage.ReviewJob) {
+func assertSocketReplacementKept(t *testing.T, original *daemonapi.RuntimeInfo, unit, listen, dataDir, releaseReview string, queued storage.ReviewJob) {
 	t.Helper()
 	db, err := storage.OpenReadOnly(filepath.Join(dataDir, "reviews.db"))
 	require.NoError(t, err)
@@ -511,7 +511,7 @@ func assertSocketReplacementKept(t *testing.T, original *daemon.RuntimeInfo, uni
 		return owner, err
 	}
 	var activated int
-	lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+	lifecycle.DrainManagedDaemon = func(info *daemonapi.RuntimeInfo) error {
 		stopDuringHeldReview(t, db, info, releaseReview)
 		job, err := db.GetJobByID(queued.ID)
 		require.NoError(t, err)
@@ -525,14 +525,14 @@ func assertSocketReplacementKept(t *testing.T, original *daemon.RuntimeInfo, uni
 			return activated != 0 && activated != original.PID
 		}, 15*time.Second, 10*time.Millisecond)
 		require.Eventually(t, func() bool {
-			current, err := daemon.GetAnyRunningDaemon()
+			current, err := daemonapi.GetAnyRunningDaemon()
 			return err == nil && current.PID == activated
 		}, 15*time.Second, 10*time.Millisecond)
 		return nil
 	}
 	require.NoError(t, lifecycle.RecoverDaemon(original, nil, false))
 	assert.Equal(t, activated, serviceMainPIDForTest(t, unit), "recovery must keep the activated replacement")
-	replacement, err := daemon.GetAnyRunningDaemon()
+	replacement, err := daemonapi.GetAnyRunningDaemon()
 	require.NoError(t, err)
 	assert.Equal(t, activated, replacement.PID)
 	waitForUpdateJobStatus(t, replacement.Endpoint(), queued.ID, storage.JobStatusDone, 15*time.Second)

@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -282,7 +283,7 @@ func TestRecheckAgentsConcurrentCallersShareProbe(t *testing.T) {
 		server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: 5 * time.Second}
 		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
 		type response struct {
-			out *RecheckAgentsOutput
+			out *daemonapi.RecheckAgentsOutput
 			err error
 		}
 		results := make(chan response, 10)

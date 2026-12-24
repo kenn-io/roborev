@@ -19,7 +19,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
@@ -59,7 +59,7 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 
 		switch r.URL.Path {
 		case "/api/ping":
-			clitest.WriteJSON(w, daemon.PingInfo{OK: true, Service: "roborev", Version: version.Version})
+			clitest.WriteJSON(w, daemonapi.PingInfo{OK: true, Service: "roborev", Version: version.Version})
 		case "/api/status":
 			// Required for EnsureDaemon()
 			clitest.WriteJSON(w, map[string]string{"version": version.Version})
@@ -73,7 +73,7 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 			}
 		case "/api/enqueue":
 			if r.Method == "POST" {
-				var req daemon.EnqueueRequest
+				var req daemonapi.EnqueueRequest
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					w.WriteHeader(http.StatusBadRequest)
 					return
@@ -82,7 +82,7 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 					*cfg.receivedRef = req.GitRef
 				}
 				if cfg.skipReason != "" {
-					clitest.WriteJSON(w, daemon.EnqueueSkippedResponse{
+					clitest.WriteJSON(w, daemonapi.EnqueueSkippedResponse{
 						Skipped: true, Reason: cfg.skipReason,
 					})
 					return

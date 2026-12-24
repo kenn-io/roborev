@@ -22,6 +22,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -30,10 +31,10 @@ import (
 
 type observingBroadcaster struct {
 	Broadcaster
-	observe func(Event)
+	observe func(daemonapi.Event)
 }
 
-func (b *observingBroadcaster) Broadcast(event Event) {
+func (b *observingBroadcaster) Broadcast(event daemonapi.Event) {
 	b.observe(event)
 	b.Broadcaster.Broadcast(event)
 }
@@ -668,7 +669,7 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 	assert.Equal("synthesis-model", parent.Model)
 
 	server := &Server{db: tc.DB}
-	lookup, err := server.humaListJobs(t.Context(), &ListJobsInput{ID: synth.ID})
+	lookup, err := server.humaListJobs(t.Context(), &daemonapi.ListJobsInput{ID: synth.ID})
 	require.NoError(t, err)
 	require.Len(t, lookup.Body.Jobs, 1)
 	assert.Equal(memberAgent, lookup.Body.Jobs[0].Agent)
@@ -1047,7 +1048,7 @@ func TestSynthesisCapturesReplacementSessionAndTokenUsage(t *testing.T) {
 	var usageAtCompletion string
 	tc.Pool.broadcaster = &observingBroadcaster{
 		Broadcaster: tc.Broadcaster,
-		observe: func(event Event) {
+		observe: func(event daemonapi.Event) {
 			if event.Type != "review.completed" {
 				return
 			}
@@ -1224,7 +1225,7 @@ func TestSynthesisMultiVerifyDedupe(t *testing.T) {
 // event for jobID, failing if none arrives within a short deadline. A deadline
 // (rather than a fail-on-first-empty default) keeps the helper correct even if
 // the broadcast is not already buffered when it is called.
-func assertCompletedBroadcast(t *testing.T, ch <-chan Event, jobID int64) {
+func assertCompletedBroadcast(t *testing.T, ch <-chan daemonapi.Event, jobID int64) {
 	t.Helper()
 	deadline := time.After(2 * time.Second)
 	for {
@@ -1697,7 +1698,7 @@ func TestCombinedResultsReportCallerWorktree(t *testing.T) {
 			synth := releaseAndClaimSynthesis(t, tc, runUUID)
 			tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
 
-			var got *Event
+			var got *daemonapi.Event
 			for got == nil {
 				select {
 				case event := <-events:

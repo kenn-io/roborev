@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -109,7 +109,7 @@ func postAgentHookFixDoneRequest(
 		ctx, ep, agentHookDefaultTimeout, func(ctx context.Context, api *roborevclient.Client, body []byte) (*http.Response, error) {
 			return api.CompleteAgentHookFixRaw(ctx, nil, roborevclient.WithBody(body))
 		},
-		daemon.AgentHookFixDoneRequest{FixSessionID: fixSessionID},
+		daemonapi.AgentHookFixDoneRequest{FixSessionID: fixSessionID},
 	)
 	return err
 }
@@ -181,7 +181,7 @@ func agentHookRequestTimeout(ctx context.Context, req agenthook.Request) time.Du
 
 func doAgentHookRequest(
 	ctx context.Context,
-	ep daemon.DaemonEndpoint,
+	ep daemonapi.DaemonEndpoint,
 	timeout time.Duration,
 	call func(context.Context, *roborevclient.Client, []byte) (*http.Response, error),
 	reqBody any,
@@ -209,13 +209,13 @@ func doAgentHookRequest(
 	return responseBody, readErr
 }
 
-func agentHookEndpoint(addr string) (daemon.DaemonEndpoint, error) {
+func agentHookEndpoint(addr string) (daemonapi.DaemonEndpoint, error) {
 	if strings.TrimSpace(addr) == "" {
 		return lifecycle.GetDaemonEndpoint(), nil
 	}
-	ep, err := daemon.ParseEndpoint(addr)
+	ep, err := daemonapi.ParseEndpoint(addr)
 	if err != nil {
-		return daemon.DaemonEndpoint{}, fmt.Errorf("parse roborev daemon address: %w", err)
+		return daemonapi.DaemonEndpoint{}, fmt.Errorf("parse roborev daemon address: %w", err)
 	}
 	return ep, nil
 }

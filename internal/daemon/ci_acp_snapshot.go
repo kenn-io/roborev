@@ -7,6 +7,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -79,7 +80,7 @@ func resolveConfiguredJobAgent(
 		)
 	}
 	return agent.GetPreferredOrBackupWithConfig(
-		GoalReviewConfigRepoPath(job), job.Agent, cfg, backups...,
+		daemonapi.GoalReviewConfigRepoPath(job), job.Agent, cfg, backups...,
 	)
 }
 

@@ -20,6 +20,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -380,7 +381,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 	require.NoError(t, os.WriteFile(repoConfig, []byte(configContent), 0o644))
 
 	t.Run("enqueue on excluded branch returns skipped", func(t *testing.T) {
-		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
+		reqData := daemonapi.EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200 for skipped enqueue, got %d: %s", w.Code, w.Body.String())
@@ -403,7 +404,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 		// Switch to a non-excluded branch
 		repo.CheckoutNewBranch("feature-ok")
 
-		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
+		reqData := daemonapi.EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201 for successful enqueue, got %d: %s", w.Code, w.Body.String())
@@ -455,7 +456,7 @@ func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 				[]byte(`excluded_branches = ["wip-feature"]`), 0o644,
 			))
 
-			reqData := EnqueueRequest{
+			reqData := daemonapi.EnqueueRequest{
 				RepoPath: repoDir,
 				GitRef:   "HEAD",
 				Branch:   tt.targetBranch,
@@ -605,7 +606,7 @@ synthesis_agent = "test"
 			))
 
 			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue",
-				EnqueueRequest{
+				daemonapi.EnqueueRequest{
 					RepoPath: repoDir,
 					GitRef:   "HEAD",
 					Branch:   tt.targetBranch,
@@ -618,7 +619,7 @@ synthesis_agent = "test"
 			queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
 			if tt.wantStatus == http.StatusOK {
 				assert.Zero(t, queued)
-				var response EnqueueSkippedResponse
+				var response daemonapi.EnqueueSkippedResponse
 				testutil.DecodeJSON(t, w, &response)
 				assert.True(t, response.Skipped)
 				assert.Contains(t, response.Reason, "excluded from reviews")
@@ -646,11 +647,11 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 	configContent := `excluded_commit_patterns = ["[skip review]", "[wip]"]`
 	require.NoError(t, os.WriteFile(repoConfig, []byte(configContent), 0o644))
 
-	freeze := func(t *testing.T, gitRef string) (targetDescriptor, *RawJSONOutput) {
+	freeze := func(t *testing.T, gitRef string) (targetDescriptor, *daemonapi.RawJSONOutput) {
 		t.Helper()
 		return server.buildTargetDescriptor(t.Context(), freezeInputs{
 			repo:         storedRepo,
-			req:          EnqueueRequest{RepoPath: repoDir, GitRef: gitRef, Agent: "test"},
+			req:          daemonapi.EnqueueRequest{RepoPath: repoDir, GitRef: gitRef, Agent: "test"},
 			gitRef:       gitRef,
 			checkoutRoot: repoDir,
 			repoRoot:     repoDir,
@@ -663,7 +664,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 		_, early := freeze(t, "HEAD")
 		require.NotNil(t, early)
 		assert.Equal(t, http.StatusOK, early.Status)
-		resp, ok := early.Body.(EnqueueSkippedResponse)
+		resp, ok := early.Body.(daemonapi.EnqueueSkippedResponse)
 		require.True(t, ok)
 		assert.True(t, resp.Skipped)
 		assert.Contains(t, resp.Reason, "excluded")
@@ -694,7 +695,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 			_, early := freeze(t, base+"..HEAD")
 			require.NotNil(t, early)
 			assert.Equal(t, http.StatusOK, early.Status)
-			resp, ok := early.Body.(EnqueueSkippedResponse)
+			resp, ok := early.Body.(daemonapi.EnqueueSkippedResponse)
 			require.True(t, ok)
 			assert.True(t, resp.Skipped)
 		})
@@ -796,7 +797,7 @@ func TestHandleEnqueueReusesPreviousBranchSessionWhenEnabled(t *testing.T) {
 	require.NoError(t, testutil.CompleteReviewFixture(db, prevJob.ID, "test", "prompt", "No issues found."))
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-123", prevJob.ID)
 	require.NoError(t, err)
-	reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Branch: "feature/session", Agent: "test"}
+	reqData := daemonapi.EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Branch: "feature/session", Agent: "test"}
 	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
@@ -975,7 +976,7 @@ func TestHandleEnqueueBranchFallback(t *testing.T) {
 	require.NoError(t, err, "%s", out)
 
 	// Enqueue with empty branch field
-	reqData := EnqueueRequest{
+	reqData := daemonapi.EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -1002,7 +1003,7 @@ func TestHandleEnqueueLargeDirtyDiff(t *testing.T) {
 	t.Run("accepts oversized request body", func(t *testing.T) {
 		// Create a request body larger than the default limit (200KB + 50KB overhead)
 		largeDiff := strings.Repeat("a", 300*1024) // 300KB
-		reqData := EnqueueRequest{
+		reqData := daemonapi.EnqueueRequest{
 			RepoPath:    repoDir,
 			GitRef:      "dirty",
 			Agent:       "test",
@@ -1015,7 +1016,7 @@ func TestHandleEnqueueLargeDirtyDiff(t *testing.T) {
 
 	t.Run("rejects dirty review with empty diff_content", func(t *testing.T) {
 		// git_ref="dirty" with empty diff_content should return a clear error
-		reqData := EnqueueRequest{
+		reqData := daemonapi.EnqueueRequest{
 			RepoPath: repoDir,
 			GitRef:   "dirty",
 			Agent:    "test",
@@ -1036,7 +1037,7 @@ func TestHandleEnqueueLargeDirtyDiff(t *testing.T) {
 	t.Run("accepts valid size dirty request", func(t *testing.T) {
 		// Create a valid-sized diff (under 200KB)
 		validDiff := strings.Repeat("a", 100*1024) // 100KB
-		reqData := EnqueueRequest{
+		reqData := daemonapi.EnqueueRequest{
 			RepoPath:    repoDir,
 			GitRef:      "dirty",
 			Agent:       "test",
@@ -1140,7 +1141,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 	server, _, _ := newTestServer(t)
 
 	t.Run("enqueues prompt job successfully", func(t *testing.T) {
-		reqData := EnqueueRequest{
+		reqData := daemonapi.EnqueueRequest{
 			RepoPath:     repoDir,
 			GitRef:       "prompt",
 			Agent:        "test",
@@ -1162,7 +1163,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 		// With no custom_prompt, git_ref="prompt" is treated as trying to review
 		// a branch/commit named "prompt" (not a prompt job). This allows reviewing
 		// branches literally named "prompt" without collision.
-		reqData := EnqueueRequest{
+		reqData := daemonapi.EnqueueRequest{
 			RepoPath: repoDir,
 			GitRef:   "prompt",
 			Agent:    "test",
@@ -1179,7 +1180,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 	})
 
 	t.Run("prompt job with reasoning level", func(t *testing.T) {
-		reqData := EnqueueRequest{
+		reqData := daemonapi.EnqueueRequest{
 			RepoPath:     repoDir,
 			GitRef:       "prompt",
 			Agent:        "test",
@@ -1197,7 +1198,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 	})
 
 	t.Run("prompt job with agentic flag", func(t *testing.T) {
-		reqData := EnqueueRequest{
+		reqData := daemonapi.EnqueueRequest{
 			RepoPath:     repoDir,
 			GitRef:       "prompt",
 			Agent:        "test",
@@ -1215,7 +1216,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 	})
 
 	t.Run("prompt job without agentic defaults to false", func(t *testing.T) {
-		reqData := EnqueueRequest{
+		reqData := daemonapi.EnqueueRequest{
 			RepoPath:     repoDir,
 			GitRef:       "prompt",
 			Agent:        "test",
@@ -1370,7 +1371,7 @@ func TestResolveSingleAgentAvailability(t *testing.T) {
 			os.Setenv("PATH", mockDir)
 			t.Cleanup(func() { os.Setenv("PATH", origPath) })
 
-			reqData := EnqueueRequest{}
+			reqData := daemonapi.EnqueueRequest{}
 			if tt.requestAgent != "" {
 				reqData.Agent = tt.requestAgent
 			}
@@ -1429,7 +1430,7 @@ func TestHandleEnqueueWorktreeGitDirIsolation(t *testing.T) {
 	enqueue := func(t *testing.T) storage.ReviewJob {
 		t.Helper()
 		server, _, _ := newTestServer(t)
-		reqData := EnqueueRequest{
+		reqData := daemonapi.EnqueueRequest{
 			RepoPath: worktreeDir,
 			GitRef:   "HEAD",
 			Agent:    "test",
@@ -1497,7 +1498,7 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 	// Send range starting from root commit's parent (rootSHA^..endSHA)
 	// This is what the CLI sends for "roborev review <root> <end>"
 	rangeRef := rootSHA + "^.." + endSHA
-	reqData := EnqueueRequest{
+	reqData := daemonapi.EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   rangeRef,
 		Agent:    "test",
@@ -1533,7 +1534,7 @@ func TestHandleEnqueueRangeNonCommitObjectRejects(t *testing.T) {
 
 	// A blob^ should not fall back to EmptyTreeSHA — it should return 400
 	rangeRef := blobSHA + "^.." + endSHA
-	reqData := EnqueueRequest{
+	reqData := daemonapi.EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   rangeRef,
 		Agent:    "test",
@@ -1564,7 +1565,7 @@ func TestHandleEnqueueRangeShallowBoundaryRejects(t *testing.T) {
 	require.NotEqual(t, boundary, endSHA)
 
 	server, _, _ := newTestServer(t)
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: clone,
 		GitRef:   boundary + "^.." + endSHA,
 		Agent:    "test",
@@ -1884,7 +1885,7 @@ func TestResolveSingleAgentOverrideModel(t *testing.T) {
 			cfg.DefaultModel = tt.defaultModel
 
 			execution, early := (&Server{}).resolveSingleAgent(singleAgentInputs{
-				req:            EnqueueRequest{Agent: tt.reqAgent},
+				req:            daemonapi.EnqueueRequest{Agent: tt.reqAgent},
 				cfg:            cfg,
 				workflow:       "review",
 				reasoning:      "thorough",
@@ -1933,7 +1934,7 @@ func TestHandleEnqueueBackupAgentUsesBackupModel(t *testing.T) {
 	cfg.ReviewBackupModel = "backup-sonnet"
 	server := NewServer(db, cfg, "")
 
-	reqData := EnqueueRequest{
+	reqData := daemonapi.EnqueueRequest{
 		RepoPath:  repoDir,
 		CommitSHA: headSHA,
 	}
@@ -1959,7 +1960,7 @@ func TestHandleEnqueueCompactReasoning(t *testing.T) {
 	cfg := config.DefaultConfig()
 	server := NewServer(db, cfg, "")
 
-	reqData := EnqueueRequest{
+	reqData := daemonapi.EnqueueRequest{
 		RepoPath:     repoDir,
 		GitRef:       "compact-test",
 		Agent:        "test",
@@ -2004,7 +2005,7 @@ func TestHandleEnqueueRejectsCustomReviewWithUnsupportedAgent(t *testing.T) {
 				cfg.DefaultBackupAgent = tc.backup
 			}
 			server := NewServer(db, cfg, "")
-			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 				RepoPath:   repoDir,
 				GitRef:     "HEAD",
 				Agent:      tc.agent,
@@ -2041,7 +2042,7 @@ func TestHandleEnqueueUsesConfiguredReviewReasoning(t *testing.T) {
 		require.NoError(t, server.Close())
 	})
 
-	reqData := EnqueueRequest{
+	reqData := daemonapi.EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -2073,7 +2074,7 @@ func TestHandleEnqueueRejectsMalformedRepoConfigWithExplicitReasoning(t *testing
 		require.NoError(t, server.Close())
 	})
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath:  repoDir,
 		GitRef:    "HEAD",
 		Agent:     "test",
@@ -2122,7 +2123,7 @@ func TestHandleEnqueueUsesWorktreeConfigWhenPresent(t *testing.T) {
 		require.NoError(t, server.Close())
 	})
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: worktreeDir,
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -2170,7 +2171,7 @@ func TestHandleEnqueueMinSeverity(t *testing.T) {
 		server, db, tmpDir := newTestServer(t)
 		testutil.InitTestGitRepo(t, tmpDir)
 
-		reqData := EnqueueRequest{
+		reqData := daemonapi.EnqueueRequest{
 			RepoPath:    tmpDir,
 			GitRef:      "HEAD",
 			Agent:       "test",
@@ -2189,7 +2190,7 @@ func TestHandleEnqueueMinSeverity(t *testing.T) {
 		server, _, tmpDir := newTestServer(t)
 		testutil.InitTestGitRepo(t, tmpDir)
 
-		reqData := EnqueueRequest{
+		reqData := daemonapi.EnqueueRequest{
 			RepoPath:    tmpDir,
 			GitRef:      "HEAD",
 			Agent:       "test",
@@ -2314,7 +2315,7 @@ func TestListJobsOmitPrompt(t *testing.T) {
 }
 
 func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
-	enqueue := func(t *testing.T, server *Server, reqData EnqueueRequest) *httptest.ResponseRecorder {
+	enqueue := func(t *testing.T, server *Server, reqData daemonapi.EnqueueRequest) *httptest.ResponseRecorder {
 		t.Helper()
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 		return w
@@ -2330,7 +2331,7 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 		repo.CheckoutDetached()
 		repo.CommitFile("g.txt", "content", "detached commit")
 
-		w := enqueue(t, server, EnqueueRequest{
+		w := enqueue(t, server, daemonapi.EnqueueRequest{
 			RepoPath: repoDir, GitRef: "HEAD", Agent: "test",
 		})
 		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
@@ -2355,7 +2356,7 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 			[]byte(`excluded_branch_patterns = ["feature-*"]`), 0o644,
 		))
 
-		w := enqueue(t, server, EnqueueRequest{
+		w := enqueue(t, server, daemonapi.EnqueueRequest{
 			RepoPath: repoDir, GitRef: "HEAD", Agent: "test",
 			Source: storage.JobSourcePostCommit,
 		})
@@ -2376,7 +2377,7 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 		repo.CheckoutDetached()
 		repo.CommitFile("g.txt", "content", "detached commit")
 
-		w := enqueue(t, server, EnqueueRequest{
+		w := enqueue(t, server, daemonapi.EnqueueRequest{
 			RepoPath: repoDir, GitRef: "dirty", Agent: "test",
 			DiffContent: "diff --git a/h.txt b/h.txt\n+new line\n",
 		})
@@ -2401,7 +2402,7 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 			[]byte(`excluded_branches = ["wip-feature"]`), 0o644,
 		))
 
-		w := enqueue(t, server, EnqueueRequest{
+		w := enqueue(t, server, daemonapi.EnqueueRequest{
 			RepoPath: repoDir, GitRef: "HEAD", Agent: "test",
 		})
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -2432,13 +2433,13 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 			[]byte(`excluded_branch_patterns = ["worktree-agent-*"]`), 0o644,
 		))
 
-		w := enqueue(t, server, EnqueueRequest{
+		w := enqueue(t, server, daemonapi.EnqueueRequest{
 			RepoPath: repoDir, GitRef: "HEAD", Agent: "test",
 			Source: storage.JobSourcePostCommit,
 		})
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
-		var response EnqueueSkippedResponse
+		var response daemonapi.EnqueueSkippedResponse
 		testutil.DecodeJSON(t, w, &response)
 		assert.True(t, response.Skipped)
 		assert.Contains(t, response.Reason, "worktree-agent-fix-662")
@@ -2457,7 +2458,7 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 		repo.CheckoutDetached()
 		repo.CommitFile("g.txt", "content", "detached commit")
 
-		w := enqueue(t, server, EnqueueRequest{
+		w := enqueue(t, server, daemonapi.EnqueueRequest{
 			RepoPath: repoDir, GitRef: "HEAD", Agent: "test",
 			Branch: "explicit-branch",
 		})

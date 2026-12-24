@@ -11,11 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func setupBroadcaster(t *testing.T) (Broadcaster, <-chan Event) {
+func setupBroadcaster(t *testing.T) (Broadcaster, <-chan daemonapi.Event) {
 	t.Helper()
 	broadcaster := NewBroadcaster()
 	_, eventCh := broadcaster.Subscribe("")
@@ -63,7 +64,7 @@ func TestBroadcasterIntegrationWithWorker(t *testing.T) {
 	require.Equal(t, storage.JobStatusDone, finalJob.Status)
 
 	// processJob has returned, so all completion events have been published.
-	var completed Event
+	var completed daemonapi.Event
 	for len(eventCh) > 0 {
 		event := <-eventCh
 		if event.Type == "review.completed" {

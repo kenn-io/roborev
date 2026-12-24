@@ -1,6 +1,6 @@
 //go:build windows
 
-package daemon
+package daemonapi
 
 import (
 	"context"
@@ -10,21 +10,21 @@ import (
 	"syscall"
 )
 
-// processIdentity represents the result of identifying a process.
-type processIdentity int
+// ProcessIdentity represents the result of identifying a process.
+type ProcessIdentity int
 
 const (
-	processUnknown    processIdentity = iota // Can't determine identity
+	ProcessUnknown    ProcessIdentity = iota // Can't determine identity
 	processIsRoborev                         // Confirmed roborev daemon
 	processNotRoborev                        // Confirmed NOT roborev daemon
 )
 
-// identifyProcess checks if a process is a roborev daemon.
-// Returns processIsRoborev, processNotRoborev, or processUnknown.
+// IdentifyProcess checks if a process is a roborev daemon.
+// Returns processIsRoborev, processNotRoborev, or ProcessUnknown.
 // This prevents killing unrelated processes if a PID was reused.
-var identifyProcess = identifyProcessImpl
+var IdentifyProcess = identifyProcessImpl
 
-func identifyProcessImpl(pid int) processIdentity {
+func identifyProcessImpl(pid int) ProcessIdentity {
 	// Callers check PID identity from daemon lifecycle and update paths that
 	// do not carry a context; the probe ends on its own.
 	ctx := context.Background()
@@ -41,7 +41,7 @@ func identifyProcessImpl(pid int) processIdentity {
 	}
 
 	// Neither method worked - can't determine identity
-	return processUnknown
+	return ProcessUnknown
 }
 
 // getCommandLineWmic tries to get process command line via wmic.
@@ -97,13 +97,13 @@ func normalizeCommandLine(s string) string {
 }
 
 // classifyCommandLine determines process identity from command line string.
-func classifyCommandLine(cmdLine string) processIdentity {
+func classifyCommandLine(cmdLine string) ProcessIdentity {
 	// Strip any stray NUL bytes (can happen with encoding issues)
 	cmdLine = strings.ReplaceAll(cmdLine, "\x00", "")
 	cmdLine = strings.TrimSpace(cmdLine)
 	if cmdLine == "" {
 		// Empty command line - can't determine, treat as unknown
-		return processUnknown
+		return ProcessUnknown
 	}
 	if isRoborevDaemonCommand(cmdLine) {
 		return processIsRoborev

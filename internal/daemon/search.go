@@ -13,6 +13,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -126,8 +127,8 @@ func (s *Server) stopSearch() {
 }
 
 func (s *Server) humaSearchReviews(
-	ctx context.Context, input *SearchInput,
-) (*SearchOutput, error) {
+	ctx context.Context, input *daemonapi.SearchInput,
+) (*daemonapi.SearchOutput, error) {
 	if s.search == nil {
 		return nil, huma.Error503ServiceUnavailable("search is unavailable")
 	}
@@ -164,12 +165,12 @@ func (s *Server) humaSearchReviews(
 
 	response := searchResponse(result, params)
 	if response.Hits == nil {
-		response.Hits = []SearchHit{}
+		response.Hits = []daemonapi.SearchHit{}
 	}
-	return &SearchOutput{Body: response}, nil
+	return &daemonapi.SearchOutput{Body: response}, nil
 }
 
-func (s *Server) searchParams(ctx context.Context, input *SearchInput) (searchindex.SearchParams, error) {
+func (s *Server) searchParams(ctx context.Context, input *daemonapi.SearchInput) (searchindex.SearchParams, error) {
 	query := strings.TrimSpace(input.Query)
 	if query == "" {
 		return searchindex.SearchParams{}, fmt.Errorf("q is required")
@@ -258,7 +259,7 @@ func (s *Server) resolveSearchRepo(ctx context.Context, identifier string) ([]in
 	return ids, nil
 }
 
-func searchResponse(result searchindex.SearchResult, params searchindex.SearchParams) SearchResponse {
+func searchResponse(result searchindex.SearchResult, params searchindex.SearchParams) daemonapi.SearchResponse {
 	response := searchResponseFromResult(result)
 	if params.RepoIDs != nil || params.Branch != "" || params.Since != nil || params.Verdict != "" ||
 		(params.State != "" && params.State != searchindex.StateAll) {
@@ -270,10 +271,10 @@ func searchResponse(result searchindex.SearchResult, params searchindex.SearchPa
 	return response
 }
 
-func searchResponseFromResult(result searchindex.SearchResult) SearchResponse {
-	hits := make([]SearchHit, 0, len(result.Hits))
+func searchResponseFromResult(result searchindex.SearchResult) daemonapi.SearchResponse {
+	hits := make([]daemonapi.SearchHit, 0, len(result.Hits))
 	for _, hit := range result.Hits {
-		hits = append(hits, SearchHit{
+		hits = append(hits, daemonapi.SearchHit{
 			JobID: hit.JobID, JobUUID: hit.JobUUID, ReviewID: hit.ReviewID,
 			ReviewUUID: hit.ReviewUUID, RepoName: hit.RepoName, RepoPath: hit.RepoPath,
 			GitRef: hit.GitRef, CommitSHA: hit.CommitSHA, CommitSubject: hit.CommitSubject,
@@ -283,11 +284,11 @@ func searchResponseFromResult(result searchindex.SearchResult) SearchResponse {
 			MatchedIn: append([]string(nil), hit.MatchedIn...), Excerpt: hit.Excerpt,
 		})
 	}
-	return SearchResponse{
+	return daemonapi.SearchResponse{
 		Query: result.Query, Mode: string(result.Mode), Degraded: result.Degraded,
 		DegradedReason: result.DegradedReason, Bounded: result.Bounded,
 		BoundedReason: result.BoundedReason, Partial: result.Partial,
-		Coverage: SearchCoverage{
+		Coverage: daemonapi.SearchCoverage{
 			MirrorComplete:       result.Coverage.MirrorComplete,
 			MirrorBacklog:        result.Coverage.MirrorBacklog,
 			EmbeddingsConfigured: result.Coverage.EmbeddingsConfigured,

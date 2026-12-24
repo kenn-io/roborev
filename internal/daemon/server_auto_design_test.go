@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -227,7 +228,7 @@ trigger_paths = ["migrations/**"]
 	repo.CommitFile("base.txt", "base", "base")
 	sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);\n", "feat: add migration")
 
-	job := enqueueViaHTTP(t, srv, EnqueueRequest{
+	job := enqueueViaHTTP(t, srv, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   sha,
 		Agent:    "test",
@@ -552,7 +553,7 @@ trigger_paths = ["migrations/**"]
 skip_paths = ["README.md"]
 `), 0o644))
 
-			job := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
+			job := enqueueViaHTTP(t, srv, daemonapi.EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
 			require.Equal(t, 1, autoDesignRowsForSHA(t, db, job.RepoID, sha))
 			var id int64
 			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT id FROM review_jobs WHERE source = 'auto_design'").Scan(&id))

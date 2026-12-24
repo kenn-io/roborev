@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -19,7 +20,7 @@ import (
 // enqueueViaHTTP posts an enqueue request through the real HTTP handler and
 // decodes the created job. It asserts a 201 so the regression tests fail loudly
 // if the refactor changes the response shape or status.
-func enqueueViaHTTP(t *testing.T, server *Server, body EnqueueRequest) storage.ReviewJob {
+func enqueueViaHTTP(t *testing.T, server *Server, body daemonapi.EnqueueRequest) storage.ReviewJob {
 	t.Helper()
 
 	w := enqueueRaw(t, server, body)
@@ -32,7 +33,7 @@ func enqueueViaHTTP(t *testing.T, server *Server, body EnqueueRequest) storage.R
 }
 
 func enqueueRaw(
-	t *testing.T, server *Server, body EnqueueRequest,
+	t *testing.T, server *Server, body daemonapi.EnqueueRequest,
 ) *httptest.ResponseRecorder {
 	t.Helper()
 	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", body))
@@ -53,7 +54,7 @@ func TestEnqueueSingleCommitUnchanged(t *testing.T) {
 	checkout := filepath.Join(t.TempDir(), "linked")
 	repo.Run("worktree", "add", "--detach", checkout)
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: checkout,
 		GitRef:   "review-target",
 		Agent:    "test",
@@ -85,7 +86,7 @@ func TestEnqueueDirtyUnchanged(t *testing.T) {
 	repo.CommitFile("a.txt", "a", "add a")
 
 	diff := "diff --git a/x b/x\n+change\n"
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath:    repo.Path(),
 		GitRef:      "dirty",
 		Agent:       "test",
@@ -113,7 +114,7 @@ func TestEnqueueDirtyRejectsEmptyNonMetadataDiff(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath:   repo.Path(),
 		GitRef:     "dirty",
 		Agent:      "test",
@@ -130,7 +131,7 @@ func TestEnqueueDirtyMetadataOnlyPersistsDirtyFiles(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath:   repo.Path(),
 		GitRef:     "dirty",
 		Agent:      "test",
@@ -156,7 +157,7 @@ func TestEnqueueRangeUnchanged(t *testing.T) {
 	firstSHA := repo.CommitFile("a.txt", "a", "add a")
 	secondSHA := repo.CommitFile("b.txt", "b", "add b")
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD~1..HEAD",
 		Agent:    "test",
@@ -180,7 +181,7 @@ func TestEnqueuePromptJobUnchanged(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath:     repo.Path(),
 		GitRef:       "task-label",
 		Agent:        "test",
@@ -218,7 +219,7 @@ func TestCompactEnqueuePreservesBranchlessLineage(t *testing.T) {
 		{"ordinary prompt", storage.JobTypeTask, "", gitrepo.CurrentBranch(t.Context(), repo.Path())},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: tc.name, Agent: "test", CustomPrompt: "fixture", JobType: tc.kind, Branch: tc.branch})
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: tc.name, Agent: "test", CustomPrompt: "fixture", JobType: tc.kind, Branch: tc.branch})
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, stored.Branch)
@@ -235,7 +236,7 @@ func TestEnqueueResponseUnchanged(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -271,7 +272,7 @@ func TestEnqueueExcludedCommitSkips(t *testing.T) {
 	repo.WriteFile(".roborev.toml", "excluded_commit_patterns = [\"skipme\"]\n")
 	repo.CommitFile("a.txt", "a", "skipme: trivial change")
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -279,7 +280,7 @@ func TestEnqueueExcludedCommitSkips(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
-	var resp EnqueueSkippedResponse
+	var resp daemonapi.EnqueueSkippedResponse
 	testutil.DecodeJSON(t, w, &resp)
 	assert.True(resp.Skipped, "excluded commit must report skipped")
 	assert.Contains(resp.Reason, "excluded pattern")
@@ -315,7 +316,7 @@ func TestEnqueuePostCommitDuplicateSkips(t *testing.T) {
 				repo.WriteFile(".roborev.toml", tc.config)
 			}
 			repo.CommitFile("a.txt", "a", "add a")
-			body := EnqueueRequest{
+			body := daemonapi.EnqueueRequest{
 				RepoPath: repo.Path(),
 				GitRef:   "HEAD",
 				Agent:    "test",
@@ -332,7 +333,7 @@ func TestEnqueuePostCommitDuplicateSkips(t *testing.T) {
 
 			second := enqueueRaw(t, server, body)
 			require.Equal(t, http.StatusOK, second.Code, second.Body.String())
-			var skipped EnqueueSkippedResponse
+			var skipped daemonapi.EnqueueSkippedResponse
 			testutil.DecodeJSON(t, second, &skipped)
 			assert.True(t, skipped.Skipped)
 			assert.Contains(t, skipped.Reason, "matching post-commit job")
@@ -350,7 +351,7 @@ func TestEnqueuePostCommitDoesNotSuppressExplicitReview(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
-	body := EnqueueRequest{
+	body := daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test",
 		Source: storage.JobSourcePostCommit,
 	}
@@ -367,7 +368,7 @@ func TestEnqueuePostCommitAllowsCanceledReplacement(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
-	body := EnqueueRequest{
+	body := daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test",
 		Source: storage.JobSourcePostCommit,
 	}
@@ -385,7 +386,7 @@ func TestEnqueuePostCommitConcurrentRequestsCreateOneJob(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
-	payload, err := json.Marshal(EnqueueRequest{
+	payload, err := json.Marshal(daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test",
 		Source: storage.JobSourcePostCommit,
 	})

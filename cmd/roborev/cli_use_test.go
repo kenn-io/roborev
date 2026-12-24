@@ -28,7 +28,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/service"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/testutil"
@@ -53,7 +53,7 @@ func runCLIFresh(t *testing.T, telemetryOn bool, args ...string) clitest.CLIRun 
 func stubStatusWebRuntime(t *testing.T) {
 	t.Helper()
 	original := service.StatusDiscover
-	service.StatusDiscover = func() (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{}, nil }
+	service.StatusDiscover = func() (*daemonapi.RuntimeInfo, error) { return &daemonapi.RuntimeInfo{}, nil }
 	t.Cleanup(func() { service.StatusDiscover = original })
 }
 
@@ -126,7 +126,7 @@ func TestCLIUseWithoutDaemonStartsNothing(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 		}))
 		t.Cleanup(srv.Close)
-		ep, err := daemon.ParseEndpoint(srv.URL)
+		ep, err := daemonapi.ParseEndpoint(srv.URL)
 		require.NoError(t, err)
 
 		session.ObserveCLIUse(ep, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil), &http.Response{StatusCode: http.StatusOK})
@@ -134,11 +134,11 @@ func TestCLIUseWithoutDaemonStartsNothing(t *testing.T) {
 		require.Eventually(t, func() bool { return len(received) == 1 }, 5*time.Second, 10*time.Millisecond)
 		assert.Equal([5]int32{}, counts.Snapshot())
 		mu.Lock()
-		assert.Equal([]string{"POST " + daemon.TelemetryEventsPath}, seen)
+		assert.Equal([]string{"POST " + daemonapi.TelemetryEventsPath}, seen)
 		mu.Unlock()
 
 		clitest.ClearCLIUseState()
-		closed, err := daemon.ParseEndpoint("http://" + closedLoopbackAddr(t))
+		closed, err := daemonapi.ParseEndpoint("http://" + closedLoopbackAddr(t))
 		require.NoError(t, err)
 		session.ObserveCLIUse(closed, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil), &http.Response{StatusCode: http.StatusOK})
 		session.WaitCLIUse()
@@ -194,7 +194,7 @@ func TestCLIUseReportsAppOpenedAfterDaemonCommand(t *testing.T) {
 			assert.JSONEq(cliUseBody, posts[0].Body)
 			paths := rec.AllPaths()
 			businessAt := slices.Index(paths, tc.business)
-			telemetryAt := slices.Index(paths, "POST "+daemon.TelemetryEventsPath)
+			telemetryAt := slices.Index(paths, "POST "+daemonapi.TelemetryEventsPath)
 			require.GreaterOrEqual(t, businessAt, 0)
 			assert.Greater(telemetryAt, businessAt)
 		})
@@ -275,7 +275,7 @@ func TestCLIUseCommandSet(t *testing.T) {
 		// Activity reporting crosses the test-server socket.
 		require.Eventually(t, func() bool { return len(rec.TelemetryPosts()) == 1 }, 5*time.Second, 10*time.Millisecond)
 		require.Len(t, rec.TelemetryPosts(), 1)
-		assert.Contains(rec.AllPaths(), "POST "+daemon.TelemetryAgentCallPath)
+		assert.Contains(rec.AllPaths(), "POST "+daemonapi.TelemetryAgentCallPath)
 	})
 }
 
@@ -298,7 +298,7 @@ func TestCLIUseReportsOnDaemonSuccessNotExit(t *testing.T) {
 		mux := http.NewServeMux()
 		md := clitest.DaemonFromHandler(t, mux)
 		var posts atomic.Int32
-		mux.HandleFunc(daemon.TelemetryEventsPath, func(w http.ResponseWriter, _ *http.Request) {
+		mux.HandleFunc(daemonapi.TelemetryEventsPath, func(w http.ResponseWriter, _ *http.Request) {
 			posts.Add(1)
 			w.WriteHeader(http.StatusAccepted)
 		})
@@ -391,8 +391,8 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 			{http.MethodPost, "/api/update/prepare", 200, false},
 			{http.MethodPost, "/api/update/renew", 200, false},
 			{http.MethodPost, "/api/update/release", 200, false},
-			{http.MethodPost, daemon.TelemetryEventsPath, 202, false},
-			{http.MethodPost, daemon.TelemetryAgentCallPath, 202, false},
+			{http.MethodPost, daemonapi.TelemetryEventsPath, 202, false},
+			{http.MethodPost, daemonapi.TelemetryAgentCallPath, 202, false},
 			{http.MethodGet, "/api/status", 200, true},
 			{http.MethodGet, "/api/jobs", 200, true},
 			{http.MethodPost, "/api/enqueue", 201, true},
@@ -423,7 +423,7 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 			},
 		}, nil)
 		mdB, recB := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
-		epA, err := daemon.ParseEndpoint(mdA.Server.URL)
+		epA, err := daemonapi.ParseEndpoint(mdA.Server.URL)
 		require.NoError(t, err)
 
 		root := newRootCmd()
@@ -431,7 +431,7 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 		require.NoError(t, err)
 		runList := list.RunE
 		list.RunE = func(cmd *cobra.Command, args []string) error {
-			if _, err := daemon.ProbeDaemonPing(epA, 2*time.Second); err != nil {
+			if _, err := daemonapi.ProbeDaemonPing(epA, 2*time.Second); err != nil {
 				return err
 			}
 			resp, err := epA.APIClient(0).ShutdownRaw(t.Context())
@@ -490,7 +490,7 @@ func TestCLIUseReportsAgentActivityForSkillMarkedCommands(t *testing.T) {
 			// Activity reporting crosses the test-server socket.
 			require.Eventually(t, func() bool { return len(rec.TelemetryPosts()) == 1 }, 5*time.Second, 10*time.Millisecond)
 			require.Len(t, rec.TelemetryPosts(), 1)
-			assert.Contains(rec.AllPaths(), "POST "+daemon.TelemetryAgentCallPath)
+			assert.Contains(rec.AllPaths(), "POST "+daemonapi.TelemetryAgentCallPath)
 
 			rec.Reset()
 			plain := runCLIFresh(t, true, append(tc.plain, "--server", md.Server.URL)...)
@@ -518,7 +518,7 @@ func TestCLIUseWaitBoundsExit(t *testing.T) {
 			<-release
 		}
 		start := time.Now()
-		ep := daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
+		ep := daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
 		session.ObserveCLIUse(ep, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil), &http.Response{StatusCode: http.StatusOK})
 		session.WaitCLIUse()
 		synctest.Wait()
@@ -540,12 +540,12 @@ func TestMCPActivity(t *testing.T) {
 			var deadline time.Time
 			var hasDeadline bool
 			session.CLIAgentPost = func(ctx context.Context, _ *http.Client, url string) {
-				assert.Equal(t, "http://127.0.0.1:7373"+daemon.TelemetryAgentCallPath, url)
+				assert.Equal(t, "http://127.0.0.1:7373"+daemonapi.TelemetryAgentCallPath, url)
 				deadline, hasDeadline = ctx.Deadline()
 				<-release
 			}
 			start := time.Now()
-			session.ReportMCPActivity(t.Context(), daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
+			session.ReportMCPActivity(t.Context(), daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
 			assert.Equal(t, time.Duration(0), time.Since(start))
 			session.WaitCLIUse()
 			assert.Equal(t, 50*time.Millisecond, time.Since(start))
@@ -563,7 +563,7 @@ func TestMCPActivity(t *testing.T) {
 		session.CLITelemetryEnabled = func() bool { return false }
 		calls := 0
 		session.CLIAgentPost = func(context.Context, *http.Client, string) { calls++ }
-		session.ReportMCPActivity(t.Context(), daemon.DaemonEndpoint{})
+		session.ReportMCPActivity(t.Context(), daemonapi.DaemonEndpoint{})
 		session.WaitCLIUse()
 		assert.Zero(t, calls)
 		assert.Equal(t, [5]int32{}, counts.Snapshot())
@@ -629,13 +629,13 @@ func TestCoreActionRemoteLocalFallback(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			clitest.ResetCLIUse(t)
 			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
-			lifecycle.ParsedServerEndpoint = &daemon.DaemonEndpoint{Network: "https", Address: "remote.example.com"}
+			lifecycle.ParsedServerEndpoint = &daemonapi.DaemonEndpoint{Network: "https", Address: "remote.example.com"}
 			session.CLITelemetryEnabled = func() bool { return mode != "opt-out" }
 			session.FromSkill = mode == "skill"
 			original := lifecycle.GetAnyRunningDaemonForStart
 			t.Cleanup(func() { lifecycle.GetAnyRunningDaemonForStart = original })
 			calls := 0
-			lifecycle.GetAnyRunningDaemonForStart = func(ctx context.Context) (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemonForStart = func(ctx context.Context) (*daemonapi.RuntimeInfo, error) {
 				calls++
 				if mode == "timeout" {
 					<-ctx.Done()
@@ -644,7 +644,7 @@ func TestCoreActionRemoteLocalFallback(t *testing.T) {
 				if mode == "missing" {
 					return nil, os.ErrNotExist
 				}
-				return &daemon.RuntimeInfo{Network: "tcp", Address: strings.TrimPrefix(md.Server.URL, "http://")}, nil
+				return &daemonapi.RuntimeInfo{Network: "tcp", Address: strings.TrimPrefix(md.Server.URL, "http://")}, nil
 			}
 			cmd, out := clitest.NewTestCmd(t)
 			session.CLIOutputIsTerminal = func(w io.Writer) bool { return mode != "redirected" && w == out }
@@ -683,8 +683,8 @@ func TestCoreActionDeliverySurvivesCommandReturn(t *testing.T) {
 	releaseResponse := sync.OnceFunc(func() { close(returned) })
 	defer releaseResponse()
 	var accepted atomic.Int32
-	daemon.SetClientResponseObserver(func(_ daemon.DaemonEndpoint, r *http.Request, resp *http.Response) {
-		if r.URL.Path == daemon.TelemetryEventsPath && resp.StatusCode == http.StatusAccepted {
+	daemonapi.SetClientResponseObserver(func(_ daemonapi.DaemonEndpoint, r *http.Request, resp *http.Response) {
+		if r.URL.Path == daemonapi.TelemetryEventsPath && resp.StatusCode == http.StatusAccepted {
 			accepted.Add(1)
 		}
 	})
@@ -756,11 +756,11 @@ func TestMCPKeepsConsentAtProcessStart(t *testing.T) {
 	t.Setenv(telemetry.GenericEnabledEnv, "0")
 	var calls atomic.Int32
 	session.CLIAgentPost = func(context.Context, *http.Client, string) { calls.Add(1) }
-	session.ReportMCPActivity(t.Context(), daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
+	session.ReportMCPActivity(t.Context(), daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
 	session.WaitCLIUse()
 	assert.Equal(t, int32(1), calls.Load())
 	session.SnapshotCLIConsent()
-	session.ReportMCPActivity(t.Context(), daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
+	session.ReportMCPActivity(t.Context(), daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"})
 	session.WaitCLIUse()
 	assert.Equal(t, int32(1), calls.Load())
 }

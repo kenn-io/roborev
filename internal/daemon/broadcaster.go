@@ -1,46 +1,15 @@
 package daemon
 
 import (
-	"encoding/json/v2"
 	"sync"
 	"time"
-	"uuid"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// Event represents a review event that can be broadcast
-type Event struct {
-	RubricSHA256      *string    `json:"rubric_sha256,omitempty"`
-	ReviewType        string     `json:"review_type,omitempty"`
-	Type              string     `json:"type"`
-	TS                time.Time  `json:"ts"`
-	JobID             int64      `json:"job_id"`
-	JobUUID           *uuid.UUID `json:"job_uuid,omitempty"`
-	Repo              string     `json:"repo"`
-	RepoName          string     `json:"repo_name"`
-	SHA               string     `json:"sha"`
-	Branch            string     `json:"branch,omitempty"`
-	Source            string     `json:"source,omitempty"`     // Job source; empty for explicit reviews
-	PanelRole         string     `json:"panel_role,omitempty"` // "member" or "synthesis" for panel jobs
-	Agent             string     `json:"agent,omitempty"`
-	Verdict           string     `json:"verdict,omitempty"`
-	Findings          string     `json:"findings,omitempty"`
-	Error             string     `json:"error,omitempty"`
-	WorktreePath      string     `json:"worktree_path,omitempty"`
-	SuppressRepoHooks bool       `json:"-"`
-	SuppressHooks     bool       `json:"-"`
-	StreamOnly        bool       `json:"-"`
-	RepoID            int64      `json:"-"`
-	// PanelFailureSummary marks a panel failure that no synthesis agent caused.
-	// It lets Kata and Beads hooks receive the event despite SuppressHooks: they skip
-	// reviewer events, so it is their one issue for the panel, while other
-	// hooks and alerts already saw the reviewers' own failures.
-	PanelFailureSummary bool `json:"-"`
-}
-
-func eventForJob(eventType string, job *storage.ReviewJob, fallbackID int64) Event {
-	event := Event{Type: eventType, TS: time.Now(), JobID: fallbackID}
+func eventForJob(eventType string, job *storage.ReviewJob, fallbackID int64) daemonapi.Event {
+	event := daemonapi.Event{Type: eventType, TS: time.Now(), JobID: fallbackID}
 	if job == nil {
 		return event
 	}
@@ -73,21 +42,21 @@ func suppressJobHooks(job *storage.ReviewJob) bool {
 type Subscriber struct {
 	ID          int
 	RepoPath    string // Filter: only send events for this repo (empty = all)
-	Ch          chan Event
+	Ch          chan daemonapi.Event
 	Queue       *EventQueue
-	updates     chan Event
+	updates     chan daemonapi.Event
 	updatesMu   sync.Mutex
-	allowUpdate func(Event) bool
+	allowUpdate func(daemonapi.Event) bool
 }
 
 // EventQueue retains events until its subscriber takes them.
 type EventQueue struct {
 	mu     sync.Mutex
-	events []Event
+	events []daemonapi.Event
 	ready  chan struct{}
 }
 
-func (q *EventQueue) push(event Event) {
+func (q *EventQueue) push(event daemonapi.Event) {
 	q.mu.Lock()
 	q.events = append(q.events, event)
 	q.mu.Unlock()
@@ -99,7 +68,7 @@ func (q *EventQueue) push(event Event) {
 
 func (q *EventQueue) Ready() <-chan struct{} { return q.ready }
 
-func (q *EventQueue) Take() []Event {
+func (q *EventQueue) Take() []daemonapi.Event {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	events := q.events
@@ -109,11 +78,11 @@ func (q *EventQueue) Take() []Event {
 
 // Broadcaster interface manages event subscriptions and broadcasting
 type Broadcaster interface {
-	Subscribe(repoPath string) (int, <-chan Event)
-	SubscribeStream(repoPath string, allowUpdate func(Event) bool) (int, <-chan Event, <-chan Event)
+	Subscribe(repoPath string) (int, <-chan daemonapi.Event)
+	SubscribeStream(repoPath string, allowUpdate func(daemonapi.Event) bool) (int, <-chan daemonapi.Event, <-chan daemonapi.Event)
 	SubscribeQueue(repoPath string) (int, *EventQueue)
 	Unsubscribe(id int)
-	Broadcast(event Event)
+	Broadcast(event daemonapi.Event)
 	SubscriberCount() int
 }
 
@@ -144,23 +113,23 @@ func NewBroadcaster() Broadcaster {
 
 // Subscribe adds a new subscriber with optional repo filter
 // Returns a subscriber ID and event channel
-func (b *EventBroadcaster) Subscribe(repoPath string) (int, <-chan Event) {
+func (b *EventBroadcaster) Subscribe(repoPath string) (int, <-chan daemonapi.Event) {
 	id, ch, _ := b.subscribe(repoPath, false, nil)
 	return id, ch
 }
 
-func (b *EventBroadcaster) SubscribeStream(repoPath string, allowUpdate func(Event) bool) (int, <-chan Event, <-chan Event) {
+func (b *EventBroadcaster) SubscribeStream(repoPath string, allowUpdate func(daemonapi.Event) bool) (int, <-chan daemonapi.Event, <-chan daemonapi.Event) {
 	return b.subscribe(repoPath, true, allowUpdate)
 }
 
-func (b *EventBroadcaster) subscribe(repoPath string, stream bool, allowUpdate func(Event) bool) (int, <-chan Event, <-chan Event) {
+func (b *EventBroadcaster) subscribe(repoPath string, stream bool, allowUpdate func(daemonapi.Event) bool) (int, <-chan daemonapi.Event, <-chan daemonapi.Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	id := b.nextID
 	b.nextID++
 
-	ch := make(chan Event, 10) // Buffer to prevent blocking
+	ch := make(chan daemonapi.Event, 10) // Buffer to prevent blocking
 	sub := &Subscriber{
 		ID:          id,
 		RepoPath:    repoPath,
@@ -168,7 +137,7 @@ func (b *EventBroadcaster) subscribe(repoPath string, stream bool, allowUpdate f
 		allowUpdate: allowUpdate,
 	}
 	if stream {
-		sub.updates = make(chan Event, 1)
+		sub.updates = make(chan daemonapi.Event, 1)
 	}
 
 	b.subscribers[id] = sub
@@ -190,7 +159,7 @@ func (b *EventBroadcaster) Unsubscribe(id int) {
 
 // Broadcast sends an event to all matching subscribers. Channel subscribers
 // drop events when full; queue subscribers retain them.
-func (b *EventBroadcaster) Broadcast(event Event) {
+func (b *EventBroadcaster) Broadcast(event daemonapi.Event) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
@@ -231,45 +200,4 @@ func (b *EventBroadcaster) SubscriberCount() int {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return len(b.subscribers)
-}
-
-// MarshalJSON converts an Event to JSON for streaming
-func (e Event) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		Type         string     `json:"type"`
-		TS           string     `json:"ts"`
-		JobID        int64      `json:"job_id"`
-		JobUUID      *uuid.UUID `json:"job_uuid,omitempty"`
-		Repo         string     `json:"repo"`
-		RepoName     string     `json:"repo_name"`
-		SHA          string     `json:"sha"`
-		Branch       string     `json:"branch,omitempty"`
-		Source       string     `json:"source,omitempty"`
-		PanelRole    string     `json:"panel_role,omitempty"`
-		Agent        string     `json:"agent,omitempty"`
-		ReviewType   string     `json:"review_type,omitempty"`
-		RubricSHA256 *string    `json:"rubric_sha256,omitempty"`
-		Verdict      string     `json:"verdict,omitempty"`
-		Findings     string     `json:"findings,omitempty"`
-		Error        string     `json:"error,omitempty"`
-		WorktreePath string     `json:"worktree_path,omitempty"`
-	}{
-		Type:         e.Type,
-		TS:           e.TS.UTC().Format(time.RFC3339),
-		JobID:        e.JobID,
-		JobUUID:      e.JobUUID,
-		Repo:         e.Repo,
-		RepoName:     e.RepoName,
-		SHA:          e.SHA,
-		Branch:       e.Branch,
-		Source:       e.Source,
-		PanelRole:    e.PanelRole,
-		Agent:        e.Agent,
-		ReviewType:   e.ReviewType,
-		RubricSHA256: e.RubricSHA256,
-		Verdict:      e.Verdict,
-		Findings:     e.Findings,
-		Error:        e.Error,
-		WorktreePath: e.WorktreePath,
-	})
 }

@@ -5,9 +5,11 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
-func (s *Server) humaRecheckAgents(ctx context.Context, _ *struct{}) (*RecheckAgentsOutput, error) {
+func (s *Server) humaRecheckAgents(ctx context.Context, _ *struct{}) (*daemonapi.RecheckAgentsOutput, error) {
 	if err := requireLocalPrincipal(ctx); err != nil {
 		return nil, err
 	}
@@ -22,7 +24,7 @@ func (s *Server) humaRecheckAgents(ctx context.Context, _ *struct{}) (*RecheckAg
 		if checked.probeErr != nil && (!checked.availability.manual || !checked.availability.automatic) {
 			return nil, huma.Error502BadGateway("could not check login shell PATH", checked.probeErr)
 		}
-		out := &RecheckAgentsOutput{}
+		out := &daemonapi.RecheckAgentsOutput{}
 		out.Body.ReviewAgentsAvailable = checked.availability.manual
 		out.Body.AutomaticReviewAgentsAvailable = checked.availability.automatic
 		return out, nil

@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestAuthDaemonRunRejectsBrokenConfig(t *testing.T) {
@@ -45,5 +45,5 @@ func TestAuthStatusReportsConfigFailure(t *testing.T) {
 	cmd.SilenceErrors = true
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
-	require.ErrorIs(t, cmd.Execute(), daemon.ErrClientConfig)
+	require.ErrorIs(t, cmd.Execute(), daemonapi.ErrClientConfig)
 }

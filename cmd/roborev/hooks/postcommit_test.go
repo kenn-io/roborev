@@ -21,7 +21,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/setup"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/postcommit"
 )
@@ -164,10 +164,10 @@ func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
 
 func TestPostCommitFailedImmediateEnqueueRetriesWithNextCommit(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 3)
+	requests := make(chan daemonapi.EnqueueRequest, 3)
 	var calls atomic.Int32
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if calls.Add(1) == 1 {
@@ -204,11 +204,11 @@ func TestPostCommitFailedImmediateEnqueueRetriesWithNextCommit(t *testing.T) {
 
 func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
+	requests := make(chan daemonapi.EnqueueRequest, 2)
 	var calls atomic.Int32
 	var later string
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if calls.Add(1) == 1 {
@@ -232,10 +232,10 @@ func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testin
 
 func TestPostCommitRepeatedFailuresKeepLatestCommitFlushable(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 3)
+	requests := make(chan daemonapi.EnqueueRequest, 3)
 	var calls atomic.Int32
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if calls.Add(1) <= 2 {
@@ -265,10 +265,10 @@ func TestPostCommitRepeatedFailuresKeepLatestCommitFlushable(t *testing.T) {
 
 func TestPostCommitFailedBranchReviewFlushesOnPush(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
+	requests := make(chan daemonapi.EnqueueRequest, 2)
 	var calls atomic.Int32
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if calls.Add(1) == 1 {
@@ -295,10 +295,10 @@ func TestPostCommitFailedBranchReviewFlushesOnPush(t *testing.T) {
 
 func TestPostCommitFailedImmediateEnqueueFlushesOnPush(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
+	requests := make(chan daemonapi.EnqueueRequest, 2)
 	var calls atomic.Int32
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if calls.Add(1) == 1 {
@@ -353,9 +353,9 @@ func TestPostCommitFallsBackOnBaseBranch(t *testing.T) {
 
 func TestPostCommitBatchSkipsUntilThreshold(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 10)
+	requests := make(chan daemonapi.EnqueueRequest, 10)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		w.WriteHeader(http.StatusCreated)
@@ -436,10 +436,10 @@ post_commit_review = "branch"
 
 func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
+	requests := make(chan daemonapi.EnqueueRequest, 2)
 	var calls atomic.Int32
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if calls.Add(1) == 1 {
@@ -540,10 +540,10 @@ func TestPostCommitLockTimeoutFailedEnqueueRetriesWithNextCommit(t *testing.T) {
 	var once sync.Once
 	release := func() { once.Do(func() { _ = unlock() }) }
 	t.Cleanup(release)
-	requests := make(chan daemon.EnqueueRequest, 2)
+	requests := make(chan daemonapi.EnqueueRequest, 2)
 	var calls atomic.Int32
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if calls.Add(1) == 1 {
@@ -827,9 +827,9 @@ func TestPostCommitBatchFlushPushTagCarriesRenamedBranchRange(t *testing.T) {
 
 func TestPostCommitBatchPartialFlushKeepsRemainderFlushable(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 3)
+	requests := make(chan daemonapi.EnqueueRequest, 3)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		w.WriteHeader(http.StatusCreated)
@@ -873,9 +873,9 @@ func TestPostCommitBatchPartialFlushKeepsRemainderFlushable(t *testing.T) {
 
 func TestPostCommitBatchFlushPushSideBranchDoesNotCorruptParent(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 3)
+	requests := make(chan daemonapi.EnqueueRequest, 3)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		w.WriteHeader(http.StatusCreated)
@@ -964,9 +964,9 @@ func TestPostCommitBatchFlushPushTagAfterUnrelatedCommit(t *testing.T) {
 
 func TestPostCommitBatchFlushPushAfterRenameAndAmend(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	reqCh := make(chan daemon.EnqueueRequest, 2)
+	reqCh := make(chan daemonapi.EnqueueRequest, 2)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		reqCh <- req
 		w.WriteHeader(http.StatusCreated)
@@ -1113,9 +1113,9 @@ func TestPostCommitBatchFlushPushMigratesRenamedBranch(t *testing.T) {
 
 func TestPostCommitBatchFlushPushFlushesAncestorBranchRanges(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
+	requests := make(chan daemonapi.EnqueueRequest, 2)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		w.WriteHeader(http.StatusCreated)
@@ -1150,9 +1150,9 @@ func TestPostCommitBatchFlushPushFlushesPartiallyCarriedParentRange(
 	t *testing.T,
 ) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
+	requests := make(chan daemonapi.EnqueueRequest, 2)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		w.WriteHeader(http.StatusCreated)
@@ -1233,9 +1233,9 @@ func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 
 func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 1)
+	requests := make(chan daemonapi.EnqueueRequest, 1)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		w.WriteHeader(http.StatusCreated)
@@ -1415,7 +1415,7 @@ func TestPostCommitTimesOutOnSlowDaemon(t *testing.T) {
 		cancelled: make(chan time.Duration, 1),
 	}
 	orig := hookHTTPClient
-	hookHTTPClient = func(daemon.DaemonEndpoint, time.Duration) *http.Client {
+	hookHTTPClient = func(daemonapi.DaemonEndpoint, time.Duration) *http.Client {
 		return &http.Client{
 			Timeout:   50 * time.Millisecond, //nolint:kennlint // deadlinetest: the transport blocks until the request deadline; the hook must return without failing the commit
 			Transport: rt,
@@ -1481,11 +1481,11 @@ func setupWorktreeRepo(t *testing.T) repoUnderTest {
 
 // mockEnqueueCapture registers a handler on mux that captures full enqueue
 // requests. The returned channel receives at most one request.
-func mockEnqueueCapture(t *testing.T, mux *http.ServeMux) <-chan daemon.EnqueueRequest {
+func mockEnqueueCapture(t *testing.T, mux *http.ServeMux) <-chan daemonapi.EnqueueRequest {
 	t.Helper()
-	ch := make(chan daemon.EnqueueRequest, 1)
+	ch := make(chan daemonapi.EnqueueRequest, 1)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

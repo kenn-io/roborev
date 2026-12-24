@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -44,7 +45,7 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 			pidsFile := filepath.Join(dir, "pids")
 			command := fmt.Sprintf(
 				"echo $((20+22)); sleep 30 & printf '%%d %%d\\n' \"$$\" \"$!\" > %s && mv %s %s;%s",
-				ShellEscape(pidsTmp), ShellEscape(pidsTmp), ShellEscape(pidsFile), tc.suffix,
+				daemonapi.ShellEscape(pidsTmp), daemonapi.ShellEscape(pidsTmp), daemonapi.ShellEscape(pidsFile), tc.suffix,
 			)
 			cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
 			var logs bytes.Buffer
@@ -54,7 +55,7 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 			hr.outputGrace = 50 * time.Millisecond
 			shutdown := sync.OnceFunc(hr.Shutdown)
 			t.Cleanup(shutdown)
-			b.Broadcast(Event{Type: "review.completed"})
+			b.Broadcast(daemonapi.Event{Type: "review.completed"})
 			// External subprocesses are invisible to testing/synctest.
 			var shellPID, childPID int
 			require.Eventually(t, func() bool {
@@ -112,12 +113,12 @@ func TestHookRunnerShutdownLetsFastHookFinish(t *testing.T) {
 		t.Skip("requires sh")
 	}
 	marker := filepath.Join(t.TempDir(), "finished")
-	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: "sleep 0.05; touch " + ShellEscape(marker)}}}
+	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: "sleep 0.05; touch " + daemonapi.ShellEscape(marker)}}}
 	var logs bytes.Buffer
 	b := NewBroadcaster()
 	hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
 	hr.shutdownGrace = 2 * time.Second
-	b.Broadcast(Event{Type: "review.completed"})
+	b.Broadcast(daemonapi.Event{Type: "review.completed"})
 	hr.Shutdown()
 	require.ErrorIs(t, hr.shellCtx.Err(), context.Canceled)
 	assert.FileExists(t, marker)
@@ -129,14 +130,14 @@ func TestHookRunnerWaitsForBackgroundOutput(t *testing.T) {
 		t.Skip("requires sh")
 	}
 	marker := filepath.Join(t.TempDir(), "finished")
-	command := fmt.Sprintf("(sleep 0.3; echo late-output; touch %s) &", ShellEscape(marker))
+	command := fmt.Sprintf("(sleep 0.3; echo late-output; touch %s) &", daemonapi.ShellEscape(marker))
 	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
 	var logs bytes.Buffer
 	b := NewBroadcaster()
 	hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
 	// The output comes later than this. Only a shutdown may cut a hook off.
 	hr.outputGrace = 50 * time.Millisecond
-	b.Broadcast(Event{Type: "review.completed"})
+	b.Broadcast(daemonapi.Event{Type: "review.completed"})
 	hr.WaitUntilIdle()
 	hr.Stop()
 	assert.FileExists(t, marker)
@@ -152,9 +153,9 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 	marker := filepath.Join(dir, "started")
 	finished := filepath.Join(dir, "finished")
 	script := filepath.Join(dir, "child.ps1")
-	childScript := "Write-Output child-ready; [IO.File]::WriteAllText(" + ShellEscape(markerTmp) + ", [string]$PID); [IO.File]::Move(" + ShellEscape(markerTmp) + ", " + ShellEscape(marker) + "); Start-Sleep -Seconds 30; [IO.File]::WriteAllText(" + ShellEscape(finished) + ", 'done')"
+	childScript := "Write-Output child-ready; [IO.File]::WriteAllText(" + daemonapi.ShellEscape(markerTmp) + ", [string]$PID); [IO.File]::Move(" + daemonapi.ShellEscape(markerTmp) + ", " + daemonapi.ShellEscape(marker) + "); Start-Sleep -Seconds 30; [IO.File]::WriteAllText(" + daemonapi.ShellEscape(finished) + ", 'done')"
 	require.NoError(t, os.WriteFile(script, []byte(childScript), 0o600))
-	command := "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + ShellEscape(script)
+	command := "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + daemonapi.ShellEscape(script)
 	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
 	var logs bytes.Buffer
 	b := NewBroadcaster()
@@ -162,7 +163,7 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 	hr.shutdownGrace = 200 * time.Millisecond
 	shutdown := sync.OnceFunc(hr.Shutdown)
 	t.Cleanup(shutdown)
-	b.Broadcast(Event{Type: "review.completed"})
+	b.Broadcast(daemonapi.Event{Type: "review.completed"})
 	// External subprocesses are invisible to testing/synctest.
 	var pid int
 	require.Eventually(t, func() bool {
@@ -249,10 +250,10 @@ func TestHookRunnerFiresEveryEventInBurst(t *testing.T) {
 		t.Cleanup(hr.Stop)
 		release := sync.OnceFunc(func() { close(g.release) })
 		t.Cleanup(release)
-		b.Broadcast(Event{Type: "review.completed", JobID: 0})
+		b.Broadcast(daemonapi.Event{Type: "review.completed", JobID: 0})
 		<-g.entered
 		for i := 1; i < eventCount; i++ {
-			b.Broadcast(Event{Type: "review.completed", JobID: int64(i)})
+			b.Broadcast(daemonapi.Event{Type: "review.completed", JobID: int64(i)})
 		}
 		release()
 		hr.WaitUntilIdle()
@@ -320,7 +321,7 @@ func TestMatchBranch(t *testing.T) {
 }
 
 func TestInterpolate(t *testing.T) {
-	event := Event{
+	event := daemonapi.Event{
 		JobID:    42,
 		Repo:     "/home/user/myrepo",
 		RepoName: "myrepo",
@@ -385,7 +386,7 @@ func TestInterpolateShellInjection(t *testing.T) {
 
 	for _, payload := range payloads {
 		// Test via both {error} and {findings} since findings contain arbitrary agent output
-		event := Event{JobID: 1, Repo: "/repo", Error: payload, Findings: payload}
+		event := daemonapi.Event{JobID: 1, Repo: "/repo", Error: payload, Findings: payload}
 		got := interpolate("echo {error}", event)
 		gotFindings := interpolate("echo {findings}", event)
 
@@ -400,55 +401,8 @@ func TestInterpolateShellInjection(t *testing.T) {
 	}
 }
 
-func TestShellEscape(t *testing.T) {
-	var tests []struct {
-		in   string
-		want string
-	}
-	if runtime.GOOS == "windows" {
-		tests = []struct {
-			in   string
-			want string
-		}{
-			{"hello", "'hello'"},
-			{"", "''"},
-			{"it's", "'it''s'"},
-			{"a;b", "'a;b'"},
-			{`say "hi"`, `'say "hi"'`},
-			{"%PATH%", "'%PATH%'"},
-		}
-	} else {
-		tests = []struct {
-			in   string
-			want string
-		}{
-			{"hello", "'hello'"},
-			{"", "''"},
-			{"it's", "'it'\"'\"'s'"},
-			{"a;b", "'a;b'"},
-		}
-	}
-	for _, tt := range tests {
-		got := ShellEscape(tt.in)
-		assert.Equal(t, tt.want, got, "ShellEscape(%q) = %q, want %q", tt.in, got, tt.want)
-	}
-
-	// Verify injection payloads are properly enclosed in quotes on all platforms
-	injections := []string{
-		"'; rm -rf /",
-		"`rm -rf /`",
-		"$(cat /etc/passwd)",
-		"a; echo pwned",
-	}
-	for _, payload := range injections {
-		got := ShellEscape(payload)
-		require.GreaterOrEqual(t, len(got), 2, "ShellEscape(%q) too short: %q", payload, got)
-		assert.False(t, got[0] != '\'' || got[len(got)-1] != '\'', "ShellEscape(%q) not single-quoted: %q", payload, got)
-	}
-}
-
 func TestBeadsCommand(t *testing.T) {
-	event := Event{
+	event := daemonapi.Event{
 		Type:     "review.failed",
 		JobID:    7,
 		Repo:     "/home/user/myrepo",
@@ -478,7 +432,7 @@ func TestBeadsCommand(t *testing.T) {
 }
 
 func TestBeadsCommandPanelRange(t *testing.T) {
-	for _, event := range []Event{
+	for _, event := range []daemonapi.Event{
 		{Type: "review.completed", Verdict: "F", SHA: "123456789..abcdef123"},
 		{Type: "review.failed", SHA: "123456789...abcdef123"},
 	} {
@@ -493,7 +447,7 @@ func TestBeadsCommandPanelRange(t *testing.T) {
 }
 
 func TestBeadsCommandShortSHA(t *testing.T) {
-	event := Event{
+	event := daemonapi.Event{
 		Type:     "review.failed",
 		JobID:    1,
 		Repo:     "/repo",
@@ -506,7 +460,7 @@ func TestBeadsCommandShortSHA(t *testing.T) {
 }
 
 func TestBeadsCommandShellEscape(t *testing.T) {
-	event := Event{
+	event := daemonapi.Event{
 		Type:     "review.failed",
 		JobID:    1,
 		Repo:     "/repo",
@@ -520,7 +474,7 @@ func TestBeadsCommandShellEscape(t *testing.T) {
 }
 
 func TestResolveCommand(t *testing.T) {
-	event := Event{
+	event := daemonapi.Event{
 		Type:  "review.failed",
 		JobID: 5,
 		Repo:  "/repo",
@@ -564,7 +518,7 @@ func TestHookRunnerFiresOnlyMatchingHooks(t *testing.T) {
 			}
 			hr, broadcaster := setupRunner(t, cfg)
 
-			broadcaster.Broadcast(Event{
+			broadcaster.Broadcast(daemonapi.Event{
 				Type: tc.eventType, TS: time.Now(), JobID: 1, Repo: tmpDir,
 				RepoName: "test", SHA: "abc123", Agent: "test", Verdict: "P",
 			})
@@ -584,9 +538,9 @@ func TestHookRunnerGoalReviewEvents(t *testing.T) {
 	tmpDir := t.TempDir()
 	goalMarker := filepath.Join(tmpDir, "goal-hook")
 	codeMarker := filepath.Join(tmpDir, "code-hook")
-	events := make(chan Event, 1)
+	events := make(chan daemonapi.Event, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var event Event
+		var event daemonapi.Event
 		assert.NoError(json.NewDecoder(r.Body).Decode(&event))
 		events <- event
 		w.WriteHeader(http.StatusNoContent)
@@ -597,7 +551,7 @@ func TestHookRunnerGoalReviewEvents(t *testing.T) {
 		{Event: "goal_review.*", Type: "webhook", URL: server.URL},
 		{Event: "review.*", Command: touchCmd(codeMarker)},
 	}})
-	broadcaster.Broadcast(Event{
+	broadcaster.Broadcast(daemonapi.Event{
 		Type: "goal_review.completed", JobID: 7, Repo: tmpDir,
 		SHA: strings.Repeat("a", 64), Verdict: "F", Findings: "Missing acceptance criteria",
 	})
@@ -627,7 +581,7 @@ func TestHookRunnerWorkingDirectory(t *testing.T) {
 
 	hr, broadcaster := setupRunner(t, cfg)
 
-	broadcaster.Broadcast(Event{
+	broadcaster.Broadcast(daemonapi.Event{
 		Type:     "review.failed",
 		TS:       time.Now(),
 		JobID:    1,
@@ -675,7 +629,7 @@ func TestHookRunnerBranchFilter(t *testing.T) {
 	hr, broadcaster := setupRunner(t, cfg)
 
 	// A review on a branch outside the allowlist must not fire the hook.
-	broadcaster.Broadcast(Event{
+	broadcaster.Broadcast(daemonapi.Event{
 		Type:     "review.completed",
 		TS:       time.Now(),
 		JobID:    1,
@@ -690,7 +644,7 @@ func TestHookRunnerBranchFilter(t *testing.T) {
 	assert.NoFileExists(t, markerFile, "hook should not fire for a branch outside the allowlist")
 
 	// The same hook fires once the review runs on an allowed branch.
-	broadcaster.Broadcast(Event{
+	broadcaster.Broadcast(daemonapi.Event{
 		Type:     "review.completed",
 		TS:       time.Now(),
 		JobID:    2,
@@ -733,7 +687,7 @@ func TestHookRunnerWebhookPostsEventJSON(t *testing.T) {
 	}
 
 	hr, broadcaster := setupRunner(t, cfg)
-	broadcaster.Broadcast(Event{
+	broadcaster.Broadcast(daemonapi.Event{
 		Type:     "review.completed",
 		TS:       time.Date(2026, 2, 25, 14, 30, 0, 0, time.UTC),
 		JobID:    42,
@@ -784,7 +738,7 @@ func TestHookRunnerWebhookLogsHTTPError(t *testing.T) {
 	}
 
 	hr := &HookRunner{cfgGetter: NewStaticConfig(cfg), logger: logger}
-	hr.handleEvent(Event{
+	hr.handleEvent(daemonapi.Event{
 		Type:  "review.failed",
 		JobID: 7,
 		Repo:  t.TempDir(),
@@ -877,7 +831,7 @@ command = "`+touchCmd(markerRepo)+`"
 	hr, broadcaster := setupRunner(t, cfg)
 
 	// Fire event for the repo
-	broadcaster.Broadcast(Event{
+	broadcaster.Broadcast(daemonapi.Event{
 		Type:  "review.failed",
 		TS:    time.Now(),
 		JobID: 1,
@@ -916,7 +870,7 @@ command = "`+touchCmd(repoMarker)+`"
 
 	hr, broadcaster := setupRunner(t, cfg)
 
-	broadcaster.Broadcast(Event{
+	broadcaster.Broadcast(daemonapi.Event{
 		Type:  "review.failed",
 		TS:    time.Now(),
 		JobID: 1,
@@ -946,7 +900,7 @@ command = "`+touchCmd(markerFile)+`"
 
 	hr, broadcaster := setupRunner(t, cfg)
 
-	broadcaster.Broadcast(Event{
+	broadcaster.Broadcast(daemonapi.Event{
 		Type:    "review.completed",
 		TS:      time.Now(),
 		JobID:   1,
@@ -978,7 +932,7 @@ command = "`+touchCmd(markerFile)+`"
 	hr, broadcaster := setupRunner(t, cfg)
 
 	// Fire event for repoB -- repoA's hooks should NOT fire
-	broadcaster.Broadcast(Event{
+	broadcaster.Broadcast(daemonapi.Event{
 		Type:  "review.failed",
 		TS:    time.Now(),
 		JobID: 1,
@@ -1031,7 +985,7 @@ func TestHandleEventLogsWhenHooksFired(t *testing.T) {
 
 	hr := NewHookRunner(NewStaticConfig(cfg), NewBroadcaster(), logger)
 	t.Cleanup(hr.Shutdown)
-	hr.handleEvent(Event{
+	hr.handleEvent(daemonapi.Event{
 		Type:    "review.completed",
 		JobID:   42,
 		Repo:    t.TempDir(),
@@ -1058,7 +1012,7 @@ func TestHandleEventNoLogWhenNoHooksMatch(t *testing.T) {
 	}
 
 	hr := &HookRunner{cfgGetter: NewStaticConfig(cfg), logger: logger}
-	hr.handleEvent(Event{
+	hr.handleEvent(daemonapi.Event{
 		Type:  "review.failed",
 		JobID: 99,
 		Repo:  t.TempDir(),
@@ -1103,7 +1057,7 @@ func TestWaitUntilIdle_ConcurrentEvents(t *testing.T) {
 			wg.Add(1)
 			go func(jobID int64) {
 				defer wg.Done()
-				broadcaster.Broadcast(Event{
+				broadcaster.Broadcast(daemonapi.Event{
 					Type:     "review.completed",
 					TS:       time.Now(),
 					JobID:    jobID,
@@ -1172,8 +1126,8 @@ func TestHookRunnerSourceFilter(t *testing.T) {
 		}},
 	}
 	hr, broadcaster := setupRunner(t, cfg)
-	event := func(jobID int64, source string) Event {
-		return Event{
+	event := func(jobID int64, source string) daemonapi.Event {
+		return daemonapi.Event{
 			Type: "review.completed", TS: time.Now(), JobID: jobID, Repo: tmpDir,
 			RepoName: "test", SHA: "abc", Branch: "main", Source: source, Verdict: "F",
 		}

@@ -10,16 +10,8 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
-
-// ActivityEntry represents a single activity log entry
-type ActivityEntry struct {
-	Timestamp time.Time         `json:"ts"`
-	Event     string            `json:"event"`
-	Component string            `json:"component"`
-	Message   string            `json:"message"`
-	Details   map[string]string `json:"details,omitempty"`
-}
 
 // ActivityLog manages activity logging to a JSONL file and maintains
 // an in-memory ring buffer. Follows the same pattern as ErrorLog.
@@ -27,7 +19,7 @@ type ActivityLog struct {
 	mu            sync.Mutex
 	file          *os.File
 	path          string
-	recent        []ActivityEntry
+	recent        []daemonapi.ActivityEntry
 	maxRecent     int
 	writeIdx      int
 	count         int
@@ -69,7 +61,7 @@ func newActivityLogWithConfig(path string, maxSize int64, checkInterval int) (*A
 	return &ActivityLog{
 		file:          file,
 		path:          path,
-		recent:        make([]ActivityEntry, activityLogCapacity),
+		recent:        make([]daemonapi.ActivityEntry, activityLogCapacity),
 		maxRecent:     activityLogCapacity,
 		maxSize:       maxSize,
 		checkInterval: checkInterval,
@@ -87,7 +79,7 @@ func (a *ActivityLog) Log(
 	event, component, message string,
 	details map[string]string,
 ) {
-	entry := ActivityEntry{
+	entry := daemonapi.ActivityEntry{
 		Timestamp: time.Now(),
 		Event:     event,
 		Component: component,
@@ -115,7 +107,7 @@ func (a *ActivityLog) Log(
 }
 
 // Recent returns all activity entries in the ring buffer (newest first)
-func (a *ActivityLog) Recent() []ActivityEntry {
+func (a *ActivityLog) Recent() []daemonapi.ActivityEntry {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -123,7 +115,7 @@ func (a *ActivityLog) Recent() []ActivityEntry {
 		return nil
 	}
 
-	result := make([]ActivityEntry, a.count)
+	result := make([]daemonapi.ActivityEntry, a.count)
 	readIdx := (a.writeIdx - 1 + a.maxRecent) % a.maxRecent
 	for i := range a.count {
 		e := a.recent[readIdx]
@@ -135,7 +127,7 @@ func (a *ActivityLog) Recent() []ActivityEntry {
 }
 
 // RecentN returns up to n most recent entries (newest first)
-func (a *ActivityLog) RecentN(n int) []ActivityEntry {
+func (a *ActivityLog) RecentN(n int) []daemonapi.ActivityEntry {
 	if n <= 0 {
 		return nil
 	}

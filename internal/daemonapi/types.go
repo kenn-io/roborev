@@ -1,7 +1,11 @@
-package daemon
+package daemonapi
 
 import (
+	"errors"
+	"fmt"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -11,6 +15,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/backfill"
+	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
 )
@@ -282,11 +287,11 @@ type ExportReviewsOutput struct {
 
 // -- GET /api/search --
 
-// searchLimit preserves the endpoint's stable handler-owned HTTP 400 errors
+// SearchLimit preserves the endpoint's stable handler-owned HTTP 400 errors
 // while publishing the integer contract consumed by generated clients.
-type searchLimit string
+type SearchLimit string
 
-func (searchLimit) Schema(huma.Registry) *huma.Schema {
+func (SearchLimit) Schema(huma.Registry) *huma.Schema {
 	minimum := float64(1)
 	maximum := float64(100)
 	return &huma.Schema{
@@ -305,7 +310,7 @@ type SearchInput struct {
 	Since   string      `query:"since" doc:"Go duration or RFC3339 lower bound"`
 	Verdict string      `query:"verdict" enum:"pass,fail" doc:"Review verdict: pass or fail"`
 	State   string      `query:"state" default:"all" enum:"all,open,closed" doc:"Review state: all, open, or closed"`
-	Limit   searchLimit `query:"limit" doc:"Maximum grouped results (default 20, range 1..100)"`
+	Limit   SearchLimit `query:"limit" doc:"Maximum grouped results (default 20, range 1..100)"`
 }
 
 type SearchCoverage = storage.SearchCoverage
@@ -1002,4 +1007,60 @@ type DoctorPanel struct {
 type DoctorPanelMember struct {
 	Name  string `json:"name"`
 	Agent string `json:"agent"`
+}
+
+type GoalGateRequest struct {
+	RepoPath  string                `json:"repo_path"`
+	SpecFile  *string               `json:"spec_file,omitempty"`
+	PlanFile  *string               `json:"plan_file,omitempty"`
+	Candidate *goalreview.Candidate `json:"candidate,omitempty"`
+}
+
+type GoalGateResponse struct {
+	Version    int                  `json:"version"`
+	Status     string               `json:"status"`
+	Mode       string               `json:"mode"`
+	Blocked    bool                 `json:"blocked"`
+	SnapshotID string               `json:"snapshot_id,omitempty"`
+	Findings   []goalreview.Finding `json:"findings"`
+	Error      string               `json:"error,omitempty"`
+}
+
+// IsSupportedExportReviewsSchemaVersion reports whether GET /api/export/reviews
+// and `roborev export reviews` can serve the requested schema version.
+func IsSupportedExportReviewsSchemaVersion(version int) bool {
+	return slices.Contains(SupportedExportReviewsSchemaVersions(), version)
+}
+
+func ParseExportReviewsSchemaVersion(input *ExportReviewsInput) (int, error) {
+	if input.schemaVersionMultiple {
+		return 0, errors.New("duplicate export schema_version parameter")
+	}
+	if input.schemaVersionInvalid {
+		return 0, fmt.Errorf("invalid export schema_version (supported: %s)", FormatSupportedExportReviewsSchemaVersions())
+	}
+	raw := string(input.SchemaVersion)
+	if !input.schemaVersionPresent && raw == "" {
+		return ExportReviewsSchemaVersion, nil
+	}
+	if raw == "" || strings.TrimSpace(raw) != raw {
+		return 0, fmt.Errorf("invalid export schema_version %q (supported: %s)", raw, FormatSupportedExportReviewsSchemaVersions())
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid export schema_version %q (supported: %s)", raw, FormatSupportedExportReviewsSchemaVersions())
+	}
+	if !IsSupportedExportReviewsSchemaVersion(v) {
+		if v == 1 {
+			return 0, fmt.Errorf(
+				"unsupported export schema_version %d (supported: %s; schema_version 2 is a backwards-compatible superset of version 1)",
+				v, FormatSupportedExportReviewsSchemaVersions(),
+			)
+		}
+		return 0, fmt.Errorf(
+			"unsupported export schema_version %d (supported: %s)",
+			v, FormatSupportedExportReviewsSchemaVersions(),
+		)
+	}
+	return v, nil
 }

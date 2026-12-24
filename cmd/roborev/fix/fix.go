@@ -30,7 +30,7 @@ import (
 	"go.kenn.io/roborev/internal/auth"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
@@ -1288,7 +1288,7 @@ func runFixList(
 // isConnectionError checks if an error indicates a network/connection failure
 // (as opposed to an application-level error like 404 or invalid response).
 func isConnectionError(err error) bool {
-	if err == nil || daemon.IsDaemonAccessError(err) || errors.Is(err, auth.ErrUnexpectedOrigin) {
+	if err == nil || daemonapi.IsDaemonAccessError(err) || errors.Is(err, auth.ErrUnexpectedOrigin) {
 		return false
 	}
 	if _, ok := errors.AsType[*lifecycle.DaemonEndpointSelectionError](err); ok {
@@ -1401,7 +1401,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		commitID, gitRef = job.LegacyCommentLookupTarget()
 	}
 	comments, commentsErr := fetchComments(ctx, addr, jobID, commitID, gitRef)
-	if daemon.IsDaemonAccessError(commentsErr) {
+	if daemonapi.IsDaemonAccessError(commentsErr) {
 		return fmt.Errorf("fetch comments: %w", commentsErr)
 	}
 	if commentsErr != nil && !opts.quiet {
@@ -1667,7 +1667,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 	for i, id := range jobIDs {
 		job, err := fetchJob(ctx, batchAddr, id)
 		if err != nil {
-			if daemon.IsDaemonAccessError(err) || opts.planOnly {
+			if daemonapi.IsDaemonAccessError(err) || opts.planOnly {
 				return fmt.Errorf("fetch job %d: %w", id, err)
 			}
 			if !opts.quiet {
@@ -1695,7 +1695,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		id := jobIDs[i]
 		review, err := fetchReview(ctx, batchAddr, id)
 		if err != nil {
-			if daemon.IsDaemonAccessError(err) || opts.planOnly {
+			if daemonapi.IsDaemonAccessError(err) || opts.planOnly {
 				return fmt.Errorf("fetch review %d: %w", id, err)
 			}
 			if !opts.quiet {
@@ -1726,7 +1726,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			batchCommitID, batchGitRef = job.LegacyCommentLookupTarget()
 		}
 		comments, commentsErr := fetchComments(ctx, batchAddr, id, batchCommitID, batchGitRef)
-		if daemon.IsDaemonAccessError(commentsErr) {
+		if daemonapi.IsDaemonAccessError(commentsErr) {
 			return fmt.Errorf("fetch comments for job %d: %w", id, commentsErr)
 		}
 		if commentsErr != nil && !opts.quiet {
@@ -2073,12 +2073,12 @@ func fetchComments(ctx context.Context, serverAddr string, jobID, commitID int64
 		}
 		if legacyQuery != nil {
 			legacyResp, err := session.NewDaemonAPI(addr, client).ListCommentsRaw(ctx, &generated.ListCommentsRequestOptions{Query: legacyQuery})
-			if daemon.IsDaemonAccessError(err) {
+			if daemonapi.IsDaemonAccessError(err) {
 				return nil, err
 			}
 			if err == nil {
 				legacyResult, err := session.DecodeDaemonResponse[session.CommentsResponse](legacyResp, "server error")
-				if daemon.IsDaemonAccessError(err) {
+				if daemonapi.IsDaemonAccessError(err) {
 					return nil, err
 				}
 				if err == nil {
@@ -2280,7 +2280,7 @@ func addJobResponse(ctx context.Context, serverAddr string, jobID int64, comment
 		if err == nil {
 			defer resp.Body.Close()
 			if err := session.DaemonAccessError(resp.StatusCode); err != nil {
-				return fmt.Errorf("%w: %s", err, daemon.LocalAuthKeyHint)
+				return fmt.Errorf("%w: %s", err, daemonapi.LocalAuthKeyHint)
 			}
 			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 				body, _ := io.ReadAll(resp.Body)
@@ -2326,7 +2326,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 			}
 			break
 		}
-		if daemon.IsDaemonAccessError(err) {
+		if daemonapi.IsDaemonAccessError(err) {
 			return err
 		}
 		if attempt >= enqueueIfNeededProbeAttempts {
@@ -2335,7 +2335,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		if isConnectionError(err) {
 			if refreshedAddr, refreshErr := refreshFixDaemonAddr(ctx); refreshErr == nil {
 				currentAddr = refreshedAddr
-			} else if daemon.IsDaemonAccessError(refreshErr) || shouldStopFixDaemonRetry(ctx) {
+			} else if daemonapi.IsDaemonAccessError(refreshErr) || shouldStopFixDaemonRetry(ctx) {
 				return refreshErr
 			}
 		}
@@ -2349,7 +2349,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 	}
 	branchName := gitrepo.CurrentBranch(ctx, repoPath)
 
-	reqBody, err := session.EncodeEnqueueRequest(daemon.EnqueueRequest{
+	reqBody, err := session.EncodeEnqueueRequest(daemonapi.EnqueueRequest{
 		RepoPath: repoPath,
 		GitRef:   sha,
 		Branch:   branchName,
@@ -2364,7 +2364,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		if err == nil {
 			defer resp.Body.Close()
 			if err := session.DaemonAccessError(resp.StatusCode); err != nil {
-				return fmt.Errorf("%w: %s", err, daemon.LocalAuthKeyHint)
+				return fmt.Errorf("%w: %s", err, daemonapi.LocalAuthKeyHint)
 			}
 
 			// 200 (skipped) and 201 (enqueued) are both fine
@@ -2478,7 +2478,7 @@ func waitForFixDaemonRecovery(ctx context.Context) (string, error) {
 		}
 		if err := fixDaemonEnsure(); err == nil {
 			return lifecycle.GetDaemonEndpoint().BaseURL(), nil
-		} else if daemon.IsDaemonAccessError(err) {
+		} else if daemonapi.IsDaemonAccessError(err) {
 			return lifecycle.GetDaemonEndpoint().BaseURL(), err
 		} else {
 			lastErr = err

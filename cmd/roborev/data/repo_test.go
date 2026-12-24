@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/service"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -404,9 +404,9 @@ func TestRepoCommandExplicitServerDoesNotManageLocalDaemon(t *testing.T) {
 		lifecycle.FindDaemonService = origService
 	})
 	var localCalls int
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { localCalls++; return nil, lifecycle.ErrDaemonNotRunning }
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { localCalls++; return nil, lifecycle.ErrDaemonNotRunning }
 	lifecycle.StartDaemonForEnsure = func() error { localCalls++; return nil }
-	lifecycle.CleanupZombieDaemons = func(daemon.DaemonEndpoint) int { localCalls++; return 0 }
+	lifecycle.CleanupZombieDaemons = func(daemonapi.DaemonEndpoint) int { localCalls++; return 0 }
 	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { localCalls++; return nil, nil }
 	command := RepoCmd()
 	command.SetArgs([]string{"rename", "project-a", "friendly"})

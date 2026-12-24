@@ -27,6 +27,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	ghpkg "go.kenn.io/roborev/internal/github"
 	"go.kenn.io/roborev/internal/procutil"
@@ -2676,7 +2677,7 @@ func gitHasCommit(ctx context.Context, repoPath, sha string, env []string) error
 
 // listenForEvents subscribes to broadcaster events and posts PR comments
 // when CI-triggered reviews complete or fail.
-func (p *CIPoller) listenForEvents(eventCh <-chan Event, doneCh chan<- struct{}) {
+func (p *CIPoller) listenForEvents(eventCh <-chan daemonapi.Event, doneCh chan<- struct{}) {
 	defer close(doneCh)
 	for event := range eventCh {
 		switch event.Type {
@@ -2694,7 +2695,7 @@ func (p *CIPoller) listenForEvents(eventCh <-chan Event, doneCh chan<- struct{})
 // the job is a panel synthesis. Member completions need no CI action — the
 // worker's completion path releases the synthesis via MaybeReleasePanelSynthesis
 // — so they fall through silently.
-func (p *CIPoller) handleReviewCompleted(event Event) {
+func (p *CIPoller) handleReviewCompleted(event daemonapi.Event) {
 	p.routePanelEvent(event.JobID)
 	p.routeBranchReviewEvent(event.JobID)
 }
@@ -2704,7 +2705,7 @@ func (p *CIPoller) handleReviewCompleted(event Event) {
 // review). Canceled synthesis jobs are abandoned/superseded runs and must not
 // post stale raw fallback comments. Member failures need no CI action — the
 // worker releases the synthesis once every member is terminal.
-func (p *CIPoller) handleReviewFailed(event Event) {
+func (p *CIPoller) handleReviewFailed(event daemonapi.Event) {
 	if event.Type != "review.failed" {
 		return
 	}
@@ -2717,7 +2718,7 @@ func (p *CIPoller) handleReviewFailed(event Event) {
 // synthesis parent without posting. Supersede/closed-PR cleanup normally makes
 // the mapping non-postable before canceling, but direct user/API cancellation
 // can otherwise leave an active unposted row that suppresses future polls.
-func (p *CIPoller) handleReviewCanceled(event Event) {
+func (p *CIPoller) handleReviewCanceled(event daemonapi.Event) {
 	if event.Type != "review.canceled" {
 		return
 	}

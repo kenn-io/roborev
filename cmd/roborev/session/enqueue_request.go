@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
-func EncodeEnqueueRequest(req daemon.EnqueueRequest) ([]byte, error) {
+func EncodeEnqueueRequest(req daemonapi.EnqueueRequest) ([]byte, error) {
 	// Repair display text only. Changing a ref or repository path could select a different review target.
 	req.CustomPrompt = strings.ToValidUTF8(req.CustomPrompt, "\uFFFD")
 	for i, path := range req.AnalysisFiles {

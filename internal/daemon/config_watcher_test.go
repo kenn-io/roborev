@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/kit/stacktest"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // StaticConfig is a ConfigGetter that always returns the same config.
@@ -26,7 +27,7 @@ type configWatcherHarness struct {
 	Watcher     *ConfigWatcher
 	Broadcaster Broadcaster
 	ConfigPath  string
-	EventCh     <-chan Event
+	EventCh     <-chan daemonapi.Event
 	dir         string
 }
 

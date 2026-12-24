@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -110,7 +110,7 @@ Examples:
 			// user types can't receive this comment or be closed by it.
 			var expectedReviewUUID *uuid.UUID
 			if rebuttalOpts.close && !rebuttalOpts.enabled {
-				review, err := daemon.NewHTTPClient(ep).GetReviewByJobID(ctx, jobID)
+				review, err := daemonapi.NewHTTPClient(ep).GetReviewByJobID(ctx, jobID)
 				if err != nil {
 					return fmt.Errorf("look up review for job %d: %w", jobID, err)
 				}
@@ -172,7 +172,7 @@ Examples:
 				return runCommentRebuttal(cmd, jobID, commenter, message, rebuttalOpts)
 			}
 
-			reqBody, err := json.Marshal(daemon.AddCommentRequest{
+			reqBody, err := json.Marshal(daemonapi.AddCommentRequest{
 				JobID: jobID, SHA: sha, Commenter: commenter, Comment: message,
 				ExpectedReviewUUID: expectedReviewUUID,
 			})
@@ -195,7 +195,7 @@ Examples:
 
 			fmt.Println("Comment added successfully")
 			if rebuttalOpts.close {
-				status, body, err := postCloseReview(ctx, daemon.CloseReviewRequest{
+				status, body, err := postCloseReview(ctx, daemonapi.CloseReviewRequest{
 					JobID: jobID, Closed: true, ExpectedReviewUUID: expectedReviewUUID,
 				})
 				if err == nil && status == http.StatusConflict {
@@ -253,7 +253,7 @@ func CloseCmd() *cobra.Command {
 			}
 
 			closed := !reopen
-			status, body, err := postCloseReview(cmd.Context(), daemon.CloseReviewRequest{JobID: jobID, Closed: closed})
+			status, body, err := postCloseReview(cmd.Context(), daemonapi.CloseReviewRequest{JobID: jobID, Closed: closed})
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)
 			}
@@ -281,7 +281,7 @@ func CloseCmd() *cobra.Command {
 
 // postCloseReview sends a close or reopen request to the daemon and returns
 // the response status with its body.
-func postCloseReview(ctx context.Context, req daemon.CloseReviewRequest) (int, string, error) {
+func postCloseReview(ctx context.Context, req daemonapi.CloseReviewRequest) (int, string, error) {
 	reqBody, _ := json.Marshal(req)
 	resp, err := lifecycle.GetDaemonEndpoint().APIClient(5*time.Second).CloseReviewRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {

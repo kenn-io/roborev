@@ -23,7 +23,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -87,7 +87,7 @@ func NewMockDaemon(t *testing.T, hooks MockRefineHooks) *MockDaemon {
 	require.NoError(t, os.MkdirAll(tmpDir, 0o755), "failed to create data dir")
 	mockAddr := ts.URL[7:] // strip "http://"
 	require.NoError(t,
-		daemon.WriteRuntime(daemon.DaemonEndpoint{Network: "tcp", Address: mockAddr}, nil, version.Version, nil),
+		daemonapi.WriteRuntime(daemonapi.DaemonEndpoint{Network: "tcp", Address: mockAddr}, nil, version.Version, nil),
 		"failed to write daemon runtime")
 
 	origServerAddr, origParsedServerEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
@@ -205,7 +205,7 @@ func (state *MockRefineState) HandlePing(w http.ResponseWriter, r *http.Request)
 		mockMethodNotAllowed(w)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(daemon.PingInfo{
+	_ = json.NewEncoder(w).Encode(daemonapi.PingInfo{
 		OK:      true,
 		Service: "roborev",
 		Version: version.Version,
@@ -393,7 +393,7 @@ func DaemonFromHandler(t *testing.T, handler http.Handler) *MockDaemon {
 // which can be pointed at a dead address.
 func RemoveAllDaemonFiles(t *testing.T) {
 	t.Helper()
-	runtimeDir := daemon.RuntimeStore().Dir
+	runtimeDir := daemonapi.RuntimeStore().Dir
 	if runtimeDir == "" {
 		return
 	}

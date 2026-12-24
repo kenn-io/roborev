@@ -24,7 +24,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -137,7 +137,7 @@ func TestRunRefineFailsOnInvalidGlobalConfigBeforeDaemonStartup(t *testing.T) {
 	require.NoError(t, err, "write invalid config: %v", err)
 
 	origGetAnyRunningDaemon := lifecycle.GetAnyRunningDaemon
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		require.FailNow(t, "ensureDaemon should not run when global config is invalid")
 		return nil, lifecycle.ErrDaemonNotRunning
 	}
@@ -171,7 +171,7 @@ func TestRunRefineFailsOnInvalidRepoConfigBeforeDaemonStartup(t *testing.T) {
 	require.NoError(t, err, "git commit failed: %s", out)
 
 	origGetAnyRunningDaemon := lifecycle.GetAnyRunningDaemon
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		require.FailNow(t, "ensureDaemon should not run when repo config is invalid")
 		return nil, lifecycle.ErrDaemonNotRunning
 	}

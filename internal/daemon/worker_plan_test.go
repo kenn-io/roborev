@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -26,7 +27,7 @@ import (
 
 func TestHandleFixJobPlanEnvelope(t *testing.T) {
 	fixture := setupFixJobFixture(t, "planning-repo", "test-revision")
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", FixJobRequest{ParentJobID: fixture.reviewJob.ID, PlanFirst: true, Prompt: "Preserve cancellation behavior"})
+	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", daemonapi.FixJobRequest{ParentJobID: fixture.reviewJob.ID, PlanFirst: true, Prompt: "Preserve cancellation behavior"})
 	w := httptest.NewRecorder()
 	fixture.server.httpServer.Handler.ServeHTTP(w, req)
 	assertHandlerStatus(t, w, http.StatusCreated)

@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
@@ -165,7 +166,7 @@ func TestHumaGetStatus(t *testing.T) {
 	srv, db, _ := newTestServer(t)
 	repo := testutil.CreateTestRepo(t, db)
 	testutil.CreateTestJobs(t, db, repo, 2, "test-agent")
-	srv.endpoint = DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
+	srv.endpoint = daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
 
 	rr := serveHuma(
 		t, srv, http.MethodGet, "/api/status", nil,
@@ -423,7 +424,7 @@ func TestHumaExportReviewsUpdatedSincePicksUpLaterClose(t *testing.T) {
 	collected := export("profile=metadata")
 	require.NotNil(t, collected.NextCursor)
 	bound := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	closeBody, err := json.Marshal(CloseReviewRequest{JobID: closedLater.ID, Closed: true})
+	closeBody, err := json.Marshal(daemonapi.CloseReviewRequest{JobID: closedLater.ID, Closed: true})
 	require.NoError(t, err)
 	closeRR := serveHuma(t, srv, http.MethodPost, "/api/review/close", closeBody)
 	require.Equal(t, http.StatusOK, closeRR.Code, closeRR.Body.String())
@@ -664,7 +665,7 @@ func TestHumaExportCIMetrics(t *testing.T) {
 
 	rr := serveHuma(t, srv, http.MethodGet, "/api/export/ci-metrics", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var doc ExportCIMetricsDocument
+	var doc daemonapi.ExportCIMetricsDocument
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &doc))
 	assert.Equal(t, 1, doc.SchemaVersion)
 	assert.Equal(t, "roborev", doc.Tool)
@@ -714,7 +715,7 @@ func TestHumaExportCIMetricsLegacy(t *testing.T) {
 
 	rr := serveHuma(t, srv, http.MethodGet, "/api/export/ci-metrics?legacy=true", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var doc ExportCIMetricsDocument
+	var doc daemonapi.ExportCIMetricsDocument
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &doc))
 	require.Len(t, doc.Panels, 1)
 	assert.Equal(t, storage.PanelOutcomeLegacyReview, doc.Panels[0].Outcome)
@@ -760,7 +761,7 @@ func TestHumaCloseReview(t *testing.T) {
 	)
 
 	t.Run("close review", func(t *testing.T) {
-		body, _ := json.Marshal(CloseReviewRequest{
+		body, _ := json.Marshal(daemonapi.CloseReviewRequest{
 			JobID: job.ID, Closed: true,
 		})
 		rr := serveHuma(
@@ -774,7 +775,7 @@ func TestHumaCloseReview(t *testing.T) {
 	})
 
 	t.Run("close nonexistent review returns 404", func(t *testing.T) {
-		body, _ := json.Marshal(CloseReviewRequest{
+		body, _ := json.Marshal(daemonapi.CloseReviewRequest{
 			JobID: 99999, Closed: true,
 		})
 		rr := serveHuma(

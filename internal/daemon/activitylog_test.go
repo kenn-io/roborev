@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func createTestActivityLog(t *testing.T) (*ActivityLog, string) {
@@ -107,13 +109,13 @@ func TestActivityLog_FileFormat(t *testing.T) {
 
 	decoder := json.NewDecoder(bytes.NewReader(content))
 
-	want := []ActivityEntry{
+	want := []daemonapi.ActivityEntry{
 		{Event: "daemon.started", Component: "server", Message: "started"},
 		{Event: "job.enqueued", Component: "server", Message: "job enqueued", Details: map[string]string{"job_id": "42", "agent": "test"}},
 	}
 
 	for i, w := range want {
-		var got ActivityEntry
+		var got daemonapi.ActivityEntry
 		err := decoder.Decode(&got)
 		require.NoError(t, err, "decode entry %d: %v", i, err)
 		assert.False(t, got.Event != w.Event || got.Component != w.Component || got.Message != w.Message,

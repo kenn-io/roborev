@@ -14,7 +14,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -70,7 +70,7 @@ func runCommentRebuttal(cmd *cobra.Command, jobID int64, commenter, message stri
 	ep := lifecycle.GetDaemonEndpoint()
 	api := ep.APIClient(30 * time.Second)
 	var job storage.ReviewJob
-	if err := postRebuttalAPI(ctx, api.RebuttalRaw, daemon.RebuttalRequest{
+	if err := postRebuttalAPI(ctx, api.RebuttalRaw, daemonapi.RebuttalRequest{
 		JobID: jobID, Finding: o.finding, Comment: message, Commenter: commenter,
 	}, &job); err != nil {
 		return fmt.Errorf("queue rebuttal: %w", err)
@@ -88,14 +88,14 @@ func runCommentRebuttal(cmd *cobra.Command, jobID int64, commenter, message stri
 		return fmt.Errorf("rebuttal job %d has no UUID for a safe rebuttal assessment; original review left open", job.ID)
 	}
 	body := fmt.Sprintf("Rebuttal job %d (%s): %s\n\nFinding:\n%s\n\n%s", job.ID, job.Agent, assessment.Outcome, o.finding, assessment.Explanation)
-	if err := postRebuttalAPI(ctx, api.AddCommentRaw, daemon.AddCommentRequest{
+	if err := postRebuttalAPI(ctx, api.AddCommentRaw, daemonapi.AddCommentRequest{
 		JobID: jobID, Commenter: job.Agent, Comment: body,
 		ExpectedReviewUUID: job.OriginalReviewUUID,
 	}, nil); err != nil {
 		return fmt.Errorf("record rebuttal job %d: %w; original review left open", job.ID, err)
 	}
 	if o.close {
-		if err := postRebuttalAPI(ctx, api.CloseReviewRaw, daemon.CloseReviewRequest{
+		if err := postRebuttalAPI(ctx, api.CloseReviewRaw, daemonapi.CloseReviewRequest{
 			JobID: jobID, Closed: true, ExpectedReviewUUID: job.OriginalReviewUUID,
 		}, nil); err != nil {
 			return fmt.Errorf("rebuttal job %d recorded but close failed: %w", job.ID, err)

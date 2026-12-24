@@ -15,7 +15,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
@@ -65,7 +65,7 @@ type statusJSONOutput struct {
 func TestStatusCmdWebUI(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
-		runtime            daemon.RuntimeInfo
+		runtime            daemonapi.RuntimeInfo
 		jsonMode           bool
 		wantLine           string
 		wantWebURL         string
@@ -73,39 +73,39 @@ func TestStatusCmdWebUI(t *testing.T) {
 	}{
 		{
 			name:     "text shows web UI URL",
-			runtime:  daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"},
+			runtime:  daemonapi.RuntimeInfo{WebOrigin: "https://reviews.example.com"},
 			wantLine: "Web UI: https://reviews.example.com\n",
 		},
 		{
 			name:     "text shows unavailable web UI",
-			runtime:  daemon.RuntimeInfo{},
+			runtime:  daemonapi.RuntimeInfo{},
 			wantLine: "Web UI: unavailable\n",
 		},
 		{
 			name:     "text explains web disabled reason",
-			runtime:  daemon.RuntimeInfo{WebDisabledReason: daemon.WebDisabledReasonMissingAssets},
+			runtime:  daemonapi.RuntimeInfo{WebDisabledReason: daemonapi.WebDisabledReasonMissingAssets},
 			wantLine: "Web UI: disabled (this build has no embedded web assets; reinstall from an official release)\n",
 		},
 		{
 			name:     "json includes empty web_url when unavailable",
-			runtime:  daemon.RuntimeInfo{},
+			runtime:  daemonapi.RuntimeInfo{},
 			jsonMode: true,
 		},
 		{
 			name:               "json includes web_disabled_reason",
-			runtime:            daemon.RuntimeInfo{WebDisabledReason: daemon.WebDisabledReasonConfig},
+			runtime:            daemonapi.RuntimeInfo{WebDisabledReason: daemonapi.WebDisabledReasonConfig},
 			jsonMode:           true,
-			wantDisabledReason: daemon.WebDisabledReasonConfig,
+			wantDisabledReason: daemonapi.WebDisabledReasonConfig,
 		},
 		{
 			name:       "json includes web_url",
-			runtime:    daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"},
+			runtime:    daemonapi.RuntimeInfo{WebOrigin: "https://reviews.example.com"},
 			jsonMode:   true,
 			wantWebURL: "https://reviews.example.com",
 		},
 		{
 			name: "json includes prefixed web_url",
-			runtime: daemon.RuntimeInfo{
+			runtime: daemonapi.RuntimeInfo{
 				WebOrigin:   "https://reviews.example.com",
 				WebBasePath: "/roborev-ci",
 			},
@@ -118,7 +118,7 @@ func TestStatusCmdWebUI(t *testing.T) {
 			defer md.Close()
 
 			rt := tc.runtime
-			withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
+			withStatusWebRuntime(t, func() (*daemonapi.RuntimeInfo, error) {
 				return &rt, nil
 			})
 
@@ -154,8 +154,8 @@ func TestDaemonStatusUsesSharedStatusOutput(t *testing.T) {
 	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
 	defer md.Close()
 
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
+	withStatusWebRuntime(t, func() (*daemonapi.RuntimeInfo, error) {
+		return &daemonapi.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
 	})
 
 	output := clitest.CaptureStdout(t, func() {
@@ -168,7 +168,7 @@ func TestDaemonStatusUsesSharedStatusOutput(t *testing.T) {
 	assert.Contains(t, output, "Web UI: https://reviews.example.com\n")
 }
 
-func withStatusWebRuntime(t *testing.T, discover func() (*daemon.RuntimeInfo, error)) {
+func withStatusWebRuntime(t *testing.T, discover func() (*daemonapi.RuntimeInfo, error)) {
 	t.Helper()
 	original := StatusDiscover
 	StatusDiscover = discover
@@ -178,7 +178,7 @@ func withStatusWebRuntime(t *testing.T, discover func() (*daemon.RuntimeInfo, er
 func TestStatusCmdReturnsRuntimeReadError(t *testing.T) {
 	clitest.IsolateDaemonSelection(t)
 	readErr := &os.PathError{Op: "readdir", Path: "runtime", Err: os.ErrInvalid}
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, readErr }
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return nil, readErr }
 	cmd := StatusCmd()
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	var err error
@@ -189,7 +189,7 @@ func TestStatusCmdReturnsRuntimeReadError(t *testing.T) {
 
 func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
 	clitest.IsolateDaemonSelection(t)
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return nil, daemonapi.ErrDaemonAccessDenied }
 	output := clitest.CaptureStdout(t, func() {
 		cmd := StatusCmd()
 		err := cmd.Execute()
@@ -206,7 +206,7 @@ func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
 
 func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {
 	clitest.IsolateDaemonSelection(t)
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return nil, daemonapi.ErrDaemonAccessDenied }
 	output := clitest.CaptureStdout(t, func() {
 		cmd := StatusCmd()
 		cmd.SetArgs([]string{"--json"})
@@ -471,13 +471,13 @@ func TestStatusCmdShowsMissingSearchCredential(t *testing.T) {
 func TestStatusLeavesOldDaemonRunning(t *testing.T) {
 	md := statusDaemon(t, storage.DaemonStatus{Version: "v-old"}, storage.HealthStatus{Healthy: true})
 	defer md.Close()
-	ep, err := daemon.ParseEndpoint(md.Server.URL)
+	ep, err := daemonapi.ParseEndpoint(md.Server.URL)
 	require.NoError(t, err)
 	clitest.IsolateDaemonSelection(t)
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{PID: os.Getpid(), Network: ep.Network, Address: ep.Address, Version: "v-old"}, nil
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
+		return &daemonapi.RuntimeInfo{PID: os.Getpid(), Network: ep.Network, Address: ep.Address, Version: "v-old"}, nil
 	}
-	lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+	lifecycle.ProbeDaemonForEnsure = func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error) {
 		t.Fatal("status entered upgrade path")
 		return nil, nil
 	}
@@ -495,8 +495,8 @@ func TestStatusWithoutResponsiveDaemon(t *testing.T) {
 			if !live {
 				pid = clitest.ExitedDaemonPID(t)
 			}
-			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-				return []*daemon.RuntimeInfo{{PID: pid, Network: "tcp", Address: "127.0.0.1:1"}}, nil
+			lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
+				return []*daemonapi.RuntimeInfo{{PID: pid, Network: "tcp", Address: "127.0.0.1:1"}}, nil
 			}
 			output := clitest.CaptureStdout(t, func() { require.NoError(t, StatusCmd().Execute()) })
 			if live {

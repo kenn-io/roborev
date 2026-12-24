@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata/katafake"
 	"go.kenn.io/roborev/internal/prompt"
@@ -58,7 +59,7 @@ func TestGoalEnqueueCapturesTheOpenGraphThroughTheConnection(t *testing.T) {
 	goalArtifacts(t, repo.Path())
 	bindToReviews(t, repo, fake)
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi"})
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi"})
 	snapshot, err := goalreview.ParseSnapshot(job.Prompt)
 	require.NoError(t, err)
 	assert.Equal(t, "reviews", snapshot.Project)
@@ -81,7 +82,7 @@ func TestGoalEnqueueIgnoresTheDefaultProjectForAnUnboundRepository(t *testing.T)
 	repo := testutil.NewGitRepo(t)
 	goalArtifacts(t, repo.Path())
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi"})
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi"})
 	snapshot, err := goalreview.ParseSnapshot(job.Prompt)
 	require.NoError(t, err)
 	assert.Empty(t, snapshot.Project)
@@ -105,7 +106,7 @@ func TestGoalGateCapturesTheOpenGraphThroughTheConnection(t *testing.T) {
 	server.workerPool.Start()
 
 	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, "reviews", seen.Project)
 	require.Len(t, seen.Issues, 1)
@@ -124,13 +125,13 @@ func TestGoalEnqueueWithABrokenConnection(t *testing.T) {
 	goalArtifacts(t, bound.Path())
 	bound.WriteFile(".kata.toml", "version = 1\n[project]\nname = \"reviews\"\n")
 	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: bound.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi"}))
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{RepoPath: bound.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi"}))
 	assert.GreaterOrEqual(t, w.Code, http.StatusBadRequest, w.Body.String())
 	assert.Contains(t, w.Body.String(), "api_key_file")
 
 	unbound := testutil.NewGitRepo(t)
 	goalArtifacts(t, unbound.Path())
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: unbound.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi"})
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: unbound.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi"})
 	snapshot, err := goalreview.ParseSnapshot(job.Prompt)
 	require.NoError(t, err)
 	assert.Empty(t, snapshot.Project)

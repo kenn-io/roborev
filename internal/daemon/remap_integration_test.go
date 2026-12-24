@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -81,9 +82,9 @@ func executeRemapRequest(t *testing.T, ctx *remapContext, newSHA string) remapRe
 	require.NoError(t, err, "GetCommitInfo")
 
 	// POST /api/remap
-	reqData := RemapRequest{
+	reqData := daemonapi.RemapRequest{
 		RepoPath: ctx.repo.Path(),
-		Mappings: []RemapMapping{
+		Mappings: []daemonapi.RemapMapping{
 			{
 				OldSHA:    ctx.oldSHA,
 				NewSHA:    newSHA,

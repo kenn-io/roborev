@@ -10,7 +10,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -68,7 +68,7 @@ func checkDoctorDaemonTLS(env *doctorEnv) []doctorCheck {
 		return nil
 	}
 	c := doctorCheck{ID: "config.daemon_tls", Category: "config"}
-	if err := daemon.CheckTLSFiles(env.global.DaemonTLS); err != nil {
+	if err := daemonapi.CheckTLSFiles(env.global.DaemonTLS); err != nil {
 		c.Status = doctorFail
 		c.Summary = "daemon_tls certificates do not load; the daemon will not start and commands cannot connect"
 		c.Details = []string{err.Error()}

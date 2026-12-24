@@ -7,31 +7,19 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 type WebLoginRequest struct {
 	Token string `json:"token" minLength:"1"`
 }
 
-type WebSessionCredentials struct {
-	Session      string                 `json:"session"`
-	CSRF         string                 `json:"csrf"`
-	ExpiresAt    time.Time              `json:"expires_at"`
-	Capabilities WebSessionCapabilities `json:"capabilities"`
-}
-
-type WebSessionCapabilities struct {
-	CancelAnyJob    bool `json:"cancel_any_job"`
-	CancelReviewJob bool `json:"cancel_review_job"`
-	RerunJob        bool `json:"rerun_job"`
-	EditSettings    bool `json:"edit_settings"`
-}
-
 type WebSessionStatus struct {
-	Authentication string                  `json:"authentication" enum:"local,token,proxy"`
-	Authenticated  bool                    `json:"authenticated"`
-	ExpiresAt      *time.Time              `json:"expires_at,omitempty"`
-	Capabilities   *WebSessionCapabilities `json:"capabilities,omitempty"`
+	Authentication string                            `json:"authentication" enum:"local,token,proxy"`
+	Authenticated  bool                              `json:"authenticated"`
+	ExpiresAt      *time.Time                        `json:"expires_at,omitempty"`
+	Capabilities   *daemonapi.WebSessionCapabilities `json:"capabilities,omitempty"`
 }
 
 type WebSessionError struct {
@@ -47,7 +35,7 @@ type WebBootstrapInput struct {
 }
 
 type WebSessionCredentialsOutput struct {
-	Body WebSessionCredentials
+	Body daemonapi.WebSessionCredentials
 }
 
 type WebSessionStatusOutput struct {

@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -62,7 +62,7 @@ func WatchDaemonExit(t *testing.T, cmd *exec.Cmd) *daemonExit {
 
 type IsolatedUpdateDaemon struct {
 	Cmd      *exec.Cmd
-	Endpoint daemon.DaemonEndpoint
+	Endpoint daemonapi.DaemonEndpoint
 	exit     *daemonExit
 	Output   *SyncBuffer
 }
@@ -87,8 +87,8 @@ func StartIsolatedUpdateDaemon(
 	}
 	// Wall-clock wait: update daemon subprocess exit.
 	require.Eventually(t, func() bool {
-		info, err := daemon.ReadRuntimeForPID(cmd.Process.Pid)
-		if err != nil || !daemon.IsDaemonAlive(info.Endpoint()) {
+		info, err := daemonapi.ReadRuntimeForPID(cmd.Process.Pid)
+		if err != nil || !daemonapi.IsDaemonAlive(info.Endpoint()) {
 			return false
 		}
 		instance.Endpoint = info.Endpoint()
@@ -122,7 +122,7 @@ func ShutdownIsolatedUpdateDaemon(t *testing.T, instance *IsolatedUpdateDaemon) 
 	WaitForIsolatedUpdateDaemonExit(t, instance, 10*time.Second)
 }
 
-func EnqueueJob(t *testing.T, endpoint daemon.DaemonEndpoint, job daemon.EnqueueRequest) storage.ReviewJob {
+func EnqueueJob(t *testing.T, endpoint daemonapi.DaemonEndpoint, job daemonapi.EnqueueRequest) storage.ReviewJob {
 	t.Helper()
 	body, err := json.Marshal(job)
 	require.NoError(t, err)

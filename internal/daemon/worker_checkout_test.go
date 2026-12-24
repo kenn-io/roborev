@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	promptpkg "go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -500,7 +501,7 @@ func testIsolatedReviewCallerRemoval(t *testing.T, prebuilt bool) {
 	assert.NoDirExists(t, path)
 	assert.NoFileExists(t, snapshotPath)
 	for range 2 {
-		var event Event
+		var event daemonapi.Event
 		select {
 		case event = <-events:
 		case <-time.After(5 * time.Second):

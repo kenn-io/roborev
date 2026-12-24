@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -64,7 +64,7 @@ func runSnooze(cmd *cobra.Command, enabled bool, duration time.Duration) error {
 		return err
 	}
 
-	req := daemon.AgentHookSnoozeRequest{
+	req := daemonapi.AgentHookSnoozeRequest{
 		RepoPath:     repoPath,
 		WorktreePath: worktreePath,
 		Branch:       branch,

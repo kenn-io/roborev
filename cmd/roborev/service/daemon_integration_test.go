@@ -22,7 +22,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -91,7 +91,7 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 
 	if !waitForDaemonReady(t, 30*time.Second, myPID) {
 		// Provide more context for debugging CI failures
-		runtimes, _ := daemon.ListAllRuntimes()
+		runtimes, _ := daemonapi.ListAllRuntimes()
 		require.Condition(t, func() bool {
 			return false
 		}, "daemon did not create runtime file or is not responding (myPID=%d, found %d runtimes)", myPID, len(runtimes))
@@ -122,10 +122,10 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 func waitForDaemonReady(t *testing.T, timeout time.Duration, pid int) bool {
 	t.Helper()
 	return clitest.WaitFor(t, timeout, func() bool {
-		runtimes, err := daemon.ListAllRuntimes()
+		runtimes, err := daemonapi.ListAllRuntimes()
 		if err == nil {
 			for _, rt := range runtimes {
-				if rt.PID == pid && daemon.IsDaemonAlive(rt.Endpoint()) {
+				if rt.PID == pid && daemonapi.IsDaemonAlive(rt.Endpoint()) {
 					return true
 				}
 			}
@@ -289,9 +289,9 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 		// longer than the normal startup deadline.
 		startupTimeout = 2 * time.Minute
 	}
-	var info *daemon.RuntimeInfo
+	var info *daemonapi.RuntimeInfo
 	require.True(t, clitest.WaitFor(t, startupTimeout, func() bool {
-		read, err := daemon.ReadRuntimeForPID(pid)
+		read, err := daemonapi.ReadRuntimeForPID(pid)
 		if err != nil {
 			return false
 		}
@@ -300,7 +300,7 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 	}), "daemon never published a runtime record. Output:\n%s", outputBuffer.String())
 
 	ep := info.Endpoint()
-	probe, err := daemon.ProbeDaemon(ep, 5*time.Second)
+	probe, err := daemonapi.ProbeDaemon(ep, 5*time.Second)
 	require.NoError(t, err, "daemon must answer /api/ping. Output:\n%s", outputBuffer.String())
 	assert.Equal(t, pid, probe.PID)
 
@@ -327,7 +327,7 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		require.Fail(t, "daemon did not exit after /api/shutdown", "Output:\n%s", outputBuffer.String())
 	}
-	assert.False(t, daemon.ProcessExists(pid), "daemon process must be gone after shutdown")
+	assert.False(t, daemonapi.ProcessExists(pid), "daemon process must be gone after shutdown")
 }
 
 func TestUpdateDrainCutoverIntegration(t *testing.T) {
@@ -476,14 +476,14 @@ func holdUpdateAgent(t *testing.T, script, release string) {
 }
 
 func enqueueUpdateJob(
-	t *testing.T, endpoint daemon.DaemonEndpoint, repoPath, gitRef string,
+	t *testing.T, endpoint daemonapi.DaemonEndpoint, repoPath, gitRef string,
 ) storage.ReviewJob {
 	t.Helper()
-	return clitest.EnqueueJob(t, endpoint, daemon.EnqueueRequest{RepoPath: repoPath, GitRef: gitRef, Agent: "codex"})
+	return clitest.EnqueueJob(t, endpoint, daemonapi.EnqueueRequest{RepoPath: repoPath, GitRef: gitRef, Agent: "codex"})
 }
 
 func getUpdateJob(
-	t *testing.T, endpoint daemon.DaemonEndpoint, jobID int64,
+	t *testing.T, endpoint daemonapi.DaemonEndpoint, jobID int64,
 ) storage.ReviewJob {
 	t.Helper()
 	job, err := readUpdateJob(t.Context(), endpoint, jobID)
@@ -492,7 +492,7 @@ func getUpdateJob(
 }
 
 func readUpdateJob(
-	ctx context.Context, endpoint daemon.DaemonEndpoint, jobID int64,
+	ctx context.Context, endpoint daemonapi.DaemonEndpoint, jobID int64,
 ) (storage.ReviewJob, error) {
 	client := endpoint.HTTPClient(5 * time.Second)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/jobs?id=%d", endpoint.BaseURL(), jobID), nil)
@@ -521,7 +521,7 @@ func readUpdateJob(
 
 func waitForUpdateJobStatus(
 	t *testing.T,
-	endpoint daemon.DaemonEndpoint,
+	endpoint daemonapi.DaemonEndpoint,
 	jobID int64,
 	want storage.JobStatus,
 	timeout time.Duration,
@@ -534,10 +534,10 @@ func waitForUpdateJobStatus(
 }
 
 func assertDaemonUpdateVersion(
-	t *testing.T, endpoint daemon.DaemonEndpoint, want string,
+	t *testing.T, endpoint daemonapi.DaemonEndpoint, want string,
 ) {
 	t.Helper()
-	info, err := daemon.ProbeDaemon(endpoint, 5*time.Second)
+	info, err := daemonapi.ProbeDaemon(endpoint, 5*time.Second)
 	require.NoError(t, err)
 	assert.Equal(t, want, info.Version)
 }
@@ -572,7 +572,7 @@ func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 		assert.True(t, os.SameFile(wantInfo, gotInfo), "expected daemon cwd %q, got %q", wantDir, cwd)
 	}
 
-	shutdownDaemon := func(t *testing.T, info *daemon.RuntimeInfo) {
+	shutdownDaemon := func(t *testing.T, info *daemonapi.RuntimeInfo) {
 		t.Helper()
 		ep := info.Endpoint()
 		client := ep.HTTPClient(10 * time.Second)
@@ -585,7 +585,7 @@ func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 		}
 		// Wall-clock wait: waiting for a separate daemon process to exit after HTTP shutdown.
 		require.Eventually(t, func() bool {
-			return !daemon.ProcessExists(info.PID)
+			return !daemonapi.ProcessExists(info.PID)
 		}, 15*time.Second, 50*time.Millisecond, "daemon pid %d did not exit after shutdown", info.PID)
 	}
 
@@ -598,12 +598,12 @@ func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 			0o600,
 		))
 		t.Cleanup(func() {
-			runtimes, err := daemon.ListAllRuntimes()
+			runtimes, err := daemonapi.ListAllRuntimes()
 			if err != nil {
 				return
 			}
 			for _, rt := range runtimes {
-				if daemon.ProcessExists(rt.PID) {
+				if daemonapi.ProcessExists(rt.PID) {
 					shutdownDaemon(t, rt)
 				}
 			}
@@ -618,10 +618,10 @@ func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 		startOut, startErr := startCmd.CombinedOutput()
 		require.NoError(t, startErr, "daemon start failed:\n%s", startOut)
 
-		info, err := daemon.GetAnyRunningDaemon()
+		info, err := daemonapi.GetAnyRunningDaemon()
 		require.NoError(t, err)
 
-		probe, err := daemon.ProbeDaemon(info.Endpoint(), 5*time.Second)
+		probe, err := daemonapi.ProbeDaemon(info.Endpoint(), 5*time.Second)
 		require.NoError(t, err)
 		assert.Equal(t, info.PID, probe.PID)
 		assertLinuxDaemonCWD(t, info.PID, dataDir)
@@ -662,7 +662,7 @@ func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 		require.NoError(t, runCmd.Start())
 
 		exit := clitest.WatchDaemonExit(t, runCmd)
-		var info *daemon.RuntimeInfo
+		var info *daemonapi.RuntimeInfo
 		t.Cleanup(func() {
 			if info == nil {
 				return // never became ready; WatchDaemonExit kills it
@@ -679,8 +679,8 @@ func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 		pid := runCmd.Process.Pid
 		// Wall-clock wait: separate daemon subprocess publishing its runtime file.
 		require.Eventually(t, func() bool {
-			read, err := daemon.ReadRuntimeForPID(pid)
-			if err != nil || !daemon.IsDaemonAlive(read.Endpoint()) {
+			read, err := daemonapi.ReadRuntimeForPID(pid)
+			if err != nil || !daemonapi.IsDaemonAlive(read.Endpoint()) {
 				return false
 			}
 			info = read

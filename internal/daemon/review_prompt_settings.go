@@ -7,24 +7,15 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// SuppliedReviewSettings replaces repository review policy for review_prompt.
-// Empty values are authoritative; the daemon still owns credentials and runtime controls.
-type SuppliedReviewSettings struct {
-	Tools           *config.ReviewToolPolicy `json:"tools,omitempty"`
-	BinaryEvidence  bool                     `json:"binary_evidence,omitempty"`
-	ExcludePatterns []string                 `json:"exclude_patterns,omitempty"`
-	BackupAgent     string                   `json:"backup_agent,omitempty"`
-	BackupModel     string                   `json:"backup_model,omitempty"`
-}
-
 // The existing member-settings column travels with jobs through sync and rerun.
 // Execution keeps the original choice after a within-job backup-agent failover.
 type suppliedReviewSnapshot struct {
-	SuppliedReviewSettings
+	daemonapi.SuppliedReviewSettings
 	Execution experimentJobPlan `json:"execution"`
 }
 
@@ -48,7 +39,7 @@ func readSuppliedReviewSnapshot(job *storage.ReviewJob) (suppliedReviewSnapshot,
 	return snapshot, err
 }
 
-func snapshotSuppliedReviewSettings(opts *storage.EnqueueOpts, settings SuppliedReviewSettings) error {
+func snapshotSuppliedReviewSettings(opts *storage.EnqueueOpts, settings daemonapi.SuppliedReviewSettings) error {
 	plan, err := experimentPlanForJob(*opts)
 	if err != nil {
 		return err
@@ -78,7 +69,7 @@ func restoreSuppliedPanelExecution(opts *storage.EnqueueOpts, job *storage.Revie
 	return nil
 }
 
-func validateSuppliedReviewSettings(req *EnqueueRequest) error {
+func validateSuppliedReviewSettings(req *daemonapi.EnqueueRequest) error {
 	if req.ReviewSettings == nil {
 		return nil
 	}

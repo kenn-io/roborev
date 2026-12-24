@@ -1,4 +1,7 @@
-package daemon
+// Package daemonapi is how other processes reach the daemon: how they find it,
+// its endpoints and credentials, its HTTP client, and the request and response
+// types. The server is in package daemon.
+package daemonapi
 
 import (
 	"crypto/tls"
@@ -79,7 +82,7 @@ func ParseEndpoint(serverAddr string) (DaemonEndpoint, error) {
 // DefaultSocketPath returns the auto-generated socket path under os.TempDir(),
 // or $XDG_RUNTIME_DIR when a safe path is available.
 func DefaultSocketPath() string {
-	return kitdaemon.DefaultSocketPath(daemonServiceName)
+	return kitdaemon.DefaultSocketPath(DaemonServiceName)
 }
 
 // IsUnix returns true if this endpoint uses a Unix domain socket.
@@ -163,7 +166,7 @@ func (e DaemonEndpoint) transportClient(timeout time.Duration, tlsSettings confi
 	if e.IsUnix() || !tlsSettings.Enabled() {
 		return client
 	}
-	tlsConfig, err := clientTLSConfig(tlsSettings)
+	tlsConfig, err := ClientTLSConfig(tlsSettings)
 	transport, ok := client.Transport.(*http.Transport)
 	if err != nil || !ok {
 		if err == nil {

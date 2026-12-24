@@ -14,13 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
+	"go.kenn.io/roborev/cmd/roborev/clitest/realdaemon"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestExperimentsReportReservedIDs(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	db, repo, _ := clitest.SetupExperimentServer(t)
+	db, repo, _ := realdaemon.SetupExperimentServer(t)
 	for _, id := range []string{"team/name", "literal%value", "question?mark", "hash#tag", ".", ".."} {
 		t.Run(id, func(t *testing.T) {
 			_, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: id, Agent: "test", Experiment: &storage.ExperimentAssignmentInput{

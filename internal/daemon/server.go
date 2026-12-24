@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net"
 	"net/http"
 	"os"
@@ -38,6 +37,7 @@ import (
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
@@ -90,7 +90,7 @@ type Server struct {
 	browserMu               sync.Mutex
 	browserServer           *http.Server
 	browserListener         net.Listener
-	browserRuntime          *BrowserRuntimeInfo
+	browserRuntime          *daemonapi.BrowserRuntimeInfo
 	browserStopping         bool
 	allowWebCompilationStub bool
 	webDevOrigin            string
@@ -121,8 +121,8 @@ type Server struct {
 	endpointMu              sync.Mutex          // protects endpoint (written by Start, read by Stop)
 	routes                  func() http.Handler // builds the API routes once
 	mcpEnabled              bool                // [mcp] enabled at construction; /mcp is mounted on the API listener
-	endpoint                DaemonEndpoint
-	alternateEndpoint       *DaemonEndpoint
+	endpoint                daemonapi.DaemonEndpoint
+	alternateEndpoint       *daemonapi.DaemonEndpoint
 	socketActivated         bool // true if started via systemd socket activation
 	stopOnce                sync.Once
 	stopErr                 error
@@ -155,11 +155,7 @@ type Server struct {
 
 const dailyTelemetryInterval = 24 * time.Hour
 
-var (
-	serverReadyTimeout           = 2 * time.Second
-	shutdownCleanupTimeout       = 35 * time.Second
-	shutdownCleanupRetryInterval = 200 * time.Millisecond
-)
+var serverReadyTimeout = 2 * time.Second
 
 var (
 	getSystemdListenerForServer      = getSystemdListener
@@ -339,7 +335,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	// Clean up any zombie daemons first (there can be only one)
-	if cleaned := CleanupZombieDaemons(ep); cleaned > 0 {
+	if cleaned := daemonapi.CleanupZombieDaemons(ep); cleaned > 0 {
 		log.Printf("Cleaned up %d zombie daemon(s)", cleaned)
 		if s.activityLog != nil {
 			s.activityLog.Log(
@@ -349,7 +345,7 @@ func (s *Server) Start(ctx context.Context) error {
 			)
 		}
 	}
-	runtimes, err := ListAllRuntimes()
+	runtimes, err := daemonapi.ListAllRuntimes()
 	if err != nil {
 		if listener != nil {
 			_ = listener.Close()
@@ -358,10 +354,10 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	// Check if a responsive daemon is still running after cleanup.
-	info, discoveryErr := getAnyRunningDaemonContext(ctx, func(ctx context.Context, endpoint DaemonEndpoint) (*PingInfo, error) {
-		return probeRuntimeRecordWithAuth(ctx, endpoint, s.startupAuth())
+	info, discoveryErr := daemonapi.FindRunningDaemon(ctx, func(ctx context.Context, endpoint daemonapi.DaemonEndpoint) (*daemonapi.PingInfo, error) {
+		return daemonapi.ProbeRuntimeRecordWithAuth(ctx, endpoint, s.startupAuth())
 	})
-	if IsDaemonAccessError(discoveryErr) {
+	if daemonapi.IsDaemonAccessError(discoveryErr) {
 		if listener != nil {
 			_ = listener.Close()
 		}
@@ -374,7 +370,7 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("daemon already running (pid %d on %s)", info.PID, info.Address)
 	}
 	for _, runtime := range runtimes {
-		if kitdaemon.RuntimeRecordBlocksStart(runtime.processRecord()) {
+		if kitdaemon.RuntimeRecordBlocksStart(runtime.ProcessRecord()) {
 			if listener != nil {
 				_ = listener.Close()
 			}
@@ -410,12 +406,12 @@ func (s *Server) Start(ctx context.Context) error {
 			}
 		} else {
 			// TCP: find an available port first
-			addr, _, err := FindAvailablePort(ctx, ep.Address)
+			addr, _, err := daemonapi.FindAvailablePort(ctx, ep.Address)
 			if err != nil {
 				s.configWatcher.Stop()
 				return fmt.Errorf("find available port: %w", err)
 			}
-			ep = DaemonEndpoint{Network: "tcp", Address: addr}
+			ep = daemonapi.DaemonEndpoint{Network: "tcp", Address: addr}
 			s.httpServer.Addr = addr
 
 			listener, err = ep.Listener()
@@ -424,7 +420,7 @@ func (s *Server) Start(ctx context.Context) error {
 				return fmt.Errorf("listen on %s: %w", ep, err)
 			}
 			// Update ep with actual bound address
-			ep = DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
+			ep = daemonapi.DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
 			s.httpServer.Addr = ep.Address
 		}
 	}
@@ -472,7 +468,7 @@ func (s *Server) Start(ctx context.Context) error {
 		return nil
 	}
 
-	var alternate *DaemonEndpoint
+	var alternate *daemonapi.DaemonEndpoint
 	if !s.socketActivated {
 		auxListener, candidate, auxErr := listenAuxiliaryEndpointForServer(ep)
 		if auxErr != nil {
@@ -547,7 +543,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.startAnalysisScheduler(ctx)
 
 	// Write runtime info only after the HTTP server is accepting requests.
-	if err := WriteRuntime(ep, alternate, version.Version, browserRuntime); err != nil {
+	if err := daemonapi.WriteRuntime(ep, alternate, version.Version, browserRuntime); err != nil {
 		log.Printf("Warning: failed to write runtime info: %v", err)
 	}
 	s.browserMu.Unlock()
@@ -652,7 +648,7 @@ func (s *Server) stopPanelSweep() {
 // or a rejected handshake. A probe that times out shows the server is serving
 // but slow, as on a host with far more runnable work than CPUs, so startup
 // keeps waiting and gives the next probe twice as long.
-func waitForServerReady(ctx context.Context, ep DaemonEndpoint, timeout time.Duration, serveErrCh <-chan error, startup config.ClientAuth) (bool, bool, error) {
+func waitForServerReady(ctx context.Context, ep daemonapi.DaemonEndpoint, timeout time.Duration, serveErrCh <-chan error, startup config.ClientAuth) (bool, bool, error) {
 	deadline := time.Now().Add(timeout)
 	probeTimeout := 200 * time.Millisecond
 	var lastErr error
@@ -672,8 +668,8 @@ func waitForServerReady(ctx context.Context, ep DaemonEndpoint, timeout time.Dur
 			return false, true, err
 		default:
 		}
-		client := ep.readinessHTTPClient(probeTimeout, startup)
-		_, err := probeDaemonHTTP(ctx, ep, probeTimeout, client)
+		client := ep.ReadinessHTTPClient(probeTimeout, startup)
+		_, err := daemonapi.ProbeDaemonHTTP(ctx, ep, probeTimeout, client)
 		if err == nil {
 			return true, false, nil
 		}
@@ -727,35 +723,35 @@ func awaitServeExitOnUnreadyStartup(serveExited bool, serveErrCh <-chan error) e
 // getSystemdListener returns the listener and endpoint passed by systemd during
 // socket activation, or (nil, empty, nil) if not running under socket activation.
 // Validates the listener matches the daemon's local-only trust model.
-func getSystemdListener() (net.Listener, DaemonEndpoint, error) {
+func getSystemdListener() (net.Listener, daemonapi.DaemonEndpoint, error) {
 	listeners, err := activation.Listeners()
 	if err != nil {
-		return nil, DaemonEndpoint{}, fmt.Errorf("socket activation: %w", err)
+		return nil, daemonapi.DaemonEndpoint{}, fmt.Errorf("socket activation: %w", err)
 	}
 	if len(listeners) == 0 {
-		return nil, DaemonEndpoint{}, nil
+		return nil, daemonapi.DaemonEndpoint{}, nil
 	}
 	if len(listeners) > 1 {
-		return nil, DaemonEndpoint{}, fmt.Errorf(
+		return nil, daemonapi.DaemonEndpoint{}, fmt.Errorf(
 			"socket activation: multiple sockets not supported")
 	}
 
 	listener := listeners[0]
 	if listener == nil {
-		return nil, DaemonEndpoint{}, fmt.Errorf(
+		return nil, daemonapi.DaemonEndpoint{}, fmt.Errorf(
 			"socket activation: unsupported socket type")
 	}
 	addr := listener.Addr().String()
 	if listener.Addr().Network() == "unix" {
 		if strings.HasPrefix(addr, "@") || strings.HasPrefix(addr, "\x00") {
 			_ = listener.Close()
-			return nil, DaemonEndpoint{}, fmt.Errorf(
+			return nil, daemonapi.DaemonEndpoint{}, fmt.Errorf(
 				"socket activation: abstract Unix sockets are not supported"+
 					" (got %q); use a filesystem path in ListenStream=", addr)
 		}
 		addr = "unix://" + addr
 	}
-	ep, err := ParseEndpoint(addr)
+	ep, err := daemonapi.ParseEndpoint(addr)
 	if err != nil {
 		// Errors on non-localhost, etc.
 		_ = listener.Close()
@@ -867,7 +863,7 @@ func (s *Server) stopOnce0() error {
 	// Bound post-worker cleanup with one shared budget. Running reviews have
 	// already finished, so this deadline applies only to daemon teardown.
 	shutdownCleanupCtx, cancelShutdownCleanup := context.WithTimeout(
-		context.Background(), shutdownCleanupTimeout,
+		context.Background(), daemonapi.ShutdownCleanupTimeout,
 	)
 	defer cancelShutdownCleanup()
 	var cleanupErr error
@@ -940,7 +936,7 @@ func (s *Server) stopOnce0() error {
 	if err := s.clearShutdownDrain(shutdownCleanupCtx); err != nil {
 		cleanupErr = errors.Join(cleanupErr, err)
 	}
-	RemoveRuntime()
+	daemonapi.RemoveRuntime()
 
 	return cleanupErr
 }
@@ -954,7 +950,7 @@ func (s *Server) clearShutdownDrain(ctx context.Context) error {
 	}
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		return struct{}{}, s.db.SetShutdownDrainingContext(ctx, false)
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(shutdownCleanupRetryInterval)),
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(daemonapi.ShutdownCleanupRetryInterval)),
 		backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0),
 		backoff.WithNotify(func(err error, _ time.Duration) {
 			log.Printf("Clear shutdown drain state failed; retrying: %v", err)
@@ -1173,16 +1169,6 @@ func workflowForJob(jobType, reviewType string) string {
 	return config.WorkflowForReviewType(reviewType)
 }
 
-func validatedWorktreePath(worktreePath, repoPath string) string {
-	if worktreePath == "" {
-		return ""
-	}
-	if !git.ValidateWorktreeForRepo(worktreePath, repoPath) {
-		return ""
-	}
-	return worktreePath
-}
-
 func resolveRerunOpts(
 	job *storage.ReviewJob,
 	cfg *config.Config,
@@ -1205,9 +1191,9 @@ func resolveRerunOpts(
 	}
 	resolutionPath := job.RepoPath
 	if job.IsGoalReviewJob() {
-		resolutionPath = GoalReviewConfigRepoPath(job)
+		resolutionPath = daemonapi.GoalReviewConfigRepoPath(job)
 	} else if job.WorktreePath != "" {
-		resolutionPath = validatedWorktreePath(job.WorktreePath, job.RepoPath)
+		resolutionPath = daemonapi.ValidatedWorktreePath(job.WorktreePath, job.RepoPath)
 		if resolutionPath == "" {
 			return storage.ReenqueueOpts{}, fmt.Errorf("rerun job worktree path is stale or invalid")
 		}
@@ -1553,36 +1539,6 @@ func isValidGitRef(ref string) bool {
 	return true
 }
 
-// ParseReportDuration parses a positive report lookback in hours, days, or weeks.
-func ParseReportDuration(s string) (time.Duration, error) {
-	if len(s) < 2 {
-		return 0, fmt.Errorf("duration too short: %s", s)
-	}
-	unit := s[len(s)-1]
-	val, err := strconv.Atoi(s[:len(s)-1])
-	if err != nil {
-		return 0, fmt.Errorf("invalid duration number: %s", s)
-	}
-	if val <= 0 {
-		return 0, fmt.Errorf("duration must be positive: %s", s)
-	}
-	var scale time.Duration
-	switch unit {
-	case 'h':
-		scale = time.Hour
-	case 'd':
-		scale = 24 * time.Hour
-	case 'w':
-		scale = 7 * 24 * time.Hour
-	default:
-		return 0, fmt.Errorf("unknown duration unit: %c (use h, d, or w)", unit)
-	}
-	if time.Duration(val) > math.MaxInt64/scale {
-		return 0, fmt.Errorf("duration too large: %s", s)
-	}
-	return time.Duration(val) * scale, nil
-}
-
 // buildFixPromptWithInstructions constructs a fix prompt that includes the review
 // findings, optional user-provided instructions, optional Kata discussions, and
 // any comments/responses (split into tool attempts and user comments for proper
@@ -1679,15 +1635,15 @@ func renderFixPlanPrompts(jobs []storage.ReviewJob) {
 }
 
 func (s *Server) humaListJobs(
-	ctx context.Context, input *ListJobsInput,
-) (*ListJobsOutput, error) {
+	ctx context.Context, input *daemonapi.ListJobsInput,
+) (*daemonapi.ListJobsOutput, error) {
 	// Single job lookup by ID (>= 0 because ID=0 should
 	// return empty, not fall through to the list path).
 	if input.ID >= 0 {
 		job, err := s.db.GetJobByIDContext(ctx, input.ID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				resp := &ListJobsOutput{}
+				resp := &daemonapi.ListJobsOutput{}
 				resp.Body.Jobs = []storage.ReviewJob{}
 				return resp, nil
 			}
@@ -1718,7 +1674,7 @@ func (s *Server) humaListJobs(
 				fmt.Sprintf("load job review metadata: %v", reviewErr),
 			)
 		}
-		resp := &ListJobsOutput{}
+		resp := &daemonapi.ListJobsOutput{}
 		job.WebURL = s.reviewBrowserURL(job.ID)
 		resp.Body.Jobs = []storage.ReviewJob{*job}
 		renderFixPlanPrompts(resp.Body.Jobs)
@@ -1998,7 +1954,7 @@ func (s *Server) humaListJobs(
 		}
 	}
 
-	resp := &ListJobsOutput{}
+	resp := &daemonapi.ListJobsOutput{}
 	for i := range jobs {
 		jobs[i].WebURL = s.reviewBrowserURL(jobs[i].ID)
 	}
@@ -2024,8 +1980,8 @@ func (s *Server) checkoutHistory(ctx context.Context, path string) (int64, []int
 }
 
 func (s *Server) humaGetReview(
-	ctx context.Context, input *GetReviewInput,
-) (*GetReviewOutput, error) {
+	ctx context.Context, input *daemonapi.GetReviewInput,
+) (*daemonapi.GetReviewOutput, error) {
 	var review *storage.Review
 	var err error
 
@@ -2074,89 +2030,17 @@ func (s *Server) humaGetReview(
 			review.Prompt = prompt.DisplayFixPlanPrompt(review.Prompt)
 		}
 	}
-	return &GetReviewOutput{Body: review}, nil
+	return &daemonapi.GetReviewOutput{Body: review}, nil
 }
 
 const (
 	exportReviewsDefaultLimit = 500
 	exportReviewsMaxLimit     = 5000
-	// ExportReviewsSchemaVersion is the current wire schema version for
-	// GET /api/export/reviews and `roborev export reviews`. Within a schema
-	// version, wire changes are strictly additive: existing fields are never
-	// removed, renamed, or changed in type or nullability, and consumers must
-	// ignore unknown fields. Breaking changes bump this version while keeping
-	// previously supported versions selectable via schema_version.
-	//
-	// Version 2 added `document` on reviews and subagents plus `closed` and
-	// `updated_at` on top-level reviews, and emits structured `document`
-	// objects in document version 3 (or version 0 for historical unstructured
-	// Markdown reviews). Breaking changes to nested `document` require a new
-	// export schema_version while keeping v2 serving document version 3.
-	// When bumping this constant, also update the OpenAPI doc string in
-	// internal/daemon/types.go, docs/commands.md, and regenerate clients.
-	// The CI metrics and CI cost documents version separately.
-	ExportReviewsSchemaVersion = 2
 )
 
-// SupportedExportReviewsSchemaVersions returns the export schema versions
-// served by GET /api/export/reviews and `roborev export reviews`.
-func SupportedExportReviewsSchemaVersions() []int {
-	return []int{ExportReviewsSchemaVersion}
-}
-
-// FormatSupportedExportReviewsSchemaVersions formats the supported export
-// schema versions for CLI help and error messages.
-func FormatSupportedExportReviewsSchemaVersions() string {
-	versions := SupportedExportReviewsSchemaVersions()
-	parts := make([]string, len(versions))
-	for i, v := range versions {
-		parts[i] = strconv.Itoa(v)
-	}
-	return strings.Join(parts, ", ")
-}
-
-// IsSupportedExportReviewsSchemaVersion reports whether GET /api/export/reviews
-// and `roborev export reviews` can serve the requested schema version.
-func IsSupportedExportReviewsSchemaVersion(version int) bool {
-	return slices.Contains(SupportedExportReviewsSchemaVersions(), version)
-}
-
-func parseExportReviewsSchemaVersion(input *ExportReviewsInput) (int, error) {
-	if input.schemaVersionMultiple {
-		return 0, errors.New("duplicate export schema_version parameter")
-	}
-	if input.schemaVersionInvalid {
-		return 0, fmt.Errorf("invalid export schema_version (supported: %s)", FormatSupportedExportReviewsSchemaVersions())
-	}
-	raw := string(input.SchemaVersion)
-	if !input.schemaVersionPresent && raw == "" {
-		return ExportReviewsSchemaVersion, nil
-	}
-	if raw == "" || strings.TrimSpace(raw) != raw {
-		return 0, fmt.Errorf("invalid export schema_version %q (supported: %s)", raw, FormatSupportedExportReviewsSchemaVersions())
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil {
-		return 0, fmt.Errorf("invalid export schema_version %q (supported: %s)", raw, FormatSupportedExportReviewsSchemaVersions())
-	}
-	if !IsSupportedExportReviewsSchemaVersion(v) {
-		if v == 1 {
-			return 0, fmt.Errorf(
-				"unsupported export schema_version %d (supported: %s; schema_version 2 is a backwards-compatible superset of version 1)",
-				v, FormatSupportedExportReviewsSchemaVersions(),
-			)
-		}
-		return 0, fmt.Errorf(
-			"unsupported export schema_version %d (supported: %s)",
-			v, FormatSupportedExportReviewsSchemaVersions(),
-		)
-	}
-	return v, nil
-}
-
 func (s *Server) humaExportReviews(
-	ctx context.Context, input *ExportReviewsInput,
-) (*ExportReviewsOutput, error) {
+	ctx context.Context, input *daemonapi.ExportReviewsInput,
+) (*daemonapi.ExportReviewsOutput, error) {
 	format := input.Format
 	if format == "" {
 		format = "json"
@@ -2165,7 +2049,7 @@ func (s *Server) humaExportReviews(
 		return nil, huma.Error400BadRequest("unsupported export format")
 	}
 
-	schemaVersion, err := parseExportReviewsSchemaVersion(input)
+	schemaVersion, err := daemonapi.ParseExportReviewsSchemaVersion(input)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
@@ -2223,15 +2107,15 @@ func (s *Server) humaExportReviews(
 	if page.NextCursor != nil {
 		nextCursor = page.NextCursor
 	}
-	resp := &ExportReviewsOutput{}
-	resp.Body = ExportReviewsDocument{
+	resp := &daemonapi.ExportReviewsOutput{}
+	resp.Body = daemonapi.ExportReviewsDocument{
 		SchemaVersion: schemaVersion,
 		Tool:          "roborev",
 		ToolVersion:   version.Version,
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		DatabaseID:    databaseID,
 		Profile:       profile,
-		Window: ExportReviewsWindow{
+		Window: daemonapi.ExportReviewsWindow{
 			Field: "completed_at",
 			Since: sinceOut,
 			Until: untilOut,
@@ -2254,8 +2138,8 @@ func exportCursorError(err error) error {
 }
 
 func (s *Server) humaExportCIMetrics(
-	ctx context.Context, input *ExportCIMetricsInput,
-) (*ExportCIMetricsOutput, error) {
+	ctx context.Context, input *daemonapi.ExportCIMetricsInput,
+) (*daemonapi.ExportCIMetricsOutput, error) {
 	if input.Format != "" && input.Format != "json" {
 		return nil, huma.Error400BadRequest("unsupported export format")
 	}
@@ -2282,14 +2166,14 @@ func (s *Server) humaExportCIMetrics(
 		return nil, fmt.Errorf("get database ID: %w", err)
 	}
 
-	resp := &ExportCIMetricsOutput{}
-	resp.Body = ExportCIMetricsDocument{
+	resp := &daemonapi.ExportCIMetricsOutput{}
+	resp.Body = daemonapi.ExportCIMetricsDocument{
 		SchemaVersion: 1,
 		Tool:          "roborev",
 		ToolVersion:   version.Version,
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		DatabaseID:    databaseID,
-		Window: ExportReviewsWindow{
+		Window: daemonapi.ExportReviewsWindow{
 			Field: "posted_at",
 			Since: sinceOut,
 			Until: untilOut,
@@ -2302,8 +2186,8 @@ func (s *Server) humaExportCIMetrics(
 }
 
 func (s *Server) humaExportCICosts(
-	ctx context.Context, input *ExportCICostInput,
-) (*ExportCICostOutput, error) {
+	ctx context.Context, input *daemonapi.ExportCICostInput,
+) (*daemonapi.ExportCICostOutput, error) {
 	if input.Format != "" && input.Format != "json" {
 		return nil, huma.Error400BadRequest("unsupported export format")
 	}
@@ -2335,15 +2219,15 @@ func (s *Server) humaExportCICosts(
 		return nil, fmt.Errorf("get database ID: %w", err)
 	}
 
-	resp := &ExportCICostOutput{}
-	resp.Body = ExportCICostDocument{
+	resp := &daemonapi.ExportCICostOutput{}
+	resp.Body = daemonapi.ExportCICostDocument{
 		SchemaVersion: 1,
 		Tool:          "roborev",
 		ToolVersion:   version.Version,
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		DatabaseID:    databaseID,
 		Legacy:        input.Legacy,
-		Window: ExportReviewsWindow{
+		Window: daemonapi.ExportReviewsWindow{
 			Field: "finished_at",
 			Since: sinceOut,
 			Until: untilOut,
@@ -2398,8 +2282,8 @@ func parseExportTimeBound(raw string, upper bool) (t time.Time, out *string, dat
 }
 
 func (s *Server) humaListComments(
-	ctx context.Context, input *ListCommentsInput,
-) (*ListCommentsOutput, error) {
+	ctx context.Context, input *daemonapi.ListCommentsInput,
+) (*daemonapi.ListCommentsOutput, error) {
 	var responses []storage.Response
 	var err error
 
@@ -2428,14 +2312,14 @@ func (s *Server) humaListComments(
 		)
 	}
 
-	resp := &ListCommentsOutput{}
+	resp := &daemonapi.ListCommentsOutput{}
 	resp.Body.Responses = responses
 	return resp, nil
 }
 
 func (s *Server) humaListRepos(
-	ctx context.Context, input *ListReposInput,
-) (*ListReposOutput, error) {
+	ctx context.Context, input *daemonapi.ListReposInput,
+) (*daemonapi.ListReposOutput, error) {
 	prefix := input.Prefix
 	if prefix != "" {
 		prefix = filepath.ToSlash(filepath.Clean(prefix))
@@ -2465,15 +2349,15 @@ func (s *Server) humaListRepos(
 		)
 	}
 
-	resp := &ListReposOutput{}
+	resp := &daemonapi.ListReposOutput{}
 	resp.Body.Repos = repos
 	resp.Body.TotalCount = totalCount
 	return resp, nil
 }
 
 func (s *Server) humaResolveRepo(
-	ctx context.Context, input *ResolveRepoInput,
-) (*ResolveRepoOutput, error) {
+	ctx context.Context, input *daemonapi.ResolveRepoInput,
+) (*daemonapi.ResolveRepoOutput, error) {
 	path := strings.TrimSpace(input.Path)
 	if path == "" {
 		return nil, huma.Error400BadRequest("path is required")
@@ -2486,12 +2370,12 @@ func (s *Server) humaResolveRepo(
 		)
 	}
 	if !resolved.Tracked {
-		return &ResolveRepoOutput{}, nil
+		return &daemonapi.ResolveRepoOutput{}, nil
 	}
 
-	resp := &ResolveRepoOutput{}
+	resp := &daemonapi.ResolveRepoOutput{}
 	resp.Body.Tracked = true
-	resp.Body.Repo = &ResolvedRepo{
+	resp.Body.Repo = &daemonapi.ResolvedRepo{
 		RootPath: resolved.RootPath,
 		Identity: resolved.Identity,
 		Name:     resolved.Name,
@@ -2503,8 +2387,8 @@ func (s *Server) humaResolveRepo(
 }
 
 func (s *Server) humaSetAgentHookSnooze(
-	_ context.Context, input *AgentHookSnoozeInput,
-) (*AgentHookSnoozeOutput, error) {
+	_ context.Context, input *daemonapi.AgentHookSnoozeInput,
+) (*daemonapi.AgentHookSnoozeOutput, error) {
 	req := input.Body
 	if strings.TrimSpace(req.RepoPath) == "" ||
 		strings.TrimSpace(req.WorktreePath) == "" {
@@ -2513,7 +2397,7 @@ func (s *Server) humaSetAgentHookSnooze(
 		)
 	}
 
-	resp := &AgentHookSnoozeOutput{}
+	resp := &daemonapi.AgentHookSnoozeOutput{}
 	if !req.Enabled {
 		err := s.db.ClearAgentHookSnooze(
 			req.RepoPath, req.WorktreePath, req.Branch,
@@ -2567,8 +2451,8 @@ func cleanRepoPaths(paths []string) []string {
 }
 
 func (s *Server) humaListBranches(
-	ctx context.Context, input *ListBranchesInput,
-) (*ListBranchesOutput, error) {
+	ctx context.Context, input *daemonapi.ListBranchesInput,
+) (*daemonapi.ListBranchesOutput, error) {
 	repoPaths := cleanRepoPaths(input.Repo)
 	var history *storage.CheckoutHistory
 	var err error
@@ -2585,7 +2469,7 @@ func (s *Server) humaListBranches(
 		)
 	}
 
-	resp := &ListBranchesOutput{}
+	resp := &daemonapi.ListBranchesOutput{}
 	resp.Body.Branches = result.Branches
 	resp.Body.TotalCount = result.TotalCount
 	resp.Body.NullsRemaining = result.NullsRemaining
@@ -2593,8 +2477,8 @@ func (s *Server) humaListBranches(
 }
 
 func (s *Server) humaGetStatus(
-	ctx context.Context, input *GetStatusInput,
-) (*GetStatusOutput, error) {
+	ctx context.Context, input *daemonapi.GetStatusInput,
+) (*daemonapi.GetStatusOutput, error) {
 	queued, running, done, failed, canceled,
 		applied, rebased, skipped, err := s.db.GetJobCounts()
 	if err != nil {
@@ -2626,7 +2510,7 @@ func (s *Server) humaGetStatus(
 	ep := s.endpoint
 	s.endpointMu.Unlock()
 
-	resp := &GetStatusOutput{}
+	resp := &daemonapi.GetStatusOutput{}
 	resp.Body = storage.DaemonStatus{
 		ActiveSnoozes:       activeSnoozes,
 		Version:             version.Version,
@@ -2667,18 +2551,18 @@ func (s *Server) humaGetStatus(
 }
 
 func (s *Server) humaPauseQueue(
-	ctx context.Context, input *QueuePauseInput,
-) (*QueuePauseOutput, error) {
+	ctx context.Context, input *daemonapi.QueuePauseInput,
+) (*daemonapi.QueuePauseOutput, error) {
 	return s.setQueuePaused(true, "pause")
 }
 
 func (s *Server) humaUnpauseQueue(
-	ctx context.Context, input *QueuePauseInput,
-) (*QueuePauseOutput, error) {
+	ctx context.Context, input *daemonapi.QueuePauseInput,
+) (*daemonapi.QueuePauseOutput, error) {
 	return s.setQueuePaused(false, "unpause")
 }
 
-func (s *Server) setQueuePaused(paused bool, action string) (*QueuePauseOutput, error) {
+func (s *Server) setQueuePaused(paused bool, action string) (*daemonapi.QueuePauseOutput, error) {
 	s.shutdownDrainMu.Lock()
 	defer s.shutdownDrainMu.Unlock()
 	if s.shutdownDraining {
@@ -2692,7 +2576,7 @@ func (s *Server) setQueuePaused(paused bool, action string) (*QueuePauseOutput, 
 	if !paused {
 		s.workerPool.wake()
 	}
-	resp := &QueuePauseOutput{}
+	resp := &daemonapi.QueuePauseOutput{}
 	resp.Body.QueuePaused = paused
 	return resp, nil
 }
@@ -2709,14 +2593,14 @@ func (s *Server) resolveSharedHistory(ctx context.Context, paths ...string) (*st
 }
 
 func (s *Server) humaGetSummary(
-	ctx context.Context, input *GetSummaryInput,
-) (*GetSummaryOutput, error) {
+	ctx context.Context, input *daemonapi.GetSummaryInput,
+) (*daemonapi.GetSummaryOutput, error) {
 	if err := storage.ValidateFindingOptions(input.Findings == "true", input.By, input.MinSamples); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	since := time.Now().Add(-7 * 24 * time.Hour)
 	if input.Since != "" {
-		d, err := ParseReportDuration(input.Since)
+		d, err := daemonapi.ParseReportDuration(input.Since)
 		if err != nil {
 			return nil, huma.Error400BadRequest(
 				fmt.Sprintf("invalid since value: %s", input.Since),
@@ -2753,19 +2637,19 @@ func (s *Server) humaGetSummary(
 		)
 	}
 
-	return &GetSummaryOutput{Body: summary}, nil
+	return &daemonapi.GetSummaryOutput{Body: summary}, nil
 }
 
 // costOptionsFromInput maps request params to storage.CostOptions. An empty
 // since means all-time (zero Time); a malformed since is an error.
-func costOptionsFromInput(input *GetCostInput) (storage.CostOptions, error) {
+func costOptionsFromInput(input *daemonapi.GetCostInput) (storage.CostOptions, error) {
 	opts := storage.CostOptions{
 		RepoPaths:   input.Repo,
 		Branch:      input.Branch,
 		BranchEmpty: input.BranchEmpty == "true",
 	}
 	if input.Since != "" {
-		d, err := ParseReportDuration(input.Since)
+		d, err := daemonapi.ParseReportDuration(input.Since)
 		if err != nil {
 			return storage.CostOptions{}, err
 		}
@@ -2775,8 +2659,8 @@ func costOptionsFromInput(input *GetCostInput) (storage.CostOptions, error) {
 }
 
 func (s *Server) humaGetCost(
-	ctx context.Context, input *GetCostInput,
-) (*GetCostOutput, error) {
+	ctx context.Context, input *daemonapi.GetCostInput,
+) (*daemonapi.GetCostOutput, error) {
 	opts, err := costOptionsFromInput(input)
 	if err != nil {
 		return nil, huma.Error400BadRequest(
@@ -2799,12 +2683,12 @@ func (s *Server) humaGetCost(
 		)
 	}
 
-	return &GetCostOutput{Body: cost}, nil
+	return &daemonapi.GetCostOutput{Body: cost}, nil
 }
 
 func (s *Server) humaCancelJob(
-	ctx context.Context, input *CancelJobInput,
-) (*CancelJobOutput, error) {
+	ctx context.Context, input *daemonapi.CancelJobInput,
+) (*daemonapi.CancelJobOutput, error) {
 	if input.Body.JobID == 0 {
 		return nil, huma.Error400BadRequest(
 			"job_id is required",
@@ -2884,7 +2768,7 @@ func (s *Server) humaCancelJob(
 		))
 	}
 
-	resp := &CancelJobOutput{}
+	resp := &daemonapi.CancelJobOutput{}
 	resp.Body.Success = true
 	return resp, nil
 }
@@ -2907,8 +2791,8 @@ func (s *Server) missingCheckout(repoID int64) (bool, error) {
 }
 
 func (s *Server) humaRerunJob(
-	ctx context.Context, input *RerunJobInput,
-) (*RerunJobOutput, error) {
+	ctx context.Context, input *daemonapi.RerunJobInput,
+) (*daemonapi.RerunJobOutput, error) {
 	if input.Body.JobID == 0 {
 		return nil, huma.Error400BadRequest(
 			"job_id is required",
@@ -2940,7 +2824,7 @@ func (s *Server) humaRerunJob(
 			)
 		}
 		if found {
-			resp := &RerunJobOutput{}
+			resp := &daemonapi.RerunJobOutput{}
 			resp.Body.Success = true
 			resp.Body.JobID = result.JobID
 			resp.Body.RequestID = requestID
@@ -3048,7 +2932,7 @@ func (s *Server) humaRerunJob(
 		}
 	}
 
-	resp := &RerunJobOutput{}
+	resp := &daemonapi.RerunJobOutput{}
 	resp.Body.Success = true
 	resp.Body.JobID = resultJobID
 	resp.Body.RequestID = requestID
@@ -3058,7 +2942,7 @@ func (s *Server) humaRerunJob(
 func (s *Server) broadcastRerunEnqueued(
 	jobID int64, jobUUID *uuid.UUID, source *storage.ReviewJob,
 ) {
-	s.broadcaster.Broadcast(Event{
+	s.broadcaster.Broadcast(daemonapi.Event{
 		Type:     "job.enqueued",
 		TS:       time.Now(),
 		JobID:    jobID,
@@ -3072,8 +2956,8 @@ func (s *Server) broadcastRerunEnqueued(
 }
 
 func (s *Server) humaCloseReview(
-	ctx context.Context, input *CloseReviewInput,
-) (*CloseReviewOutput, error) {
+	ctx context.Context, input *daemonapi.CloseReviewInput,
+) (*daemonapi.CloseReviewOutput, error) {
 	if input.Body.JobID == 0 {
 		return nil, huma.Error400BadRequest(
 			"job_id is required",
@@ -3122,14 +3006,14 @@ func (s *Server) humaCloseReview(
 	evt := eventForJob(jobEventType(job, event), job, input.Body.JobID)
 	s.broadcaster.Broadcast(eventForMutationPrincipal(ctx, evt))
 
-	resp := &CloseReviewOutput{}
+	resp := &daemonapi.CloseReviewOutput{}
 	resp.Body.Success = true
 	return resp, nil
 }
 
 func (s *Server) humaAddComment(
-	ctx context.Context, input *AddCommentInput,
-) (*AddCommentOutput, error) {
+	ctx context.Context, input *daemonapi.AddCommentInput,
+) (*daemonapi.AddCommentOutput, error) {
 	if input.Body.Commenter == "" || input.Body.Comment == "" {
 		return nil, huma.Error400BadRequest(
 			"commenter and comment are required",
@@ -3143,7 +3027,7 @@ func (s *Server) humaAddComment(
 	}
 
 	var resp *storage.Response
-	var commentEvent Event
+	var commentEvent daemonapi.Event
 	var err error
 	source := storage.ResponseSourceLocal
 	if principal, found := BrowserPrincipalFromContext(ctx); found && !principal.Local {
@@ -3204,7 +3088,7 @@ func (s *Server) humaAddComment(
 				fmt.Sprintf("add comment: %v", err),
 			)
 		}
-		commentEvent = Event{
+		commentEvent = daemonapi.Event{
 			Type: "review.commented",
 			TS:   time.Now(),
 			SHA:  commit.SHA,
@@ -3219,12 +3103,12 @@ func (s *Server) humaAddComment(
 	}
 	s.broadcaster.Broadcast(eventForMutationPrincipal(ctx, commentEvent))
 
-	return &AddCommentOutput{Body: resp}, nil
+	return &daemonapi.AddCommentOutput{Body: resp}, nil
 }
 
 func (s *Server) humaBackfillTokens(
-	_ context.Context, input *BackfillTokensInput,
-) (*BackfillTokensOutput, error) {
+	_ context.Context, input *daemonapi.BackfillTokensInput,
+) (*daemonapi.BackfillTokensOutput, error) {
 	if len(input.Body.Sessions) == 0 {
 		return nil, huma.Error400BadRequest("sessions are required")
 	}
@@ -3253,12 +3137,12 @@ func (s *Server) humaBackfillTokens(
 			fmt.Sprintf("backfill tokens: %v", err),
 		)
 	}
-	return &BackfillTokensOutput{Body: summary}, nil
+	return &daemonapi.BackfillTokensOutput{Body: summary}, nil
 }
 
 func (s *Server) humaEnqueue(
-	ctx context.Context, input *EnqueueInput,
-) (*RawJSONOutput, error) {
+	ctx context.Context, input *daemonapi.EnqueueInput,
+) (*daemonapi.RawJSONOutput, error) {
 	req := input.Body
 	if req.HoldSynthesis && (req.Panel == "" || req.Panel == "none" || req.Source != "" ||
 		req.CustomPrompt != "" || req.ReviewPrompt != "" || req.ReviewType == config.ReviewTypeGoal) {
@@ -3342,7 +3226,7 @@ func (s *Server) humaEnqueue(
 	}
 	if req.ReviewSettings == nil && branchToCheck != "" &&
 		isBranchExcluded(checkoutRoot, repoCfg, branchToCheck, req.Source) {
-		return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
+		return rawJSONOutput(http.StatusOK, daemonapi.EnqueueSkippedResponse{
 			Skipped: true,
 			Reason: fmt.Sprintf(
 				"branch %q is excluded from reviews", branchToCheck,
@@ -3425,7 +3309,7 @@ func (s *Server) humaEnqueue(
 			if req.ReviewSettings == nil && isBranchExcluded(
 				checkoutRoot, repoCfg, inferred, req.Source,
 			) {
-				return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
+				return rawJSONOutput(http.StatusOK, daemonapi.EnqueueSkippedResponse{
 					Skipped: true,
 					Reason: fmt.Sprintf(
 						"branch %q is excluded from reviews", inferred,
@@ -3508,7 +3392,7 @@ func (s *Server) humaEnqueue(
 			return errorJSON(http.StatusInternalServerError, err.Error()), nil
 		}
 		if state != "" {
-			return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
+			return rawJSONOutput(http.StatusOK, daemonapi.EnqueueSkippedResponse{
 				Skipped: true,
 				Reason:  "reviews are paused for this repository",
 			})
@@ -3567,7 +3451,7 @@ func isBranchExcluded(
 // positional-param limit.
 type singleAgentInputs struct {
 	descriptor     targetDescriptor
-	req            EnqueueRequest
+	req            daemonapi.EnqueueRequest
 	repo           *storage.Repo
 	gitRef         string
 	checkoutRoot   string
@@ -3598,7 +3482,7 @@ type resolvedSingleAgent struct {
 // available, 400 when the workflow config cannot be resolved).
 func (s *Server) resolveSingleAgent(
 	in singleAgentInputs,
-) (resolvedSingleAgent, *RawJSONOutput) {
+) (resolvedSingleAgent, *daemonapi.RawJSONOutput) {
 	if in.req.ReviewSettings != nil {
 		execution, err := resolveSuppliedReviewExecution(in)
 		if err != nil {
@@ -3666,7 +3550,7 @@ func (s *Server) resolveSingleAgent(
 // identical to the pre-panel handler.
 func (s *Server) enqueueSingleAgent(
 	ctx context.Context, in singleAgentInputs,
-) (*RawJSONOutput, error) {
+) (*daemonapi.RawJSONOutput, error) {
 	execution, early := s.resolveSingleAgent(in)
 	if early != nil {
 		return early, nil
@@ -3738,14 +3622,14 @@ func (s *Server) enqueueSingleAgent(
 	job.RepoName = in.repo.Name
 
 	s.finishSingleEnqueue(ctx, job, execution.Agent, in)
-	return rawJSONOutput(http.StatusCreated, EnqueueCreatedResponse{
+	return rawJSONOutput(http.StatusCreated, daemonapi.EnqueueCreatedResponse{
 		ReviewJob: job,
 		UUID:      *job.UUID,
 	})
 }
 
-func postCommitDuplicateResponse() (*RawJSONOutput, error) {
-	return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
+func postCommitDuplicateResponse() (*daemonapi.RawJSONOutput, error) {
+	return rawJSONOutput(http.StatusOK, daemonapi.EnqueueSkippedResponse{
 		Skipped: true,
 		Reason:  "a matching post-commit job already exists",
 	})
@@ -3796,7 +3680,7 @@ func (s *Server) logEnqueueSideEffects(
 		)
 	}
 
-	s.broadcaster.Broadcast(Event{
+	s.broadcaster.Broadcast(daemonapi.Event{
 		Type:     "job.enqueued",
 		TS:       time.Now(),
 		JobID:    job.ID,
@@ -3809,8 +3693,8 @@ func (s *Server) logEnqueueSideEffects(
 }
 
 func (s *Server) humaBatchJobs(
-	ctx context.Context, input *BatchJobsInput,
-) (*BatchJobsOutput, error) {
+	ctx context.Context, input *daemonapi.BatchJobsInput,
+) (*daemonapi.BatchJobsOutput, error) {
 	if len(input.Body.JobIDs) == 0 {
 		return nil, huma.Error400BadRequest("job_ids is required")
 	}
@@ -3842,14 +3726,14 @@ func (s *Server) humaBatchJobs(
 		}
 	}
 
-	resp := &BatchJobsOutput{}
+	resp := &daemonapi.BatchJobsOutput{}
 	resp.Body.Results = results
 	return resp, nil
 }
 
 func (s *Server) humaRegisterRepo(
-	ctx context.Context, input *RegisterRepoInput,
-) (*RegisterRepoOutput, error) {
+	ctx context.Context, input *daemonapi.RegisterRepoInput,
+) (*daemonapi.RegisterRepoOutput, error) {
 	if input.Body.RepoPath == "" {
 		return nil, huma.Error400BadRequest("repo_path is required")
 	}
@@ -3872,9 +3756,9 @@ func (s *Server) humaRegisterRepo(
 	// A commit in a linked worktree uses that worktree's config.
 	checkout := *repo
 	checkout.RootPath = input.Body.RepoPath
-	resp := &RegisterRepoResponse{Repo: *repo}
+	resp := &daemonapi.RegisterRepoResponse{Repo: *repo}
 	resp.ReviewAgent, resp.ReviewAgentProblem = automaticReviewProblem(ctx, s.configWatcher.Config(), checkout)
-	return &RegisterRepoOutput{Body: resp}, nil
+	return &daemonapi.RegisterRepoOutput{Body: resp}, nil
 }
 
 // registerRepoPath records a main checkout and turns its automatic reviews
@@ -3897,8 +3781,8 @@ func (s *Server) registerRepoPath(ctx context.Context, repoRoot string) (*storag
 }
 
 func (s *Server) humaUpdateJobBranch(
-	ctx context.Context, input *UpdateJobBranchInput,
-) (*UpdateJobBranchOutput, error) {
+	ctx context.Context, input *daemonapi.UpdateJobBranchInput,
+) (*daemonapi.UpdateJobBranchOutput, error) {
 	if input.Body.JobID == 0 {
 		return nil, huma.Error400BadRequest("job_id is required")
 	}
@@ -3915,15 +3799,15 @@ func (s *Server) humaUpdateJobBranch(
 		)
 	}
 
-	resp := &UpdateJobBranchOutput{}
+	resp := &daemonapi.UpdateJobBranchOutput{}
 	resp.Body.Success = true
 	resp.Body.Updated = rowsAffected > 0
 	return resp, nil
 }
 
 func (s *Server) humaRemap(
-	ctx context.Context, input *RemapInput,
-) (*RemapOutput, error) {
+	ctx context.Context, input *daemonapi.RemapInput,
+) (*daemonapi.RemapOutput, error) {
 	if len(input.Body.Mappings) > 1000 {
 		return nil, huma.Error400BadRequest(
 			fmt.Sprintf("too many mappings (%d, max %d)",
@@ -3983,22 +3867,22 @@ func (s *Server) humaRemap(
 	if remapped > 0 {
 		// Repo-level batch event: it spans many jobs, so it carries no single
 		// Branch. A branch-filtered hook therefore never fires for it.
-		s.broadcaster.Broadcast(Event{
+		s.broadcaster.Broadcast(daemonapi.Event{
 			Type: "review.remapped",
 			TS:   time.Now(),
 			Repo: repo.RootPath,
 		})
 	}
 
-	return &RemapOutput{Body: RemapResult{
+	return &daemonapi.RemapOutput{Body: daemonapi.RemapResult{
 		Remapped: remapped,
 		Skipped:  skipped,
 	}}, nil
 }
 
 func (s *Server) humaFixJob(
-	ctx context.Context, input *FixJobInput,
-) (*RawJSONOutput, error) {
+	ctx context.Context, input *daemonapi.FixJobInput,
+) (*daemonapi.RawJSONOutput, error) {
 	req := input.Body
 	if req.ParentJobID == 0 {
 		return errorJSON(http.StatusBadRequest, "parent_job_id is required"), nil
@@ -4106,7 +3990,7 @@ func (s *Server) humaFixJob(
 
 	cfg := s.configWatcher.Config()
 	resolutionPath := parentJob.RepoPath
-	worktreePath := validatedWorktreePath(
+	worktreePath := daemonapi.ValidatedWorktreePath(
 		parentJob.WorktreePath, parentJob.RepoPath,
 	)
 	if parentJob.WorktreePath != "" && worktreePath == "" {
@@ -4220,19 +4104,19 @@ func (s *Server) humaFixJob(
 }
 
 func (s *Server) humaMarkJobApplied(
-	ctx context.Context, input *JobIDInput,
-) (*JobStatusOutput, error) {
+	ctx context.Context, input *daemonapi.JobIDInput,
+) (*daemonapi.JobStatusOutput, error) {
 	return markFixJob(input, s.db.MarkJobApplied, "applied")
 }
 
 func (s *Server) humaMarkJobRebased(
-	ctx context.Context, input *JobIDInput,
-) (*JobStatusOutput, error) {
+	ctx context.Context, input *daemonapi.JobIDInput,
+) (*daemonapi.JobStatusOutput, error) {
 	return markFixJob(input, s.db.MarkJobRebased, "rebased")
 }
 
 // markFixJob records what became of a finished fix job's patch.
-func markFixJob(input *JobIDInput, mark func(int64) error, status string) (*JobStatusOutput, error) {
+func markFixJob(input *daemonapi.JobIDInput, mark func(int64) error, status string) (*daemonapi.JobStatusOutput, error) {
 	if input.Body.JobID == 0 {
 		return nil, huma.Error400BadRequest("job_id is required")
 	}
@@ -4248,14 +4132,14 @@ func markFixJob(input *JobIDInput, mark func(int64) error, status string) (*JobS
 		)
 	}
 
-	resp := &JobStatusOutput{}
+	resp := &daemonapi.JobStatusOutput{}
 	resp.Body.Status = status
 	return resp, nil
 }
 
 func (s *Server) humaGetHealth(
 	ctx context.Context, input *struct{},
-) (*HealthOutput, error) {
+) (*daemonapi.HealthOutput, error) {
 	uptime := time.Since(s.startTime)
 	uptimeStr := formatDuration(uptime)
 
@@ -4360,7 +4244,7 @@ func (s *Server) humaGetHealth(
 	if !callerVerified(ctx) {
 		// Component messages and recent errors can contain paths and agent
 		// output, so callers without credentials only learn that it runs.
-		return &HealthOutput{Body: storage.HealthStatus{
+		return &daemonapi.HealthOutput{Body: storage.HealthStatus{
 			Healthy:      allHealthy,
 			Ready:        ready,
 			Uptime:       uptimeStr,
@@ -4369,7 +4253,7 @@ func (s *Server) humaGetHealth(
 			RecentErrors: []storage.ErrorEntry{},
 		}}, nil
 	}
-	return &HealthOutput{Body: storage.HealthStatus{
+	return &daemonapi.HealthOutput{Body: storage.HealthStatus{
 		Healthy:      allHealthy,
 		Ready:        ready,
 		Uptime:       uptimeStr,
@@ -4383,13 +4267,13 @@ func (s *Server) humaGetHealth(
 
 func (s *Server) humaPing(
 	ctx context.Context, input *struct{},
-) (*PingOutput, error) {
+) (*daemonapi.PingOutput, error) {
 	s.endpointMu.Lock()
 	ep := s.endpoint
 	s.endpointMu.Unlock()
-	return &PingOutput{Body: PingInfo{
+	return &daemonapi.PingOutput{Body: daemonapi.PingInfo{
 		OK:      true,
-		Service: daemonServiceName,
+		Service: daemonapi.DaemonServiceName,
 		Version: version.Version,
 		PID:     os.Getpid(),
 		MCPURL:  mcpURLForEndpoint(s.mcpEnabled, ep, s.tcpTLS),
@@ -4399,7 +4283,7 @@ func (s *Server) humaPing(
 // mcpURLForEndpoint returns the advertised streamable HTTP MCP endpoint.
 // It is empty when MCP is disabled or the API listener is not TCP, since
 // MCP clients cannot dial a Unix socket URL.
-func mcpURLForEndpoint(enabled bool, ep DaemonEndpoint, mutualTLS bool) string {
+func mcpURLForEndpoint(enabled bool, ep daemonapi.DaemonEndpoint, mutualTLS bool) string {
 	if !enabled || ep.Network != "tcp" || ep.Address == "" {
 		return ""
 	}
@@ -4421,33 +4305,29 @@ func (s *Server) startupAuth() config.ClientAuth {
 // draining connections, so the client always sees it.
 func (s *Server) humaShutdown(
 	ctx context.Context, input *struct{},
-) (*ShutdownOutput, error) {
+) (*daemonapi.ShutdownOutput, error) {
 	if err := s.beginShutdownDrain(); err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("prepare graceful shutdown: %v", err),
 		)
 	}
 	s.RequestShutdown()
-	resp := &ShutdownOutput{}
+	resp := &daemonapi.ShutdownOutput{}
 	resp.Body.Status = "shutting down"
 	return resp, nil
 }
 
-// ErrUpdateDrainActive is returned by InterruptShutdown while an update drain
-// waits for running jobs.
-var ErrUpdateDrainActive = errors.New("an update drain is active")
-
 // humaInterruptShutdown is the API form of InterruptShutdown.
 func (s *Server) humaInterruptShutdown(
 	ctx context.Context, input *struct{},
-) (*ShutdownOutput, error) {
+) (*daemonapi.ShutdownOutput, error) {
 	if err := s.InterruptShutdown(ctx); err != nil {
-		if errors.Is(err, ErrUpdateDrainActive) {
+		if errors.Is(err, daemonapi.ErrUpdateDrainActive) {
 			return nil, huma.Error409Conflict(err.Error())
 		}
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
-	resp := &ShutdownOutput{}
+	resp := &daemonapi.ShutdownOutput{}
 	resp.Body.Status = "shutting down"
 	return resp, nil
 }
@@ -4459,7 +4339,7 @@ func (s *Server) InterruptShutdown(ctx context.Context) error {
 	s.shutdownDrainMu.Lock()
 	defer s.shutdownDrainMu.Unlock()
 	if s.updateDrain != nil {
-		return ErrUpdateDrainActive
+		return daemonapi.ErrUpdateDrainActive
 	}
 	// Hold attempt transitions across the claim gate and the running-job
 	// snapshot so no job can start between them without being interrupted.
@@ -4518,11 +4398,11 @@ func (s *Server) ShutdownRequested() <-chan struct{} {
 
 func (s *Server) humaSyncStatus(
 	ctx context.Context, input *struct{},
-) (*SyncStatusOutput, error) {
+) (*daemonapi.SyncStatusOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	resp := &SyncStatusOutput{}
+	resp := &daemonapi.SyncStatusOutput{}
 	cfg := s.configWatcher.Config()
 	resp.Body.Interval = cfg.Sync.Interval
 	resp.Body.MachineName = cfg.Sync.MachineName
@@ -4542,7 +4422,7 @@ func (s *Server) humaSyncStatus(
 	jobs, jobsErr := s.db.GetJobsToSync(machineID, maxPending)
 	reviews, reviewsErr := s.db.GetReviewsToSync(machineID, maxPending)
 	comments, commentsErr := s.db.GetCommentsToSync(machineID, maxPending)
-	resp.Body.PendingPush = SyncPendingCounts{Jobs: len(jobs), Reviews: len(reviews), Comments: len(comments)}
+	resp.Body.PendingPush = daemonapi.SyncPendingCounts{Jobs: len(jobs), Reviews: len(reviews), Comments: len(comments)}
 	resp.Body.PendingIncomplete = jobsErr != nil || reviewsErr != nil || commentsErr != nil
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -4555,11 +4435,11 @@ func (s *Server) humaSyncStatus(
 }
 
 func (s *Server) humaActivity(
-	ctx context.Context, input *ActivityInput,
-) (*ActivityOutput, error) {
-	resp := &ActivityOutput{}
+	ctx context.Context, input *daemonapi.ActivityInput,
+) (*daemonapi.ActivityOutput, error) {
+	resp := &daemonapi.ActivityOutput{}
 	if s.activityLog == nil {
-		resp.Body.Entries = []ActivityEntry{}
+		resp.Body.Entries = []daemonapi.ActivityEntry{}
 		return resp, nil
 	}
 
@@ -4573,7 +4453,7 @@ func (s *Server) humaActivity(
 
 	entries := s.activityLog.RecentN(limit)
 	if entries == nil {
-		entries = []ActivityEntry{}
+		entries = []daemonapi.ActivityEntry{}
 	}
 	resp.Body.Entries = entries
 	return resp, nil
@@ -4581,15 +4461,15 @@ func (s *Server) humaActivity(
 
 // jobOutputSnapshot returns the accumulated output for a job, falling back
 // to the persisted log once the job has finished.
-func (s *Server) jobOutputSnapshot(jobID int64) (JobOutputResponse, error) {
+func (s *Server) jobOutputSnapshot(jobID int64) (daemonapi.JobOutputResponse, error) {
 	job, err := s.db.GetJobByID(jobID)
 	if err != nil {
-		return JobOutputResponse{}, huma.Error404NotFound("job not found")
+		return daemonapi.JobOutputResponse{}, huma.Error404NotFound("job not found")
 	}
 	return s.jobOutputResponse(job), nil
 }
 
-func (s *Server) jobOutputResponse(job *storage.ReviewJob) JobOutputResponse {
+func (s *Server) jobOutputResponse(job *storage.ReviewJob) daemonapi.JobOutputResponse {
 	lines := s.workerPool.GetJobOutput(job.ID)
 	if len(lines) == 0 && jobStatusHasPersistedOutput(job.Status) {
 		normalizerAgent := agent.CanonicalName(job.Agent)
@@ -4604,9 +4484,9 @@ func (s *Server) jobOutputResponse(job *storage.ReviewJob) JobOutputResponse {
 		}
 	}
 	if lines == nil {
-		lines = []OutputLine{}
+		lines = []daemonapi.OutputLine{}
 	}
-	return JobOutputResponse{
+	return daemonapi.JobOutputResponse{
 		JobID:   job.ID,
 		Status:  string(job.Status),
 		Lines:   lines,
@@ -4615,7 +4495,7 @@ func (s *Server) jobOutputResponse(job *storage.ReviewJob) JobOutputResponse {
 }
 
 func (s *Server) humaJobOutput(
-	ctx context.Context, input *JobOutputInput,
+	ctx context.Context, input *daemonapi.JobOutputInput,
 ) (*huma.StreamResponse, error) {
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
 		jobID, ok := parseHumaJobID(hctx, input.JobID, "job_id required")
@@ -4627,7 +4507,7 @@ func (s *Server) humaJobOutput(
 		if err != nil {
 			writeHumaJSON(
 				hctx, http.StatusNotFound,
-				ErrorResponse{Error: "job not found"},
+				daemonapi.ErrorResponse{Error: "job not found"},
 			)
 			return
 		}
@@ -4653,7 +4533,7 @@ func (s *Server) humaJobOutput(
 		if !ok {
 			writeHumaJSON(
 				hctx, http.StatusInternalServerError,
-				ErrorResponse{Error: "streaming not supported"},
+				daemonapi.ErrorResponse{Error: "streaming not supported"},
 			)
 			return
 		}
@@ -4716,7 +4596,7 @@ func jobStatusHasPersistedOutput(status storage.JobStatus) bool {
 }
 
 func (s *Server) humaJobLog(
-	ctx context.Context, input *JobLogInput,
+	ctx context.Context, input *daemonapi.JobLogInput,
 ) (*huma.StreamResponse, error) {
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
 		jobID, ok := parseHumaJobID(hctx, input.JobID, "job_id required")
@@ -4731,7 +4611,7 @@ func (s *Server) humaJobLog(
 		if input.Raw {
 			f, err := os.Open(JobLogPath(jobID))
 			if err != nil {
-				writeHumaJSON(hctx, http.StatusNotFound, ErrorResponse{Error: "no log file for this job"})
+				writeHumaJSON(hctx, http.StatusNotFound, daemonapi.ErrorResponse{Error: "no log file for this job"})
 				return
 			}
 			defer f.Close()
@@ -4749,7 +4629,7 @@ func (s *Server) humaJobLog(
 			if err != nil || offset < 0 {
 				writeHumaJSON(
 					hctx, http.StatusBadRequest,
-					ErrorResponse{Error: "invalid offset"},
+					daemonapi.ErrorResponse{Error: "invalid offset"},
 				)
 				return
 			}
@@ -4759,7 +4639,7 @@ func (s *Server) humaJobLog(
 		if err != nil {
 			writeHumaJSON(
 				hctx, http.StatusNotFound,
-				ErrorResponse{Error: "job not found"},
+				daemonapi.ErrorResponse{Error: "job not found"},
 			)
 			return
 		}
@@ -4791,7 +4671,7 @@ func (s *Server) humaJobLog(
 			}
 			writeHumaJSON(
 				hctx, http.StatusNotFound,
-				ErrorResponse{Error: "no log file for this job"},
+				daemonapi.ErrorResponse{Error: "no log file for this job"},
 			)
 			return
 		}
@@ -4801,7 +4681,7 @@ func (s *Server) humaJobLog(
 		if err != nil {
 			writeHumaJSON(
 				hctx, http.StatusInternalServerError,
-				ErrorResponse{Error: "stat log file"},
+				daemonapi.ErrorResponse{Error: "stat log file"},
 			)
 			return
 		}
@@ -4822,7 +4702,7 @@ func (s *Server) humaJobLog(
 		if _, err := f.Seek(offset, io.SeekStart); err != nil {
 			writeHumaJSON(
 				hctx, http.StatusInternalServerError,
-				ErrorResponse{Error: "seek log file"},
+				daemonapi.ErrorResponse{Error: "seek log file"},
 			)
 			return
 		}
@@ -4848,7 +4728,7 @@ func (s *Server) humaJobLog(
 }
 
 func (s *Server) humaJobPatch(
-	ctx context.Context, input *JobPatchInput,
+	ctx context.Context, input *daemonapi.JobPatchInput,
 ) (*huma.StreamResponse, error) {
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
 		jobID, ok := parseHumaJobID(
@@ -4862,7 +4742,7 @@ func (s *Server) humaJobPatch(
 		if err != nil {
 			writeHumaJSON(
 				hctx, http.StatusNotFound,
-				ErrorResponse{Error: "job not found"},
+				daemonapi.ErrorResponse{Error: "job not found"},
 			)
 			return
 		}
@@ -4870,7 +4750,7 @@ func (s *Server) humaJobPatch(
 		if !job.HasViewableOutput() || job.Patch == nil {
 			writeHumaJSON(
 				hctx, http.StatusNotFound,
-				ErrorResponse{Error: "no patch available for this job"},
+				daemonapi.ErrorResponse{Error: "no patch available for this job"},
 			)
 			return
 		}
@@ -4882,7 +4762,7 @@ func (s *Server) humaJobPatch(
 }
 
 func (s *Server) humaSyncNow(
-	ctx context.Context, input *SyncNowInput,
+	ctx context.Context, input *daemonapi.SyncNowInput,
 ) (*huma.StreamResponse, error) {
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
 		if s.syncWorker == nil {
@@ -4900,7 +4780,7 @@ func (s *Server) humaSyncNow(
 			if !ok {
 				writeHumaJSON(
 					hctx, http.StatusInternalServerError,
-					ErrorResponse{Error: "Streaming not supported"},
+					daemonapi.ErrorResponse{Error: "Streaming not supported"},
 				)
 				return
 			}
@@ -4947,7 +4827,7 @@ func (s *Server) humaSyncNow(
 }
 
 func (s *Server) humaStreamEvents(
-	ctx context.Context, input *StreamEventsInput,
+	ctx context.Context, input *daemonapi.StreamEventsInput,
 ) (*huma.StreamResponse, error) {
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
 		hctx.SetHeader("Content-Type", "application/x-ndjson")
@@ -4959,7 +4839,7 @@ func (s *Server) humaStreamEvents(
 		if !ok {
 			writeHumaJSON(
 				hctx, http.StatusInternalServerError,
-				ErrorResponse{Error: "streaming not supported"},
+				daemonapi.ErrorResponse{Error: "streaming not supported"},
 			)
 			return
 		}
@@ -4970,7 +4850,7 @@ func (s *Server) humaStreamEvents(
 
 		encoder := jsontext.NewEncoder(writer, responseJSONOptions)
 		for {
-			var event Event
+			var event daemonapi.Event
 			var ok bool
 			select {
 			case <-hctx.Context().Done():
@@ -4991,12 +4871,12 @@ func (s *Server) humaStreamEvents(
 
 // errorJSON is the {"error": ...} body that the enqueue, fix, and panel
 // endpoints have always returned in place of problem+json.
-func errorJSON(status int, message string) *RawJSONOutput {
-	return &RawJSONOutput{Status: status, Body: ErrorResponse{Error: message}}
+func errorJSON(status int, message string) *daemonapi.RawJSONOutput {
+	return &daemonapi.RawJSONOutput{Status: status, Body: daemonapi.ErrorResponse{Error: message}}
 }
 
-func rawJSONOutput(status int, body any) (*RawJSONOutput, error) {
-	return &RawJSONOutput{
+func rawJSONOutput(status int, body any) (*daemonapi.RawJSONOutput, error) {
+	return &daemonapi.RawJSONOutput{
 		Status: status,
 		Body:   body,
 	}, nil
@@ -5004,12 +4884,12 @@ func rawJSONOutput(status int, body any) (*RawJSONOutput, error) {
 
 func parseHumaJobID(ctx huma.Context, value, missingMessage string) (int64, bool) {
 	if value == "" {
-		writeHumaJSON(ctx, http.StatusBadRequest, ErrorResponse{Error: missingMessage})
+		writeHumaJSON(ctx, http.StatusBadRequest, daemonapi.ErrorResponse{Error: missingMessage})
 		return 0, false
 	}
 	jobID, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
-		writeHumaJSON(ctx, http.StatusBadRequest, ErrorResponse{Error: "invalid job_id"})
+		writeHumaJSON(ctx, http.StatusBadRequest, daemonapi.ErrorResponse{Error: "invalid job_id"})
 		return 0, false
 	}
 	return jobID, true

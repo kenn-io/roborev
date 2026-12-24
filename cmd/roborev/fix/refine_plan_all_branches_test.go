@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -54,9 +55,9 @@ func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 			clitest.WriteJobs(w, jobs)
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }).Build()
-	old := daemon.WaitOutageLimit
-	daemon.WaitOutageLimit = time.Nanosecond
-	t.Cleanup(func() { daemon.WaitOutageLimit = old })
+	old := daemonapi.WaitOutageLimit
+	daemonapi.WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { daemonapi.WaitOutageLimit = old })
 	name := "refine-all-branches-outage-test"
 	agent.Register(&agent.FakeAgent{NameStr: name})
 	t.Cleanup(func() { agent.Unregister(name) })
@@ -67,7 +68,7 @@ func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 		err = runRefineAllBranches(cmd, refineOptions{allBranches: true, quiet: true, agentName: name, maxIterations: 2, unsafeFlagChanged: true})
 		return nil
 	})
-	var unreachable *daemon.DaemonUnreachableError
+	var unreachable *daemonapi.DaemonUnreachableError
 	require.ErrorAs(t, err, &unreachable)
 	assert.EqualValues(t, 7, unreachable.JobID)
 	assert.Contains(t, output, `Refining branch "first"`)
@@ -177,7 +178,7 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
 	clitest.DaemonFromHandler(t, server.Handler())
-	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
+	client, err := daemonapi.NewHTTPClientFromRuntime(t.Context())
 	require.NoError(t, err)
 	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, nil)
 	require.NoError(t, err)
@@ -285,7 +286,7 @@ func TestRefineIgnoresCIReviews(t *testing.T) {
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
 	clitest.DaemonFromHandler(t, server.Handler())
-	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
+	client, err := daemonapi.NewHTTPClientFromRuntime(t.Context())
 	require.NoError(t, err)
 	enqueue := func(ref, source string) int64 {
 		t.Helper()

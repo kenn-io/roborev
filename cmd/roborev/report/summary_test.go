@@ -17,7 +17,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -272,7 +272,7 @@ func TestSummaryFindingRequest(t *testing.T) {
 	queries := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/ping" {
-			assert.NoError(t, json.MarshalWrite(w, daemon.PingInfo{OK: true, Service: "roborev"}))
+			assert.NoError(t, json.MarshalWrite(w, daemonapi.PingInfo{OK: true, Service: "roborev"}))
 			return
 		}
 		assert.Equal(t, "/api/summary", r.URL.Path)

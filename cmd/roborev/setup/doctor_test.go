@@ -25,7 +25,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -35,20 +35,20 @@ import (
 // fakeDoctorDaemon serves canned daemon responses. A nil ping means the
 // daemon is down.
 type fakeDoctorDaemon struct {
-	ping           *daemon.PingInfo
+	ping           *daemonapi.PingInfo
 	agents         *doctorDaemonAgents
 	jobs           []generated.ReviewJob
 	summary        *generated.Summary
 	summaryErr     error
 	summaryCalls   *int
-	pingFn         func() (*daemon.PingInfo, error)
+	pingFn         func() (*daemonapi.PingInfo, error)
 	untracked      bool
 	registered     *generated.Repo
 	registeredErr  error
 	registeredPath *string
 }
 
-func (f fakeDoctorDaemon) Ping() (*daemon.PingInfo, error) {
+func (f fakeDoctorDaemon) Ping() (*daemonapi.PingInfo, error) {
 	if f.pingFn != nil {
 		return f.pingFn()
 	}
@@ -192,7 +192,7 @@ func TestDoctorAgentsDaemonPathMismatch(t *testing.T) {
 	env := &doctorEnv{
 		ctx:    t.Context(),
 		global: &config.Config{DefaultAgent: "claude-code"},
-		ping:   &daemon.PingInfo{OK: true},
+		ping:   &daemonapi.PingInfo{OK: true},
 		daemonAgents: &doctorDaemonAgents{
 			PathEnv: "/usr/bin:/bin",
 			Agents: []agent.Diagnosis{
@@ -234,7 +234,7 @@ func TestDoctorAgentsTrustsDaemonOverShell(t *testing.T) {
 	env := &doctorEnv{
 		ctx:          t.Context(),
 		global:       &config.Config{DefaultAgent: "claude-code"},
-		ping:         &daemon.PingInfo{OK: true},
+		ping:         &daemonapi.PingInfo{OK: true},
 		daemonAgents: &doctorDaemonAgents{},
 	}
 	review, _ := checkDoctorReviewAgent(env, "reviews")
@@ -248,7 +248,7 @@ func TestDoctorHookToolsUseDaemonView(t *testing.T) {
 	env := &doctorEnv{
 		ctx:    t.Context(),
 		global: &config.Config{Hooks: hooks},
-		ping:   &daemon.PingInfo{OK: true},
+		ping:   &daemonapi.PingInfo{OK: true},
 		daemonAgents: &doctorDaemonAgents{HookTools: []agent.Diagnosis{
 			{Name: "kata", Command: "kata", Error: "not found"},
 		}},
@@ -269,7 +269,7 @@ func TestDoctorHooksReportSourceThatMatchesNoReview(t *testing.T) {
 		global: &config.Config{Hooks: []config.HookConfig{
 			{Event: "review.completed", Sources: []string{"ci_branch", "scheduled", "ci-branch"}, Command: "true"},
 		}},
-		ping: &daemon.PingInfo{OK: true},
+		ping: &daemonapi.PingInfo{OK: true},
 	}
 	got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.hooks")
 	assert.Equal(t, doctorWarn, got.Status)
@@ -424,8 +424,8 @@ func TestDoctorFailedJobs(t *testing.T) {
 			env := &doctorEnv{
 				ctx:    t.Context(),
 				now:    now,
-				ping:   &daemon.PingInfo{OK: true},
-				daemon: fakeDoctorDaemon{ping: &daemon.PingInfo{OK: true}, jobs: tt.jobs},
+				ping:   &daemonapi.PingInfo{OK: true},
+				daemon: fakeDoctorDaemon{ping: &daemonapi.PingInfo{OK: true}, jobs: tt.jobs},
 			}
 			got := findDoctorCheck(t, checkDoctorFailedJobs(env), "jobs.failed")
 			assert.Equal(t, tt.wantStatus, got.Status)
@@ -651,9 +651,9 @@ func TestDoctorDefaultBranchConfig(t *testing.T) {
 
 func TestDoctorReviewPanels(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	okPanel := daemon.DoctorPanel{
+	okPanel := daemonapi.DoctorPanel{
 		Name: "guard", UsedFor: []string{"post_commit", "manual"},
-		Members:   []daemon.DoctorPanelMember{{Name: "sec", Agent: "claude-code"}},
+		Members:   []daemonapi.DoctorPanelMember{{Name: "sec", Agent: "claude-code"}},
 		Synthesis: agent.Diagnosis{Name: "claude-code", Available: true},
 	}
 
@@ -661,7 +661,7 @@ func TestDoctorReviewPanels(t *testing.T) {
 		env := &doctorEnv{
 			ctx:          t.Context(),
 			global:       &config.Config{DefaultAgent: "codex"},
-			daemonAgents: &doctorDaemonAgents{Panels: []daemon.DoctorPanel{okPanel}},
+			daemonAgents: &doctorDaemonAgents{Panels: []daemonapi.DoctorPanel{okPanel}},
 		}
 		checks, _ := checkDoctorReviewAgents(env)
 		require.Len(t, checks, 1)
@@ -675,7 +675,7 @@ func TestDoctorReviewPanels(t *testing.T) {
 		env := &doctorEnv{
 			ctx:          t.Context(),
 			global:       &config.Config{DefaultAgent: "codex"},
-			daemonAgents: &doctorDaemonAgents{Panels: []daemon.DoctorPanel{post}},
+			daemonAgents: &doctorDaemonAgents{Panels: []daemonapi.DoctorPanel{post}},
 		}
 		checks, _ := checkDoctorReviewAgents(env)
 		single := findDoctorCheck(t, checks, "agents.review")
@@ -690,7 +690,7 @@ func TestDoctorReviewPanels(t *testing.T) {
 		env := &doctorEnv{
 			ctx:          t.Context(),
 			global:       &config.Config{},
-			daemonAgents: &doctorDaemonAgents{Panels: []daemon.DoctorPanel{broken}},
+			daemonAgents: &doctorDaemonAgents{Panels: []daemonapi.DoctorPanel{broken}},
 		}
 		checks, _ := checkDoctorReviewAgents(env)
 		require.Len(t, checks, 1)
@@ -704,7 +704,7 @@ func TestDoctorReviewPanels(t *testing.T) {
 		env := &doctorEnv{
 			ctx:          t.Context(),
 			global:       &config.Config{},
-			daemonAgents: &doctorDaemonAgents{Panels: []daemon.DoctorPanel{noSynth}},
+			daemonAgents: &doctorDaemonAgents{Panels: []daemonapi.DoctorPanel{noSynth}},
 		}
 		checks, _ := checkDoctorReviewAgents(env)
 		require.Len(t, checks, 1)
@@ -717,7 +717,7 @@ func TestDoctorReviewPanels(t *testing.T) {
 		env := &doctorEnv{
 			ctx:          t.Context(),
 			global:       &config.Config{},
-			daemonAgents: &doctorDaemonAgents{Panels: []daemon.DoctorPanel{lone}},
+			daemonAgents: &doctorDaemonAgents{Panels: []daemonapi.DoctorPanel{lone}},
 		}
 		checks, _ := checkDoctorReviewAgents(env)
 		require.Len(t, checks, 1)
@@ -731,7 +731,7 @@ func TestDoctorReviewPanels(t *testing.T) {
 		env := &doctorEnv{
 			ctx:          t.Context(),
 			global:       &config.Config{DefaultAgent: "codex"},
-			daemonAgents: &doctorDaemonAgents{Panels: []daemon.DoctorPanel{armPanel}},
+			daemonAgents: &doctorDaemonAgents{Panels: []daemonapi.DoctorPanel{armPanel}},
 		}
 		checks, _ := checkDoctorReviewAgents(env)
 		single := findDoctorCheck(t, checks, "agents.review")
@@ -822,7 +822,7 @@ func TestDoctorDaemonRefusedKey(t *testing.T) {
 }
 
 func TestDoctorDaemonClientConfig(t *testing.T) {
-	check := findDoctorCheck(t, checkDoctorDaemon(&doctorEnv{pingErr: daemon.ErrClientConfig}), "daemon.running")
+	check := findDoctorCheck(t, checkDoctorDaemon(&doctorEnv{pingErr: daemonapi.ErrClientConfig}), "daemon.running")
 	assert.NotContains(t, check.Summary, "access denied")
 	assert.Contains(t, check.Fix, config.GlobalConfigPath())
 }
@@ -871,7 +871,7 @@ func TestDoctorSignedOutBackupWarns(t *testing.T) {
 	env := &doctorEnv{
 		ctx:    t.Context(),
 		global: &config.Config{DefaultAgent: "claude-code", ReviewBackupAgent: "codex"},
-		ping:   &daemon.PingInfo{OK: true},
+		ping:   &daemonapi.PingInfo{OK: true},
 		daemonAgents: &doctorDaemonAgents{Requested: []agent.Diagnosis{
 			{Name: "claude-code", Error: `agent "claude-code" unavailable`},
 			{Name: "codex", Available: true, SignInNeeded: true, Error: "codex isn't signed in. Run `codex login`."},

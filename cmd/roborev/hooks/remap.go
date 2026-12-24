@@ -12,7 +12,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 )
 
@@ -66,7 +66,7 @@ new commits. Called automatically by the post-rewrite hook.`,
 				return fmt.Errorf("read stdin: %w", err)
 			}
 
-			var mappings []daemon.RemapMapping
+			var mappings []daemonapi.RemapMapping
 			for _, pair := range pairs {
 				oldSHA, newSHA := pair[0], pair[1]
 
@@ -91,7 +91,7 @@ new commits. Called automatically by the post-rewrite hook.`,
 					continue
 				}
 
-				mappings = append(mappings, daemon.RemapMapping{
+				mappings = append(mappings, daemonapi.RemapMapping{
 					OldSHA:    oldSHA,
 					NewSHA:    newSHA,
 					PatchID:   newPatchID,
@@ -109,9 +109,9 @@ new commits. Called automatically by the post-rewrite hook.`,
 			}
 
 			ep := lifecycle.GetDaemonEndpoint()
-			client := daemon.NewHTTPClient(ep)
+			client := daemonapi.NewHTTPClient(ep)
 
-			result, err := client.Remap(cmd.Context(), daemon.RemapRequest{
+			result, err := client.Remap(cmd.Context(), daemonapi.RemapRequest{
 				RepoPath: repoRoot,
 				Mappings: mappings,
 			})

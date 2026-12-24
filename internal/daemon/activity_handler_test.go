@@ -9,10 +9,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 type activityResponse struct {
-	Entries []ActivityEntry `json:"entries"`
+	Entries []daemonapi.ActivityEntry `json:"entries"`
 }
 
 func requestActivity(ctx context.Context, server *Server, method, query string) *httptest.ResponseRecorder {

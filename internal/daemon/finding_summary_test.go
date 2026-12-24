@@ -17,6 +17,7 @@ import (
 	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -79,12 +80,12 @@ func TestFindingSummaryAndInsightsLiveKata(t *testing.T) {
 	unpublishedSha := repo.CommitFile("other.go", "package retry\n", "second")
 	_, _ = seedFailedStructuredReview(t, server.db, repo.Path(), unpublishedSha, findings)
 
-	code, pub := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, pub := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "complete", pub.State)
 
 	evidence := "Accepted tradeoff: adding retries breaks strict caller timeout budget in retry.go."
-	code, _ = doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, _ = doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		JobID: job.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonRiskAccepted), Body: evidence,
 	})
 	require.Equal(t, http.StatusOK, code)
@@ -177,12 +178,12 @@ func TestFindingSummaryDiscoversSyncedCrossMachineKataReviews(t *testing.T) {
 		{Severity: "high", Location: "sync.go:10", Problem: "Missing nil guard", Fix: "Check nil"},
 	}
 	originJob, originReview := seedFailedStructuredReview(t, originServer.db, repo.Path(), sha, findings)
-	code, pub := doDaemonJSON[KataDiscussionResponse](t, originServer, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: originJob.ID})
+	code, pub := doDaemonJSON[daemonapi.KataDiscussionResponse](t, originServer, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: originJob.ID})
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "complete", pub.State)
 
 	evidence := "Confirmed false positive after tracing caller precondition in sync.go."
-	code, _ = doDaemonJSON[KataCommentResponse](t, originServer, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, _ = doDaemonJSON[daemonapi.KataCommentResponse](t, originServer, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		JobID: originJob.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonFalsePositive), Body: evidence,
 	})
 	require.Equal(t, http.StatusOK, code)
@@ -254,12 +255,12 @@ func TestFindingSummaryHistoricalCutoffRootDuplicatesAndEdits(t *testing.T) {
 	_, err := server.db.ExecContext(t.Context(), `UPDATE review_jobs SET finished_at = ?, enqueued_at = ? WHERE id = ?`, reviewFinished, reviewFinished, job.ID)
 	require.NoError(t, err)
 
-	code, pub := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, pub := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "complete", pub.State)
 
 	evidence := "Confirmed spurious noise because cutoff.go intentionally omits the branch."
-	code, _ = doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, _ = doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		JobID: job.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonSpurious), Body: evidence,
 	})
 	require.Equal(t, http.StatusOK, code)

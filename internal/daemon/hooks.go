@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/kit/pathenv"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	ghpkg "go.kenn.io/roborev/internal/github"
 	"go.kenn.io/roborev/internal/kata"
@@ -49,7 +50,7 @@ type HookRunner struct {
 	shutdownGrace time.Duration
 	outputGrace   time.Duration // how long shutdown waits for a stopped hook's output
 	newKataClient func(workdir string) kata.Client
-	onKataPublish func(ctx context.Context, hook config.HookConfig, event Event, workdir string)
+	onKataPublish func(ctx context.Context, hook config.HookConfig, event daemonapi.Event, workdir string)
 }
 
 // NewHookRunner creates a new HookRunner that subscribes to events from the broadcaster.
@@ -149,7 +150,7 @@ func (hr *HookRunner) Shutdown() {
 }
 
 // handleEvent checks all configured hooks against the event and fires matches.
-func (hr *HookRunner) handleEvent(event Event) {
+func (hr *HookRunner) handleEvent(event daemonapi.Event) {
 	if event.SuppressHooks && !event.PanelFailureSummary {
 		return
 	}
@@ -370,7 +371,7 @@ func matchSource(sources []string, source string) bool {
 
 // resolveCommand builds the shell command for a hook, handling built-in types
 // and template variable interpolation.
-func resolveCommand(hook config.HookConfig, event Event) string {
+func resolveCommand(hook config.HookConfig, event daemonapi.Event) string {
 	if hook.Type == "beads" {
 		return beadsCommand(event)
 	}
@@ -378,7 +379,7 @@ func resolveCommand(hook config.HookConfig, event Event) string {
 }
 
 // beadsCommand generates a bd create command for the beads built-in hook.
-func beadsCommand(event Event) string {
+func beadsCommand(event daemonapi.Event) string {
 	if !shouldFileIssue(event) {
 		return ""
 	}
@@ -391,48 +392,31 @@ func beadsCommand(event Event) string {
 
 	if event.Type == "review.failed" {
 		title := fmt.Sprintf("Review failed for %s (%s): run roborev show %d", repoName, shortSHA, event.JobID)
-		return fmt.Sprintf("bd create %s -p 1", ShellEscape(title))
+		return fmt.Sprintf("bd create %s -p 1", daemonapi.ShellEscape(title))
 	}
 	title := fmt.Sprintf("Review findings for %s (%s): roborev show %d / one-shot fix with roborev fix %d", repoName, shortSHA, event.JobID, event.JobID)
-	return fmt.Sprintf("bd create %s -p 2", ShellEscape(title))
+	return fmt.Sprintf("bd create %s -p 2", daemonapi.ShellEscape(title))
 }
 
 // interpolate replaces {var} template variables in a command string.
 // Values are shell-escaped to prevent injection via event fields.
-func interpolate(cmd string, event Event) string {
+func interpolate(cmd string, event daemonapi.Event) string {
 	if cmd == "" {
 		return ""
 	}
 
 	r := strings.NewReplacer(
 		"{job_id}", fmt.Sprintf("%d", event.JobID),
-		"{repo}", ShellEscape(event.Repo),
-		"{repo_name}", ShellEscape(event.RepoName),
-		"{sha}", ShellEscape(event.SHA),
-		"{agent}", ShellEscape(event.Agent),
-		"{rubric_sha256}", ShellEscape(derefString(event.RubricSHA256)),
-		"{verdict}", ShellEscape(event.Verdict),
-		"{findings}", ShellEscape(event.Findings),
-		"{error}", ShellEscape(event.Error),
+		"{repo}", daemonapi.ShellEscape(event.Repo),
+		"{repo_name}", daemonapi.ShellEscape(event.RepoName),
+		"{sha}", daemonapi.ShellEscape(event.SHA),
+		"{agent}", daemonapi.ShellEscape(event.Agent),
+		"{rubric_sha256}", daemonapi.ShellEscape(derefString(event.RubricSHA256)),
+		"{verdict}", daemonapi.ShellEscape(event.Verdict),
+		"{findings}", daemonapi.ShellEscape(event.Findings),
+		"{error}", daemonapi.ShellEscape(event.Error),
 	)
 	return r.Replace(cmd)
-}
-
-// ShellEscape quotes a value for safe interpolation into a shell command.
-// Wraps in single quotes on all platforms, with embedded single quotes escaped.
-// On Windows (PowerShell), a doubled single-quote escapes a literal one. On Unix, uses the quote-break-quote idiom.
-func ShellEscape(s string) string {
-	if runtime.GOOS == "windows" {
-		// PowerShell single-quoted strings: only escape is '' for literal '.
-		if s == "" {
-			return "''"
-		}
-		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
-	}
-	if s == "" {
-		return "''"
-	}
-	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
 // runHook executes a shell command in the given working directory.
@@ -513,7 +497,7 @@ func (hr *HookRunner) runHook(command, workDir string) {
 	}
 }
 
-func (hr *HookRunner) postWebhook(webhookURL string, event Event) {
+func (hr *HookRunner) postWebhook(webhookURL string, event daemonapi.Event) {
 	defer hr.wg.Done()
 	// Hooks run detached from the event that fired them: Stop waits for
 	// running hooks to finish instead of canceling them.
@@ -594,7 +578,7 @@ type kataCommit struct {
 
 // shouldFileIssue reports whether an event should open an issue: a failed
 // review, or a completed review with findings.
-func shouldFileIssue(event Event) bool {
+func shouldFileIssue(event daemonapi.Event) bool {
 	// The synthesis review carries the panel's result; filing for each member
 	// too would open duplicate issues for the same findings.
 	if event.PanelRole == storage.PanelRoleMember {
@@ -611,7 +595,7 @@ func shouldFileIssue(event Event) bool {
 
 // kataCreateRequest builds the kata issue for an event, or ok=false when no
 // issue should be filed (e.g. a passing review).
-func kataCreateRequest(hook config.HookConfig, event Event, commit kataCommit) (kata.CreateReq, bool) {
+func kataCreateRequest(hook config.HookConfig, event daemonapi.Event, commit kataCommit) (kata.CreateReq, bool) {
 	if !shouldFileIssue(event) {
 		return kata.CreateReq{}, false
 	}
@@ -671,7 +655,7 @@ func kataCreateRequest(hook config.HookConfig, event Event, commit kataCommit) (
 	}, true
 }
 
-func buildKataHookBody(event Event, commit kataCommit) string {
+func buildKataHookBody(event daemonapi.Event, commit kataCommit) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "- repo: %s\n", event.RepoName)
 	if commit.SHA != "" && commit.SHA != event.SHA {
@@ -728,7 +712,7 @@ var pullRequestSubject = regexp.MustCompile(`\(#(\d+)\)$|^Merge pull request #(\
 // lookupKataCommit describes the reviewed commit from the local repository.
 // Links are added only for a GitHub remote, so they never point at a host
 // whose URL layout is unknown.
-func lookupKataCommit(ctx context.Context, workdir string, event Event) kataCommit {
+func lookupKataCommit(ctx context.Context, workdir string, event daemonapi.Event) kataCommit {
 	commit := kataCommit{SHA: reviewedHead(event.SHA)}
 	// The main checkout owns the identity; a linked worktree shares it.
 	if root := cmp.Or(event.Repo, workdir); root != "" {
@@ -813,7 +797,7 @@ func (hr *HookRunner) defaultKataClient(workdir string) kata.Client {
 
 // runKataHook files a kata issue for the event. Every failure is logged
 // visibly because the hook is explicitly configured.
-func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir string) {
+func (hr *HookRunner) runKataHook(hook config.HookConfig, event daemonapi.Event, workdir string) {
 	defer hr.wg.Done()
 	if !shouldFileIssue(event) {
 		return

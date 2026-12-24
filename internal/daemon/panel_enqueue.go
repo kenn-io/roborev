@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -70,7 +71,7 @@ func (d targetDescriptor) baseOpts() storage.EnqueueOpts {
 // per-branch descriptor builders.
 type freezeInputs struct {
 	repo              *storage.Repo
-	req               EnqueueRequest
+	req               daemonapi.EnqueueRequest
 	gitRef            string
 	checkoutRoot      string
 	repoRoot          string
@@ -115,7 +116,7 @@ func classifyTarget(customPrompt, gitRef string) targetKind {
 // resolve SessionID after picking the agent.
 func (s *Server) buildTargetDescriptor(
 	ctx context.Context, in freezeInputs,
-) (targetDescriptor, *RawJSONOutput) {
+) (targetDescriptor, *daemonapi.RawJSONOutput) {
 	if in.metadata == nil {
 		in.metadata = git.OpenEnqueueMetadataReader(ctx, in.checkoutRoot)
 	}
@@ -158,7 +159,7 @@ func (s *Server) buildTargetDescriptor(
 // early return (400 validation / 200 skip / 500 build error).
 func (s *Server) resolveInsightsPrompt(
 	ctx context.Context, in freezeInputs,
-) (string, *RawJSONOutput) {
+) (string, *daemonapi.RawJSONOutput) {
 	if in.req.JobType != storage.JobTypeInsights {
 		return "", nil
 	}
@@ -182,7 +183,7 @@ func (s *Server) resolveInsightsPrompt(
 		return "", errorJSON(http.StatusInternalServerError, fmt.Sprintf("build insights prompt: %v", err))
 	}
 	if reviewCount == 0 {
-		out, _ := rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
+		out, _ := rawJSONOutput(http.StatusOK, daemonapi.EnqueueSkippedResponse{
 			Skipped: true,
 			Reason:  "No failing reviews found in the specified time window.",
 		})
@@ -220,7 +221,7 @@ func (s *Server) descriptorForPrompt(in freezeInputs) targetDescriptor {
 // so session reuse keys on the working-tree base commit.
 func (s *Server) descriptorForDirty(
 	ctx context.Context, in freezeInputs,
-) (targetDescriptor, *RawJSONOutput) {
+) (targetDescriptor, *daemonapi.RawJSONOutput) {
 	if in.req.DiffContent == "" && !prompt.HasDependencyMetadataFiles(in.req.DirtyFiles) {
 		return targetDescriptor{}, errorJSON(http.StatusBadRequest, "diff_content required for dirty review")
 	}
@@ -257,7 +258,7 @@ func (s *Server) descriptorForDirty(
 // all-commits-excluded skip, and freezes git_ref to "<startSHA>..<endSHA>".
 func (s *Server) descriptorForRange(
 	ctx context.Context, in freezeInputs,
-) (targetDescriptor, *RawJSONOutput) {
+) (targetDescriptor, *daemonapi.RawJSONOutput) {
 	parts := strings.SplitN(in.gitRef, "..", 2)
 	startSHA, err := in.metadata.Resolve(parts[0])
 	if err != nil {
@@ -311,7 +312,7 @@ func (s *Server) descriptorForRange(
 // when the range cannot be fully read or no commits match, so the review proceeds.
 func (s *Server) rangeExclusionSkip(
 	repoRoot string, metadata git.EnqueueMetadataReader, fullRef string,
-) *RawJSONOutput {
+) *daemonapi.RawJSONOutput {
 	rangeCommits, rcErr := metadata.RangeCommits(fullRef)
 	if rcErr != nil || len(rangeCommits) == 0 {
 		return nil
@@ -327,7 +328,7 @@ func (s *Server) rangeExclusionSkip(
 	if !config.AllCommitMessagesExcluded(repoRoot, messages) {
 		return nil
 	}
-	out, _ := rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
+	out, _ := rawJSONOutput(http.StatusOK, daemonapi.EnqueueSkippedResponse{
 		Skipped: true,
 		Reason:  "all commits in range match excluded patterns",
 	})
@@ -339,7 +340,7 @@ func (s *Server) rangeExclusionSkip(
 // records the patch id and commit subject.
 func (s *Server) descriptorForSingleCommit(
 	ctx context.Context, in freezeInputs,
-) (targetDescriptor, *RawJSONOutput) {
+) (targetDescriptor, *daemonapi.RawJSONOutput) {
 	sha, err := in.metadata.Resolve(in.gitRef)
 	if err != nil {
 		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid commit: %v", err))
@@ -354,7 +355,7 @@ func (s *Server) descriptorForSingleCommit(
 
 	fullMessage := info.Subject + "\n" + info.Body
 	if in.req.ReviewSettings == nil && config.IsCommitMessageExcluded(in.repoRoot, fullMessage) {
-		out, _ := rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
+		out, _ := rawJSONOutput(http.StatusOK, daemonapi.EnqueueSkippedResponse{
 			Skipped: true,
 			Reason:  "commit message matches an excluded pattern",
 		})
@@ -390,7 +391,7 @@ func (s *Server) descriptorForSingleCommit(
 // the frozen target keeps a configured default_panel/hook_panel from capturing
 // prompt-native jobs.
 func selectPanelForTarget(
-	descriptor targetDescriptor, req EnqueueRequest, merged config.ReviewConfig,
+	descriptor targetDescriptor, req daemonapi.EnqueueRequest, merged config.ReviewConfig,
 ) string {
 	if descriptor.prompt != "" {
 		return ""
@@ -404,7 +405,7 @@ func selectPanelForTarget(
 // resolution path, global config, and repo through to the storage layer.
 type panelRunInputs struct {
 	descriptor     targetDescriptor
-	req            EnqueueRequest
+	req            daemonapi.EnqueueRequest
 	panelName      string
 	gitRef         string
 	resolutionPath string
@@ -602,7 +603,7 @@ func planPanelRun(
 	}, nil
 }
 
-func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJSONOutput, error) {
+func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*daemonapi.RawJSONOutput, error) {
 	runUUID := uuid.New()
 	plan, err := planPanelRun(in.descriptor, in.panelName, runUUID, in.repoCfg, in.cfg)
 	if err != nil {
@@ -670,7 +671,7 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 	}
 	// The request already queued this panel, whose after-queue work ran then.
 	if replayed {
-		return rawJSONOutput(http.StatusOK, PanelEnqueueResponse{
+		return rawJSONOutput(http.StatusOK, daemonapi.PanelEnqueueResponse{
 			ReviewJob:    synthJob,
 			PanelRunUUID: *synthJob.PanelRunUUID,
 		})
@@ -689,7 +690,7 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 		agentName:  synthJob.Agent,
 		reviewType: in.req.ReviewType,
 	})
-	return rawJSONOutput(http.StatusCreated, PanelEnqueueResponse{
+	return rawJSONOutput(http.StatusCreated, daemonapi.PanelEnqueueResponse{
 		ReviewJob:    synthJob,
 		PanelRunUUID: runUUID,
 		MemberJobIDs: memberIDs,

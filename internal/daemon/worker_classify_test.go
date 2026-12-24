@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -296,13 +297,13 @@ func TestProcessClassifyJobUsesStoredAgent(t *testing.T) {
 }
 
 // waitForEvent reads one event from ch within timeout.
-func waitForEvent(t *testing.T, ch <-chan Event, timeout time.Duration) (Event, bool) {
+func waitForEvent(t *testing.T, ch <-chan daemonapi.Event, timeout time.Duration) (daemonapi.Event, bool) {
 	t.Helper()
 	select {
 	case ev := <-ch:
 		return ev, true
 	case <-time.After(timeout):
-		return Event{}, false
+		return daemonapi.Event{}, false
 	}
 }
 

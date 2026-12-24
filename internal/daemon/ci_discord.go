@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -46,7 +47,7 @@ type discordEmbedField struct {
 
 type discordLogf func(format string, args ...any)
 
-func (p *CIPoller) notifyDiscordCIJobFailed(event Event) {
+func (p *CIPoller) notifyDiscordCIJobFailed(event daemonapi.Event) {
 	if event.SuppressHooks || p == nil || p.db == nil || p.cfgGetter == nil {
 		return
 	}
@@ -97,7 +98,7 @@ func (p *CIPoller) suppressDiscordQuotaCooldownNotification(agentName string, cf
 	return false
 }
 
-func canonicalDiscordAgent(job storage.ReviewJob, event Event) string {
+func canonicalDiscordAgent(job storage.ReviewJob, event daemonapi.Event) string {
 	if agentName := quotaCooldownAgentName(firstNonEmpty(job.Error, event.Error)); agentName != "" {
 		return agent.CanonicalName(agentName)
 	}
@@ -150,7 +151,7 @@ func postDiscordWebhook(ctx context.Context, webhookURL string, payload discordW
 	return false
 }
 
-func buildDiscordCIJobFailedPayload(event Event, job storage.ReviewJob) discordWebhookPayload {
+func buildDiscordCIJobFailedPayload(event daemonapi.Event, job storage.ReviewJob) discordWebhookPayload {
 	agentName := firstNonEmpty(event.Agent, job.Agent)
 	errorText := firstNonEmpty(job.Error, event.Error)
 
@@ -205,7 +206,7 @@ func discordJobSummary(job storage.ReviewJob) string {
 	return strings.Join(parts, " / ")
 }
 
-func discordRefSummary(job storage.ReviewJob, event Event) string {
+func discordRefSummary(job storage.ReviewJob, event daemonapi.Event) string {
 	ref := firstNonEmpty(event.SHA, job.GitRef)
 	if ref == "" {
 		return "unknown"

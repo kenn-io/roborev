@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -36,7 +37,7 @@ func TestBatchJobsDisplaysFixPlanPrompt(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 	jobID := completedPlanFixJob(t, db, tmpDir)
 
-	out, err := server.humaBatchJobs(t.Context(), &BatchJobsInput{Body: BatchJobsRequest{JobIDs: []int64{jobID}}})
+	out, err := server.humaBatchJobs(t.Context(), &daemonapi.BatchJobsInput{Body: daemonapi.BatchJobsRequest{JobIDs: []int64{jobID}}})
 	require.NoError(t, err)
 	review := out.Body.Results[jobID].Review
 	require.NotNil(t, review)
@@ -47,7 +48,7 @@ func TestGetReviewDisplaysFixPlanPrompt(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 	jobID := completedPlanFixJob(t, db, tmpDir)
 
-	out, err := server.humaGetReview(t.Context(), &GetReviewInput{JobID: jobID})
+	out, err := server.humaGetReview(t.Context(), &daemonapi.GetReviewInput{JobID: jobID})
 	require.NoError(t, err)
 	assert.Equal(t, displayedFixPlanPrompt, out.Body.Prompt)
 }
@@ -64,10 +65,10 @@ func TestSharedRepositoryHistory(t *testing.T) {
 	first := testutil.CreateCompletedReview(t, db, a.ID, sha, "test", "first attempt")
 	lookup := func(path string, want int64) {
 		t.Helper()
-		result, err := server.humaGetReview(ctx, &GetReviewInput{JobID: -1, SHA: sha, Repo: path})
+		result, err := server.humaGetReview(ctx, &daemonapi.GetReviewInput{JobID: -1, SHA: sha, Repo: path})
 		require.NoError(t, err)
 		assert.Equal(t, want, result.Body.JobID)
-		list, err := server.humaListJobs(ctx, &ListJobsInput{ID: -1, Repo: []string{path}, SharedHistory: true, GitRef: sha})
+		list, err := server.humaListJobs(ctx, &daemonapi.ListJobsInput{ID: -1, Repo: []string{path}, SharedHistory: true, GitRef: sha})
 		require.NoError(t, err)
 		require.NotEmpty(t, list.Body.Jobs)
 		assert.Equal(t, want, list.Body.Jobs[0].ID)
@@ -91,10 +92,10 @@ func TestSharedRepositoryHistory(t *testing.T) {
 	require.NoError(t, err)
 	localJob := testutil.CreateCompletedReview(t, db, localA.ID, sha, "test", "only in the first local repository")
 	lookup(localA.RootPath, localJob.ID)
-	_, err = server.humaGetReview(ctx, &GetReviewInput{JobID: -1, SHA: sha, Repo: localB.RootPath})
+	_, err = server.humaGetReview(ctx, &daemonapi.GetReviewInput{JobID: -1, SHA: sha, Repo: localB.RootPath})
 	require.Error(t, err)
 	lookup(b.RootPath, second.ID)
-	byID, err := server.humaGetReview(ctx, &GetReviewInput{JobID: first.ID, Repo: fork.RootPath})
+	byID, err := server.humaGetReview(ctx, &daemonapi.GetReviewInput{JobID: first.ID, Repo: fork.RootPath})
 	require.NoError(t, err)
 	assert.Equal(t, first.ID, byID.Body.JobID)
 }
@@ -119,12 +120,12 @@ func TestFreshCloneFindsExactLegacyHistory(t *testing.T) {
 
 	lookup := func() {
 		t.Helper()
-		list, err := server.humaListJobs(ctx, &ListJobsInput{ID: -1, Repo: []string{fresh.Root}, SharedHistory: true, GitRef: sha})
+		list, err := server.humaListJobs(ctx, &daemonapi.ListJobsInput{ID: -1, Repo: []string{fresh.Root}, SharedHistory: true, GitRef: sha})
 		require.NoError(t, err)
 		if assert.Len(t, list.Body.Jobs, 1) {
 			assert.Equal(t, want.ID, list.Body.Jobs[0].ID)
 		}
-		review, err := server.humaGetReview(ctx, &GetReviewInput{JobID: -1, SHA: sha, Repo: fresh.Root})
+		review, err := server.humaGetReview(ctx, &daemonapi.GetReviewInput{JobID: -1, SHA: sha, Repo: fresh.Root})
 		if assert.NoError(t, err) {
 			assert.Equal(t, want.ID, review.Body.JobID)
 		}

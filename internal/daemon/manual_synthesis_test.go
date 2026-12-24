@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -20,7 +21,7 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-func enqueueHeldPanel(t *testing.T, server *Server) PanelEnqueueResponse {
+func enqueueHeldPanel(t *testing.T, server *Server) daemonapi.PanelEnqueueResponse {
 	t.Helper()
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", panelTOML)
@@ -30,7 +31,7 @@ func enqueueHeldPanel(t *testing.T, server *Server) PanelEnqueueResponse {
 		"repo_path": repo.Path(), "git_ref": "HEAD", "panel": "trio", "hold_synthesis": true,
 	}))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-	var panel PanelEnqueueResponse
+	var panel daemonapi.PanelEnqueueResponse
 	testutil.DecodeJSON(t, w, &panel)
 	return panel
 }
@@ -44,7 +45,7 @@ func requestSynthesis(t *testing.T, server *Server, run uuid.UUID) *httptest.Res
 	return w
 }
 
-func finishHeldMembers(t *testing.T, server *Server, panel PanelEnqueueResponse) {
+func finishHeldMembers(t *testing.T, server *Server, panel daemonapi.PanelEnqueueResponse) {
 	t.Helper()
 	for range panel.MemberJobIDs {
 		job, err := server.db.ClaimJob(testWorkerID)
@@ -111,11 +112,11 @@ func TestManualSynthesisSurvivesRestartAndStartsOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, none, "replaying the request must not rerun synthesis")
 
-	rerun, err := restarted.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: panel.ID}})
+	rerun, err := restarted.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: panel.ID}})
 	require.NoError(t, err)
 	members, err := reopened.GetPanelMembers(*rerun.Body.RunUUID)
 	require.NoError(t, err)
-	next := PanelEnqueueResponse{PanelRunUUID: *rerun.Body.RunUUID}
+	next := daemonapi.PanelEnqueueResponse{PanelRunUUID: *rerun.Body.RunUUID}
 	for _, member := range members {
 		next.MemberJobIDs = append(next.MemberJobIDs, member.ID)
 	}
@@ -175,7 +176,7 @@ func TestHoldSynthesisRejectsInsightsWithoutCreatingJob(t *testing.T) {
 	before := countJobs()
 
 	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath:      repoDir,
 		GitRef:        "insights",
 		Branch:        "main",

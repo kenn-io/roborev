@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -29,7 +29,7 @@ func validateReportSince(cmd *cobra.Command, since string) error {
 	if since == "" && !cmd.Flags().Changed("since") {
 		return nil
 	}
-	if _, err := daemon.ParseReportDuration(since); err != nil {
+	if _, err := daemonapi.ParseReportDuration(since); err != nil {
 		return cli.ValidationError(cmd, fmt.Errorf("invalid --since: %w", err))
 	}
 	return nil

@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -63,7 +63,7 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	assert.Len(t, daemonJobs(t, running.Endpoint, repo), 1)
 
 	manual := testutil.NewGitRepo(t)
-	clitest.EnqueueJob(t, running.Endpoint, daemon.EnqueueRequest{RepoPath: manual.Path(), GitRef: manual.CommitFile("file.txt", "first\n", "first"), Agent: "test"})
+	clitest.EnqueueJob(t, running.Endpoint, daemonapi.EnqueueRequest{RepoPath: manual.Path(), GitRef: manual.CommitFile("file.txt", "first\n", "first"), Agent: "test"})
 	settings.post(t, "/api/ui/repositories", map[string]any{"path": manual.Path()})
 	settings.post(t, "/api/ui/repositories/paused", map[string]any{"root_path": manual.Path(), "paused": true})
 	settings.post(t, "/api/ui/repositories/paused", map[string]any{"root_path": manual.Path(), "paused": false})
@@ -75,7 +75,7 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	clitest.ShutdownIsolatedUpdateDaemon(t, running)
 }
 
-func daemonJobs(t *testing.T, endpoint daemon.DaemonEndpoint, repo *testutil.TestRepo) []storage.ReviewJob {
+func daemonJobs(t *testing.T, endpoint daemonapi.DaemonEndpoint, repo *testutil.TestRepo) []storage.ReviewJob {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
 		endpoint.BaseURL()+"/api/jobs?repo="+url.QueryEscape(filepath.ToSlash(repo.Path())), nil)
@@ -96,12 +96,12 @@ type webSettings struct {
 	client  *http.Client
 	base    string
 	origin  string
-	session daemon.WebSessionCredentials
+	session daemonapi.WebSessionCredentials
 }
 
 func openWebSettings(t *testing.T, running *clitest.IsolatedUpdateDaemon, origin string) *webSettings {
 	t.Helper()
-	info, err := daemon.ReadRuntimeForPID(running.Cmd.Process.Pid)
+	info, err := daemonapi.ReadRuntimeForPID(running.Cmd.Process.Pid)
 	require.NoError(t, err)
 	require.NotEmpty(t, info.WebAddress, "daemon output:\n%s", running.Output.String())
 	jar, err := cookiejar.New(nil)
@@ -121,8 +121,8 @@ func (w *webSettings) post(t *testing.T, path string, body any) []byte {
 	request.Header.Set("Content-Type", "application/json")
 	if w.origin != "" {
 		request.Header.Set("Origin", w.origin)
-		request.Header.Set(daemon.WebSessionHeader, w.session.Session)
-		request.Header.Set(daemon.WebCSRFHeader, w.session.CSRF)
+		request.Header.Set(daemonapi.WebSessionHeader, w.session.Session)
+		request.Header.Set(daemonapi.WebCSRFHeader, w.session.CSRF)
 	}
 	resp, err := w.client.Do(request)
 	require.NoError(t, err)

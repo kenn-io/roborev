@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -24,7 +25,7 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	require.NoError(t, err)
 	until := time.Now().Add(2 * time.Hour).UTC().Round(0)
 
-	setBody, err := json.Marshal(AgentHookSnoozeRequest{
+	setBody, err := json.Marshal(daemonapi.AgentHookSnoozeRequest{
 		RepoPath:     mainRoot,
 		WorktreePath: repo.Root,
 		Branch:       "feature/api",
@@ -41,7 +42,7 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 		"&branch=" + url.QueryEscape("feature/api")
 	resolved := serveHuma(t, server, http.MethodGet, resolvePath, nil)
 	require.Equal(t, http.StatusOK, resolved.Code)
-	var metadata ResolveRepoOutput
+	var metadata daemonapi.ResolveRepoOutput
 	require.NoError(t, json.Unmarshal(resolved.Body.Bytes(), &metadata.Body))
 	require.NotNil(t, metadata.Body.Repo)
 	require.NotNil(t, metadata.Body.Repo.AgentHookSnoozedUntil)
@@ -53,12 +54,12 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 		nil,
 	)
 	require.Equal(t, http.StatusOK, other.Code)
-	var otherMetadata ResolveRepoOutput
+	var otherMetadata daemonapi.ResolveRepoOutput
 	require.NoError(t, json.Unmarshal(other.Body.Bytes(), &otherMetadata.Body))
 	require.NotNil(t, otherMetadata.Body.Repo)
 	assert.Nil(otherMetadata.Body.Repo.AgentHookSnoozedUntil)
 
-	offBody, err := json.Marshal(AgentHookSnoozeRequest{
+	offBody, err := json.Marshal(daemonapi.AgentHookSnoozeRequest{
 		RepoPath:     mainRoot,
 		WorktreePath: repo.Root,
 		Branch:       "feature/api",
@@ -72,7 +73,7 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 
 	resumed := serveHuma(t, server, http.MethodGet, resolvePath, nil)
 	require.Equal(t, http.StatusOK, resumed.Code)
-	var resumedMetadata ResolveRepoOutput
+	var resumedMetadata daemonapi.ResolveRepoOutput
 	require.NoError(t, json.Unmarshal(resumed.Body.Bytes(), &resumedMetadata.Body))
 	require.NotNil(t, resumedMetadata.Body.Repo)
 	assert.Nil(resumedMetadata.Body.Repo.AgentHookSnoozedUntil)

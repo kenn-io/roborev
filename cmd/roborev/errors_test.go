@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -240,9 +241,9 @@ func TestCLIDaemonRecoveryHints(t *testing.T) {
 	})
 	localFailure := errors.New("synthetic startup failure")
 	starts := 0
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return nil, os.ErrNotExist }
 	lifecycle.StartDaemonForEnsure = func() error { starts++; return localFailure }
-	lifecycle.CleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	lifecycle.CleanupZombieDaemons = func(daemonapi.DaemonEndpoint) int { return 0 }
 	for _, explicit := range []bool{false, true} {
 		t.Run(fmt.Sprint(explicit), func(t *testing.T) {
 			args := []string{"list", "--json"}

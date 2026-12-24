@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -93,7 +93,7 @@ func TestRunInsights_EnqueuesInsightsJob(t *testing.T) {
 	repo.CommitFile("README.md", "hello\n", "init")
 	repo.Run("checkout", "-b", "feature")
 
-	var enqueued daemon.EnqueueRequest
+	var enqueued daemonapi.EnqueueRequest
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 		err := json.NewDecoder(r.Body).Decode(&enqueued)

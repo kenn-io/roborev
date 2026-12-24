@@ -21,7 +21,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -49,7 +49,7 @@ func TestEnqueueIfNeeded(t *testing.T) {
 					clitest.WriteJobs(w, []storage.ReviewJob{})
 				case "/api/enqueue":
 					enqueues.Add(1)
-					var req daemon.EnqueueRequest
+					var req daemonapi.EnqueueRequest
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 					assert.Equal(t, storage.JobSourcePostCommit, req.Source)
 					assert.Equal(t, sha, req.GitRef)

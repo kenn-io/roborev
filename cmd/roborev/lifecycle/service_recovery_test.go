@@ -16,7 +16,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -34,26 +34,26 @@ func TestUnmanagedRecoveryDrainsDiscoveredRuntimes(t *testing.T) {
 			clitest.StubServiceRecovery(t)
 			var progress bytes.Buffer
 			cli.LifecycleOut = &progress
-			runtimes := []*daemon.RuntimeInfo{{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}, {PID: 2345, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}}
+			runtimes := []*daemonapi.RuntimeInfo{{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}, {PID: 2345, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}}
 			original := runtimes[0]
-			initial := append([]*daemon.RuntimeInfo(nil), runtimes...)
+			initial := append([]*daemonapi.RuntimeInfo(nil), runtimes...)
 			oldList := lifecycle.ListAllRuntimes
 			t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
-			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+			lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
 				if tc.listErr != nil {
 					return nil, tc.listErr
 				}
 				return initial, nil
 			}
 			lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { return nil, nil }
-			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 				if len(runtimes) == 0 {
 					return nil, os.ErrNotExist
 				}
 				return runtimes[0], nil
 			}
 			var drained []int
-			lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+			lifecycle.DrainManagedDaemon = func(info *daemonapi.RuntimeInfo) error {
 				drained = append(drained, info.PID)
 				if tc.drainErr != nil {
 					return tc.drainErr
@@ -65,7 +65,7 @@ func TestUnmanagedRecoveryDrainsDiscoveredRuntimes(t *testing.T) {
 			lifecycle.StartDaemonForEnsure = func() error { ensures++; return lifecycle.StartDaemon() }
 			lifecycle.StartDaemonDetached = func(context.Context, lifecycle.DetachedDaemonOptions) error {
 				starts++
-				runtimes = []*daemon.RuntimeInfo{{PID: 5678, Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}}
+				runtimes = []*daemonapi.RuntimeInfo{{PID: 5678, Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}}
 				return nil
 			}
 			err := lifecycle.RecoverDaemon(original, nil, false)
@@ -96,7 +96,7 @@ func TestRecoverDaemonLockFilesystemFailure(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, nil, 0o600))
 	t.Setenv("ROBOREV_DATA_DIR", path)
 	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { return nil, nil }
-	err := lifecycle.RecoverDaemon(&daemon.RuntimeInfo{PID: 1234}, nil, false)
+	err := lifecycle.RecoverDaemon(&daemonapi.RuntimeInfo{PID: 1234}, nil, false)
 	require.ErrorIs(t, err, lifecycle.ErrRecoveryLock)
 	var pathErr *os.PathError
 	require.ErrorAs(t, err, &pathErr)
@@ -155,7 +155,7 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 				clitest.StubServiceRecovery(t)
 				oldList := lifecycle.ListAllRuntimes
 				t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
-				lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
+				lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) { return []*daemonapi.RuntimeInfo{{PID: os.Getppid()}}, nil }
 				lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 					if pid == os.Getpid() {
 						return tc.owner(t), nil
@@ -163,7 +163,7 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 					return tc.holder, tc.lookupErr
 				}
 				drained := false
-				lifecycle.DrainManagedDaemon = func(*daemon.RuntimeInfo) error {
+				lifecycle.DrainManagedDaemon = func(*daemonapi.RuntimeInfo) error {
 					drained = true
 					return nil
 				}

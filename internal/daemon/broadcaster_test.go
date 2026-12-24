@@ -8,11 +8,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // newTestEvent creates an Event with sensible defaults. Override fields via opts.
-func newTestEvent(jobID int64, opts ...func(*Event)) Event {
-	e := Event{
+func newTestEvent(jobID int64, opts ...func(*daemonapi.Event)) daemonapi.Event {
+	e := daemonapi.Event{
 		Type:    "review.completed",
 		TS:      time.Now(),
 		JobID:   jobID,
@@ -27,7 +29,7 @@ func newTestEvent(jobID int64, opts ...func(*Event)) Event {
 	return e
 }
 
-func assertEventFields(t *testing.T, got Event, expected Event) {
+func assertEventFields(t *testing.T, got daemonapi.Event, expected daemonapi.Event) {
 	t.Helper()
 	assert.Equal(t, expected.Type, got.Type, "event type")
 	assert.Equal(t, expected.JobID, got.JobID, "event job id")
@@ -37,7 +39,7 @@ func assertEventFields(t *testing.T, got Event, expected Event) {
 	assert.Equal(t, expected.Verdict, got.Verdict, "event verdict")
 }
 
-func assertNoEventWithin(t *testing.T, ch <-chan Event) {
+func assertNoEventWithin(t *testing.T, ch <-chan daemonapi.Event) {
 	t.Helper()
 	select {
 	case event, ok := <-ch:
@@ -46,14 +48,14 @@ func assertNoEventWithin(t *testing.T, ch <-chan Event) {
 	}
 }
 
-func requireEvent(t *testing.T, ch <-chan Event) Event {
+func requireEvent(t *testing.T, ch <-chan daemonapi.Event) daemonapi.Event {
 	t.Helper()
 	select {
 	case event := <-ch:
 		return event
 	default:
 		require.FailNow(t, "expected an event on the subscriber channel")
-		return Event{}
+		return daemonapi.Event{}
 	}
 }
 
@@ -62,7 +64,7 @@ func TestBroadcaster_BroadcastAndSubscribe(t *testing.T) {
 
 	_, eventCh := broadcaster.Subscribe("")
 
-	testEvent := newTestEvent(42, func(e *Event) {
+	testEvent := newTestEvent(42, func(e *daemonapi.Event) {
 		e.Repo = "/path/to/repo"
 		e.Agent = "test-agent"
 	})
@@ -76,9 +78,9 @@ func TestBroadcaster_QueueSubscriberKeepsBurst(t *testing.T) {
 	b := NewBroadcaster()
 	_, queue := b.SubscribeQueue("repo-a")
 	for i := range 60 {
-		b.Broadcast(Event{JobID: int64(i), Repo: "repo-a"})
+		b.Broadcast(daemonapi.Event{JobID: int64(i), Repo: "repo-a"})
 	}
-	b.Broadcast(Event{Repo: "repo-b"})
+	b.Broadcast(daemonapi.Event{Repo: "repo-b"})
 	events := queue.Take()
 	require.Len(t, events, 60)
 	for i, event := range events {
@@ -88,14 +90,14 @@ func TestBroadcaster_QueueSubscriberKeepsBurst(t *testing.T) {
 
 func TestBroadcaster_StreamUpdatesCoalesceWithoutCrowdingLifecycle(t *testing.T) {
 	b := NewBroadcaster()
-	_, lifecycle, updates := b.SubscribeStream("", func(event Event) bool { return event.RepoID == 1 })
+	_, lifecycle, updates := b.SubscribeStream("", func(event daemonapi.Event) bool { return event.RepoID == 1 })
 	_, _, otherUpdates := b.SubscribeStream("repo-a", nil)
 	_, internal := b.Subscribe("")
 	for i := range 2 {
-		b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 1, Repo: "repo-a", JobID: int64(i)})
+		b.Broadcast(daemonapi.Event{Type: "review.updated", StreamOnly: true, RepoID: 1, Repo: "repo-a", JobID: int64(i)})
 	}
-	b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 2, Repo: "repo-b", JobID: 99})
-	b.Broadcast(Event{Type: "review.failed", Repo: "repo-a", JobID: 100})
+	b.Broadcast(daemonapi.Event{Type: "review.updated", StreamOnly: true, RepoID: 2, Repo: "repo-b", JobID: 99})
+	b.Broadcast(daemonapi.Event{Type: "review.failed", Repo: "repo-a", JobID: 100})
 
 	assert.Equal(t, int64(1), requireEvent(t, updates).JobID)
 	assert.Equal(t, int64(1), requireEvent(t, otherUpdates).JobID)
@@ -108,7 +110,7 @@ func TestBroadcaster_StreamUpdatesCoalesceWithoutCrowdingLifecycle(t *testing.T)
 		var writers sync.WaitGroup
 		for i := range 20 {
 			writers.Go(func() {
-				b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 1, Repo: "repo-a", JobID: int64(i)})
+				b.Broadcast(daemonapi.Event{Type: "review.updated", StreamOnly: true, RepoID: 1, Repo: "repo-a", JobID: int64(i)})
 			})
 		}
 		writers.Wait()
@@ -123,9 +125,9 @@ func TestStreamEventsWithRepoFilter(t *testing.T) {
 
 	_, eventCh := broadcaster.Subscribe("/path/to/repo1")
 
-	broadcaster.Broadcast(newTestEvent(1, func(e *Event) { e.Repo = "/path/to/repo1"; e.SHA = "sha1" }))
-	broadcaster.Broadcast(newTestEvent(2, func(e *Event) { e.Repo = "/path/to/repo2"; e.SHA = "sha2"; e.Verdict = "F" }))
-	broadcaster.Broadcast(newTestEvent(3, func(e *Event) { e.Repo = "/path/to/repo1"; e.SHA = "sha3" }))
+	broadcaster.Broadcast(newTestEvent(1, func(e *daemonapi.Event) { e.Repo = "/path/to/repo1"; e.SHA = "sha1" }))
+	broadcaster.Broadcast(newTestEvent(2, func(e *daemonapi.Event) { e.Repo = "/path/to/repo2"; e.SHA = "sha2"; e.Verdict = "F" }))
+	broadcaster.Broadcast(newTestEvent(3, func(e *daemonapi.Event) { e.Repo = "/path/to/repo1"; e.SHA = "sha3" }))
 
 	// Should receive only events for repo1 (JobID 1 and 3)
 	e1 := requireEvent(t, eventCh)
@@ -162,7 +164,7 @@ func TestBroadcaster_MultiSubscriber(t *testing.T) {
 	_, chRepo1 := broadcaster.Subscribe("/path/to/repo1")
 	_, chRepo2 := broadcaster.Subscribe("/path/to/repo2")
 
-	broadcaster.Broadcast(newTestEvent(123, func(e *Event) { e.Repo = "/path/to/repo1" }))
+	broadcaster.Broadcast(newTestEvent(123, func(e *daemonapi.Event) { e.Repo = "/path/to/repo1" }))
 
 	// catch-all should receive
 	e1 := requireEvent(t, chAll)
@@ -222,12 +224,12 @@ func TestBroadcaster_NonBlockingBroadcast(t *testing.T) {
 		const testBufferSize = 10 // Must match channel buffer size in NewBroadcaster
 
 		for i := range testBufferSize {
-			b.Broadcast(Event{JobID: int64(i)})
+			b.Broadcast(daemonapi.Event{JobID: int64(i)})
 		}
 
 		done := make(chan struct{}, 1)
 		go func() {
-			b.Broadcast(Event{JobID: 999})
+			b.Broadcast(daemonapi.Event{JobID: 999})
 			done <- struct{}{}
 		}()
 		synctest.Wait()

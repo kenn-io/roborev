@@ -12,6 +12,7 @@ import (
 	"time"
 	"uuid"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -131,7 +132,7 @@ func (s *Server) newBrowserHandler(
 					writeBrowserError(w, http.StatusForbidden, "invalid_origin")
 					return
 				}
-				if err := sessions.CheckCSRF(tab, request.Header.Get(WebCSRFHeader)); err != nil {
+				if err := sessions.CheckCSRF(tab, request.Header.Get(daemonapi.WebCSRFHeader)); err != nil {
 					writeBrowserError(w, http.StatusForbidden, "csrf_invalid")
 					return
 				}
@@ -150,7 +151,7 @@ func (s *Server) newBrowserHandler(
 			}
 			w.Header().Set("Cache-Control", "private, no-store")
 			w.Header().Add("Vary", "Cookie")
-			w.Header().Add("Vary", WebSessionHeader)
+			w.Header().Add("Vary", daemonapi.WebSessionHeader)
 			authenticated := request.WithContext(context.WithValue(
 				requestContext, browserPrincipalContextKey{}, principal,
 			))
@@ -534,7 +535,7 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 			writeBrowserError(w, http.StatusUnauthorized, "web_session_required")
 			return
 		}
-		if err := sessions.CheckCSRF(tab, request.Header.Get(WebCSRFHeader)); err != nil {
+		if err := sessions.CheckCSRF(tab, request.Header.Get(daemonapi.WebCSRFHeader)); err != nil {
 			writeBrowserError(w, http.StatusForbidden, "csrf_invalid")
 			return
 		}
@@ -573,7 +574,7 @@ func authenticateBrowserRequest(request *http.Request, sessions *BrowserSessionM
 	if err != nil {
 		return BrowserPrincipal{}, "", "", ErrWebSessionRequired
 	}
-	tab := request.Header.Get(WebSessionHeader)
+	tab := request.Header.Get(daemonapi.WebSessionHeader)
 	principal, err := sessions.Authenticate(cookie.Value, tab)
 	return principal, cookie.Value, tab, err
 }
@@ -593,14 +594,14 @@ func writeBrowserSessionStatus(w http.ResponseWriter, request *http.Request, pol
 }
 
 func writeBrowserCredentials(w http.ResponseWriter, credentials SessionCredentials) {
-	writeBrowserJSON(w, http.StatusOK, WebSessionCredentials{
+	writeBrowserJSON(w, http.StatusOK, daemonapi.WebSessionCredentials{
 		Session: credentials.Tab, CSRF: credentials.CSRF, ExpiresAt: credentials.Expires,
 		Capabilities: webSessionCapabilities(credentials.Principal),
 	})
 }
 
-func webSessionCapabilities(principal BrowserPrincipal) WebSessionCapabilities {
-	return WebSessionCapabilities{
+func webSessionCapabilities(principal BrowserPrincipal) daemonapi.WebSessionCapabilities {
+	return daemonapi.WebSessionCapabilities{
 		CancelAnyJob: principal.Local, CancelReviewJob: true, RerunJob: principal.Local, EditSettings: principal.Local,
 	}
 }

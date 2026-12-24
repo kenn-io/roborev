@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"testing"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -17,8 +18,8 @@ import (
 // the production log with test events and confusing running TUIs.
 func TestMain(m *testing.M) {
 	if testutil.RuntimeWriterMain(func() (string, error) {
-		err := WriteRuntime(DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, nil, "test", nil)
-		return RuntimePath(), err
+		err := daemonapi.WriteRuntime(daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, nil, "test", nil)
+		return daemonapi.RuntimePath(), err
 	}) {
 		return
 	}

@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // agentView is one agent's availability from where reviews actually run: the
@@ -210,7 +211,7 @@ func checkDoctorReviewAgents(env *doctorEnv) ([]doctorCheck, map[string]bool) {
 
 // reviewPanels returns the daemon's panel plans, or plans them in this
 // process when the daemon cannot be asked.
-func (env *doctorEnv) reviewPanels() ([]daemon.DoctorPanel, string) {
+func (env *doctorEnv) reviewPanels() ([]daemonapi.DoctorPanel, string) {
 	if env.daemonAgents != nil {
 		return env.daemonAgents.Panels, env.daemonAgents.PanelsError
 	}
@@ -228,7 +229,7 @@ var doctorPanelUses = map[string]string{"post_commit": "post-commit reviews", "m
 // synthesis agent runs strictly: its configured agent or backup. Only the
 // panel as currently configured is checked; panels change over time, so
 // doctor never compares them with the settings frozen on earlier runs.
-func checkDoctorPanel(env *doctorEnv, p daemon.DoctorPanel) doctorCheck {
+func checkDoctorPanel(env *doctorEnv, p daemonapi.DoctorPanel) doctorCheck {
 	var uses []string
 	for _, u := range p.UsedFor {
 		uses = append(uses, doctorPanelUses[u])

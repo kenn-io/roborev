@@ -5,12 +5,13 @@ import (
 	"net"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // PreparedStartup holds the listener and endpoint validated before replacing
 // another daemon that uses the same data directory.
 type PreparedStartup struct {
-	endpoint        DaemonEndpoint
+	endpoint        daemonapi.DaemonEndpoint
 	listener        net.Listener
 	socketActivated bool
 }
@@ -23,7 +24,7 @@ func PrepareStartup(cfg *config.Config) (*PreparedStartup, error) {
 	}
 	socketActivated := listener != nil
 	if !socketActivated {
-		endpoint, err = ParseEndpoint(cfg.ServerAddr)
+		endpoint, err = daemonapi.ParseEndpoint(cfg.ServerAddr)
 		if err != nil {
 			return nil, err
 		}
@@ -34,12 +35,12 @@ func PrepareStartup(cfg *config.Config) (*PreparedStartup, error) {
 		}
 	}
 	if endpoint.IsUnix() && !socketActivated {
-		if err := checkUnixSocketDirectory(endpoint); err != nil {
+		if err := daemonapi.CheckUnixSocketDirectory(endpoint); err != nil {
 			return nil, err
 		}
 	}
 	if !endpoint.IsUnix() && cfg.DaemonTLS.Enabled() {
-		if _, err := clientTLSConfig(cfg.DaemonTLS); err != nil {
+		if _, err := daemonapi.ClientTLSConfig(cfg.DaemonTLS); err != nil {
 			closeListenerOnError()
 			return nil, err
 		}
@@ -78,9 +79,9 @@ func WithPreparedStartup(prepared *PreparedStartup) ServerOption {
 	}
 }
 
-func prepareListenerTLS(endpoint DaemonEndpoint, settings config.DaemonTLSConfig) (*tls.Config, error) {
+func prepareListenerTLS(endpoint daemonapi.DaemonEndpoint, settings config.DaemonTLSConfig) (*tls.Config, error) {
 	if endpoint.IsUnix() || !settings.Enabled() {
 		return nil, nil
 	}
-	return serverTLSConfig(settings)
+	return daemonapi.ServerTLSConfig(settings)
 }

@@ -16,6 +16,7 @@ import (
 	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katafake"
 	"go.kenn.io/roborev/internal/kata/katatest"
@@ -25,7 +26,7 @@ import (
 
 func TestKataCreateRequestFailed(t *testing.T) {
 	hook := config.HookConfig{Type: "kata"}
-	event := Event{Type: "review.failed", JobID: 7, RepoName: "myrepo", SHA: "abc123def456", Agent: "codex", Error: "boom", TS: time.Unix(1700000000, 0).UTC()}
+	event := daemonapi.Event{Type: "review.failed", JobID: 7, RepoName: "myrepo", SHA: "abc123def456", Agent: "codex", Error: "boom", TS: time.Unix(1700000000, 0).UTC()}
 
 	req, ok := kataCreateRequest(hook, event, kataCommit{})
 	require.True(t, ok)
@@ -43,7 +44,7 @@ func TestKataCreateRequestFailed(t *testing.T) {
 func TestKataCreateRequestPrefersUUID(t *testing.T) {
 	hook := config.HookConfig{Type: "kata"}
 	jobUUID := testUUID("uuid-abc")
-	event := Event{Type: "review.failed", JobID: 7, JobUUID: &jobUUID, SHA: "deadbeef"}
+	event := daemonapi.Event{Type: "review.failed", JobID: 7, JobUUID: &jobUUID, SHA: "deadbeef"}
 	req, ok := kataCreateRequest(hook, event, kataCommit{})
 	require.True(t, ok)
 	assert.Equal(t, "roborev:job:"+jobUUID.String()+":review.failed", req.IdempotencyKey) //nolint:forbidigo // Kata idempotency key text boundary.
@@ -52,7 +53,7 @@ func TestKataCreateRequestPrefersUUID(t *testing.T) {
 func TestKataCreateRequestFindings(t *testing.T) {
 	p := 4
 	hook := config.HookConfig{Type: "kata", Project: "proj", Labels: []string{"team"}, Priority: &p}
-	event := Event{Type: "review.completed", Verdict: "F", JobID: 9, RepoName: "r", SHA: "deadbeef", Findings: "## Bug\nbad"}
+	event := daemonapi.Event{Type: "review.completed", Verdict: "F", JobID: 9, RepoName: "r", SHA: "deadbeef", Findings: "## Bug\nbad"}
 
 	req, ok := kataCreateRequest(hook, event, kataCommit{})
 	require.True(t, ok)
@@ -66,12 +67,12 @@ func TestKataCreateRequestFindings(t *testing.T) {
 }
 
 func TestKataCreateRequestPassingSkipped(t *testing.T) {
-	_, ok := kataCreateRequest(config.HookConfig{Type: "kata"}, Event{Type: "review.completed", Verdict: "P", JobID: 1}, kataCommit{})
+	_, ok := kataCreateRequest(config.HookConfig{Type: "kata"}, daemonapi.Event{Type: "review.completed", Verdict: "P", JobID: 1}, kataCommit{})
 	assert.False(t, ok)
 }
 
 func TestKataHookBodyTruncated(t *testing.T) {
-	event := Event{Type: "review.completed", Verdict: "F", JobID: 2, SHA: "s", Findings: strings.Repeat("x", kataHookMaxBodyBytes*2)}
+	event := daemonapi.Event{Type: "review.completed", Verdict: "F", JobID: 2, SHA: "s", Findings: strings.Repeat("x", kataHookMaxBodyBytes*2)}
 	req, ok := kataCreateRequest(config.HookConfig{Type: "kata"}, event, kataCommit{})
 	require.True(t, ok)
 	assert.LessOrEqual(t, len(req.Body), kataHookMaxBodyBytes+64)
@@ -86,7 +87,7 @@ func TestRunKataHookCreatesAndLogs(t *testing.T) {
 		newKataClient: func(string) kata.Client { return fake },
 	}
 	hr.wg.Add(1)
-	hr.runKataHook(config.HookConfig{Type: "kata", Project: "p"}, Event{Type: "review.failed", JobID: 5, SHA: "x"}, t.TempDir())
+	hr.runKataHook(config.HookConfig{Type: "kata", Project: "p"}, daemonapi.Event{Type: "review.failed", JobID: 5, SHA: "x"}, t.TempDir())
 
 	require.Len(t, fake.CreateReqs, 1)
 	assert.Equal(t, "kata hook: created issue new1 (job 5)\n", buf.String())
@@ -106,7 +107,7 @@ func TestRunKataHookLogsReturnedAuthor(t *testing.T) {
 			fake := &katatest.FakeClient{CreateResult: kata.CreateResult{ShortID: "new1", Reused: tc.reused, Attribution: kata.Attribution{Author: tc.author}}}
 			hr := &HookRunner{logger: log.New(&buf, "", 0), newKataClient: func(string) kata.Client { return fake }}
 			hr.wg.Add(1)
-			hr.runKataHook(config.HookConfig{Type: "kata", Project: "p"}, Event{Type: "review.failed", JobID: 5, SHA: "x"}, t.TempDir())
+			hr.runKataHook(config.HookConfig{Type: "kata", Project: "p"}, daemonapi.Event{Type: "review.failed", JobID: 5, SHA: "x"}, t.TempDir())
 			require.Len(t, fake.CreateReqs, 1)
 			assert.Equal(t, tc.want+"\n", buf.String())
 		})
@@ -121,7 +122,7 @@ func TestRunKataHookLogsNoBinding(t *testing.T) {
 		newKataClient: func(string) kata.Client { return fake },
 	}
 	hr.wg.Add(1)
-	hr.runKataHook(config.HookConfig{Type: "kata"}, Event{Type: "review.failed", JobID: 5, SHA: "x"}, t.TempDir())
+	hr.runKataHook(config.HookConfig{Type: "kata"}, daemonapi.Event{Type: "review.failed", JobID: 5, SHA: "x"}, t.TempDir())
 
 	assert.Empty(t, fake.CreateReqs, "must not create without a binding")
 	assert.Contains(t, buf.String(), "no .kata.toml binding")
@@ -129,7 +130,7 @@ func TestRunKataHookLogsNoBinding(t *testing.T) {
 
 // runKataHookFor files the event through runKataHook in repoDir and returns
 // the requests the fake Kata client received.
-func runKataHookFor(t *testing.T, event Event, repoDir string) []kata.CreateReq {
+func runKataHookFor(t *testing.T, event daemonapi.Event, repoDir string) []kata.CreateReq {
 	t.Helper()
 	var buf strings.Builder
 	fake := &katatest.FakeClient{CreateResult: kata.CreateResult{ShortID: "new1"}}
@@ -147,7 +148,7 @@ func TestRunKataHookPreservesUTF8Subject(t *testing.T) {
 	sha := repo.CommitFile("app.txt", "one\n", "Actualiser le café")
 	repo.Run("config", "i18n.logOutputEncoding", "ISO-8859-1")
 
-	reqs := runKataHookFor(t, Event{Type: "review.completed", Verdict: "F", JobID: 9, RepoName: "api", SHA: sha}, repo.Path())
+	reqs := runKataHookFor(t, daemonapi.Event{Type: "review.completed", Verdict: "F", JobID: 9, RepoName: "api", SHA: sha}, repo.Path())
 	require.Len(t, reqs, 1)
 	assert.Equal(t, "Review findings for api ("+sha[:7]+"): Actualiser le café", reqs[0].Title)
 }
@@ -158,7 +159,7 @@ func TestRunKataHookLinksLandedCommitAndPullRequest(t *testing.T) {
 	landed := repo.CommitFile("app.txt", "two\n", "fix(api): validate input (#42)")
 	repo.Run("remote", "add", "origin", "https://x-access-token:hidden-secret@github.com/acme/api.git")
 
-	reqs := runKataHookFor(t, Event{
+	reqs := runKataHookFor(t, daemonapi.Event{
 		Type: "review.completed", Verdict: "F", JobID: 9, RepoName: "api",
 		SHA: parent + ".." + landed, PanelRole: storage.PanelRoleSynthesis,
 		Source: storage.JobSourceCIBranch, Findings: "- [P1] Missing validation",
@@ -189,7 +190,7 @@ func TestRunKataHookKeysLandedCommitIssuesByCommit(t *testing.T) {
 	require.NoError(t, err, "%s", out)
 
 	file := func(run, source, name, repoPath string) kata.CreateReq {
-		reqs := runKataHookFor(t, Event{
+		reqs := runKataHookFor(t, daemonapi.Event{
 			Type: "review.completed", Verdict: "F", JobID: 9, JobUUID: testUUIDPtr(run),
 			Repo: repoPath, RepoName: name,
 			SHA: parent + ".." + landed, PanelRole: storage.PanelRoleSynthesis, Source: source,
@@ -217,7 +218,7 @@ func TestRunKataHookLinksMergeCommitPullRequest(t *testing.T) {
 	landed := repo.CommitFile("app.txt", "two\n", "Merge pull request #7 from acme/feature")
 	repo.Run("remote", "add", "origin", "git@github.com:acme/api.git")
 
-	reqs := runKataHookFor(t, Event{Type: "review.completed", Verdict: "F", JobID: 9, SHA: landed}, repo.Path())
+	reqs := runKataHookFor(t, daemonapi.Event{Type: "review.completed", Verdict: "F", JobID: 9, SHA: landed}, repo.Path())
 	require.Len(t, reqs, 1)
 	assert.Contains(t, reqs[0].Body, "- pull request: https://github.com/acme/api/pull/7\n")
 }
@@ -227,7 +228,7 @@ func TestRunKataHookOmitsLinksForOtherHosts(t *testing.T) {
 	landed := repo.CommitFile("app.txt", "one\n", "change (#3)")
 	repo.Run("remote", "add", "origin", "https://git.example.org/acme/api.git")
 
-	reqs := runKataHookFor(t, Event{Type: "review.completed", Verdict: "F", JobID: 9, SHA: landed}, repo.Path())
+	reqs := runKataHookFor(t, daemonapi.Event{Type: "review.completed", Verdict: "F", JobID: 9, SHA: landed}, repo.Path())
 	require.Len(t, reqs, 1)
 	assert.NotContains(t, reqs[0].Body, "link:")
 	assert.NotContains(t, reqs[0].Body, "pull request:")
@@ -235,15 +236,15 @@ func TestRunKataHookOmitsLinksForOtherHosts(t *testing.T) {
 }
 
 func TestRunKataHookFilesPanelResultOnce(t *testing.T) {
-	member := Event{Type: "review.completed", Verdict: "F", JobID: 3, SHA: "x", PanelRole: storage.PanelRoleMember}
+	member := daemonapi.Event{Type: "review.completed", Verdict: "F", JobID: 3, SHA: "x", PanelRole: storage.PanelRoleMember}
 	assert.Empty(t, runKataHookFor(t, member, t.TempDir()), "a member's findings arrive through the synthesis")
-	failedMember := Event{Type: "review.failed", JobID: 4, SHA: "x", PanelRole: storage.PanelRoleMember, Error: "boom"}
+	failedMember := daemonapi.Event{Type: "review.failed", JobID: 4, SHA: "x", PanelRole: storage.PanelRoleMember, Error: "boom"}
 	assert.Empty(t, runKataHookFor(t, failedMember, t.TempDir()))
 
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("app.txt", "one\n", "initial")
 	missing := strings.Repeat("0123456789", 4)
-	synthesis := Event{
+	synthesis := daemonapi.Event{
 		Type: "review.completed", Verdict: "F", JobID: 5, RepoName: "api",
 		SHA: missing, PanelRole: storage.PanelRoleSynthesis,
 	}
@@ -270,7 +271,7 @@ func TestPanelFailureSummaryReachesOnlyIssueHooks(t *testing.T) {
 	fake := &katatest.FakeClient{CreateResult: kata.CreateResult{ShortID: "new1"}}
 	hr.newKataClient = func(string) kata.Client { return fake }
 
-	broadcaster.Broadcast(Event{
+	broadcaster.Broadcast(daemonapi.Event{
 		Type: "review.failed", JobID: 8, SHA: "x", Repo: t.TempDir(),
 		PanelRole: storage.PanelRoleSynthesis, Error: "all review agents failed",
 		SuppressHooks: true, PanelFailureSummary: true,
@@ -349,7 +350,7 @@ func TestKataHookProjectPrecedence(t *testing.T) {
 			var buf strings.Builder
 			hr := newKataHookRunner(t, kataConnectionConfig(fake), log.New(&buf, "", 0))
 			hr.wg.Add(1)
-			hr.runKataHook(config.HookConfig{Type: "kata", Project: tt.hookProject}, Event{Type: "review.failed", JobID: 5, SHA: "x"}, tt.workdir)
+			hr.runKataHook(config.HookConfig{Type: "kata", Project: tt.hookProject}, daemonapi.Event{Type: "review.failed", JobID: 5, SHA: "x"}, tt.workdir)
 			var posts []string
 			var issuePosts []katafake.Request
 			projectReads := 0
@@ -392,7 +393,7 @@ func TestKataHookWithABrokenConnectionFailsVisiblyAndNeverShellsOut(t *testing.T
 	var buf strings.Builder
 	hr := newKataHookRunner(t, cfg, log.New(&buf, "", 0))
 	hr.wg.Add(1)
-	hr.runKataHook(config.HookConfig{Type: "kata", Project: "p"}, Event{Type: "review.failed", JobID: 5, SHA: "x"}, t.TempDir())
+	hr.runKataHook(config.HookConfig{Type: "kata", Project: "p"}, daemonapi.Event{Type: "review.failed", JobID: 5, SHA: "x"}, t.TempDir())
 	assert.Contains(t, buf.String(), "kata hook error")
 	assert.Contains(t, buf.String(), "api_key_file")
 	assert.NoFileExists(t, marker)

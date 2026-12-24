@@ -20,6 +20,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
@@ -108,7 +109,7 @@ func TestMCPEndpointServesInProcessBackend(t *testing.T) {
 	}
 	telemetryClient := &fakeTelemetryClient{enabled: true}
 	server.SetTelemetry(telemetryClient)
-	server.browserRuntime = &BrowserRuntimeInfo{Origin: "https://reviews.example", WebBasePath: "/team"}
+	server.browserRuntime = &daemonapi.BrowserRuntimeInfo{Origin: "https://reviews.example", WebBasePath: "/team"}
 	repoPath := filepath.ToSlash(t.TempDir())
 	job := seedCompletedReview(t, db, repoPath)
 
@@ -279,13 +280,13 @@ func TestMCPBackendListJobsMatchesHTTPDefaults(t *testing.T) {
 func TestPingAdvertisesMCPURLOnlyForEnabledTCPListeners(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	tcp := DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
-	unix := DaemonEndpoint{Network: "unix", Address: "/tmp/roborev.sock"}
+	tcp := daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
+	unix := daemonapi.DaemonEndpoint{Network: "unix", Address: "/tmp/roborev.sock"}
 	assert.Equal("http://127.0.0.1:7373/mcp", mcpURLForEndpoint(true, tcp, false))
 	assert.Equal("https://127.0.0.1:7373/mcp", mcpURLForEndpoint(true, tcp, true))
 	assert.Empty(mcpURLForEndpoint(false, tcp, false))
 	assert.Empty(mcpURLForEndpoint(true, unix, false))
-	assert.Empty(mcpURLForEndpoint(true, DaemonEndpoint{}, false))
+	assert.Empty(mcpURLForEndpoint(true, daemonapi.DaemonEndpoint{}, false))
 
 	server, _ := newMCPTestServer(t, true)
 	server.endpointMu.Lock()
@@ -295,7 +296,7 @@ func TestPingAdvertisesMCPURLOnlyForEnabledTCPListeners(t *testing.T) {
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, req)
 	require.Equal(http.StatusOK, w.Code)
-	var ping PingInfo
+	var ping daemonapi.PingInfo
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &ping))
 	assert.Equal("http://127.0.0.1:7373/mcp", ping.MCPURL)
 
@@ -315,19 +316,19 @@ func TestProbeDaemonPingKeepsMCPURL(t *testing.T) {
 	server, _ := newMCPTestServer(t, true)
 	httpSrv := httptest.NewServer(server.httpServer.Handler)
 	t.Cleanup(httpSrv.Close)
-	ep, err := ParseEndpoint(strings.TrimPrefix(httpSrv.URL, "http://"))
+	ep, err := daemonapi.ParseEndpoint(strings.TrimPrefix(httpSrv.URL, "http://"))
 	require.NoError(err)
 	server.endpointMu.Lock()
 	server.endpoint = ep
 	server.endpointMu.Unlock()
 
-	ping, err := ProbeDaemonPing(ep, 2*time.Second)
+	ping, err := daemonapi.ProbeDaemonPing(ep, 2*time.Second)
 	require.NoError(err)
-	assert.Equal(daemonServiceName, ping.Service)
+	assert.Equal(daemonapi.DaemonServiceName, ping.Service)
 	assert.Equal(os.Getpid(), ping.PID)
 	assert.Equal(httpSrv.URL+mcpserver.HTTPPath, ping.MCPURL)
 
-	_, err = ProbeDaemonPing(DaemonEndpoint{Network: "tcp", Address: "10.0.0.1:7373"}, time.Second)
+	_, err = daemonapi.ProbeDaemonPing(daemonapi.DaemonEndpoint{Network: "tcp", Address: "10.0.0.1:7373"}, time.Second)
 	assert.Error(err, "non-loopback addresses are refused")
 }
 
@@ -525,12 +526,12 @@ func TestReviewBrowserURLsInAPIResponses(t *testing.T) {
 	require.EqualValues(t, 1, job.ID)
 	for _, tc := range []struct {
 		name    string
-		runtime *BrowserRuntimeInfo
+		runtime *daemonapi.BrowserRuntimeInfo
 		want    string
 	}{
 		{name: "disabled"},
-		{name: "local", runtime: &BrowserRuntimeInfo{Origin: "http://127.0.0.1:7400"}, want: "http://127.0.0.1:7400/reviews/1"},
-		{name: "mounted", runtime: &BrowserRuntimeInfo{Origin: "https://reviews.example", WebBasePath: "/team"}, want: "https://reviews.example/team/reviews/1"},
+		{name: "local", runtime: &daemonapi.BrowserRuntimeInfo{Origin: "http://127.0.0.1:7400"}, want: "http://127.0.0.1:7400/reviews/1"},
+		{name: "mounted", runtime: &daemonapi.BrowserRuntimeInfo{Origin: "https://reviews.example", WebBasePath: "/team"}, want: "https://reviews.example/team/reviews/1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server.browserRuntime = tc.runtime

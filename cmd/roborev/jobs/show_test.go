@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
@@ -86,8 +87,8 @@ func TestShowOpenFailedReviewHint(t *testing.T) {
 					Job:         &storage.ReviewJob{ID: 7, JobType: storage.JobTypeReview},
 				})
 				ep := lifecycle.GetDaemonEndpoint()
-				lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-					return &daemon.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
+				lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
+					return &daemonapi.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
 				}
 				args := []string{"job", "show", "--job", "7"}
 				content := "Finding"
@@ -138,8 +139,8 @@ func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	clitest.DaemonFromHandler(t, server.Handler())
 	ep := lifecycle.GetDaemonEndpoint()
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
+		return &daemonapi.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
 	}
 
 	repo, err := db.GetOrCreateRepo(t.TempDir())
@@ -288,8 +289,8 @@ func TestShowHintFollowupTargetsSelectedDaemon(t *testing.T) {
 			}
 			defaultServer := httptest.NewServer(handler("unrelated review", defaultWrites))
 			t.Cleanup(defaultServer.Close)
-			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-				return &daemon.RuntimeInfo{Network: "tcp", Address: strings.TrimPrefix(defaultServer.URL, "http://"), Version: version.Version}, nil
+			lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
+				return &daemonapi.RuntimeInfo{Network: "tcp", Address: strings.TrimPrefix(defaultServer.URL, "http://"), Version: version.Version}, nil
 			}
 			selected := httptest.NewUnstartedServer(handler("selected review", selectedWrites))
 			addr := ""
@@ -989,7 +990,7 @@ func TestActiveJobWaitHintServer(t *testing.T) {
 	t.Cleanup(func() { lifecycle.ServerAddr = oldAddr })
 	for _, addr := range []string{"127.0.0.1:7374", "unix:///tmp/review's socket", "https://example.org/history"} {
 		t.Run(addr, func(t *testing.T) {
-			ep, err := daemon.ParseEndpoint(addr)
+			ep, err := daemonapi.ParseEndpoint(addr)
 			require.NoError(t, err)
 			lifecycle.ServerAddr = addr
 			exit, ok := errors.AsType[*cli.ExitError](jobWithoutReviewError(&storage.ReviewJob{ID: 7, Status: storage.JobStatusRunning}, session.FollowupCommand(ep)))

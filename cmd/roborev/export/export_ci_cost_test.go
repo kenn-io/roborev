@@ -15,7 +15,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -133,13 +133,13 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 			databaseID, idErr := db.GetDatabaseID()
 			assert.NoError(t, idErr)
 			w.Header().Set("Content-Type", "application/json")
-			assert.NoError(t, json.NewEncoder(w).Encode(daemon.ExportCICostDocument{
+			assert.NoError(t, json.NewEncoder(w).Encode(daemonapi.ExportCICostDocument{
 				SchemaVersion: 1,
 				Tool:          "roborev",
 				ToolVersion:   "test",
 				GeneratedAt:   "2026-08-07T12:00:00Z",
 				DatabaseID:    databaseID,
-				Window: daemon.ExportReviewsWindow{
+				Window: daemonapi.ExportReviewsWindow{
 					Field: "finished_at", Since: windowSince,
 				},
 				Truncated:  page.Truncated,
@@ -150,7 +150,7 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 	})
 
 	output := runExportCmd(t, "ci-costs", "--since", "2026-08-01")
-	var doc daemon.ExportCICostDocument
+	var doc daemonapi.ExportCICostDocument
 	require.NoError(t, json.Unmarshal([]byte(output), &doc))
 	assert.Equal(t, 2, callCount)
 	require.NotNil(t, doc.Window.Since)

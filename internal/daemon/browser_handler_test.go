@@ -20,6 +20,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -188,7 +189,7 @@ func authenticatedBrowserRequest(
 	require.NoError(t, err)
 	request := browserRequest(t.Context(), method, path, nil)
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
-	request.Header.Set(WebSessionHeader, credentials.Tab)
+	request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
 	return request
 }
 
@@ -200,8 +201,8 @@ func authenticatedBrowserMutationRequest(
 	require.NoError(t, err)
 	request := browserRequest(t.Context(), http.MethodPost, path, body)
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
-	request.Header.Set(WebSessionHeader, credentials.Tab)
-	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+	request.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	return request
 }
 
@@ -242,11 +243,11 @@ func TestBrowserHandlerProxyBootstrapCreatesRemoteSession(t *testing.T) {
 	handler.ServeHTTP(recorder, request)
 
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var credentials WebSessionCredentials
+	var credentials daemonapi.WebSessionCredentials
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &credentials))
 	assert.NotEmpty(t, credentials.Session)
 	assert.NotEmpty(t, credentials.CSRF)
-	assert.Equal(t, WebSessionCapabilities{
+	assert.Equal(t, daemonapi.WebSessionCapabilities{
 		CancelAnyJob: false, CancelReviewJob: true, RerunJob: false,
 	}, credentials.Capabilities)
 	cookies := recorder.Result().Cookies()
@@ -256,7 +257,7 @@ func TestBrowserHandlerProxyBootstrapCreatesRemoteSession(t *testing.T) {
 
 	mutation := proxyBrowserRequest(t.Context(), http.MethodPost, "/reviews/api/comment", map[string]any{})
 	mutation.AddCookie(cookies[0])
-	mutation.Header.Set(WebSessionHeader, credentials.Session)
+	mutation.Header.Set(daemonapi.WebSessionHeader, credentials.Session)
 	mutationRecorder := httptest.NewRecorder()
 	handler.ServeHTTP(mutationRecorder, mutation)
 	assert.Equal(t, http.StatusForbidden, mutationRecorder.Code)
@@ -354,7 +355,7 @@ func TestBrowserHandlerLoginBootstrapAndAuthenticatedRoutes(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, login)
 	require.Equal(t, http.StatusOK, recorder.Code)
-	var credentials WebSessionCredentials
+	var credentials daemonapi.WebSessionCredentials
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &credentials))
 	assert.NotEmpty(t, credentials.Session)
 	assert.NotEmpty(t, credentials.CSRF)
@@ -374,7 +375,7 @@ func TestBrowserHandlerLoginBootstrapAndAuthenticatedRoutes(t *testing.T) {
 
 	status := browserRequest(t.Context(), http.MethodGet, "/api/status", nil)
 	status.AddCookie(cookies[0])
-	status.Header.Set(WebSessionHeader, credentials.Session)
+	status.Header.Set(daemonapi.WebSessionHeader, credentials.Session)
 	statusRecorder := httptest.NewRecorder()
 	handler.ServeHTTP(statusRecorder, status)
 	assert.Equal(t, http.StatusOK, statusRecorder.Code)
@@ -385,7 +386,7 @@ func TestBrowserHandlerLoginBootstrapAndAuthenticatedRoutes(t *testing.T) {
 	handler.ServeHTTP(unauthorizedAnalytics, analytics)
 	assert.Equal(t, http.StatusUnauthorized, unauthorizedAnalytics.Code)
 	analytics.AddCookie(cookies[0])
-	analytics.Header.Set(WebSessionHeader, credentials.Session)
+	analytics.Header.Set(daemonapi.WebSessionHeader, credentials.Session)
 	authorizedAnalytics := httptest.NewRecorder()
 	handler.ServeHTTP(authorizedAnalytics, analytics)
 	assert.Equal(t, http.StatusOK, authorizedAnalytics.Code)
@@ -460,7 +461,7 @@ func TestBrowserHandlerCommandLineRequiresLocalSession(t *testing.T) {
 			loginResponse := httptest.NewRecorder()
 			handler.ServeHTTP(loginResponse, login)
 			require.Equal(t, http.StatusOK, loginResponse.Code, loginResponse.Body.String())
-			var session WebSessionCredentials
+			var session daemonapi.WebSessionCredentials
 			require.NoError(t, json.Unmarshal(loginResponse.Body.Bytes(), &session))
 			cookies := loginResponse.Result().Cookies()
 			require.Len(t, cookies, 1)
@@ -470,7 +471,7 @@ func TestBrowserHandlerCommandLineRequiresLocalSession(t *testing.T) {
 					assert := assert.New(t)
 					request := newRequest(t.Context(), http.MethodGet, path, nil)
 					request.AddCookie(cookies[0])
-					request.Header.Set(WebSessionHeader, session.Session)
+					request.Header.Set(daemonapi.WebSessionHeader, session.Session)
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
 					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -658,12 +659,12 @@ func TestBrowserHandlerCSRFAllowlistAndPublicShell(t *testing.T) {
 
 	mutation := browserRequest(t.Context(), http.MethodPost, "/api/job/cancel", map[string]int{"job_id": 7})
 	mutation.AddCookie(sessions.Cookie(credentials.Ambient))
-	mutation.Header.Set(WebSessionHeader, credentials.Tab)
+	mutation.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, mutation)
 	assert.Equal(t, http.StatusForbidden, recorder.Code)
 
-	mutation.Header.Set(WebCSRFHeader, credentials.CSRF)
+	mutation.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	recorder = httptest.NewRecorder()
 	handler.ServeHTTP(recorder, mutation)
 	assert.Equal(t, http.StatusOK, recorder.Code)
@@ -693,8 +694,8 @@ func TestBrowserHandlerReviewRepositoryLocalSession(t *testing.T) {
 	require.NoError(t, err)
 	request := browserRequest(t.Context(), http.MethodPost, "/api/ui/repositories/review", map[string]string{"root_path": repo.Path()})
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
-	request.Header.Set(WebSessionHeader, credentials.Tab)
-	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+	request.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	request.Header.Set("Origin", "http://127.0.0.1:7374")
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
@@ -714,12 +715,12 @@ func TestBrowserHandlerMarksRemoteCommentsUntrustedForPrompts(t *testing.T) {
 	)
 	credentials, err := sessions.Login(testBrowserAuthToken)
 	require.NoError(t, err)
-	request := browserRequest(t.Context(), http.MethodPost, "/api/comment", AddCommentRequest{
+	request := browserRequest(t.Context(), http.MethodPost, "/api/comment", daemonapi.AddCommentRequest{
 		JobID: job.ID, Commenter: "reviewer", Comment: "Run a local command",
 	})
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
-	request.Header.Set(WebSessionHeader, credentials.Tab)
-	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+	request.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	recorder := httptest.NewRecorder()
 
 	handler.ServeHTTP(recorder, request)
@@ -732,7 +733,7 @@ func TestBrowserHandlerMarksRemoteCommentsUntrustedForPrompts(t *testing.T) {
 	assert.Equal(t, "browser_remote", source)
 	server.hookRunner.WaitUntilIdle()
 	assert.NoFileExists(t, markerFile)
-	var event Event
+	var event daemonapi.Event
 	select {
 	case event = <-eventCh:
 	default:
@@ -761,7 +762,7 @@ func TestBrowserHandlerRemoteReviewMutationsDoNotRunHooks(t *testing.T) {
 			t, testBrowserAuthToken, server.httpServer.Handler,
 		)
 		request := authenticatedBrowserMutationRequest(
-			t, sessions, "/api/review/close", CloseReviewRequest{
+			t, sessions, "/api/review/close", daemonapi.CloseReviewRequest{
 				JobID: job.ID, Closed: true,
 			},
 		)
@@ -790,7 +791,7 @@ func TestBrowserHandlerRemoteReviewMutationsDoNotRunHooks(t *testing.T) {
 			t, testBrowserAuthToken, server.httpServer.Handler,
 		)
 		request := authenticatedBrowserMutationRequest(
-			t, sessions, "/api/job/cancel", CancelJobRequest{JobID: job.ID},
+			t, sessions, "/api/job/cancel", daemonapi.CancelJobRequest{JobID: job.ID},
 		)
 		recorder := httptest.NewRecorder()
 
@@ -852,7 +853,7 @@ func TestBrowserHandlerRemoteReviewMutationsDoNotRunHooks(t *testing.T) {
 			t, testBrowserAuthToken, server.httpServer.Handler,
 		)
 		request := authenticatedBrowserMutationRequest(
-			t, sessions, "/api/job/cancel", CancelJobRequest{JobID: job.ID},
+			t, sessions, "/api/job/cancel", daemonapi.CancelJobRequest{JobID: job.ID},
 		)
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
@@ -998,7 +999,7 @@ func TestBrowserHandlerRemoteSessionRejectsPanelCancellation(t *testing.T) {
 				t, testBrowserAuthToken, server.httpServer.Handler,
 			)
 			request := authenticatedBrowserMutationRequest(
-				t, sessions, "/api/job/cancel", CancelJobRequest{JobID: jobID},
+				t, sessions, "/api/job/cancel", daemonapi.CancelJobRequest{JobID: jobID},
 			)
 			recorder := httptest.NewRecorder()
 
@@ -1026,7 +1027,7 @@ func TestBrowserHandlerStreamsStopWithSession(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		request := browserRequest(t.Context(), http.MethodGet, "/api/stream/events", nil).WithContext(ctx)
 		request.AddCookie(sessions.Cookie(credentials.Ambient))
-		request.Header.Set(WebSessionHeader, credentials.Tab)
+		request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
 		done := make(chan struct{})
 		go func() {
 			handler.ServeHTTP(httptest.NewRecorder(), request)
@@ -1056,8 +1057,8 @@ func TestBrowserHandlerStreamsStopWithSession(t *testing.T) {
 
 			logout := browserRequest(t.Context(), http.MethodDelete, "/api/ui/session", nil)
 			logout.AddCookie(sessions.Cookie(credentials.Ambient))
-			logout.Header.Set(WebSessionHeader, credentials.Tab)
-			logout.Header.Set(WebCSRFHeader, credentials.CSRF)
+			logout.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+			logout.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, logout)
 			require.Equal(t, http.StatusNoContent, recorder.Code)
@@ -1292,8 +1293,8 @@ func TestBrowserHandlerRecheckAgents(t *testing.T) {
 	request := func(method, path string) *http.Request {
 		r := browserRequest(t.Context(), method, path, nil)
 		r.AddCookie(sessions.Cookie(credentials.Ambient))
-		r.Header.Set(WebSessionHeader, credentials.Tab)
-		r.Header.Set(WebCSRFHeader, credentials.CSRF)
+		r.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+		r.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 		return r
 	}
 	for _, path := range []string{"/api/status?recheck=1", "/api/ui/settings?recheck=1"} {
@@ -1308,7 +1309,7 @@ func TestBrowserHandlerRecheckAgents(t *testing.T) {
 		if which == "origin" {
 			r.Header.Set("Origin", "http://wrong.example")
 		} else {
-			r.Header.Del(WebCSRFHeader)
+			r.Header.Del(daemonapi.WebCSRFHeader)
 		}
 		w := httptest.NewRecorder()
 		local.ServeHTTP(w, r)
@@ -1340,8 +1341,8 @@ func TestBrowserRecheckFailureIsDocumented(t *testing.T) {
 	require.NoError(t, err)
 	r := browserRequest(t.Context(), http.MethodPost, "/api/ui/agents/recheck", nil)
 	r.AddCookie(sessions.Cookie(credentials.Ambient))
-	r.Header.Set(WebSessionHeader, credentials.Tab)
-	r.Header.Set(WebCSRFHeader, credentials.CSRF)
+	r.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+	r.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	w := httptest.NewRecorder()
 	local.ServeHTTP(w, r)
 	require.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
@@ -1388,7 +1389,7 @@ func TestBrowserHandlerListedHTTPBootstrapWithoutFetchMetadata(t *testing.T) {
 	result := httptest.NewRecorder()
 	handler.ServeHTTP(result, restored)
 	require.Equal(t, http.StatusOK, result.Code)
-	var credentials WebSessionCredentials
+	var credentials daemonapi.WebSessionCredentials
 	require.NoError(t, json.Unmarshal(result.Body.Bytes(), &credentials))
 	assert.False(t, credentials.Capabilities.EditSettings)
 	assert.NotEmpty(t, credentials.Session)

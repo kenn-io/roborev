@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -64,7 +65,7 @@ enabled = true
 // runWorkersUntilEvent starts the worker pool and waits for its first event
 // about the auto_design row for sha: the classifier's terminal event, or the
 // promoted design review starting.
-func (e *autoDesignE2E) runWorkersUntilEvent(sha string) Event {
+func (e *autoDesignE2E) runWorkersUntilEvent(sha string) daemonapi.Event {
 	e.t.Helper()
 	jobID := e.requireAutoDesign(sha).ID
 	subID, events := e.srv.broadcaster.Subscribe("")
@@ -461,7 +462,7 @@ func TestE2EAutoDesign_HTTP_ExplicitDesignBypasses(t *testing.T) {
 
 	sha := testutil.GetHeadSHA(t, repoDir)
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath:   repoDir,
 		GitRef:     sha,
 		Agent:      "test",
@@ -511,7 +512,7 @@ func TestE2EAutoDesign_HTTP_RangeReviewBypasses(t *testing.T) {
 
 	// base..head range ref — default review_type so the handler's
 	// auto-design gate would otherwise consider it.
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   base + ".." + head,
 		Agent:    "test",
@@ -542,7 +543,7 @@ func TestE2EAutoDesign_HTTP_SecurityReviewBypasses(t *testing.T) {
 		[]byte("[auto_design_review]\nenabled = true\n"), 0o644))
 	sha := testutil.GetHeadSHA(t, repoDir)
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath:   repoDir,
 		GitRef:     sha,
 		Agent:      "test",

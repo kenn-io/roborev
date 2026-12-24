@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestUICmdOpensReviewRoutes(t *testing.T) {
@@ -32,8 +32,8 @@ func TestUICmdOpensReviewRoutes(t *testing.T) {
 			var opened string
 			withUICommandDependencies(t,
 				func() error { return nil },
-				func() (*daemon.RuntimeInfo, error) {
-					return &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
+				func() (*daemonapi.RuntimeInfo, error) {
+					return &daemonapi.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
 				},
 				func(target string) error { opened = target; return nil },
 			)
@@ -50,8 +50,8 @@ func TestUICmdOpensPrefixedReviewRoutes(t *testing.T) {
 	var opened string
 	withUICommandDependencies(t,
 		func() error { return nil },
-		func() (*daemon.RuntimeInfo, error) {
-			return &daemon.RuntimeInfo{
+		func() (*daemonapi.RuntimeInfo, error) {
+			return &daemonapi.RuntimeInfo{
 				WebOrigin:   "https://reviews.example.com",
 				WebBasePath: "/roborev-ci",
 			}, nil
@@ -70,8 +70,8 @@ func TestUICmdPrintsURLBeforeBlockedOpener(t *testing.T) {
 		release := make(chan struct{})
 		withUICommandDependencies(t,
 			func() error { return nil },
-			func() (*daemon.RuntimeInfo, error) {
-				return &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
+			func() (*daemonapi.RuntimeInfo, error) {
+				return &daemonapi.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
 			},
 			func(string) error { <-release; return nil },
 		)
@@ -98,7 +98,7 @@ func TestUICmdRejectsInvalidJobIDs(t *testing.T) {
 func TestUICmdRequiresBrowserMetadata(t *testing.T) {
 	withUICommandDependencies(t,
 		func() error { return nil },
-		func() (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{}, nil },
+		func() (*daemonapi.RuntimeInfo, error) { return &daemonapi.RuntimeInfo{}, nil },
 		func(string) error { return nil },
 	)
 	cmd := UICmd()
@@ -112,12 +112,12 @@ func TestUICmdExplainsPublishedDisabledReasons(t *testing.T) {
 		message string
 	}{
 		{
-			reason: daemon.WebDisabledReasonMissingAssets,
+			reason: daemonapi.WebDisabledReasonMissingAssets,
 			message: "this roborev build has no embedded web assets; " +
 				"reinstall from an official release (or build with 'make build'), then run 'roborev daemon restart'",
 		},
 		{
-			reason: daemon.WebDisabledReasonConfig,
+			reason: daemonapi.WebDisabledReasonConfig,
 			message: "the browser UI is disabled in config; " +
 				"set enabled = true under [web] and run 'roborev daemon restart'",
 		},
@@ -125,8 +125,8 @@ func TestUICmdExplainsPublishedDisabledReasons(t *testing.T) {
 	for _, testCase := range cases {
 		withUICommandDependencies(t,
 			func() error { return nil },
-			func() (*daemon.RuntimeInfo, error) {
-				return &daemon.RuntimeInfo{WebDisabledReason: testCase.reason}, nil
+			func() (*daemonapi.RuntimeInfo, error) {
+				return &daemonapi.RuntimeInfo{WebDisabledReason: testCase.reason}, nil
 			},
 			func(string) error { return nil },
 		)
@@ -136,10 +136,10 @@ func TestUICmdExplainsPublishedDisabledReasons(t *testing.T) {
 }
 
 func TestUICmdPreservesDiscoveryAccessDenial(t *testing.T) {
-	want := daemon.ErrDaemonAccessDenied
+	want := daemonapi.ErrDaemonAccessDenied
 	withUICommandDependencies(t,
 		func() error { return want },
-		func() (*daemon.RuntimeInfo, error) { return nil, errors.New("unexpected discovery") },
+		func() (*daemonapi.RuntimeInfo, error) { return nil, errors.New("unexpected discovery") },
 		func(string) error { return nil },
 	)
 	cmd := UICmd()
@@ -150,8 +150,8 @@ func TestUICmdPreservesDiscoveryAccessDenial(t *testing.T) {
 func TestUICmdOpenerErrorIncludesManualURL(t *testing.T) {
 	withUICommandDependencies(t,
 		func() error { return nil },
-		func() (*daemon.RuntimeInfo, error) {
-			return &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
+		func() (*daemonapi.RuntimeInfo, error) {
+			return &daemonapi.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
 		},
 		func(string) error { return errors.New("no opener") },
 	)
@@ -171,17 +171,17 @@ func TestUICmdMatchesExplicitServerToItsRuntime(t *testing.T) {
 	originalProbe := uiProbeDaemon
 	lifecycle.ServerAddr = "127.0.0.1:7474"
 	lifecycle.ParsedServerEndpoint = nil
-	uiListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{
+	uiListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
+		return []*daemonapi.RuntimeInfo{
 			{Address: "127.0.0.1:7373", WebOrigin: "https://other.example.com"},
 			{Address: "127.0.0.1:7474", WebOrigin: "https://selected.example.com"},
 		}, nil
 	}
-	uiGetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	uiGetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		return nil, errors.New("must not use arbitrary discovery with --server")
 	}
-	uiProbeDaemon = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
-		return &daemon.PingInfo{OK: true, Service: "roborev", Version: "test"}, nil
+	uiProbeDaemon = func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error) {
+		return &daemonapi.PingInfo{OK: true, Service: "roborev", Version: "test"}, nil
 	}
 	t.Cleanup(func() {
 		lifecycle.ServerAddr = originalServerAddr
@@ -208,7 +208,7 @@ func TestUICmdMatchesExplicitServerToItsRuntime(t *testing.T) {
 func TestUICmdMatchesEquivalentLoopbackServerToProbedDaemonPID(t *testing.T) {
 	const livePID = 222
 	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		assert.NoError(t, json.NewEncoder(w).Encode(daemon.PingInfo{
+		assert.NoError(t, json.NewEncoder(w).Encode(daemonapi.PingInfo{
 			OK: true, Service: "roborev", Version: "test", PID: livePID,
 		}))
 	}))
@@ -221,8 +221,8 @@ func TestUICmdMatchesEquivalentLoopbackServerToProbedDaemonPID(t *testing.T) {
 	runtimeAddress := strings.TrimPrefix(probe.URL, "http://")
 	lifecycle.ServerAddr = strings.Replace(runtimeAddress, "127.0.0.1", "localhost", 1)
 	lifecycle.ParsedServerEndpoint = nil
-	uiListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{
+	uiListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
+		return []*daemonapi.RuntimeInfo{
 			{PID: 111, Address: lifecycle.ServerAddr, WebOrigin: "https://stale.example.com"},
 			{PID: livePID, Address: runtimeAddress, WebOrigin: "https://live.example.com"},
 		}, nil
@@ -249,8 +249,8 @@ func TestUICmdRejectsInvalidPublishedOrigin(t *testing.T) {
 	} {
 		withUICommandDependencies(t,
 			func() error { return nil },
-			func() (*daemon.RuntimeInfo, error) {
-				return &daemon.RuntimeInfo{WebOrigin: origin}, nil
+			func() (*daemonapi.RuntimeInfo, error) {
+				return &daemonapi.RuntimeInfo{WebOrigin: origin}, nil
 			},
 			func(string) error { return nil },
 		)
@@ -262,7 +262,7 @@ func TestUICmdRejectsInvalidPublishedOrigin(t *testing.T) {
 func withUICommandDependencies(
 	t *testing.T,
 	ensure func() error,
-	discover func() (*daemon.RuntimeInfo, error),
+	discover func() (*daemonapi.RuntimeInfo, error),
 	open func(string) error,
 ) {
 	t.Helper()

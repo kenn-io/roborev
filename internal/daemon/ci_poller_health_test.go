@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -866,7 +867,7 @@ func TestHealthCIPollerClosedPRCleanupFailure(t *testing.T) {
 			// The synthesis event removes its attempt, so cleanup must remain
 			// discoverable through the panel mapping if a later operation fails.
 			h.Poller.jobCancelFn = func(id int64) {
-				h.Poller.handleReviewCanceled(Event{Type: "review.canceled", JobID: id})
+				h.Poller.handleReviewCanceled(daemonapi.Event{Type: "review.canceled", JobID: id})
 			}
 			var trigger string
 			switch failure {
@@ -942,7 +943,7 @@ func TestHealthCIPollerSupersededCleanupFailure(t *testing.T) {
 			pr := ghPR{Number: 1, HeadRefOid: "head-new", BaseRefName: "main"}
 			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return []ghPR{pr}, nil }
 			h.Poller.jobCancelFn = func(id int64) {
-				h.Poller.handleReviewCanceled(Event{Type: "review.canceled", JobID: id})
+				h.Poller.handleReviewCanceled(daemonapi.Event{Type: "review.canceled", JobID: id})
 			}
 			var trigger string
 			switch failure {

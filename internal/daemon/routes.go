@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/backfill"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -75,12 +76,12 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 	cfg.DocsPath = ""
 	cfg.SchemasPath = ""
 	api := humago.New(mux, cfg)
-	errorSchema := jsonSchema(api, ErrorResponse{})
+	errorSchema := jsonSchema(api, daemonapi.ErrorResponse{})
 	enqueueSuccessSchema := oneOfJSONSchema(
 		api,
-		EnqueueCreatedResponse{},
-		PanelEnqueueResponse{},
-		EnqueueSkippedResponse{},
+		daemonapi.EnqueueCreatedResponse{},
+		daemonapi.PanelEnqueueResponse{},
+		daemonapi.EnqueueSkippedResponse{},
 	)
 	jobSchema := jsonSchema(api, storage.ReviewJob{})
 	cursorConflict := problemResponse(api, "409", "Cursor database_id does not match this local database")
@@ -90,7 +91,7 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 	api.OpenAPI().Components.Schemas.Map()["ReviewJob"].Properties["readable"] = &huma.Schema{Type: "boolean"}
 	huma.Post(api, "/api/goal-review", s.humaGoalGate, op("goal-review", "Review Superpowers intent and a proposed Kata graph edit", "reviews"),
 		func(o *huma.Operation) {
-			requestSchema := jsonSchema(api, GoalGateRequest{})
+			requestSchema := jsonSchema(api, daemonapi.GoalGateRequest{})
 			// Optional arrays distinguish preserving existing values from clearing
 			// them. Keep empty arrays on the wire in the generated Go client.
 			candidateSchema := api.OpenAPI().Components.Schemas.Map()["Candidate"]
@@ -109,9 +110,9 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 				"application/json": {Schema: requestSchema},
 			}}
 			o.Responses = jsonResponses(map[string]*huma.Schema{
-				"200": jsonSchema(api, GoalGateResponse{}),
-				"400": jsonSchema(api, GoalGateResponse{}),
-				"503": jsonSchema(api, GoalGateResponse{}),
+				"200": jsonSchema(api, daemonapi.GoalGateResponse{}),
+				"400": jsonSchema(api, daemonapi.GoalGateResponse{}),
+				"503": jsonSchema(api, daemonapi.GoalGateResponse{}),
 			})
 			// Candidate edits can include complete Kata task bodies; preserve the full input.
 			o.MaxBodyBytes = -1
@@ -316,7 +317,7 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 			o.DefaultStatus = 201
 			o.MaxBodyBytes = -1
 			o.Responses = jsonResponses(map[string]*huma.Schema{
-				"201": jsonSchema(api, PanelEnqueueResponse{}),
+				"201": jsonSchema(api, daemonapi.PanelEnqueueResponse{}),
 				"400": errorSchema,
 				"409": errorSchema,
 				"410": errorSchema,

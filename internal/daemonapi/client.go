@@ -1,7 +1,9 @@
-package daemon
+package daemonapi
 
 import (
+	"bytes"
 	"context"
+	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -706,4 +708,45 @@ func (c *HTTPClient) apiClient() *roborevclient.Client {
 		panic(fmt.Sprintf("create daemon API client: %v", err))
 	}
 	return api
+}
+
+// GoalReview evaluates the synchronous gate. It respects the caller's context
+// deadline; the daemon applies its configured job timeout to the evaluation.
+func (c *HTTPClient) GoalReview(ctx context.Context, request GoalGateRequest) (*GoalGateResponse, error) {
+	data, err := jsonv1.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/goal-review", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := *c.httpClient
+	client.Timeout = 0
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var result GoalGateResponse
+	decodeErr := jsonv1.NewDecoder(resp.Body).Decode(&result)
+	if resp.StatusCode != http.StatusOK {
+		if decodeErr != nil || result.Version != 1 {
+			return nil, fmt.Errorf("goal review gate HTTP status %d", resp.StatusCode)
+		}
+		return &result, fmt.Errorf("goal review gate HTTP status %d: %s", resp.StatusCode, result.Error)
+	}
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
+	if result.Version != 1 {
+		return nil, fmt.Errorf("unsupported goal review gate version %d", result.Version)
+	}
+	switch result.Status {
+	case "pass", "findings", "error", "off":
+	default:
+		return nil, fmt.Errorf("invalid goal review gate status")
+	}
+	return &result, nil
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -319,9 +320,9 @@ func TestStopPanelSweepWaitsForInFlightSweep(t *testing.T) {
 			require.Equal(t, enqueued.ID, job.ID)
 			jobs[i] = job
 		}
-		entered := make(chan Event)
+		entered := make(chan daemonapi.Event)
 		release := make(chan struct{})
-		b := &observingBroadcaster{Broadcaster: tc.Broadcaster, observe: func(event Event) {
+		b := &observingBroadcaster{Broadcaster: tc.Broadcaster, observe: func(event daemonapi.Event) {
 			entered <- event
 			<-release
 		}}
@@ -382,7 +383,7 @@ func TestStopCancelsPanelSweepBeforeWorkerDrain(t *testing.T) {
 					require.NotNil(t, claimed)
 					require.Equal(t, orphan.ID, claimed.ID)
 					// The sweep announces failures through the pool's broadcaster.
-					observer := &observingBroadcaster{Broadcaster: server.broadcaster, observe: func(Event) {
+					observer := &observingBroadcaster{Broadcaster: server.broadcaster, observe: func(daemonapi.Event) {
 						notifyEntered()
 						<-release
 					}}

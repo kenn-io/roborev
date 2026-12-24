@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	ghpkg "go.kenn.io/roborev/internal/github"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -209,13 +210,13 @@ func TestCIPanelSuppressedRerunCancellation(t *testing.T) {
 	require.NoError(t, err)
 	server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	rerun, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: synth.ID}})
+	rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 	require.NoError(t, err)
 	attempt, err := h.DB.GetReviewAttempt("acme/api", 7, "head-a")
 	require.NoError(t, err)
 	assert.Empty(t, attempt.LastErrorClass)
 	assert.Empty(t, attempt.LastErrorExcerpt)
-	_, err = server.humaCancelJob(t.Context(), &CancelJobInput{Body: CancelJobRequest{JobID: rerun.Body.JobID}})
+	_, err = server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{Body: daemonapi.CancelJobRequest{JobID: rerun.Body.JobID}})
 	require.NoError(t, err)
 	reviewed, _, err := h.Poller.alreadyReviewedPR("acme/api", ghPR{Number: 7, HeadRefOid: "head-a"})
 	require.NoError(t, err)

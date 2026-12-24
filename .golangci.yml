@@ -46,7 +46,7 @@ linters:
             ceilings:
               - go.kenn.io/roborev/cmd/roborev/tui=49000
               - go.kenn.io/roborev/internal/agent=31000
-              - go.kenn.io/roborev/internal/daemon=117000
+              - go.kenn.io/roborev/internal/daemon=110000
               - go.kenn.io/roborev/internal/storage=74000
           benchtest:
             enabled: true
