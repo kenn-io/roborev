@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -202,11 +203,11 @@ Examples:
 				}
 				if showFiles {
 					fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
+						j.ID, git.ShortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
 						pointerText(j.Verdict, "-"), elapsed, strings.Join(j.AnalysisFiles, ", "))
 				} else {
 					fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
+						j.ID, git.ShortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
 						pointerText(j.Verdict, "-"), elapsed)
 				}
 			}

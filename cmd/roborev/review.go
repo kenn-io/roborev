@@ -39,12 +39,12 @@ func describeEnqueue(job storage.ReviewJob, memberCount int, dirty bool) string 
 			name = "panel"
 		}
 		return fmt.Sprintf("Enqueued job %d (panel: %s, %d reviewers) for %s",
-			job.ID, name, memberCount, shortRef(job.GitRef))
+			job.ID, name, memberCount, git.ShortRef(job.GitRef))
 	}
 	if dirty {
 		return fmt.Sprintf("Enqueued dirty review job %d (agent: %s)", job.ID, job.Agent)
 	}
-	return fmt.Sprintf("Enqueued job %d for %s (agent: %s)", job.ID, shortRef(job.GitRef), job.Agent)
+	return fmt.Sprintf("Enqueued job %d for %s (agent: %s)", job.ID, git.ShortRef(job.GitRef), job.Agent)
 }
 
 func reviewCmd() *cobra.Command {
