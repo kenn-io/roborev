@@ -1314,6 +1314,7 @@ func truncateString(s string, maxLen int) string {
 
 // firstLine returns the first non-empty line of s, truncated to 80 chars.
 func firstLine(s string) string {
+	s = streamfmt.SanitizeBlock(s)
 	for line := range strings.SplitSeq(s, "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" && !strings.HasPrefix(line, "#") {

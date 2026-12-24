@@ -36,6 +36,11 @@ import (
 	"go.kenn.io/roborev/internal/version"
 )
 
+func TestFirstLineStripsColorBeforeTruncation(t *testing.T) {
+	output := strings.Repeat("\x1b[31m", 20) + "Missing error check\x1b[0m\nDetails"
+	assert.Equal(t, "Missing error check", firstLine(output))
+}
+
 func patchFixDaemonRetryForTest(t *testing.T, ensure func() error) {
 	t.Helper()
 
