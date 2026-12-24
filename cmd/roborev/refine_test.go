@@ -846,8 +846,8 @@ func newRepoWithSubmodule(t *testing.T) (parent, submoduleSource *TestGitRepo) {
 
 // requireCommitRefused stages a new file in repo and commits it through
 // commitWithHookRetry. The commit must fail with every wantErr, and without
-// asking the agent to repair the hook failure.
-func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
+// asking the agent to repair the hook failure. It returns the commit error.
+func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) error {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "new.txt"), []byte("hello\n"), 0o644))
 	agentCalled := false
@@ -863,6 +863,7 @@ func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
 		assert.Contains(t, err.Error(), want)
 	}
 	assert.False(t, agentCalled)
+	return err
 }
 
 func TestChangedRefineSubmodulesDetects(t *testing.T) {
@@ -890,7 +891,7 @@ func TestChangedRefineSubmodulesDetects(t *testing.T) {
 
 			tc.change(t, parent, submoduleSource)
 
-			changed, err := autofix.ChangedSubmodules(t.Context(), parent.Dir, before)
+			changed, err := autofix.ChangedSubmodules(t.Context(), parent.Dir, before, false)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"vendor/sub"}, changed)
 		})
@@ -921,6 +922,161 @@ exit 1
 
 	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
 	assert.Equal(t, gitlinkBefore, parent.Run("ls-files", "--stage", "--", "vendor/sub"))
+}
+
+func TestCommitWithHookRetryPreservesHiddenFileBeforeSubmoduleBranchSwitch(t *testing.T) {
+	parent, _ := newRepoWithSubmodule(t)
+	parent.Run("-C", "vendor/sub", "config", "status.showUntrackedFiles", "no")
+	keep := filepath.Join(parent.Dir, "vendor/sub/keep.txt")
+	require.NoError(t, os.WriteFile(keep, []byte("keep\n"), 0o644))
+	hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout -b feature
+exit 1
+`
+	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+	requireCommitRefused(t, parent, "cannot run with dirty git submodules", "vendor/sub")
+	got, err := os.ReadFile(keep)
+	require.NoError(t, err)
+	assert.Equal(t, "keep\n", string(got))
+	assert.Empty(t, parent.Run("-C", "vendor/sub", "branch", "--list", "feature"))
+}
+
+func TestCommitWithHookRetryPreservesNestedSubmoduleEdit(t *testing.T) {
+	parent, source := newRepoWithSubmodule(t)
+	parent.Run("-C", "vendor/sub", "-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "inner")
+	parent.Run("-C", "vendor/sub", "commit", "-m", "add inner")
+	parent.Run("commit", "-am", "update outer")
+	parent.Run("-C", "vendor/sub", "config", "submodule.inner.ignore", "all")
+	parent.Run("-C", "vendor/sub", "config", "submodule.recurse", "true")
+	keep := filepath.Join(parent.Dir, "vendor/sub/inner/sub.txt")
+	require.NoError(t, os.WriteFile(keep, []byte("keep\n"), 0o644))
+	hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout --no-recurse-submodules -b feature
+exit 1
+`
+	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+	requireCommitRefused(t, parent, "vendor/sub")
+	assert.NotEmpty(t, parent.Run("-C", "vendor/sub", "branch", "--list", "feature"))
+	got, err := os.ReadFile(keep)
+	require.NoError(t, err)
+	assert.Equal(t, "keep\n", string(got))
+}
+
+func TestCommitWithHookRetrySubmoduleBranchOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exit string
+	}{
+		{"success", "0"},
+		{"failure", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, _ := newRepoWithSubmodule(t)
+			parent.Run("-C", "vendor/sub", "checkout", "-b", "original\u00a0")
+			hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout -b feature
+exit ` + tc.exit + "\n"
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+			if tc.exit == "1" {
+				requireCommitRefused(t, parent, "vendor/sub")
+				assert.Equal(t, "original\u00a0:", parent.Run("-C", "vendor/sub", "branch", "--list", "--format=%(if)%(HEAD)%(then)%(refname:short):%(end)"))
+				return
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
+			sha, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", nil, true, git.CommitOptions{}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, sha, parent.Run("rev-parse", "HEAD"))
+		})
+	}
+}
+
+func TestRestoreRefineSubmoduleWorktreeSkipsCheckoutHook(t *testing.T) {
+	parent, _ := newRepoWithSubmodule(t)
+	before, err := autofix.SnapshotSubmodules(t.Context(), parent.Dir)
+	require.NoError(t, err)
+	parent.Run("-C", "vendor/sub", "checkout", "--detach")
+	hooks := t.TempDir()
+	parent.Run("-C", "vendor/sub", "config", "core.hooksPath", hooks)
+	require.NoError(t, os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	require.NoError(t, autofix.RestoreParentSubmoduleState(t.Context(), parent.Dir, before, []string{"vendor/sub"}))
+}
+
+func TestCommitWithHookRetryRestoresSubmoduleBranch(t *testing.T) {
+	for _, start := range []string{"attached", "detached"} {
+		t.Run(start, func(t *testing.T) {
+			parent, source := newRepoWithSubmodule(t)
+			sub := func(args ...string) string {
+				return parent.Run(append([]string{"-C", "vendor/sub"}, args...)...)
+			}
+			if start == "detached" {
+				sub("checkout", "--detach")
+			}
+			head := sub("rev-parse", "HEAD")
+			branch := sub("branch", "--show-current")
+			source.CommitFile("sub.txt", "next\n", "feature commit")
+			sub("fetch", "origin", "HEAD")
+			sub("branch", "feature", "FETCH_HEAD")
+			feature := sub("rev-parse", "feature")
+			hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout feature
+exit 1
+`
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+			requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
+			assert.Equal(t, feature, sub("rev-parse", "feature"))
+			assert.Equal(t, head, sub("rev-parse", "HEAD"))
+			assert.Equal(t, branch, sub("branch", "--show-current"))
+		})
+	}
+}
+
+func TestCommitWithHookRetryReportsHookErrorAfterSubmoduleBranchSwitch(t *testing.T) {
+	const repairInstructions = "fix those changes manually"
+	for _, tc := range []struct {
+		name         string
+		blockRestore string
+		restored     bool
+	}{
+		{"restored", "", true},
+		{"restore fails", `touch "$(git -C vendor/sub rev-parse --absolute-git-dir)/index.lock"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, _ := newRepoWithSubmodule(t)
+			branch := parent.Run("-C", "vendor/sub", "branch", "--show-current")
+			hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout -q -b feature
+` + tc.blockRestore + `
+echo "hook failure" >&2
+exit 1
+`
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+			err := requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub", "hook failure")
+			var commitErr *git.CommitError
+			require.ErrorAs(t, err, &commitErr)
+			if tc.restored {
+				assert.Contains(t, err.Error(), "from the parent repo: vendor/sub; commit hook failed: ")
+				assert.NotContains(t, err.Error(), repairInstructions)
+				assert.Equal(t, branch, parent.Run("-C", "vendor/sub", "branch", "--show-current"))
+			} else {
+				assert.Contains(t, err.Error(), repairInstructions)
+				assert.Contains(t, err.Error(), "failed to restore parent submodule state")
+			}
+		})
+	}
 }
 
 func TestCommitWithHookRetryRestoresSubmoduleWorktreeFromFailedHook(t *testing.T) {

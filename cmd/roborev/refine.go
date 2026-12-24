@@ -1176,7 +1176,7 @@ retryImplementation:
 	}
 
 	changedMainSubmodules, err := autofix.ChangedSubmodules(
-		ctx, step.repoPath, before.submodules,
+		ctx, step.repoPath, before.submodules, false,
 	)
 	if err != nil {
 		cleanup()
@@ -1199,7 +1199,7 @@ retryImplementation:
 	}
 
 	changedSubmodules, err := autofix.ChangedSubmodules(
-		ctx, worktreePath, submodulesBeforeAgent,
+		ctx, worktreePath, submodulesBeforeAgent, false,
 	)
 	if err != nil {
 		cleanup()
@@ -1730,7 +1730,7 @@ func commitWithHookRetry(
 		sha, err := git.CreateCommitWithOptions(ctx, repoPath, commitMsg, commitOpts)
 		if err == nil {
 			changedSubmodules, err := autofix.ChangedSubmodules(
-				ctx, repoPath, submodulesBeforeRetry,
+				ctx, repoPath, submodulesBeforeRetry, false,
 			)
 			if err != nil {
 				return "", rollbackRefineCommit(
@@ -1761,7 +1761,7 @@ func commitWithHookRetry(
 			return "", err
 		}
 		changedSubmodules, checkErr := autofix.ChangedSubmodules(
-			ctx, repoPath, submodulesBeforeRetry,
+			ctx, repoPath, submodulesBeforeRetry, true,
 		)
 		if checkErr != nil {
 			return "", fmt.Errorf(
@@ -1770,13 +1770,12 @@ func commitWithHookRetry(
 			)
 		}
 		if len(changedSubmodules) > 0 {
-			err := refineSubmoduleChangesError(changedSubmodules)
 			if restoreErr := autofix.RestoreParentSubmoduleState(
 				ctx, repoPath, submodulesBeforeRetry, changedSubmodules,
 			); restoreErr != nil {
-				return "", fmt.Errorf("%w; failed to restore parent submodule state: %w", err, restoreErr)
+				return "", fmt.Errorf("%w; failed to restore parent submodule state: %w; commit hook failed: %w", refineSubmoduleChangesError(changedSubmodules), restoreErr, err)
 			}
-			return "", err
+			return "", fmt.Errorf("roborev refine cannot modify git submodules from the parent repo: %s; commit hook failed: %w", strings.Join(changedSubmodules, ", "), err)
 		}
 		if submodulesBeforeRetry.HasSubmodules() {
 			return "", fmt.Errorf(

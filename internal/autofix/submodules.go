@@ -20,6 +20,7 @@ type refineSubmoduleState struct {
 	gitlink     string
 	initialized bool
 	head        string
+	branch      string
 	status      string
 	artifacts   bool
 }
@@ -65,6 +66,12 @@ func SnapshotSubmodules(ctx context.Context, repoPath string) (SubmoduleSnapshot
 			if err != nil {
 				return SubmoduleSnapshot{}, err
 			}
+			branch := refineGitCmd(ctx, "-C", filepath.Join(repoPath, filepath.FromSlash(path)), "branch", "--show-current")
+			out, err := branch.Output()
+			if err != nil {
+				return SubmoduleSnapshot{}, fmt.Errorf("read branch for submodule %s: %w", path, err)
+			}
+			state.branch = strings.TrimSuffix(string(out), "\n")
 			status, err := refineSubmoduleStatus(ctx, repoPath, path)
 			if err != nil {
 				return SubmoduleSnapshot{}, err
@@ -87,6 +94,7 @@ func ChangedSubmodules(
 	ctx context.Context,
 	repoPath string,
 	before SubmoduleSnapshot,
+	failedHook bool,
 ) ([]string, error) {
 	current, err := SnapshotSubmodules(ctx, repoPath)
 	if err != nil {
@@ -106,6 +114,10 @@ func ChangedSubmodules(
 	for path, currentState := range current.submodules {
 		seen[path] = struct{}{}
 		beforeState, ok := before.submodules[path]
+		// Only failed hooks need a branch-only switch undone.
+		if !failedHook {
+			currentState.branch = beforeState.branch
+		}
 		if !ok || currentState != beforeState {
 			addChanged(path)
 		}
@@ -225,7 +237,7 @@ func refineSubmoduleHead(ctx context.Context, repoPath, path string) (string, er
 }
 
 func refineSubmoduleStatus(ctx context.Context, repoPath, path string) (string, error) {
-	cmd := refineGitCmd(ctx, "-C", filepath.Join(repoPath, filepath.FromSlash(path)), "status", "--porcelain")
+	cmd := refineGitCmd(ctx, "-C", filepath.Join(repoPath, filepath.FromSlash(path)), "-c", "status.showUntrackedFiles=normal", "status", "--porcelain")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf(
@@ -330,7 +342,14 @@ func restoreRefineSubmoduleWorktree(
 	state refineSubmoduleState,
 ) error {
 	submodulePath := filepath.Join(repoPath, filepath.FromSlash(path))
-	reset := refineGitCmd(ctx, "-C", submodulePath, "reset", "--hard", state.head)
+	// A hook may have switched branches. Reset only the original branch.
+	args := []string{"-C", submodulePath, "-c", "core.hooksPath=" + os.DevNull, "checkout", "--force", "--no-recurse-submodules"}
+	if state.branch == "" {
+		args = append(args, "--detach")
+	} else {
+		args = append(args, "-B", state.branch)
+	}
+	reset := refineGitCmd(ctx, append(args, state.head)...)
 	out, err := reset.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf(
