@@ -84,7 +84,7 @@ func (id RepoIdentity) supersedes(source string) bool {
 
 const RepoColumns = "id, root_path, name, COALESCE(identity, ''), identity_source, created_at"
 
-func ScanRepo(row sqlScanner) (*Repo, error) {
+func ScanRepo(row SqlScanner) (*Repo, error) {
 	var r Repo
 	var createdAt string
 	if err := row.Scan(&r.ID, &r.RootPath, &r.Name, &r.Identity, &r.IdentitySource, &createdAt); err != nil {

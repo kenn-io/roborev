@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
 )
@@ -454,7 +455,7 @@ func TestBudgetRoutingInvalidatesSpendAfterUnpricedAgentFailure(t *testing.T) {
 	assert.Equal(t, "gemini", failed.Agent)
 	assert.Equal(t, 1, cheap.Calls)
 
-	spend, err := storage.GetBudgetSpend(tc.DB, now)
+	spend, err := jobcost.GetBudgetSpend(tc.DB, now)
 	require.NoError(t, err)
 	assert.Equal(t, 1, spend.JobsTotal)
 	assert.Zero(t, spend.JobsWithCost)
@@ -496,7 +497,7 @@ func TestBudgetRoutingInvalidatesSpendAfterUnpricedAgentCancellation(t *testing.
 	require.True(t, tc.Pool.CancelJob(job.ID))
 	tc.Pool.finishRunningJob(t.Context(), jobtest.TestWorkerID, job.ID)
 
-	spend, err := storage.GetBudgetSpend(tc.DB, now)
+	spend, err := jobcost.GetBudgetSpend(tc.DB, now)
 	require.NoError(t, err)
 	assert.Equal(t, 1, spend.JobsTotal)
 	assert.Zero(t, spend.JobsWithCost)
@@ -532,7 +533,7 @@ func TestBudgetRoutingInvalidatesSpendAfterClassifierSkip(t *testing.T) {
 			tc.transition(ctx, job)
 
 			ctx.assertJobStatus(t, job.ID, storage.JobStatusSkipped)
-			spend, err := storage.GetBudgetSpend(ctx.DB, now)
+			spend, err := jobcost.GetBudgetSpend(ctx.DB, now)
 			require.NoError(t, err)
 			assert.Equal(t, 1, spend.JobsTotal)
 			assert.Zero(t, spend.JobsWithCost)
@@ -566,7 +567,7 @@ func TestBudgetRoutingInvalidatesSpendAfterSynthesisCompletionWithoutUsage(t *te
 	})
 
 	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
-	spend, err := storage.GetBudgetSpend(tc.DB, now)
+	spend, err := jobcost.GetBudgetSpend(tc.DB, now)
 	require.NoError(t, err)
 	assert.Equal(t, 1, spend.JobsTotal)
 	assert.Zero(t, spend.JobsWithCost)

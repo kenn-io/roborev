@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 )
 
 // Summary holds aggregate review statistics for a time window.
@@ -23,7 +24,7 @@ type Summary struct {
 	JobTypes []JobTypeStats        `json:"job_types"`
 	Failures FailureStats          `json:"failures"`
 	Repos    []RepoSummary         `json:"repos,omitempty"`
-	Cost     storage.CostAggregate `json:"cost"`
+	Cost     jobcost.CostAggregate `json:"cost"`
 	CI       *CISummary            `json:"ci,omitempty"`
 }
 
@@ -180,7 +181,7 @@ func GetSummary(db *storage.DB, opts SummaryOptions) (*Summary, error) {
 	if opts.RepoPath != "" {
 		costRepos = []string{opts.RepoPath}
 	}
-	s.Cost, err = storage.AggregateCost(tx, storage.CostOptions{
+	s.Cost, err = jobcost.AggregateCost(tx, jobcost.CostOptions{
 		RepoPaths: costRepos,
 		History:   opts.History,
 		Branch:    opts.Branch,

@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/reviewplan"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 // HealthObservation reports current failures and their recovery evidence from
@@ -35,7 +36,7 @@ func (p *CIPoller) HealthObservation() storage.ComponentHealth {
 		}
 	}
 	recovering := len(failures) == 0
-	states, err := storage.GetFailedReviewAttemptStates(p.Db, p.monitoredRepos)
+	states, err := cistore.GetFailedReviewAttemptStates(p.Db, p.monitoredRepos)
 	if err != nil {
 		ci.Message = "review health unavailable"
 		return ci
@@ -73,7 +74,7 @@ func (p *CIPoller) HealthObservation() storage.ComponentHealth {
 	return ci
 }
 
-func (p *CIPoller) retryWorkPending(target ciPollTarget, state storage.FailedReviewAttemptState, deadline time.Time) bool {
+func (p *CIPoller) retryWorkPending(target ciPollTarget, state cistore.FailedReviewAttemptState, deadline time.Time) bool {
 	a := state.Attempt
 	switch a.State {
 	case "deferred":

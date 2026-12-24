@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 // cascadeCancelPanelMembers cancels every member of a synthesis parent's run.
@@ -33,7 +34,7 @@ func (s *Server) retireCIPanelForCanceledSynthesis(job *storage.ReviewJob) {
 	if job == nil || job.PanelRole != storage.PanelRoleSynthesis || job.PanelRunUUID == nil {
 		return
 	}
-	panel, err := storage.GetCIPanelBySynthesisJobID(s.db, job.ID)
+	panel, err := cistore.GetCIPanelBySynthesisJobID(s.db, job.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return
 	}
@@ -41,7 +42,7 @@ func (s *Server) retireCIPanelForCanceledSynthesis(job *storage.ReviewJob) {
 		log.Printf("cancel cascade: lookup CI panel for synthesis %d: %v", job.ID, err)
 		return
 	}
-	if err := storage.RetirePanelAndDeleteAttempt(s.db, panel.ID, storage.PanelRetireReasonCanceled); err != nil {
+	if err := cistore.RetirePanelAndDeleteAttempt(s.db, panel.ID, cistore.PanelRetireReasonCanceled); err != nil {
 		log.Printf("cancel cascade: retire CI panel %d: %v", panel.ID, err)
 	}
 }

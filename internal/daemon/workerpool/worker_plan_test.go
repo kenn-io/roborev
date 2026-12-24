@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
 )
@@ -203,7 +204,7 @@ func TestWorkerPlanPhaseSessionsArePersistedBeforeTerminalReconciliation(t *test
 		require.NoError(t, testutil.CompleteReviewFixture(
 			worker.DB, jobID, "test", "prompt", "No review findings.",
 		))
-		candidate, err := storage.GetTokenCostCandidate(worker.DB, jobID)
+		candidate, err := jobcost.GetTokenCostCandidate(worker.DB, jobID)
 		require.NoError(t, err)
 		require.NotNil(t, candidate)
 		resolved, reconcileErr := worker.Pool.reconcileTokenCostCandidate(t.Context(), *candidate, worker.Pool.fetchTokenUsage)

@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -331,7 +332,7 @@ func (m model) fetchCost() tea.Cmd {
 		if err != nil || resp == nil || resp.StatusCode != http.StatusOK {
 			return costMsg{cost: nil, seq: seq}
 		}
-		var c storage.CostAggregate
+		var c jobcost.CostAggregate
 		if err := decodeAPIBody(resp.Body, &c); err != nil {
 			return costMsg{cost: nil, seq: seq}
 		}

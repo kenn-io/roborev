@@ -683,7 +683,7 @@ func TestEnqueuePanelRunEnforcesSynthesisGate(t *testing.T) {
 // (1-based) ExecContext call, so a panel-run transaction can be forced to fail
 // mid-flight against a real SQLite transaction.
 type failingExecer struct {
-	inner  execer
+	inner  Execer
 	calls  int
 	failAt int
 }
@@ -732,7 +732,7 @@ func TestEnqueuePanelRunRollback(t *testing.T) {
 
 	// Fail on the synthesis insert (call n+1), after the members inserted.
 	failing := &failingExecer{inner: conn, failAt: n + 1}
-	_, _, err = db.enqueuePanelRunTx(ctx, failing, members, synthesis, machineID, time.Now())
+	_, _, err = db.EnqueuePanelRunTx(ctx, failing, members, synthesis, machineID, time.Now())
 	require.Error(t, err, "forced failure must surface")
 
 	_, rbErr := conn.ExecContext(ctx, "ROLLBACK")

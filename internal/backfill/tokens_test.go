@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
 )
@@ -367,7 +368,7 @@ func newPlanTokenCostCandidate(t *testing.T) (*storage.DB, *storage.ReviewJob) {
 			`"expected_provider_sessions":2}`))
 	updated, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
-	candidates, err := storage.ListTokenCostCandidates(db, 0, 10, time.Time{})
+	candidates, err := jobcost.ListTokenCostCandidates(db, 0, 10, time.Time{})
 	require.NoError(t, err)
 	require.Len(t, candidates, 1, "fixture must be eligible for token backfill")
 	return db, updated

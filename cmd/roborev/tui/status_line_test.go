@@ -6,7 +6,7 @@ import (
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -51,7 +51,7 @@ func TestRenderQueueStatusLineAdaptsToWidth(t *testing.T) {
 	m := model{
 		width:         200,
 		daemonVersion: "v1.0.0",
-		cost:          &storage.CostAggregate{TotalUSD: 12.50, JobsWithCost: 8, JobsTotal: 10},
+		cost:          &jobcost.CostAggregate{TotalUSD: 12.50, JobsWithCost: 8, JobsTotal: 10},
 	}
 	m.status.ActiveWorkers = 1
 	m.status.MaxWorkers = 4
@@ -141,7 +141,7 @@ func TestRenderQueueStatusLineOmitsStaleCost(t *testing.T) {
 		width:    200,
 		fetchSeq: 3,
 		costSeq:  2, // stale: predates the active filter generation
-		cost:     &storage.CostAggregate{TotalUSD: 9.99, JobsWithCost: 1, JobsTotal: 2},
+		cost:     &jobcost.CostAggregate{TotalUSD: 9.99, JobsWithCost: 1, JobsTotal: 2},
 	}
 	got := m.renderQueueStatusLine(0, 0, 0)
 	assert.NotContains(got, "~$", "stale cost segment omitted from the status line")

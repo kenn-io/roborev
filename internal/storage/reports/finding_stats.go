@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -48,7 +49,7 @@ type FindingStatsRow struct {
 	FindingOutcomeCounts
 	Reviews           int                   `json:"reviews"`
 	StructuredReviews int                   `json:"structured_reviews"`
-	Cost              storage.CostAggregate `json:"cost"`
+	Cost              jobcost.CostAggregate `json:"cost"`
 	CostPerConfirmed  *float64              `json:"cost_per_confirmed"`
 }
 
@@ -102,7 +103,7 @@ type FindingStats struct {
 	Rebuttals         RebuttalCoverage      `json:"rebuttals"`
 	Kata              *FindingKataCoverage  `json:"kata,omitempty"`
 	Total             FindingOutcomeCounts  `json:"total"`
-	Cost              storage.CostAggregate `json:"cost"`
+	Cost              jobcost.CostAggregate `json:"cost"`
 	Rows              []FindingStatsRow     `json:"rows"`
 	Members           *MemberStats          `json:"members,omitempty"`
 	Evidence          []FindingEvidence     `json:"-"`
@@ -172,7 +173,7 @@ type findingReview struct {
 
 type findingExecutionCost struct {
 	id   int64
-	cost storage.CostAggregate
+	cost jobcost.CostAggregate
 }
 
 func (r *findingReview) isTierREligible() bool {
@@ -337,7 +338,7 @@ func (f *FindingStats) aggregateFindings() {
 	reviews, groupBy, minimum := f.retained, f.GroupBy, f.MinSamples
 	f.EligibleFindings = 0
 	f.Total = FindingOutcomeCounts{}
-	f.Cost = storage.CostAggregate{}
+	f.Cost = jobcost.CostAggregate{}
 	f.Rows = []FindingStatsRow{}
 	f.Evidence = nil
 	cells := map[string]*FindingStatsRow{}
@@ -445,17 +446,17 @@ func finishFindingCounts(c *FindingOutcomeCounts, minimum int) {
 	}
 }
 
-func addFindingCost(c *storage.CostAggregate, other storage.CostAggregate) {
+func addFindingCost(c *jobcost.CostAggregate, other jobcost.CostAggregate) {
 	c.TotalUSD += other.TotalUSD
 	c.JobsTotal += other.JobsTotal
 	c.JobsWithCost += other.JobsWithCost
 }
 
-func finishFindingCost(c *storage.CostAggregate) {
+func finishFindingCost(c *jobcost.CostAggregate) {
 	c.Complete = c.JobsTotal > 0 && c.JobsWithCost == c.JobsTotal
 }
 
-func addDistinctFindingCost(c *storage.CostAggregate, executions []findingExecutionCost, seen map[int64]bool) {
+func addDistinctFindingCost(c *jobcost.CostAggregate, executions []findingExecutionCost, seen map[int64]bool) {
 	for _, execution := range executions {
 		if !seen[execution.id] {
 			addFindingCost(c, execution.cost)
@@ -486,7 +487,7 @@ func applyFindingCosts(ctx context.Context, q storage.Querier, reviews []*findin
 		return err
 	}
 	const columns = `j.id,j.finished_at,
- CASE WHEN ` + storage.CostComplete + ` THEN 1 ELSE 0 END,
+ CASE WHEN ` + jobcost.CostComplete + ` THEN 1 ELSE 0 END,
  CASE WHEN ` + storage.HasCost + ` THEN json_extract(j.token_usage,'$.cost_usd') ELSE 0 END`
 	// findingReviewsQuery excludes members, so the two halves never overlap.
 	// The index hints keep the status index, which holds every finished job,

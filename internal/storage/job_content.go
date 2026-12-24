@@ -119,7 +119,7 @@ const (
 
 // SetJobContent stores one payload for a job, compressing it. An empty value
 // clears the payload.
-func SetJobContent(ctx context.Context, exec execer, jobID int64, column jobContentColumn, value string) error {
+func SetJobContent(ctx context.Context, exec Execer, jobID int64, column jobContentColumn, value string) error {
 	query := fmt.Sprintf(`INSERT INTO job_content (job_id, %[1]s) VALUES (?, zstd_compress(?))
 		ON CONFLICT(job_id) DO UPDATE SET %[1]s = excluded.%[1]s`, column)
 	if _, err := exec.ExecContext(ctx, query, jobID, value); err != nil {
@@ -130,7 +130,7 @@ func SetJobContent(ctx context.Context, exec execer, jobID int64, column jobCont
 
 // clearJobContent removes one payload from a job. Jobs without a payload row
 // are left alone.
-func clearJobContent(ctx context.Context, exec execer, jobID int64, column jobContentColumn) error {
+func clearJobContent(ctx context.Context, exec Execer, jobID int64, column jobContentColumn) error {
 	query := fmt.Sprintf(`UPDATE job_content SET %s = NULL WHERE job_id = ?`, column)
 	if _, err := exec.ExecContext(ctx, query, jobID); err != nil {
 		return fmt.Errorf("clear job %d %s: %w", jobID, column, err)

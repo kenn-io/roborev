@@ -1,4 +1,4 @@
-package storage
+package cistore
 
 import (
 	"testing"
@@ -7,12 +7,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestCIBranchReviewStatusIsSentOnce(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	require.NoError(t, RecordCIBranchCommitOutcome(t.Context(), db, "o/r", "main", "landed", "error", "could not queue"))
 	review, err := GetCIBranchReview(t.Context(), db, "o/r", "landed")
@@ -39,11 +43,11 @@ func TestCIBranchReviewStatusIsSentOnce(t *testing.T) {
 func TestRerunCIBranchReviewPublishesReplacementResult(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/ci-branch-review-rerun")
-	members := []EnqueueOpts{{RepoID: repo.ID, GitRef: "parent..landed", Agent: "test"}}
-	synthesis := EnqueueOpts{RepoID: repo.ID, GitRef: "parent..landed", Agent: "test"}
+	repo := storagetest.CreateRepo(t, db, "/tmp/ci-branch-review-rerun")
+	members := []storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "parent..landed", Agent: "test"}}
+	synthesis := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "parent..landed", Agent: "test"}
 	_, original, err := CreateCIBranchReviewRun(t.Context(), db, "o/r", "main", "landed", members, synthesis)
 	require.NoError(t, err)
 	publishBranchResult(t, db, "error", "Review failed")
@@ -63,12 +67,12 @@ func TestRerunCIBranchReviewPublishesReplacementResult(t *testing.T) {
 func TestReplacedCIBranchReviewRunCannotPublish(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/ci-branch-review-replaced")
+	repo := storagetest.CreateRepo(t, db, "/tmp/ci-branch-review-replaced")
 	_, original, err := CreateCIBranchReviewRun(t.Context(), db, "o/r", "main", "landed",
-		[]EnqueueOpts{{RepoID: repo.ID, GitRef: "parent..landed", Agent: "test"}},
-		EnqueueOpts{RepoID: repo.ID, GitRef: "parent..landed", Agent: "test"})
+		[]storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "parent..landed", Agent: "test"}},
+		storage.EnqueueOpts{RepoID: repo.ID, GitRef: "parent..landed", Agent: "test"})
 	require.NoError(t, err)
 	publishBranchResult(t, db, "success", "No issues found")
 	stale := mustBranchReview(t, db)
@@ -91,20 +95,20 @@ func TestReplacedCIBranchReviewRunCannotPublish(t *testing.T) {
 
 func TestGetTimedOutCIBranchReviewRunsSelectsHungUnfinishedReviews(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/ci-branch-review-timeout")
-	seed := func(sha string) *ReviewJob {
+	repo := storagetest.CreateRepo(t, db, "/tmp/ci-branch-review-timeout")
+	seed := func(sha string) *storage.ReviewJob {
 		t.Helper()
-		members := []EnqueueOpts{{RepoID: repo.ID, GitRef: "p.." + sha, Agent: "test"}}
+		members := []storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "p.." + sha, Agent: "test"}}
 		_, synth, err := CreateCIBranchReviewRun(t.Context(), db, "o/r", "main", sha, members,
-			EnqueueOpts{RepoID: repo.ID, GitRef: "p.." + sha, Agent: "test"})
+			storage.EnqueueOpts{RepoID: repo.ID, GitRef: "p.." + sha, Agent: "test"})
 		require.NoError(t, err)
 		return synth
 	}
 	hung, recent, finished := seed("hung"), seed("recent"), seed("finished")
 	for _, run := range []struct {
-		synth *ReviewJob
+		synth *storage.ReviewJob
 		age   string
 	}{{hung, "-2 hours"}, {recent, "-1 minutes"}, {finished, "-2 hours"}} {
 		_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running',
@@ -121,14 +125,14 @@ func TestGetTimedOutCIBranchReviewRunsSelectsHungUnfinishedReviews(t *testing.T)
 	assert.Equal(t, []uuid.UUID{*hung.PanelRunUUID}, runs)
 }
 
-func mustBranchReview(t *testing.T, db *DB) *CIBranchReview {
+func mustBranchReview(t *testing.T, db *storage.DB) *CIBranchReview {
 	t.Helper()
 	review, err := GetCIBranchReview(t.Context(), db, "o/r", "landed")
 	require.NoError(t, err)
 	return review
 }
 
-func mustClaim(t *testing.T, db *DB, review CIBranchReview) bool {
+func mustClaim(t *testing.T, db *storage.DB, review CIBranchReview) bool {
 	t.Helper()
 	claimed, err := ClaimCIBranchReviewStatus(t.Context(), db, review, time.Minute)
 	require.NoError(t, err)
@@ -136,7 +140,7 @@ func mustClaim(t *testing.T, db *DB, review CIBranchReview) bool {
 }
 
 // publishBranchResult records and publishes the current run's result.
-func publishBranchResult(t *testing.T, db *DB, state, description string) {
+func publishBranchResult(t *testing.T, db *storage.DB, state, description string) {
 	t.Helper()
 	require.NoError(t, SetCIBranchReviewFinalStatus(t.Context(), db, *mustBranchReview(t, db), state, description))
 	review := mustBranchReview(t, db)
@@ -146,7 +150,7 @@ func publishBranchResult(t *testing.T, db *DB, state, description string) {
 
 // rerunBranchReview reruns sourceJobID's panel as the rerun API does: the
 // replacement's jobs share one fresh panel run.
-func rerunBranchReview(t *testing.T, db *DB, repoID, sourceJobID int64) *ReviewJob {
+func rerunBranchReview(t *testing.T, db *storage.DB, repoID, sourceJobID int64) *storage.ReviewJob {
 	t.Helper()
 	replacement, err := tryRerunBranchReview(db, repoID, sourceJobID)
 	require.NoError(t, err)
@@ -154,10 +158,10 @@ func rerunBranchReview(t *testing.T, db *DB, repoID, sourceJobID int64) *ReviewJ
 	return replacement
 }
 
-func tryRerunBranchReview(db *DB, repoID, sourceJobID int64) (*ReviewJob, error) {
+func tryRerunBranchReview(db *storage.DB, repoID, sourceJobID int64) (*storage.ReviewJob, error) {
 	run := uuid.New()
-	members := []EnqueueOpts{{RepoID: repoID, GitRef: "parent..landed", Agent: "test", Source: JobSourceCIBranch, PanelRunUUID: &run}}
-	synthesis := EnqueueOpts{RepoID: repoID, GitRef: "parent..landed", Agent: "test", Source: JobSourceCIBranch, PanelRunUUID: &run}
+	members := []storage.EnqueueOpts{{RepoID: repoID, GitRef: "parent..landed", Agent: "test", Source: storage.JobSourceCIBranch, PanelRunUUID: &run}}
+	synthesis := storage.EnqueueOpts{RepoID: repoID, GitRef: "parent..landed", Agent: "test", Source: storage.JobSourceCIBranch, PanelRunUUID: &run}
 	_, replacement, _, err := EnqueuePanelRerun(db, members, synthesis, uuid.New(), sourceJobID)
 	return replacement, err
 }

@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/tokens"
@@ -728,7 +729,7 @@ type GetCostInput struct {
 
 // GetCostOutput is the response for GET /api/cost.
 type GetCostOutput struct {
-	Body storage.CostAggregate
+	Body jobcost.CostAggregate
 }
 
 // RawJSONOutput is used by endpoints with union response shapes while their

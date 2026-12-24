@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 )
 
 func TestSeedCreatesRepresentativeDatabase(t *testing.T) {
@@ -45,7 +46,7 @@ func TestSeedCreatesRepresentativeDatabase(t *testing.T) {
 	assert.Equal(1, scalarInt(t, db.DB, `
 		SELECT COUNT(*) FROM review_jobs
 		WHERE agent_invoked = 1 AND token_usage IS NULL`))
-	cost, err := storage.GetCostAggregate(db, storage.CostOptions{})
+	cost, err := jobcost.GetCostAggregate(db, jobcost.CostOptions{})
 	require.NoError(t, err)
 	assert.InEpsilon(1.25, cost.TotalUSD, 0.0001)
 	assert.Equal(2, cost.JobsWithCost)

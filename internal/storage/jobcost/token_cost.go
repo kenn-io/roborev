@@ -1,4 +1,4 @@
-package storage
+package jobcost
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"time"
 	"uuid"
+
+	"go.kenn.io/roborev/internal/storage"
 )
 
 // TokenCostCandidate is the minimal persisted state needed to recover a late
@@ -29,14 +31,14 @@ type TokenUsageLogCandidate struct {
 	StartedAtRaw string
 }
 
-const tokenCostCandidatePredicate = CostEligible + `
-	AND NOT (` + HasCost + `)
+const tokenCostCandidatePredicate = storage.CostEligible + `
+	AND NOT (` + storage.HasCost + `)
 	AND ` + reconciliationAttemptReleased + `
 	AND COALESCE(j.session_resumed, 0) = 0
 	AND COALESCE(j.session_id, '') != ''`
 
-const tokenUsageLogCandidatePredicate = costTerminal + `
-	AND NOT (` + HasCost + `)
+const tokenUsageLogCandidatePredicate = storage.CostTerminal + `
+	AND NOT (` + storage.HasCost + `)
 	AND ` + reconciliationAttemptReleased + `
 	AND COALESCE(j.session_id, '') = ''`
 
@@ -103,8 +105,8 @@ func listTokenCandidatesQuery(projection, join, predicate string, predicateArgs 
 	startedPredicate := ""
 	args := []any{afterJobID, machineID}
 	if !startedAfter.IsZero() {
-		startedPredicate = " AND " + SqliteNormalizedTimestampExpr("j.started_at") + " >= ?"
-		args = append(args, formatSQLiteTimestamp(startedAfter))
+		startedPredicate = " AND " + storage.SqliteNormalizedTimestampExpr("j.started_at") + " >= ?"
+		args = append(args, storage.FormatSQLiteTimestamp(startedAfter))
 	}
 	args = append(args, predicateArgs...)
 	return `
@@ -123,7 +125,7 @@ func listTokenCandidatesQuery(projection, join, predicate string, predicateArgs 
 // that started earlier: the daemon's periodic reconciliation passes one so
 // permanently unpriceable history (deleted sessions) does not stay in the scan
 // forever, while the manual backfill passes zero to reach every job.
-func ListTokenCostCandidates(db *DB,
+func ListTokenCostCandidates(db *storage.DB,
 	afterJobID int64, limit int, startedAfter time.Time,
 ) ([]TokenCostCandidate, error) {
 	if limit <= 0 {
@@ -166,7 +168,7 @@ func listDueTokenCostCandidatesQuery(afterJobID int64, limit int, startedAfter, 
 		tokenCostLookupJoin,
 		tokenCostCandidatePredicate+` AND `+uniqueStartedSessionPredicate+`
 		  AND (l.job_id IS NULL OR l.next_check_at <= ?)`,
-		[]any{formatSQLiteTimestamp(now)},
+		[]any{storage.FormatSQLiteTimestamp(now)},
 		afterJobID, limit, startedAfter, machineID,
 	)
 }
@@ -174,7 +176,7 @@ func listDueTokenCostCandidatesQuery(afterJobID int64, limit int, startedAfter, 
 // ListDueTokenCostCandidates is ListTokenCostCandidates for the daemon's
 // periodic reconciler. It leaves out attempts whose next lookup comes after now.
 func ListDueTokenCostCandidates(
-	ctx context.Context, db *DB, afterJobID int64, limit int, startedAfter, now time.Time,
+	ctx context.Context, db *storage.DB, afterJobID int64, limit int, startedAfter, now time.Time,
 ) ([]DueTokenCostCandidate, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -203,7 +205,7 @@ func ListDueTokenCostCandidates(
 		); err != nil {
 			return nil, fmt.Errorf("scan due token cost candidate: %w", err)
 		}
-		candidate.StartedAt = ParseSQLiteTime(candidate.StartedAtRaw)
+		candidate.StartedAt = storage.ParseSQLiteTime(candidate.StartedAtRaw)
 		candidates = append(candidates, candidate)
 	}
 	if err := rows.Err(); err != nil {
@@ -214,10 +216,10 @@ func ListDueTokenCostCandidates(
 
 // SaveTokenCostLookup records the periodic reconciler's state for a job
 // attempt, replacing any earlier state for the job.
-func SaveTokenCostLookup(ctx context.Context, db *DB, lookup TokenCostLookup) error {
+func SaveTokenCostLookup(ctx context.Context, db *storage.DB, lookup TokenCostLookup) error {
 	var nextCheckAt any
 	if !lookup.NextCheckAt.IsZero() {
-		nextCheckAt = formatSQLiteTimestamp(lookup.NextCheckAt)
+		nextCheckAt = storage.FormatSQLiteTimestamp(lookup.NextCheckAt)
 	}
 	_, err := db.ExecContext(ctx, `
 		INSERT INTO token_cost_lookups
@@ -241,7 +243,7 @@ func SaveTokenCostLookup(ctx context.Context, db *DB, lookup TokenCostLookup) er
 // PruneTokenCostLookups deletes lookup state that no longer gates a lookup:
 // the job was priced or started a new attempt, or its attempt started
 // before startedAfter and has left the periodic scan.
-func PruneTokenCostLookups(ctx context.Context, db *DB, startedAfter time.Time) error {
+func PruneTokenCostLookups(ctx context.Context, db *storage.DB, startedAfter time.Time) error {
 	_, err := db.ExecContext(ctx, `
 		DELETE FROM token_cost_lookups
 		WHERE NOT EXISTS (
@@ -250,9 +252,9 @@ func PruneTokenCostLookups(ctx context.Context, db *DB, startedAfter time.Time) 
 			WHERE j.id = token_cost_lookups.job_id
 			  AND j.started_at = token_cost_lookups.started_at
 			  AND j.session_id = token_cost_lookups.session_id
-			  AND NOT (`+HasCost+`)
-			  AND `+SqliteNormalizedTimestampExpr("j.started_at")+` >= ?
-		)`, formatSQLiteTimestamp(startedAfter))
+			  AND NOT (`+storage.HasCost+`)
+			  AND `+storage.SqliteNormalizedTimestampExpr("j.started_at")+` >= ?
+		)`, storage.FormatSQLiteTimestamp(startedAfter))
 	if err != nil {
 		return fmt.Errorf("prune token cost lookups: %w", err)
 	}
@@ -261,7 +263,7 @@ func PruneTokenCostLookups(ctx context.Context, db *DB, startedAfter time.Time) 
 
 // GetTokenCostCandidate returns jobID only while it remains eligible for a
 // late-price lookup. A nil result means the job is no longer a candidate.
-func GetTokenCostCandidate(db *DB, jobID int64) (*TokenCostCandidate, error) {
+func GetTokenCostCandidate(db *storage.DB, jobID int64) (*TokenCostCandidate, error) {
 	machineID, err := db.GetMachineID()
 	if err != nil {
 		return nil, fmt.Errorf("get machine ID: %w", err)
@@ -306,7 +308,7 @@ func listTokenUsageLogCandidatesQuery(afterJobID int64, limit int, startedAfter 
 // startedAfter excludes attempts that started earlier, bounding the daemon's
 // periodic scan the same way ListTokenCostCandidates is bounded; pass zero to
 // reach every job.
-func ListTokenUsageLogCandidates(db *DB,
+func ListTokenUsageLogCandidates(db *storage.DB,
 	afterJobID int64, limit int, startedAfter time.Time,
 ) ([]TokenUsageLogCandidate, error) {
 	if limit <= 0 {
@@ -335,7 +337,7 @@ func ListTokenUsageLogCandidates(db *DB,
 		); err != nil {
 			return nil, fmt.Errorf("scan token usage log candidate: %w", err)
 		}
-		candidate.StartedAt = ParseSQLiteTime(startedAt)
+		candidate.StartedAt = storage.ParseSQLiteTime(startedAt)
 		candidate.StartedAtRaw = startedAt
 		candidates = append(candidates, candidate)
 	}

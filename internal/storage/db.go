@@ -2723,7 +2723,7 @@ func (db *DB) migrateCIPanelHistory() error {
 			return err
 		}
 		for _, statement := range []string{
-			`INSERT INTO ci_pr_panels_history (` + ciPanelColumns + `) SELECT ` + ciPanelColumns + ` FROM ci_pr_panels`,
+			`INSERT INTO ci_pr_panels_history (` + CiPanelColumns + `) SELECT ` + CiPanelColumns + ` FROM ci_pr_panels`,
 			`DROP TABLE ci_pr_panels`,
 			`ALTER TABLE ci_pr_panels_history RENAME TO ci_pr_panels`,
 		} {

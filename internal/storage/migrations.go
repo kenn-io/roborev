@@ -98,7 +98,7 @@ func migrateDroppedAttemptCost(ctx context.Context, db *DB) error {
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {
-	_, err := db.ExecContext(ctx, `UPDATE token_cost_lookups SET next_check_at = ?`, formatSQLiteTimestamp(time.Now()))
+	_, err := db.ExecContext(ctx, `UPDATE token_cost_lookups SET next_check_at = ?`, FormatSQLiteTimestamp(time.Now()))
 	return err
 }
 

@@ -52,6 +52,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/storage/reports"
@@ -2574,8 +2575,8 @@ func (s *Server) humaGetSummary(
 
 // costOptionsFromInput maps request params to storage.CostOptions. An empty
 // since means all-time (zero Time); a malformed since is an error.
-func costOptionsFromInput(input *daemonapi.GetCostInput) (storage.CostOptions, error) {
-	opts := storage.CostOptions{
+func costOptionsFromInput(input *daemonapi.GetCostInput) (jobcost.CostOptions, error) {
+	opts := jobcost.CostOptions{
 		RepoPaths:   input.Repo,
 		Branch:      input.Branch,
 		BranchEmpty: input.BranchEmpty == "true",
@@ -2583,7 +2584,7 @@ func costOptionsFromInput(input *daemonapi.GetCostInput) (storage.CostOptions, e
 	if input.Since != "" {
 		d, err := daemonapi.ParseReportDuration(input.Since)
 		if err != nil {
-			return storage.CostOptions{}, err
+			return jobcost.CostOptions{}, err
 		}
 		opts.Since = time.Now().Add(-d)
 	}
@@ -2608,7 +2609,7 @@ func (s *Server) humaGetCost(
 		opts.History = history
 	}
 
-	cost, err := storage.GetCostAggregate(s.db, opts)
+	cost, err := jobcost.GetCostAggregate(s.db, opts)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("get cost: %v", err),

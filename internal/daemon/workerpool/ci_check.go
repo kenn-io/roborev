@@ -31,6 +31,7 @@ import (
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/sandbox"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -74,9 +75,9 @@ func (wp *WorkerPool) checkSynthesis(ctx context.Context, job *storage.ReviewJob
 		defer outputWriter.Flush()
 		var env []string
 		if wp.CiGitEnv != nil {
-			if panel, err := storage.GetCIPanelBySynthesisJobID(wp.db, job.ID); err == nil && panel != nil {
+			if panel, err := cistore.GetCIPanelBySynthesisJobID(wp.db, job.ID); err == nil && panel != nil {
 				env = wp.CiGitEnv(panel.GithubRepo)
-			} else if review, err := storage.GetCIBranchReviewBySynthesisJobID(ctx, wp.db, job.ID); err == nil {
+			} else if review, err := cistore.GetCIBranchReviewBySynthesisJobID(ctx, wp.db, job.ID); err == nil {
 				env = wp.CiGitEnv(review.GithubRepo)
 			}
 		}

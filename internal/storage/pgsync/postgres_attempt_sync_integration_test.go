@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testutil"
@@ -54,9 +55,9 @@ func TestIntegrationSyncedRetryCost(t *testing.T) { //nolint:paralleltest // sha
 	_, err = b.Worker.SyncNow()
 	require.NoError(t, err)
 	for _, node := range []testNode{a, b} {
-		cost, err := storage.GetCostAggregate(node.DB, storage.CostOptions{})
+		cost, err := jobcost.GetCostAggregate(node.DB, jobcost.CostOptions{})
 		require.NoError(t, err)
-		assert.Equal(t, storage.CostAggregate{TotalUSD: 1, JobsTotal: 1}, cost)
+		assert.Equal(t, jobcost.CostAggregate{TotalUSD: 1, JobsTotal: 1}, cost)
 	}
 }
 

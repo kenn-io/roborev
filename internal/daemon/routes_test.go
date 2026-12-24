@@ -26,6 +26,8 @@ import (
 	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/testutil"
@@ -652,7 +654,7 @@ func TestHumaExportCIMetrics(t *testing.T) {
 	repo := testutil.CreateTestRepo(t, db)
 
 	// Seed one finalized panel exactly as the storage tests do.
-	created, err := storage.ReserveReviewAttempt(db, "o/r", 5, "headsha5",
+	created, err := cistore.ReserveReviewAttempt(db, "o/r", 5, "headsha5",
 		time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
 	require.True(t, created)
@@ -660,12 +662,12 @@ func TestHumaExportCIMetrics(t *testing.T) {
 		{RepoID: repo.ID, GitRef: "b..headsha5", Agent: "test", PanelMemberIndex: 0},
 	}
 	synthesis := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "b..headsha5", Agent: "test"}
-	ok, _, _, err := storage.CreateCIPanelRun(db, "o/r", 5, "headsha5", members, synthesis)
+	ok, _, _, err := cistore.CreateCIPanelRun(db, "o/r", 5, "headsha5", members, synthesis)
 	require.NoError(t, err)
 	require.True(t, ok)
-	panel, err := storage.GetCIPanelByPRSHA(db, "o/r", 5, "headsha5")
+	panel, err := cistore.GetCIPanelByPRSHA(db, "o/r", 5, "headsha5")
 	require.NoError(t, err)
-	require.NoError(t, storage.MarkPanelPosted(db, panel.ID, storage.PanelOutcomeReviewPosted, "", ""))
+	require.NoError(t, cistore.MarkPanelPosted(db, panel.ID, cistore.PanelOutcomeReviewPosted, "", ""))
 
 	rr := serveHuma(t, srv, http.MethodGet, "/api/export/ci-metrics", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
@@ -676,7 +678,7 @@ func TestHumaExportCIMetrics(t *testing.T) {
 	assert.NotEmpty(t, doc.DatabaseID)
 	assert.Equal(t, "posted_at", doc.Window.Field)
 	require.Len(t, doc.Panels, 1)
-	assert.Equal(t, storage.PanelOutcomeReviewPosted, doc.Panels[0].Outcome)
+	assert.Equal(t, cistore.PanelOutcomeReviewPosted, doc.Panels[0].Outcome)
 
 	// Cursor from a different database → 409.
 	foreign, err := json.Marshal(map[string]any{
@@ -722,7 +724,7 @@ func TestHumaExportCIMetricsLegacy(t *testing.T) {
 	var doc daemonapi.ExportCIMetricsDocument
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &doc))
 	require.Len(t, doc.Panels, 1)
-	assert.Equal(t, storage.PanelOutcomeLegacyReview, doc.Panels[0].Outcome)
+	assert.Equal(t, cistore.PanelOutcomeLegacyReview, doc.Panels[0].Outcome)
 	assert.Equal(t, repo.Name, doc.Panels[0].GithubRepo)
 	assert.Equal(t, "legacy-sha", doc.Panels[0].HeadSHA)
 	require.Len(t, doc.Panels[0].Jobs, 2)
@@ -1197,7 +1199,7 @@ func TestReportsSharedHistory(t *testing.T) {
 
 	rr = serveHuma(t, srv, http.MethodGet, "/api/cost"+query, nil)
 	require.Equal(t, http.StatusOK, rr.Code)
-	var cost storage.CostAggregate
+	var cost jobcost.CostAggregate
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &cost))
 	assert.Equal(t, 1, cost.JobsTotal)
 }

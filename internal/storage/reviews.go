@@ -376,7 +376,7 @@ func (db *DB) markReviewClosedByJobID(jobID int64, expectedUUID *uuid.UUID, clos
 }
 
 // updateReviewClosed shares the closure update with compact's completion transaction.
-func updateReviewClosed(ctx context.Context, ex execer, jobID int64, expectedUUID *uuid.UUID, closed bool, machineID uuid.UUID, now string) (int64, error) {
+func updateReviewClosed(ctx context.Context, ex Execer, jobID int64, expectedUUID *uuid.UUID, closed bool, machineID uuid.UUID, now string) (int64, error) {
 	val := 0
 	if closed {
 		val = 1

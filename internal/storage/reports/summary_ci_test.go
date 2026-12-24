@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -68,7 +69,7 @@ func TestGetSummary_CI(t *testing.T) {
 	a.Equal(1, s.CI.PRs[1].PeakHourRuns)
 	a.Equal(1, s.CI.TurnaroundSamples)
 	a.InDelta(120, s.CI.TurnaroundP50Secs, 0.001)
-	a.Equal(storage.CostAggregate{}, s.CI.Cost)
+	a.Equal(jobcost.CostAggregate{}, s.CI.Cost)
 }
 
 func TestGetSummary_CIFiltersAndCost(t *testing.T) {
@@ -106,16 +107,16 @@ func TestGetSummary_CIFiltersAndCost(t *testing.T) {
 	a := assert.New(t)
 	a.Equal(2, s.CI.TotalPanels)
 	a.Equal(0, s.Overview.Total) // job timestamps do not scope CI costs
-	a.Equal(storage.CostAggregate{TotalUSD: 9, JobsTotal: 5, JobsWithCost: 4}, s.CI.Cost)
-	a.Equal(storage.CostAggregate{TotalUSD: 5, JobsTotal: 4, JobsWithCost: 3}, s.CI.RetiredUnpostedCost)
+	a.Equal(jobcost.CostAggregate{TotalUSD: 9, JobsTotal: 5, JobsWithCost: 4}, s.CI.Cost)
+	a.Equal(jobcost.CostAggregate{TotalUSD: 5, JobsTotal: 4, JobsWithCost: 3}, s.CI.RetiredUnpostedCost)
 	require.Len(t, s.CI.PRs, 2)
-	a.Equal(storage.CostAggregate{TotalUSD: 5, JobsTotal: 4, JobsWithCost: 3}, s.CI.PRs[0].Cost)
-	a.Equal(storage.CostAggregate{TotalUSD: 4, JobsTotal: 1, JobsWithCost: 1, Complete: true}, s.CI.PRs[1].Cost)
+	a.Equal(jobcost.CostAggregate{TotalUSD: 5, JobsTotal: 4, JobsWithCost: 3}, s.CI.PRs[0].Cost)
+	a.Equal(jobcost.CostAggregate{TotalUSD: 4, JobsTotal: 1, JobsWithCost: 1, Complete: true}, s.CI.PRs[1].Cost)
 	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET attempt_dropped = 1 WHERE id = ?", liveSyn)
 	require.NoError(t, err)
 	s, err = GetSummary(db, SummaryOptions{Since: ciSummarySince, RepoPath: repo.RootPath, Branch: "feature"})
 	require.NoError(t, err)
-	a.Equal(storage.CostAggregate{TotalUSD: 4, JobsTotal: 1}, s.CI.PRs[1].Cost)
+	a.Equal(jobcost.CostAggregate{TotalUSD: 4, JobsTotal: 1}, s.CI.PRs[1].Cost)
 	s, err = GetSummary(db, SummaryOptions{Since: ciSummarySince, Branch: "feature"})
 	require.NoError(t, err)
 	a.Equal(3, s.CI.TotalPanels)
@@ -155,7 +156,7 @@ func FuzzAggregateCIPanels(f *testing.F) {
 				githubRepo: fmt.Sprint(b % 2), prNumber: int(b % 7), posted: b&2 != 0, retired: b&1 != 0,
 				turnaround: sql.NullFloat64{Valid: b&4 != 0, Float64: float64(int8(b))},
 				createdAt:  sql.NullInt64{Valid: true, Int64: int64(b) * 600},
-				cost:       storage.CostAggregate{TotalUSD: float64(b) / 100, JobsTotal: 2, JobsWithCost: 1},
+				cost:       jobcost.CostAggregate{TotalUSD: float64(b) / 100, JobsTotal: 2, JobsWithCost: 1},
 			})
 		}
 		got := aggregateCIPanels(rows)
@@ -271,8 +272,8 @@ func TestGetSummary_CIPostedRetirementAndOldCosts(t *testing.T) {
 	a.Equal(0, s.CI.ClosedBeforePost)
 	a.Equal(map[string]int{"unknown": 1}, s.CI.RetiredByReason)
 	a.Equal(map[string]int{"abandoned": 1}, s.CI.Outcomes)
-	a.Equal(storage.CostAggregate{TotalUSD: 2, JobsTotal: 1, JobsWithCost: 1, Complete: true}, s.CI.Cost)
-	a.Equal(storage.CostAggregate{}, s.CI.RetiredUnpostedCost)
+	a.Equal(jobcost.CostAggregate{TotalUSD: 2, JobsTotal: 1, JobsWithCost: 1, Complete: true}, s.CI.Cost)
+	a.Equal(jobcost.CostAggregate{}, s.CI.RetiredUnpostedCost)
 }
 
 func TestAggregateCIPanels_ZeroTurnaround(t *testing.T) {

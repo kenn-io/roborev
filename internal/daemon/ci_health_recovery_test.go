@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 func recoveringCIHealth(t *testing.T) (*ciPollerHarness, *Server, cipoll.GhPR) {
@@ -54,7 +55,7 @@ func TestCIHealthReportsRetryRecoveryUntilDelivery(t *testing.T) {
 		assert.Equal(t, time.Now().UTC().Add(72*time.Hour), ci.Recovery.Deadline)
 		deadline := ci.Recovery.Deadline
 
-		_, err := storage.MakeTransientReviewAttemptsDue(h.DB, time.Now())
+		_, err := cistore.MakeTransientReviewAttemptsDue(h.DB, time.Now())
 		require.NoError(t, err)
 		h.Poller.Poll(t.Context())
 		health, ci = readCIHealth(t, server)
@@ -106,7 +107,7 @@ func TestCIHealthRestoresRecoveryAfterRestart(t *testing.T) {
 func TestCIHealthRecoveryExpiresWithoutAnotherPoll(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, server, _ := recoveringCIHealth(t)
-		_, err := storage.MakeTransientReviewAttemptsDue(h.DB, time.Now())
+		_, err := cistore.MakeTransientReviewAttemptsDue(h.DB, time.Now())
 		require.NoError(t, err)
 		h.Poller.Poll(t.Context())
 		_, err = h.DB.ExecContext(t.Context(), `UPDATE ci_pr_review_attempts SET first_attempt_at = ?`, time.Now().Add(-72*time.Hour+time.Minute).Format(time.RFC3339))
@@ -164,13 +165,13 @@ func TestCIHealthRejectsUnverifiedRetryRecovery(t *testing.T) {
 func TestCIHealthOperationalFailureDoesNotInheritRetryRecovery(t *testing.T) {
 	h, server, _ := recoveringCIHealth(t)
 	h.Poller.GitFetchFn = func(context.Context, string, []string) error { return errors.New("fetch unavailable") }
-	_, err := storage.MakeTransientReviewAttemptsDue(h.DB, time.Now())
+	_, err := cistore.MakeTransientReviewAttemptsDue(h.DB, time.Now())
 	require.NoError(t, err)
 	h.Poller.Poll(t.Context())
 	// The next poll re-arms the stranded attempt, but its newer enqueue failure
 	// must not become a recoverable provider failure just because backoff exists.
 	h.Poller.Poll(t.Context())
-	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 1, "head-a")
+	attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 1, "head-a")
 	require.NoError(t, err)
 	require.Equal(t, "deferred", attempt.State)
 	health, ci := readCIHealth(t, server)
@@ -178,10 +179,10 @@ func TestCIHealthOperationalFailureDoesNotInheritRetryRecovery(t *testing.T) {
 	assert.Nil(t, ci.Recovery)
 
 	h.stubProcessPRGit()
-	_, err = storage.MakeTransientReviewAttemptsDue(h.DB, time.Now())
+	_, err = cistore.MakeTransientReviewAttemptsDue(h.DB, time.Now())
 	require.NoError(t, err)
 	h.Poller.Poll(t.Context())
-	_, err = storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 1, "head-a")
+	_, err = cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 1, "head-a")
 	require.NoError(t, err, "the operational error recovered only after a real panel was enqueued")
 	health, ci = readCIHealth(t, server)
 	assert.False(t, health.Healthy)
@@ -209,7 +210,7 @@ func TestCIHealthRecoveryRequiresEveryFailureToBeRetryable(t *testing.T) {
 			h.markJobFailed(t, synth.ID, "no member output")
 			if terminal {
 				for range 2 {
-					require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/web", 2, "head-b", "genuine", "model unavailable", &panel.PanelRunUUID, time.Now(), true))
+					require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/web", 2, "head-b", "genuine", "model unavailable", &panel.PanelRunUUID, time.Now(), true))
 				}
 			}
 			h.Poller.HandleReviewFailed(jobtest.CiEvent(synth.ID, "review.failed"))
@@ -221,7 +222,7 @@ func TestCIHealthRecoveryRequiresEveryFailureToBeRetryable(t *testing.T) {
 
 			h.Cfg.CI.Repos = []string{"acme/api"}
 			h.Poller.Poll(t.Context())
-			failed, err := storage.GetFailedReviewAttempts(h.DB, "acme/web")
+			failed, err := cistore.GetFailedReviewAttempts(h.DB, "acme/web")
 			require.NoError(t, err)
 			require.Len(t, failed, 1, "removed repositories retain their historical attempts")
 			health, ci = readCIHealth(t, server)
@@ -233,7 +234,7 @@ func TestCIHealthRecoveryRequiresEveryFailureToBeRetryable(t *testing.T) {
 
 func TestCIHealthStalledWorkersPreventRecoveryEvidence(t *testing.T) {
 	h, server, pr := recoveringCIHealth(t)
-	_, err := storage.MakeTransientReviewAttemptsDue(h.DB, time.Now())
+	_, err := cistore.MakeTransientReviewAttemptsDue(h.DB, time.Now())
 	require.NoError(t, err)
 	h.Poller.Poll(t.Context())
 	for _, member := range h.panelMembers(t, "acme/api", pr.Number, pr.HeadRefOid) {
@@ -261,9 +262,9 @@ func TestCIHealthHealthyCIHasNoRecoveryForWorkerFailure(t *testing.T) {
 func TestCIHealthRecoveryUsesEarliestRetryDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, server, pr := recoveringCIHealth(t)
-		_, err := storage.ReserveReviewAttempt(h.DB, "acme/api", 2, "head-b", time.Now().Add(-24*time.Hour))
+		_, err := cistore.ReserveReviewAttempt(h.DB, "acme/api", 2, "head-b", time.Now().Add(-24*time.Hour))
 		require.NoError(t, err)
-		require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", 2, "head-b", "transient", "provider unavailable", nil, time.Now().Add(time.Minute), false))
+		require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/api", 2, "head-b", "transient", "provider unavailable", nil, time.Now().Add(time.Minute), false))
 		require.NoError(t, h.Poller.ReconcileRetryHealth(t.Context(), "acme/api", []cipoll.GhPR{pr, {Number: 2, HeadRefOid: "head-b"}}, h.Cfg, nil))
 		health, ci := readCIHealth(t, server)
 		assert.False(t, health.Healthy)
@@ -276,7 +277,7 @@ func TestCIHealthTerminalPanelDoesNotProveRecovery(t *testing.T) {
 	for _, synthStatus := range []string{"failed", "queued"} {
 		t.Run(synthStatus, func(t *testing.T) {
 			h, server, _ := recoveringCIHealth(t)
-			_, err := storage.MakeTransientReviewAttemptsDue(h.DB, time.Now())
+			_, err := cistore.MakeTransientReviewAttemptsDue(h.DB, time.Now())
 			require.NoError(t, err)
 			h.Poller.Poll(t.Context())
 			_, ci := readCIHealth(t, server)
@@ -294,7 +295,7 @@ func TestCIHealthTerminalPanelDoesNotProveRecovery(t *testing.T) {
 
 func TestCIHealthKeepsRecoveryDuringRetryDispatch(t *testing.T) {
 	h, server, _ := recoveringCIHealth(t)
-	_, err := storage.MakeTransientReviewAttemptsDue(h.DB, time.Now())
+	_, err := cistore.MakeTransientReviewAttemptsDue(h.DB, time.Now())
 	require.NoError(t, err)
 	observed := false
 	h.Poller.GitFetchFn = func(context.Context, string, []string) error {
@@ -310,7 +311,7 @@ func TestCIHealthKeepsRecoveryDuringRetryDispatch(t *testing.T) {
 
 func TestCIHealthKeepsRecoveryThroughPublication(t *testing.T) {
 	h, server, pr := recoveringCIHealth(t)
-	_, err := storage.MakeTransientReviewAttemptsDue(h.DB, time.Now())
+	_, err := cistore.MakeTransientReviewAttemptsDue(h.DB, time.Now())
 	require.NoError(t, err)
 	h.Poller.Poll(t.Context())
 	synthID := h.drivePanelOutcome(t, "acme/api", pr.Number, pr.HeadRefOid, "done")
@@ -347,7 +348,7 @@ func TestCIHealthObservesFirstFailureBeforePoll(t *testing.T) {
 
 func TestCIHealthKeepsRecoveryBeforeTransientFinalization(t *testing.T) {
 	h, server, pr := recoveringCIHealth(t)
-	_, err := storage.MakeTransientReviewAttemptsDue(h.DB, time.Now())
+	_, err := cistore.MakeTransientReviewAttemptsDue(h.DB, time.Now())
 	require.NoError(t, err)
 	h.Poller.Poll(t.Context())
 	synthID := h.drivePanelOutcome(t, "acme/api", pr.Number, pr.HeadRefOid, "transient")

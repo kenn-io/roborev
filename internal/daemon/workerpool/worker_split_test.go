@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/reviewplan"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -108,7 +109,7 @@ func TestPromptTooLargeSplitsCIPanelMember(t *testing.T) {
 	whole := "Review the change.\n\n### Combined Diff\n\n```diff\n" +
 		tc.GitRepo.Run("diff", base, head) + "\n```\n"
 
-	created, _, synth, err := storage.CreateCIPanelRun(tc.DB, "o/r", 1, head, []storage.EnqueueOpts{{
+	created, _, synth, err := cistore.CreateCIPanelRun(tc.DB, "o/r", 1, head, []storage.EnqueueOpts{{
 		RepoID: tc.Repo.ID, GitRef: base + ".." + head, Agent: agentName,
 		JobType: storage.JobTypeRange, PanelMemberName: "default",
 		Prompt: whole, PromptPrebuilt: true,
