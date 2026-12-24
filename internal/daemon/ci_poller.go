@@ -857,7 +857,7 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 
 	baseRef := "origin/" + pr.BaseRefName
 	mergeBase, err := p.callMergeBase(repo.RootPath, baseRef, pr.HeadRefOid)
-	if cfg.CI.CompleteMergedReviews && pr.BaseRefOid != "" && (err != nil || mergeBase == pr.HeadRefOid) {
+	if cfg.CI.CompleteMergedReviews && pr.BaseRefOid != "" && (pr.Merged || err != nil || mergeBase == pr.HeadRefOid) {
 		baseRef = pr.BaseRefOid
 		if err := p.callGitFetchPRHead(ctx, ghRepo, repo.RootPath, baseRef); err != nil {
 			return false, fmt.Errorf("fetch PR base %s: %w", baseRef, err)

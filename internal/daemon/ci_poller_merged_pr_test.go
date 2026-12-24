@@ -56,10 +56,11 @@ func TestMergedPanelDelivery(t *testing.T) {
 func TestMergedPanelRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                     string
-		deletedBase                                              bool
+		deletedBase, squash                                      bool
 		enabled, merged, advanced, listed, retargeted, wantRetry bool
 	}{
 		{name: "merged", enabled: true, merged: true, wantRetry: true},
+		{name: "squash followed by shared commit", enabled: true, merged: true, squash: true, wantRetry: true},
 		{name: "deleted base branch", enabled: true, merged: true, deletedBase: true, wantRetry: true},
 		{name: "retargeted open PR", enabled: true, listed: true, retargeted: true, wantRetry: true},
 		{name: "merged after listing", enabled: true, listed: true, retargeted: true, merged: true, wantRetry: true},
@@ -77,13 +78,20 @@ func TestMergedPanelRetry(t *testing.T) {
 			base := git.HeadSHA()
 			git.CheckoutNewBranch("feature")
 			wantBase := base
+			if tc.squash {
+				git.CommitFile("shared", "shared", "shared commit")
+			}
 			if tc.retargeted {
 				wantBase = git.CommitFile("shared", "shared", "shared commit")
 			}
 			head := git.CommitFile("main.go", "package main\n", "feature")
 			git.CheckoutNewBranch("target", wantBase)
 			baseSHA := git.CommitFile("other", "other", "unrelated target change")
-			if tc.merged {
+			if tc.squash {
+				git.RunGit("merge", "--squash", "feature")
+				git.RunGit("commit", "-m", "squash feature")
+				git.RunGit("merge", "--no-ff", "feature~1", "-m", "merge shared commit")
+			} else if tc.merged {
 				git.RunGit("merge", "--no-ff", "feature", "-m", "merge feature")
 			}
 			git.RunGit("update-ref", "refs/remotes/origin/target", "HEAD")
