@@ -288,6 +288,11 @@ roborev review --branch --panel branch_final  # Run a named review panel
 roborev review --branch --panel none          # Force single-agent review
 ```
 
+If every uncommitted file is excluded from review, `--dirty` stops with an error
+that says how many files were excluded, unless one is a dependency file such as
+`package-lock.json`. See
+[Exclude Patterns](/docs/configuration/#exclude-patterns).
+
 | Flag | Description |
 |------|-------------|
 | `--all` | Show low-severity and unlikely findings with `--wait` (local reviews always show all findings) |
@@ -1175,7 +1180,7 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 | `--agent <name>` | Agent for verification |
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
-| `--timeout <duration>` | Timeout per job for `--wait` mode (default: 10m) |
+| `--timeout <duration>` | How long `--wait` waits for each job (default: 10m). A job that takes longer keeps running in the background. |
 | `--quiet` | Suppress progress output |
 
 Compact discovers open completed reviews, including earlier compact reviews, and
@@ -1962,6 +1967,15 @@ roborev run "Find simplification opportunities in src/utils/"
 roborev run --agentic "Add input validation to all endpoints"
 roborev run --json "Explain the architecture"
 cat review-checklist.txt | roborev run --wait
+git diff | roborev run --wait "Summarize this change"  # Task first, then the piped diff
+```
+
+When stdin is not a terminal, `run` reads it to the end (EOF) before starting,
+even if you give a task. In scripts and loops with no input to send, add
+`</dev/null` so `run` doesn't wait for input or consume the loop's:
+
+```bash
+roborev run "Explain the architecture" </dev/null
 ```
 
 | Flag | Description |
