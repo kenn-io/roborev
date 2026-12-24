@@ -871,6 +871,7 @@ func TestReadRefineRepoStateRejectsHiddenUntrackedSubmoduleFiles(t *testing.T) {
 				inner.CommitFile("inner.txt", "base\n", "inner base")
 				parent.Run("-C", "vendor/sub", "-c", "protocol.file.allow=always", "submodule", "add", inner.Dir, "inner")
 				parent.Run("-C", "vendor/sub", "commit", "-m", "add inner submodule")
+				parent.Run("-C", "vendor/sub", "config", "submodule.inner.ignore", "untracked")
 				parent.Run("commit", "-m", "update submodule", "vendor/sub")
 			}
 			parent.Run("-C", path, "config", "status.showUntrackedFiles", "no")
