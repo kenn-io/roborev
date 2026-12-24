@@ -63,6 +63,7 @@ type EnqueueCreatedResponse struct {
 // It embeds the synthesis job (the run handle = its ID) and lists the member
 // job IDs and the shared run uuid.
 type PanelEnqueueResponse struct {
+	Schema string `json:"$schema,omitempty" format:"uri" readOnly:"true" doc:"A URL to the JSON Schema for this object." example:"https://example.com/PanelEnqueueResponse.json"`
 	// ReviewJob is the synthesis job (handle = ID). Its own "panel_run_uuid"
 	// json tag is intentionally shadowed by PanelRunUUID below: encoding/json
 	// keeps the shallower field, so PanelRunUUID is the authoritative response
@@ -772,6 +773,7 @@ type RegisterRepoInput struct {
 // RegisterRepoResponse is the registered repository, plus the review agent
 // and the reason when this checkout's automatic reviews can't run.
 type RegisterRepoResponse struct {
+	Schema string `json:"$schema,omitempty" format:"uri" readOnly:"true" doc:"A URL to the JSON Schema for this object." example:"https://example.com/RegisterRepoResponse.json"`
 	storage.Repo
 	ReviewAgent        string `json:"review_agent,omitempty"`
 	ReviewAgentProblem string `json:"review_agent_problem,omitempty"`
