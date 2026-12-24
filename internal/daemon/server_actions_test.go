@@ -733,12 +733,12 @@ func TestResolveRerunClassifierModelUsesClassifierConfig(t *testing.T) {
 		Agent: selectedAgent, JobType: storage.JobTypeClassify,
 		ReviewType: "design", Reasoning: "fast", RepoPath: repoPath,
 	}
-	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, selectedAgent)
+	opts, err := resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selectedAgent)
 	require.NoError(t, err)
 	assert.Equal(t, "classify-model", opts.Model)
 
 	job.RequestedModel = "requested-model"
-	opts, err = resolveRerunOpts(job, config.DefaultConfig(), nil, selectedAgent)
+	opts, err = resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selectedAgent)
 	require.NoError(t, err)
 	assert.Equal(t, "classify-model", opts.Model)
 }
@@ -777,7 +777,7 @@ func TestResolveRerunModelProviderUsesWorktreeConfig(t *testing.T) {
 	// Pair review_model with the job's agent so the configured model applies.
 	cfg := config.DefaultConfig()
 	cfg.ReviewAgent = "test"
-	opts, err := resolveRerunOpts(job, cfg, nil, "")
+	opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
 	require.NoError(t, err)
 	assert.Equal(t, "worktree-model", opts.Model)
 	assert.Empty(t, opts.Provider)
@@ -845,7 +845,7 @@ func TestResolveRerunModelProviderRejectsInvalidSettings(t *testing.T) {
 				job.RequestedModel, job.RequestedProvider = "requested-model", "anthropic"
 			}
 
-			opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
+			opts, err := resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, "")
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.Empty(t, opts.Model)
 			assert.Empty(t, opts.Provider)
@@ -874,7 +874,7 @@ func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithBackup(t *testing.
 			cfg := config.DefaultConfig()
 			cfg.ReviewBackupAgent = tc.configBackup
 
-			opts, err := resolveRerunOpts(job, cfg, nil, "")
+			opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
 			require.NoError(t, err)
 			assert.Empty(t, opts.Model)
 			assert.Empty(t, opts.Provider)
@@ -1266,16 +1266,16 @@ func TestResolveAnalysisRerunAgentSettings(t *testing.T) {
 	job := &storage.ReviewJob{Agent: original, Model: "old-model", Provider: "old-provider", RequestedModel: "old-model", AnalysisType: "refactor", RepoPath: repoPath}
 	cfg := config.DefaultConfig()
 	cfg.AnalyzeAgent, cfg.AnalyzeModel, cfg.AnalyzeReasoning = "no-such-agent", "new-model", "low"
-	opts, err := resolveRerunOpts(job, cfg, nil, "")
+	opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
 	require.NoError(t, err)
 	assert.Equal(t, original, opts.Agent)
 	assert.Equal(t, "old-model", opts.Model)
 	assert.Equal(t, "old-provider", opts.Provider)
-	opts, err = resolveRerunOpts(job, cfg, nil, original)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, original)
 	require.NoError(t, err)
 	assert.Equal(t, "old-model", opts.Model)
 	assert.Equal(t, "old-provider", opts.Provider)
-	opts, err = resolveRerunOpts(job, config.DefaultConfig(), nil, selected)
+	opts, err = resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selected)
 	require.NoError(t, err)
 	assert.Equal(t, selected, opts.Agent)
 	assert.Empty(t, opts.Model)
@@ -1284,18 +1284,18 @@ func TestResolveAnalysisRerunAgentSettings(t *testing.T) {
 	cfg.AnalyzeAgent, cfg.AnalyzeModel = original, "preferred-model"
 	cfg.ReviewBackupAgent, cfg.ReviewBackupModel = selected, "backup-model"
 	job.Agent, job.Model, job.BudgetOriginalAgent = selected, "backup-model", original
-	opts, err = resolveRerunOpts(job, cfg, nil, "")
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, "")
 	require.NoError(t, err)
 	assert.Equal(t, original, opts.Agent)
 	assert.Equal(t, "preferred-model", opts.Model)
-	opts, err = resolveRerunOpts(job, cfg, nil, original)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, original)
 	require.NoError(t, err)
 	assert.Equal(t, original, opts.Agent)
 	assert.Equal(t, "preferred-model", opts.Model)
 	cfg.AnalyzeAgent, cfg.AnalyzeModel = selected, "selected-analysis-model"
 	job.BudgetOriginalAgent = ""
 	job.Agent, job.Model, job.Provider = original, "old-model", "old-provider"
-	opts, err = resolveRerunOpts(job, cfg, nil, selected)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, selected)
 	require.NoError(t, err)
 	assert.Equal(t, selected, opts.Agent)
 	assert.Equal(t, "selected-analysis-model", opts.Model)
@@ -1305,7 +1305,7 @@ func TestResolveAnalysisRerunAgentSettings(t *testing.T) {
 	cfg = config.DefaultConfig()
 	cfg.AnalyzeAgent, cfg.ReviewAgent = selected, selected
 	cfg.Projects = map[string]config.ProjectConfig{"example.com/team/project": {ReviewModel: "project-model"}}
-	opts, err = resolveRerunOpts(job, cfg, nil, selected)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, selected)
 	require.NoError(t, err)
 	assert.Equal(t, "project-model", opts.Model)
 }
@@ -1379,7 +1379,7 @@ func TestResolveRerunAgentAfterFailure(t *testing.T) {
 			cfg.DefaultBackupAgent, cfg.DefaultBackupModel = tt.backup, "backup-model"
 			job := tt.job
 			job.Agent, job.RepoPath = stored, repoPath
-			opts, err := resolveRerunOpts(&job, cfg, nil, "")
+			opts, err := resolveRerunOpts(t.Context(), &job, cfg, nil, "")
 			require.NoError(t, err)
 			assert.Equal(tt.wantAgent, opts.Agent)
 			assert.Equal(tt.wantModel, opts.Model)
