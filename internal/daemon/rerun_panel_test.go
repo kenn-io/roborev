@@ -462,10 +462,7 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', worker_id = ? WHERE id = ?`,
 		"panel-failover-worker", oldMembersBeforeFailover[0].ID)
 	require.NoError(t, err)
-	failedOver, err := db.FailoverJob(
-		oldMembersBeforeFailover[0].ID, "panel-failover-worker",
-		srcMembers[0].BackupAgent, srcMembers[0].BackupModel,
-	)
+	failedOver, err := db.FailoverJobToTarget(t.Context(), oldMembersBeforeFailover[0].ID, "panel-failover-worker", srcMembers[0].BackupAgent, srcMembers[0].BackupModel, "", "")
 	require.NoError(t, err)
 	assert.True(failedOver)
 

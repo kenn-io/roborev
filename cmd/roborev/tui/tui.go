@@ -367,6 +367,8 @@ type model struct {
 
 	worktreeConfirmJobID  int64  // Job ID pending worktree-apply confirmation
 	worktreeConfirmBranch string // Branch name for worktree confirmation prompt
+	worktreeConfirmDir    string // Folder the patch would be applied in
+	worktreeConfirmTemp   bool   // Applying needs a temporary worktree
 
 	// Column options modal
 	colOptionsIdx        int            // Cursor in modal

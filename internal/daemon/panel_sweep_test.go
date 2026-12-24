@@ -284,7 +284,7 @@ func TestPanelSweepPreservesReclaimedAttempt(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, claimed)
 		stale := claimed
-		changed, err := tc.DB.FailoverJob(stale.ID, stale.WorkerID, "replacement", "")
+		changed, err := tc.DB.FailoverJobToTarget(t.Context(), stale.ID, stale.WorkerID, "replacement", "", "", "")
 		require.NoError(t, err)
 		require.True(t, changed)
 		// Distinct attempts need distinct timestamps even when the host clock has not ticked.

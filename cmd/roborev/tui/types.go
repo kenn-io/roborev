@@ -28,7 +28,7 @@ const (
 	viewHelp
 	viewLog
 	viewTasks               // Background fix tasks view
-	viewKindWorktreeConfirm // Confirm creating a worktree to apply patch
+	viewKindWorktreeConfirm // Confirm where to apply a patch
 	viewPatch               // Patch viewer for fix jobs
 	viewColumnOptions       // Column toggle modal
 	viewReleaseNotes        // Recent Roborev release notes
@@ -500,6 +500,7 @@ type applyPatchResultMsg struct {
 	err          error
 	rebase       bool   // True if patch didn't apply and needs rebase
 	needWorktree bool   // True if branch is not checked out and needs a worktree
+	confirmDir   string // Folder awaiting the user's confirmation
 	branch       string // Branch name (for worktree creation prompt)
 	worktreeDir  string // Non-empty if a temp worktree was kept for recovery
 }

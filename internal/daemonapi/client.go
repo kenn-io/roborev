@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,10 +48,10 @@ type Client interface {
 	// WaitForReview waits for a job to complete and returns the review
 	WaitForReview(ctx context.Context, jobID int64) (*storage.Review, error)
 
-	// FindJobForCommit finds a job for a specific commit in a repo
+	// FindJobForCommit finds the newest review eligible for refine for a specific commit in a repo
 	FindJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error)
 
-	// FindPendingJobForRef finds a queued or running job for any git ref
+	// FindPendingJobForRef finds a queued or running review eligible for refine for any git ref
 	FindPendingJobForRef(ctx context.Context, repoPath, gitRef string) (*storage.ReviewJob, error)
 
 	// FindPostCommitRangeReviewForHead finds a post-commit range review for the
@@ -375,9 +376,13 @@ func (c *HTTPClient) WaitForReview(ctx context.Context, jobID int64) (*storage.R
 	}
 }
 
+// IsRefineReview reports whether refine can use this local code review.
+func IsRefineReview(job storage.ReviewJob) bool {
+	return job.IsReadableReview() && !job.IsGoalReviewJob() && !job.IsCIReview()
+}
+
 func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error) {
-	// Normalize repo path to main repo root to handle worktrees consistently.
-	// The daemon stores jobs using the main repo root, so we need to match that.
+	api := c.apiClient()
 	normalizedRepo := c.reviewRoot(ctx, repoPath)
 	// Also resolve symlinks and make absolute
 	if resolved, err := pathresolve.EvalSymlinks(normalizedRepo); err == nil {
@@ -388,12 +393,13 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 	}
 
 	// Query by git_ref and repo to avoid matching jobs from different repos
-	resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
+	resp, err := api.ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
 		OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
 		GitRef:        &sha,
 		Repo:          []string{normalizedRepo},
 		SharedHistory: new(true),
-		Limit:         new(int64(1)),
+		Limit:         new(int64(0)),
+		OmitPrompt:    new(generated.ListJobsQueryOmitPromptTrue),
 	}})
 	if err != nil {
 		return nil, err
@@ -411,14 +417,14 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 		return nil, fmt.Errorf("query for %s: decode error: %w", sha, err)
 	}
 
-	if len(result.Jobs) > 0 {
-		return &result.Jobs[0], nil
+	if i := slices.IndexFunc(result.Jobs, IsRefineReview); i >= 0 {
+		return &result.Jobs[i], nil
 	}
 
-	// Fallback: if repo filter yielded no results, try git_ref only.
+	// Fallback: if repo filter yielded no matching jobs, try git_ref only.
 	// This handles worktrees where daemon stores the main repo root path
 	// but the caller uses the worktree path.
-	fallbackResp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
+	fallbackResp, err := api.ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100)), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue)}})
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
 	}
@@ -446,7 +452,7 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 		if resolved, err := pathresolve.EvalSymlinks(jobRepo); err == nil {
 			jobRepo = resolved
 		}
-		if jobRepo == normalizedRepo {
+		if jobRepo == normalizedRepo && IsRefineReview(*job) {
 			return job, nil
 		}
 	}
@@ -473,7 +479,8 @@ func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef 
 			Repo:          []string{normalizedRepo},
 			SharedHistory: new(true),
 			Status:        &status,
-			Limit:         new(int64(1)),
+			Limit:         new(int64(0)),
+			OmitPrompt:    new(generated.ListJobsQueryOmitPromptTrue),
 		}})
 		if err != nil {
 			return nil, err
@@ -493,8 +500,8 @@ func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef 
 		}
 		resp.Body.Close()
 
-		if len(result.Jobs) > 0 {
-			return &result.Jobs[0], nil
+		if i := slices.IndexFunc(result.Jobs, IsRefineReview); i >= 0 {
+			return &result.Jobs[i], nil
 		}
 	}
 

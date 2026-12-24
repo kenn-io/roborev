@@ -4,6 +4,7 @@ package clitest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -358,8 +360,14 @@ func (state *MockRefineState) handleJobs(w http.ResponseWriter, r *http.Request)
 	}
 	state.Mu.Lock()
 	var jobs []storage.ReviewJob
-	for _, job := range state.Jobs {
-		jobs = append(jobs, *job)
+	if r.URL.Query().Get("closed") == "false" {
+		jobs = OpenRefineJobs(state.Reviews, func(ref string, id int64) storage.ReviewJob {
+			return storage.ReviewJob{ID: id, GitRef: ref, Status: storage.JobStatusDone, JobType: storage.JobTypeReview}
+		})
+	} else {
+		for _, job := range state.Jobs {
+			jobs = append(jobs, *job)
+		}
 	}
 	state.Mu.Unlock()
 	WriteJobs(w, jobs)
@@ -433,4 +441,15 @@ func WriteJSON(w http.ResponseWriter, data any) {
 // WriteJobs writes the daemon's job list response.
 func WriteJobs(w http.ResponseWriter, jobs []storage.ReviewJob) {
 	WriteJSON(w, map[string]any{"jobs": append([]storage.ReviewJob{}, jobs...), "has_more": false})
+}
+
+func OpenRefineJobs[K comparable](reviews map[K]*storage.Review, jobFor func(K, int64) storage.ReviewJob) []storage.ReviewJob {
+	var open []storage.ReviewJob
+	for key, review := range reviews {
+		if job := jobFor(key, review.JobID); job.Status == storage.JobStatusDone && !review.Closed {
+			open = append(open, job)
+		}
+	}
+	slices.SortFunc(open, func(a, b storage.ReviewJob) int { return cmp.Compare(b.ID, a.ID) })
+	return open
 }
