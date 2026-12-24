@@ -237,6 +237,35 @@ func TestSelectRefineAgentBackupUsesRequestedReasoning(t *testing.T) {
 	assert.Equal(t, agent.ReasoningThorough, codexAgent.Reasoning)
 }
 
+func TestFindFailedReviewForBranchRange(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	base := repo.HeadSHA()
+	head := repo.CommitFile("f.txt", "y", "Update file")
+	ref := base + ".." + head
+	newMockDaemonBuilder(t).WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case q.Get("sha") == ref:
+			writeJSON(w, storage.Review{JobID: 43, VerdictBool: new(1)})
+		case q.Get("job_id") == "42":
+			writeJSON(w, storage.Review{JobID: 42, VerdictBool: new(0)})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}).Build()
+	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
+	require.NoError(t, err)
+	jobs := []storage.ReviewJob{{ID: 42, GitRef: ref, Source: storage.JobSourceCIBranch}}
+	found, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, jobs, nil)
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	assert.Equal(t, int64(42), found.JobID)
+	jobs[0].Source = storage.JobSourceCI
+	found, err = findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, jobs, nil)
+	require.NoError(t, err)
+	assert.Nil(t, found)
+}
+
 func TestFindFailedReviewForBranch(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -370,7 +399,7 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			client := newMockDaemonClient()
 			tt.setup(client)
 
-			found, err := findFailedReviewForBranch(t.Context(), client, t.TempDir(), tt.commits, tt.skip)
+			found, err := findFailedReviewForBranch(t.Context(), client, t.TempDir(), tt.commits, nil, tt.skip)
 
 			if len(tt.wantErrs) > 0 {
 				require.Error(t, err)

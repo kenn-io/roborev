@@ -624,7 +624,11 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		// Only search for a new failed review if we don't have one to work on
 		// (either first iteration, or previous fix passed).
 		if currentFailedReview == nil {
-			currentFailedReview, err = findFailedReviewForBranch(ctx, client, repoPath, reviewCommits, skippedReviews)
+			failures, err := queryRefineFailures(ctx, repoPath, "")
+			if err != nil {
+				return fmt.Errorf("listing failed reviews: %w", err)
+			}
+			currentFailedReview, err = findFailedReviewForBranch(ctx, client, repoPath, reviewCommits, failures, skippedReviews)
 			if err != nil {
 				return fmt.Errorf("error finding reviews: %w", err)
 			}
@@ -1541,40 +1545,50 @@ func resolveAllowUnsafeAgents(flag bool, flagChanged bool, cfg *config.Config) b
 // Iterates oldest to newest so earlier commits are fixed before later ones.
 // Passing reviews are closed automatically.
 // Reviews in the skip set are ignored (used for reviews we've given up on this run).
-func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string, skip map[int64]bool) (*storage.Review, error) {
-	// Iterate oldest to newest (commits are in chronological order)
+func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string, failures []storage.ReviewJob, skip map[int64]bool) (*storage.Review, error) {
+	check := func(review *storage.Review) (*storage.Review, error) {
+		if review == nil || review.Closed || skip[review.ID] {
+			return nil, nil
+		}
+		switch review.Verdict() {
+		case "F":
+			return review, nil
+		case "P":
+			if err := client.MarkReviewClosed(ctx, review.JobID); err != nil {
+				return nil, fmt.Errorf("closing review (job %d): %w", review.JobID, err)
+			}
+		}
+		return nil, nil
+	}
+
 	for _, sha := range commits {
 		review, err := client.GetReviewBySHA(ctx, repoPath, sha)
 		if err != nil {
 			return nil, fmt.Errorf("fetching review for %s: %w", gitrepo.ShortSHA(sha), err)
 		}
-		if review == nil {
-			continue
+		if failed, err := check(review); failed != nil || err != nil {
+			return failed, err
 		}
 
-		// Skip already closed reviews
-		if review.Closed {
-			continue
-		}
-
-		// Skip reviews we've given up on this run
-		if skip[review.ID] {
-			continue
-		}
-
-		verdict := review.Verdict()
-		if verdict == "F" {
-			return review, nil
-		}
-
-		// Close passing reviews so they don't need to be checked again
-		if verdict == "P" {
-			if err := client.MarkReviewClosed(ctx, review.JobID); err != nil {
-				return nil, fmt.Errorf("closing review (job %d): %w", review.JobID, err)
+		// Default-branch reviews cover the first-parent range. Other
+		// reviews can share that range, so fetch the matching job by ID.
+		for _, job := range failures {
+			if job.Source != storage.JobSourceCIBranch || !strings.HasSuffix(job.GitRef, ".."+sha) {
+				continue
+			}
+			parents, err := git.GetCommitParentsCtx(ctx, repoPath, sha)
+			if err != nil || len(parents) == 0 || job.GitRef != parents[0]+".."+sha {
+				continue
+			}
+			review, err := client.GetReviewByJobID(ctx, job.ID)
+			if err != nil {
+				return nil, fmt.Errorf("fetching review for job %d: %w", job.ID, err)
+			}
+			if failed, err := check(review); failed != nil || err != nil {
+				return failed, err
 			}
 		}
 	}
-
 	return nil, nil
 }
 

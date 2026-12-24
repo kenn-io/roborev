@@ -1627,6 +1627,7 @@ func TestFilterFixCandidateJobsRequiresFailedActionableReviews(t *testing.T) {
 		{ID: 26, JobType: storage.JobTypeClassify, Verdict: &failed},
 		{ID: 27, JobType: storage.JobTypeTask, GitRef: "refactor"},
 		{ID: 28, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCI, Verdict: &failed},
+		{ID: 29, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: &failed},
 	}
 
 	filtered := filterFixCandidateJobs(jobs)
@@ -1635,7 +1636,7 @@ func TestFilterFixCandidateJobsRequiresFailedActionableReviews(t *testing.T) {
 		gotIDs = append(gotIDs, job.ID)
 	}
 
-	assert.Equal(t, []int64{10, 11, 12, 13, 14, 15, 16}, gotIDs)
+	assert.Equal(t, []int64{10, 11, 12, 13, 14, 15, 16, 29}, gotIDs)
 }
 
 func TestRunFixOpenOrdering(t *testing.T) {
@@ -2722,6 +2723,26 @@ func TestQueryOpenJobIDsDeadlineExceededCancelsRequest(t *testing.T) {
 
 func TestRunFixList(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+
+	for _, all := range []bool{false, true} {
+		t.Run(fmt.Sprintf("default branch review all=%t", all), func(t *testing.T) {
+			repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+			base := repo.HeadSHA()
+			head := repo.CommitFile("f.txt", "y", "Update file")
+			job := storage.ReviewJob{ID: 42, RepoPath: repo.Dir, Branch: currentBranch(t, repo), GitRef: base + ".." + head,
+				Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F")}
+			pr := job
+			pr.ID, pr.Source = 43, storage.JobSourceCI
+			jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{job, pr}}}
+			newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).WithReview(42, "Missing validation").WithReview(43, "Missing validation").Build()
+			out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+				return runFixList(cmd, "", all, false, false, false)
+			})
+			require.NoError(t, err)
+			assert.Contains(t, out, "Job #42")
+			assert.NotContains(t, out, "Job #43")
+		})
+	}
 
 	t.Run("finds a committed review from another clone", func(t *testing.T) {
 		other := t.TempDir()

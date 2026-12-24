@@ -170,7 +170,7 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	daemonFromHandler(t, server.Handler())
 	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
 	require.NoError(t, err)
-	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, nil)
+	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, review)
 	require.Equal(t, want, review.JobID)

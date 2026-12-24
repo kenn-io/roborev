@@ -1120,7 +1120,7 @@ func filterFixCandidateJobs(jobs []storage.ReviewJob) []storage.ReviewJob {
 }
 
 func isFixCandidateJob(job storage.ReviewJob) bool {
-	if job.IsCIReview() || job.IsGoalReviewJob() {
+	if (job.IsCIReview() && job.Source != storage.JobSourceCIBranch) || job.IsGoalReviewJob() {
 		return false
 	}
 	verdict := ""
