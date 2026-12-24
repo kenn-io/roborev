@@ -239,7 +239,7 @@ func TestWaitPausedQueue(t *testing.T) {
 				switch r.URL.Path {
 				case "/api/jobs":
 					status := storage.JobStatusQueued
-					if polls.Add(1) > 2 {
+					if polls.Add(1) > 10 {
 						status = storage.JobStatusDone
 						if mode == "analysis" {
 							status = storage.JobStatusFailed
@@ -248,6 +248,9 @@ func TestWaitPausedQueue(t *testing.T) {
 					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
 				case "/api/status":
 					checks.Add(1)
+					if mode == "compact" {
+						time.Sleep(1100 * time.Millisecond)
+					}
 					if mode == "slow status" {
 						<-r.Context().Done()
 						return
@@ -263,11 +266,12 @@ func TestWaitPausedQueue(t *testing.T) {
 			ep := mustParseEndpoint(t, server.URL)
 			switch mode {
 			case "slow status":
-				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
 				_, err := waitForJobCompletion(ctx, server.URL, 7, out)
 				require.NoError(t, err)
 			case "compact":
+				pollStartInterval = 150 * time.Millisecond
 				_, err := waitForJobCompletion(t.Context(), server.URL, 7, out)
 				require.NoError(t, err)
 			case "analysis":
@@ -291,7 +295,7 @@ func TestCompactPauseAfterQueueing(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/jobs":
 			status := storage.JobStatusQueued
-			if polls.Add(1) > 2 {
+			if polls.Add(1) > 3 {
 				status = storage.JobStatusDone
 			}
 			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
