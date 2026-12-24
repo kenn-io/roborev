@@ -70,15 +70,16 @@ can use in steps 5 and 7.
 ### Step 3: Install the git hooks
 
 The git hooks are the core of roborev. A post-commit hook queues a background
-review of every commit. A pre-push hook flushes any batched commits before a
-push. Neither hook blocks commits or pushes.
+review of every commit. A post-applypatch hook does the same for commits made by
+`git am`. A pre-push hook flushes any batched commits before a push. None of
+these hooks block commits or pushes.
 
 Explain to the user that `roborev init` will:
 
-- Install the post-commit and pre-push hooks. If the repository uses a hook
-    manager such as Husky through `core.hooksPath`, roborev installs into that
-    directory. For where roborev will and will not write hooks, see the "Git
-    Hook Maintenance" section of
+- Install the post-commit, post-applypatch, and pre-push hooks. If the
+    repository uses a hook manager such as Husky through `core.hooksPath`,
+    roborev installs into that directory. For where roborev will and will not
+    write hooks, see the "Git Hook Maintenance" section of
     <https://roborev.io/docs/guides/repository-management.md>.
 - Create `~/.roborev/config.toml` if it does not exist.
 - Add the snapshot directory (`.roborev/` by default) to `.gitignore`. This is a

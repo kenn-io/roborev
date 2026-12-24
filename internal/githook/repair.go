@@ -74,7 +74,7 @@ func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string) (bool, er
 
 	var found bool
 	var errs []error
-	for _, hookName := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, hookName := range HookNames {
 		managed, err := repairHook(hooksDir, hookName, binaryPath)
 		found = found || managed
 		if err != nil {
@@ -162,7 +162,7 @@ func HooksInsideGitDir(ctx context.Context, repoPath string) (bool, error) {
 	if !inside(canonicalizePath(hooksDir)) {
 		return false, nil
 	}
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range HookNames {
 		path := filepath.Join(hooksDir, name)
 		info, err := os.Lstat(path)
 		if os.IsNotExist(err) {

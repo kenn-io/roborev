@@ -84,6 +84,27 @@ func executeEnqueueAliasCmd(
 	return stdout.String(), stderr.String(), err
 }
 
+func TestPostCommitApplyPatch(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	var count atomic.Int32
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		respondJSON(w, http.StatusCreated, map[string]any{"id": 1})
+	})
+	base := repo.CommitFile("base", "base", "base")
+	repo.CommitFile("a", "a", "first")
+	repo.CommitFile("b", "b", "second")
+	patch := filepath.Join(t.TempDir(), "series.patch")
+	repo.Run("format-patch", "-2", "--output="+patch)
+	repo.Run("reset", "--hard", base)
+	wrapper := writeRoborev(t, t.TempDir(), "roborev", "")
+	hooks := filepath.Join(repo.Dir, ".git", "hooks")
+	repo.Run("config", "core.hooksPath", hooks)
+	require.NoError(t, githook.InstallAllWithOptions(hooks, githook.InstallOptions{BinaryPath: wrapper}))
+	repo.Run("am", patch)
+	assert.Equal(t, int32(2), count.Load())
+}
+
 func TestPostCommitSubmitsHEAD(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	reqCh := mockEnqueue(t, mux)
