@@ -100,9 +100,10 @@ Before running it, ask the user:
 1. Is roborev installed through a version manager shim (mise, asdf, and
     similar)? If so, pass `--binary <shim path>` so the hooks keep working
     after upgrades. Pass it again each time you run `init`, which otherwise
-    picks a path itself. Daemon starts and `roborev update` keep your path
-    while that program can run, unless it is inside a mise or Homebrew version
-    folder.
+    picks a path itself. Daemon starts and `roborev update` keep the program
+    your hooks name while it can run, even an older roborev, unless it is
+    inside a mise or Homebrew version folder. After switching installs, remove
+    the old one or run `roborev init` with the new one.
 
 Then run, with the chosen flags:
 
