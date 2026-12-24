@@ -698,7 +698,10 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				} else {
 					// Check the exact range after pending jobs so we also catch
 					// a review that finished between the two lookups.
-					review, err = client.GetReviewBySHA(ctx, repoPath, rangeRef)
+					latest, err := client.FindJobForCommit(ctx, repoPath, rangeRef)
+					if err == nil && latest != nil && latest.Status == storage.JobStatusDone {
+						review, err = client.GetReviewByJobID(ctx, latest.ID)
+					}
 					if err != nil {
 						return fmt.Errorf("fetch branch review: %w", err)
 					}
@@ -1543,35 +1546,32 @@ func resolveAllowUnsafeAgents(flag bool, flagChanged bool, cfg *config.Config) b
 // Passing reviews are closed automatically.
 // Reviews in the skip set are ignored (used for reviews we've given up on this run).
 func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string, skip map[int64]bool) (*storage.Review, error) {
-	// Iterate oldest to newest (commits are in chronological order)
+	jobs, err := queryOpenJobMetadata(ctx, refineMainRoot(ctx, repoPath), "", generated.ListJobsQuery{SharedHistory: new(true)})
+	if err != nil {
+		return nil, err
+	}
+	byCommit := make(map[string][]int64)
+	for _, job := range slices.Backward(jobs) {
+		if daemon.IsRefineReview(job) {
+			byCommit[job.GitRef] = append(byCommit[job.GitRef], job.ID)
+		}
+	}
 	for _, sha := range commits {
-		review, err := client.GetReviewBySHA(ctx, repoPath, sha)
-		if err != nil {
-			return nil, fmt.Errorf("fetching review for %s: %w", gitrepo.ShortSHA(sha), err)
-		}
-		if review == nil {
-			continue
-		}
-
-		// Skip already closed reviews
-		if review.Closed {
-			continue
-		}
-
-		// Skip reviews we've given up on this run
-		if skip[review.ID] {
-			continue
-		}
-
-		verdict := review.Verdict()
-		if verdict == "F" {
-			return review, nil
-		}
-
-		// Close passing reviews so they don't need to be checked again
-		if verdict == "P" {
-			if err := client.MarkReviewClosed(ctx, review.JobID); err != nil {
-				return nil, fmt.Errorf("closing review (job %d): %w", review.JobID, err)
+		for _, id := range byCommit[sha] {
+			review, err := client.GetReviewByJobID(ctx, id)
+			if err != nil {
+				return nil, fmt.Errorf("fetching review for %s (job %d): %w", gitrepo.ShortSHA(sha), id, err)
+			}
+			if review == nil || review.Closed || skip[review.ID] {
+				continue
+			}
+			switch review.Verdict() {
+			case "F":
+				return review, nil
+			case "P":
+				if err := client.MarkReviewClosed(ctx, review.JobID); err != nil {
+					return nil, fmt.Errorf("closing review (job %d): %w", review.JobID, err)
+				}
 			}
 		}
 	}
@@ -1599,25 +1599,14 @@ func findPendingJobForBranch(ctx context.Context, client daemon.Client, repoPath
 }
 
 // resolvePendingReviewRef recovers a review before another branch review can
-// replace the pending fix's stall chain. The SHA lookup catches completed
-// results; the job lookup covers queued, running, and completed reviews.
+// replace the pending fix's stall chain.
 func resolvePendingReviewRef(ctx context.Context, client daemon.Client, repoPath, gitRef string) (*storage.Review, *storage.ReviewJob, error) {
-	review, err := client.GetReviewBySHA(ctx, repoPath, gitRef)
-	if err != nil {
-		return nil, nil, err
-	}
-	if review != nil {
-		return review, nil, nil
-	}
-
 	job, err := client.FindJobForCommit(ctx, repoPath, gitRef)
-	if err != nil {
+	if err != nil || job == nil {
 		return nil, nil, err
 	}
-	if job == nil || !job.IsReadableReview() {
-		return nil, nil, nil
-	}
 
+	var review *storage.Review
 	switch job.Status {
 	case storage.JobStatusQueued, storage.JobStatusRunning, storage.JobStatusDone:
 		// The review may not be stored yet even when the job is done.

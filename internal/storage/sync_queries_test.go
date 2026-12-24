@@ -487,7 +487,7 @@ func TestResetPathsClearSyncedAt(t *testing.T) {
 				return job.ID
 			},
 			reset: func(t *testing.T, db *DB, jobID int64) {
-				ok, err := db.FailoverJob(jobID, "worker-1", "backup", "")
+				ok, err := db.FailoverJobToTarget(t.Context(), jobID, "worker-1", "backup", "", "", "")
 				require.NoError(t, err)
 				require.True(t, ok)
 			},

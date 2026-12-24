@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -349,8 +351,10 @@ func (m model) triggerFix(parentJobID int64, prompt, gitRef string, planFirst bo
 
 // applyFixPatch fetches and applies the patch for a completed fix job.
 // It resolves the target directory from the branch's worktree, or signals
-// needWorktree if the branch is not checked out anywhere.
-func (m model) applyFixPatch(jobID int64) tea.Cmd {
+// needWorktree if the branch is not checked out anywhere. A target other than
+// the TUI's own folder needs confirmation first; confirmedDir is the folder the
+// user approved.
+func (m model) applyFixPatch(jobID int64, confirmedDir string) tea.Cmd {
 	return func() tea.Msg {
 		ctx := m.apiContext()
 		patch, jobDetail, err := m.loadPatchAndJob(jobID)
@@ -368,8 +372,13 @@ func (m model) applyFixPatch(jobID int64) tea.Cmd {
 			return applyPatchResultMsg{
 				jobID:        jobID,
 				needWorktree: true,
+				confirmDir:   jobDetail.RepoPath,
 				branch:       jobDetail.Branch,
 			}
+		}
+
+		if targetDir != confirmedDir && !sameDir(targetDir, m.cwdWorktreePath) {
+			return applyPatchResultMsg{jobID: jobID, confirmDir: targetDir, branch: jobDetail.Branch}
 		}
 
 		return m.checkApplyCommitPatch(ctx, jobID, jobDetail, targetDir, patch)
@@ -378,12 +387,19 @@ func (m model) applyFixPatch(jobID int64) tea.Cmd {
 
 // applyFixPatchInWorktree creates a temporary worktree for the branch, applies the
 // patch there, commits, and removes the worktree. The commit persists on the branch.
-func (m model) applyFixPatchInWorktree(jobID int64) tea.Cmd {
+// confirmedDir is the clone the user approved.
+func (m model) applyFixPatchInWorktree(jobID int64, confirmedDir string) tea.Cmd {
 	return func() tea.Msg {
 		ctx := m.apiContext()
 		patch, jobDetail, err := m.loadPatchAndJob(jobID)
 		if err != nil {
 			return applyPatchResultMsg{jobID: jobID, err: err}
+		}
+		if jobDetail.RepoPath != confirmedDir {
+			return applyPatchResultMsg{
+				jobID: jobID, needWorktree: true,
+				confirmDir: jobDetail.RepoPath, branch: jobDetail.Branch,
+			}
 		}
 
 		// Create a temporary worktree on the branch.
@@ -419,6 +435,13 @@ func (m model) applyFixPatchInWorktree(jobID int64) tea.Cmd {
 
 		return result
 	}
+}
+
+// sameDir reports whether two paths name the same existing folder.
+func sameDir(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
 // loadPatchAndJob fetches the patch content and job details for a fix job.
@@ -537,6 +560,11 @@ func commitPatch(ctx context.Context, repoPath, patch, message string, opts robo
 	if out, err := addCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git add: %w: %s", err, out)
 	}
+	// Listed before the commit to tell files a hook adds from other staged work.
+	staged, err := gitPaths(ctx, repoPath, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")
+	if err != nil {
+		return err
+	}
 	commitArgs := []string{"-C", repoPath, "commit"}
 	if opts.Author != "" {
 		commitArgs = append(commitArgs, "--author", opts.Author)
@@ -557,7 +585,41 @@ func commitPatch(ctx context.Context, repoPath, patch, message string, opts robo
 		}
 		return fmt.Errorf("git commit: %w: %s", err, out)
 	}
+	refreshIndex(ctx, repoPath, files, staged)
 	return nil
+}
+
+// refreshIndex reads the committed paths back into the index. `git commit
+// --only` runs hooks against a temporary index, so a hook that rewrites a file
+// would leave the unformatted patch staged. Failures are only logged, because
+// the commit already exists.
+func refreshIndex(ctx context.Context, repoPath string, patched, staged []string) {
+	committed, err := gitPaths(ctx, repoPath, "diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", "HEAD")
+	if err != nil {
+		log.Printf("apply fix: index may be out of date: %v", err)
+	}
+	// A hook can restore a patched file, leaving it out of the commit.
+	paths := slices.Clone(patched)
+	for _, path := range committed {
+		if !slices.Contains(staged, path) {
+			paths = append(paths, path)
+		}
+	}
+	cmd := procutil.CommandContext(ctx, "git", append([]string{"-C", repoPath, "reset", "-q", "HEAD", "--"}, paths...)...)
+	cmd.Env = append(os.Environ(), "GIT_LITERAL_PATHSPECS=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		log.Printf("apply fix: index may be out of date: git reset: %v: %s", err, out)
+	}
+}
+
+// gitPaths runs a git command that prints NUL-separated paths.
+func gitPaths(ctx context.Context, repoPath string, args ...string) ([]string, error) {
+	cmd := procutil.CommandContext(ctx, "git", append([]string{"-C", repoPath}, args...)...)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w", args[0], procutil.WithStderr(err))
+	}
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 }), nil
 }
 
 // dirtyPatchFiles returns the subset of files that have uncommitted changes.
