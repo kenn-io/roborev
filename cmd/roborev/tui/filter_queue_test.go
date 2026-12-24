@@ -14,6 +14,7 @@ import (
 )
 
 func TestTUIFilterNavigation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		startIdx    int
 		key         rune
@@ -40,24 +41,8 @@ func TestTUIFilterNavigation(t *testing.T) {
 	}
 }
 
-func TestTUIFilterNavigationSequential(t *testing.T) {
-	m := initFilterModel([]treeFilterNode{
-		makeNode("repo-a", 1),
-		makeNode("repo-b", 1),
-		makeNode("repo-c", 1),
-	})
-
-	keys := []rune{tea.KeyDown, tea.KeyDown, tea.KeyDown, tea.KeyUp}
-
-	m2 := m
-	for _, k := range keys {
-		m2, _ = pressSpecial(m2, k)
-	}
-
-	assert.Equal(t, 2, m2.filterSelectedIdx)
-}
-
 func TestTUIFilterToZeroVisibleJobs(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		makeNode("repo-a", 2),
 		makeNode("repo-b", 0),
@@ -87,6 +72,7 @@ func TestTUIFilterToZeroVisibleJobs(t *testing.T) {
 }
 
 func TestTUIFilterChangeFetchesFirstPageOnly(t *testing.T) {
+	t.Parallel()
 	var gotLimit string
 	var gotRepo string
 	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
@@ -118,6 +104,7 @@ func TestTUIFilterChangeFetchesFirstPageOnly(t *testing.T) {
 }
 
 func TestTUIMultiPathFilterStatusCounts(t *testing.T) {
+	t.Parallel()
 	// A display name spanning multiple repos is scoped server-side via an IN
 	// clause and paginated, so the status counts come from the server
 	// aggregate (jobStats), not from counting the loaded page. The loaded
@@ -144,7 +131,31 @@ func TestTUIMultiPathFilterStatusCounts(t *testing.T) {
 	assert.Contains(t, output, "Open: 2")
 }
 
+func TestTUIQueueHasMoreScrollHint(t *testing.T) {
+	t.Parallel()
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.height = 20
+	m.daemonVersion = "test"
+	m.jobs = []storage.ReviewJob{{ID: 1, Status: storage.JobStatusDone}}
+	m.hasMore = true
+	output := m.renderQueueView()
+	assert.Contains(t, output, "scroll down to load more")
+}
+
+func TestTUIBranchFilterNoneIgnoresBranchNameCache(t *testing.T) {
+	t.Parallel()
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.jobs = []storage.ReviewJob{{ID: 1}, {ID: 2, Branch: branchNone}, {ID: 3, Branch: "main"}}
+	m.branchNames[1] = "main"
+	m.activeBranchFilter = branchNone
+	assert.Equal(t, m.jobs[:2], m.getVisibleJobs())
+	// Named branch filters use the cache, in contrast to (none).
+	m.activeBranchFilter = "main"
+	assert.Equal(t, []storage.ReviewJob{m.jobs[0], m.jobs[2]}, m.getVisibleJobs())
+}
+
 func TestTUIBranchFilterApplied(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -167,6 +178,7 @@ func TestTUIBranchFilterApplied(t *testing.T) {
 }
 
 func TestTUIBranchFilterNone(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -188,6 +200,7 @@ func TestTUIBranchFilterNone(t *testing.T) {
 }
 
 func TestTUIBranchFilterCombinedWithRepoFilter(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -208,62 +221,37 @@ func TestTUIBranchFilterCombinedWithRepoFilter(t *testing.T) {
 	assert.False(t, len(visible) > 0 && (visible[0].RepoPath != "/path/to/repo-a" || visible[0].Branch != "main"))
 }
 
-func TestTUINavigateDownLoadsMoreWhenBranchFiltered(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
+func TestTUINavigateLoadsMoreWhenBranchFiltered(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		msg  tea.Msg
+	}{
+		{"down", keySpecialMsg(tea.KeyDown)},
+		{"j", keyPressMsg('j')},
+		{"page down", keySpecialMsg(tea.KeyPgDown)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.jobs = []storage.ReviewJob{makeJob(1, withBranch("feature"))}
+			m.selectedIdx, m.selectedJobID = 0, 1
+			m.hasMore = true
+			m.loadingJobs = false
+			m.activeBranchFilter = "feature"
+			m.currentView = viewQueue
+			m.height = 20
 
-	m.jobs = []storage.ReviewJob{makeJob(1, withBranch("feature"))}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-	m.hasMore = true
-	m.loadingMore = false
-	m.loadingJobs = false
-	m.activeBranchFilter = "feature"
-	m.currentView = viewQueue
-
-	m2, cmd := pressSpecial(m, tea.KeyDown)
-
-	assert.True(t, m2.loadingMore)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUINavigateJKeyLoadsMoreWhenBranchFiltered(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	m.jobs = []storage.ReviewJob{makeJob(1, withBranch("feature"))}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-	m.hasMore = true
-	m.loadingMore = false
-	m.loadingJobs = false
-	m.activeBranchFilter = "feature"
-	m.currentView = viewQueue
-
-	m2, cmd := pressKey(m, 'j')
-
-	assert.True(t, m2.loadingMore)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUIPageDownLoadsMoreWhenBranchFiltered(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	m.jobs = []storage.ReviewJob{makeJob(1, withBranch("feature"))}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-	m.hasMore = true
-	m.loadingMore = false
-	m.loadingJobs = false
-	m.activeBranchFilter = "feature"
-	m.currentView = viewQueue
-	m.height = 20
-
-	m2, cmd := pressSpecial(m, tea.KeyPgDown)
-
-	assert.True(t, m2.loadingMore)
-	assert.NotNil(t, cmd)
+			m2, cmd := updateModel(t, m, tt.msg)
+			assert.True(t, m2.loadingMore)
+			assert.NotNil(t, cmd)
+		})
+	}
 }
 
 func TestTUIBranchFilterClearTriggersRefetch(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.currentView = viewQueue
@@ -280,6 +268,7 @@ func TestTUIBranchFilterClearTriggersRefetch(t *testing.T) {
 }
 
 func TestTUIQueueNavigationWithFilter(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -310,6 +299,7 @@ func TestTUIQueueNavigationWithFilter(t *testing.T) {
 }
 
 func TestTUIJobsRefreshWithFilter(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -344,6 +334,7 @@ func TestTUIJobsRefreshWithFilter(t *testing.T) {
 }
 
 func TestTUIRefreshWithZeroVisibleJobs(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -364,6 +355,7 @@ func TestTUIRefreshWithZeroVisibleJobs(t *testing.T) {
 }
 
 func TestTUIActionsNoOpWithZeroVisibleJobs(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -386,6 +378,7 @@ func TestTUIActionsNoOpWithZeroVisibleJobs(t *testing.T) {
 }
 
 func TestTUIBKeyOpensBranchFilter(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 	m.jobs = []storage.ReviewJob{makeJob(1, withRepoName("repo-a"))}
@@ -398,20 +391,8 @@ func TestTUIBKeyOpensBranchFilter(t *testing.T) {
 	assert.NotNil(t, cmd)
 }
 
-func TestTUIFilterOpenBatchesBackfill(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.branchBackfillDone = false
-	m.jobs = []storage.ReviewJob{makeJob(1)}
-	m.selectedIdx = 0
-
-	m2, cmd := pressKey(m, 'f')
-
-	assert.Equal(t, viewFilter, m2.currentView)
-	assert.NotNil(t, cmd)
-}
-
 func TestTUIFilterCwdRepoSortsFirst(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewFilter
 	m.cwdRepoRoot = "/path/to/repo-b"
@@ -432,6 +413,7 @@ func TestTUIFilterCwdRepoSortsFirst(t *testing.T) {
 }
 
 func TestTUIFilterNoCwdNoReorder(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewFilter
 
@@ -449,77 +431,75 @@ func TestTUIFilterNoCwdNoReorder(t *testing.T) {
 	assert.Equal(t, "repo-c", m2.filterTree[2].name)
 }
 
-func TestTUIAutoRepoFilterUsesRenamedRepoDisplayName(t *testing.T) {
-	oldRoot := "/workspace/old-service"
-	newRoot := "/workspace/new-service"
-	m := newModel(localhostEndpoint, withExternalIODisabled(), withAutoFilterRepo(newRoot))
-	m.currentView = viewQueue
-	m.loadingJobs = false
-
-	m2, cmd := updateModel(t, m, repoNamesMsg{
-		names: map[string][]string{
-			"new-service": {oldRoot},
-		},
-	})
-
-	assert.Equal(t, []string{oldRoot}, m2.activeRepoFilter)
-	assert.NotNil(t, cmd)
+func TestTUIAutoRepoFilterMovedCheckout(t *testing.T) {
+	t.Parallel()
+	paths := []string{"/old/service"}
+	for _, msg := range []any{
+		repoNamesMsg{names: map[string][]string{"service": paths}},
+		reposMsg{repos: []repoFilterItem{{name: "service", rootPaths: paths}}},
+	} {
+		m := newModel(localhostEndpoint, withExternalIODisabled(), withAutoFilterRepo("/new/service"))
+		m, cmd := updateModel(t, m, msg)
+		assert.NotNil(t, cmd)
+		assert.Equal(t, paths, m.activeRepoFilter)
+	}
 }
 
-func TestTUIAutoRepoFilterFallsBackToIdentity(t *testing.T) {
-	oldRoot := "/workspace/old-service"
+func TestTUIAutoRepoFilterResolvesCwdRepo(t *testing.T) {
+	t.Parallel()
+	// The configured repo root may have moved; the filter resolves it through
+	// the repo's display name, falling back to (and preferring) its remote
+	// identity when one is known.
 	newRoot := "/workspace/cool-rebrand"
 	identity := "https://github.com/test/service.git"
-	m := newModel(
-		localhostEndpoint,
-		withExternalIODisabled(),
-		withAutoFilterRepo(newRoot),
-		withCwdRepoIdentity(identity),
-	)
-	m.currentView = viewQueue
-	m.loadingJobs = false
-
-	m2, cmd := updateModel(t, m, repoNamesMsg{
-		names: map[string][]string{
-			"old-service": {oldRoot},
+	tests := []struct {
+		name       string
+		identity   string
+		names      map[string][]string
+		identities map[string][]string
+		want       string
+	}{
+		{
+			name:  "renamed repo display name",
+			names: map[string][]string{"cool-rebrand": {"/workspace/old-service"}},
+			want:  "/workspace/old-service",
 		},
-		identities: map[string][]string{
-			identity: {oldRoot},
+		{
+			name:       "falls back to identity",
+			identity:   identity,
+			names:      map[string][]string{"old-service": {"/workspace/old-service"}},
+			identities: map[string][]string{identity: {"/workspace/old-service"}},
+			want:       "/workspace/old-service",
 		},
-	})
-
-	assert.Equal(t, []string{oldRoot}, m2.activeRepoFilter)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUIAutoRepoFilterPrefersIdentityOverDisplayName(t *testing.T) {
-	expectedRoot := "/workspace/team-a/service"
-	wrongRoot := "/workspace/team-b/service"
-	newRoot := "/workspace/team-c/service"
-	identity := "https://github.com/test/team-a-service.git"
-	m := newModel(
-		localhostEndpoint,
-		withExternalIODisabled(),
-		withAutoFilterRepo(newRoot),
-		withCwdRepoIdentity(identity),
-	)
-	m.currentView = viewQueue
-	m.loadingJobs = false
-
-	m2, cmd := updateModel(t, m, repoNamesMsg{
-		names: map[string][]string{
-			"service": {wrongRoot},
+		{
+			name:       "prefers identity over display name",
+			identity:   identity,
+			names:      map[string][]string{"cool-rebrand": {"/workspace/team-b/cool-rebrand"}},
+			identities: map[string][]string{identity: {"/workspace/team-a/service"}},
+			want:       "/workspace/team-a/service",
 		},
-		identities: map[string][]string{
-			identity: {expectedRoot},
-		},
-	})
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			opts := []option{withExternalIODisabled(), withAutoFilterRepo(newRoot)}
+			if tc.identity != "" {
+				opts = append(opts, withCwdRepoIdentity(tc.identity))
+			}
+			m := newModel(localhostEndpoint, opts...)
+			m.currentView = viewQueue
+			m.loadingJobs = false
 
-	assert.Equal(t, []string{expectedRoot}, m2.activeRepoFilter)
-	assert.NotNil(t, cmd)
+			m2, cmd := updateModel(t, m, repoNamesMsg{names: tc.names, identities: tc.identities})
+
+			assert.Equal(t, []string{tc.want}, m2.activeRepoFilter)
+			assert.NotNil(t, cmd)
+		})
+	}
 }
 
 func TestTUIAutoRepoFilterKeepsTrackedCloneWithSharedIdentity(t *testing.T) {
+	t.Parallel()
 	currentRoot := "/workspace/team-a/service"
 	otherRoot := "/workspace/team-b/service"
 	identity := "https://github.com/test/service.git"
@@ -547,6 +527,7 @@ func TestTUIAutoRepoFilterKeepsTrackedCloneWithSharedIdentity(t *testing.T) {
 }
 
 func TestTUIBKeyNoOpOutsideQueue(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	job := makeJob(1)
 	m.currentView = viewReview
@@ -557,4 +538,104 @@ func TestTUIBKeyNoOpOutsideQueue(t *testing.T) {
 	assert.Equal(t, viewReview, m2.currentView)
 	assert.False(t, m2.filterBranchMode)
 	assert.Nil(t, cmd)
+}
+
+func TestPickerKeepsReposOnBranchFailure(t *testing.T) {
+	t.Parallel()
+	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("repo") != "" {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"repos":[{"name":"docs","root_path":"/docs","count":2}]}`))
+	})
+	m.cwdRepoRoot = "/workspace/service"
+	m.activeRepoFilter = []string{m.cwdRepoRoot}
+	m.currentView, m.filterBranchMode = viewFilter, true
+	m, expand := updateModel(t, m, m.fetchRepos()())
+	assert.Nil(t, expand)
+	assert.Zero(t, m.filterSelectedIdx)
+	assert.False(t, m.filterBranchMode)
+	assert.Contains(t, m.renderFilterView(), "docs (2)")
+}
+
+func TestPickerGroupedCheckout(t *testing.T) {
+	t.Parallel()
+	paths := []string{"/workspace/service", "/other/service"}
+	t.Run("empty checkout", func(t *testing.T) {
+		_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, paths[:1], r.URL.Query()["repo"])
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"branches":[],"total_count":0}`))
+		})
+		m.cwdRepoRoot, m.activeRepoFilter = paths[0], paths[:1]
+		m.currentView, m.filterBranchMode = viewFilter, true
+		picker, expand := updateModel(t, m, reposMsg{repos: []repoFilterItem{{name: "service", rootPaths: paths, count: 2}}})
+		require.NotNil(t, expand)
+		picker, _ = updateModel(t, picker, expand())
+		assert.Contains(t, picker.renderFilterView(), "service (0)")
+	})
+	for _, active := range [][]string{nil, paths[:1]} {
+		want := paths
+		if active != nil {
+			want = active
+		}
+		_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.ElementsMatch(t, want, r.URL.Query()["repo"])
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"branches":[{"name":"main","count":2}]}`))
+		})
+		m.cwdRepoRoot = paths[0]
+		m.currentView, m.filterBranchMode = viewFilter, true
+		m.activeRepoFilter = active
+		picker, expand := updateModel(t, m, reposMsg{repos: []repoFilterItem{{name: "service", rootPaths: paths, count: 2}}})
+		require.NotNil(t, expand)
+		picker, _ = updateModel(t, picker, expand())
+		picker, _ = pressSpecial(picker, tea.KeyEnter)
+		assert.ElementsMatch(t, want, picker.activeRepoFilter)
+	}
+}
+
+func TestTUIBKeyPreservesSelectedRepoGroup(t *testing.T) {
+	t.Parallel()
+	paths := []string{"/workspace/service", "/other/service"}
+	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("repo") == "" {
+			repos := []storage.RepoWithCount{{Name: "service", RootPath: paths[0], Count: 1}, {Name: "service", RootPath: paths[1], Count: 1}}
+			if !r.URL.Query().Has("branch") {
+				repos = append(repos, storage.RepoWithCount{Name: "service", RootPath: "/third/service", Count: 1})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"repos": repos})
+			return
+		}
+		assert.ElementsMatch(t, paths, r.URL.Query()["repo"])
+		_, _ = w.Write([]byte(`{"branches":[{"name":"main","count":2}],"total_count":2}`))
+	})
+	m.cwdRepoRoot = paths[0]
+	m.branchBackfillDone = true
+	m.currentView = viewFilter
+	m.activeBranchFilter = "release"
+	repos := reposMsg{repos: []repoFilterItem{{name: "service", rootPaths: paths, count: 2}}}
+	m, _ = updateModel(t, m, repos)
+	m, _ = pressSpecial(m, tea.KeyDown)
+	m, _ = pressSpecial(m, tea.KeyEnter)
+	require.ElementsMatch(t, paths, m.activeRepoFilter)
+
+	m.activeBranchFilter = "release"
+	m, fetch := pressKey(m, 'b')
+	require.NotNil(t, fetch)
+	m, expand := updateModel(t, m, fetch())
+	require.Len(t, m.filterTree, 1)
+	require.Contains(t, m.filterTree[0].rootPaths, "/third/service")
+	require.NotNil(t, expand)
+	m, _ = updateModel(t, m, expand())
+	assert.Contains(t, m.renderFilterView(), "service (2)")
+	row, _ := pressSpecial(m, tea.KeyUp)
+	row, _ = pressSpecial(row, tea.KeyEnter)
+	assert.ElementsMatch(t, paths, row.activeRepoFilter)
+	m, _ = pressSpecial(m, tea.KeyEnter)
+	assert.Equal(t, "main", m.activeBranchFilter)
+	assert.ElementsMatch(t, paths, m.activeRepoFilter)
 }

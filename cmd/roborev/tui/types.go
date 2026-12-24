@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"time"
+	"uuid"
 
+	gansi "charm.land/glamour/v2/ansi"
 	"github.com/atotto/clipboard"
 	osc52 "github.com/aymanbagabas/go-osc52/v2"
 
@@ -29,6 +31,8 @@ const (
 	viewKindWorktreeConfirm // Confirm creating a worktree to apply patch
 	viewPatch               // Patch viewer for fix jobs
 	viewColumnOptions       // Column toggle modal
+	viewReleaseNotes        // Recent Roborev release notes
+	viewRerunAgent          // Agent picker for an ordinary job rerun
 )
 
 // queuePrefetchBuffer is the number of extra rows to fetch beyond what's visible,
@@ -40,6 +44,9 @@ type repoFilterItem struct {
 	name      string   // Display name. Empty string means "All repos"
 	rootPaths []string // Repo paths that share this display name. Empty for "All repos"
 	count     int
+	// Reviews shown when selecting the row, including shared history.
+	// Nil when the lookup is unavailable.
+	historyCount *int
 }
 
 // branchFilterItem represents a branch in the filter modal
@@ -52,12 +59,22 @@ type branchFilterItem struct {
 type treeFilterNode struct {
 	name          string             // Display name
 	rootPaths     []string           // Repo paths (for API calls)
+	checkoutPaths []string           // Paths selected by 'b' within this group
 	count         int                // Total job count
+	historyCount  *int               // Replaces count on the row when available; see repoFilterItem
 	expanded      bool               // Whether children are visible
 	userCollapsed bool               // User explicitly collapsed during search
 	children      []branchFilterItem // Branch children (lazy-loaded)
 	loading       bool               // True while branch fetch is in-flight
 	fetchFailed   bool               // True after a search-triggered fetch failed
+}
+
+// branchScope returns the repo paths a branch of this row is listed and filtered by.
+func (n treeFilterNode) branchScope() []string {
+	if n.checkoutPaths != nil {
+		return n.checkoutPaths
+	}
+	return n.rootPaths
 }
 
 // flatFilterEntry represents a single row in the flattened tree filter view
@@ -100,44 +117,67 @@ type columnOption struct {
 	enabled bool   // visible/on
 }
 
-// helpItem is a single help-bar entry with a key label and description.
-type helpItem struct {
-	key  string
-	desc string
+// logStream is the incremental fetch state of one job log stream. The
+// full-screen log view and the split pane's live tail each own one.
+type logStream struct {
+	jobID       int64                // job whose log is streamed
+	lines       []logLine            // rendered lines
+	offset      int64                // byte offset for next incremental fetch
+	pending     string               // unterminated raw suffix shown as the last live row
+	pendingRows int                  // rendered rows currently occupied by pending
+	fmtr        *streamfmt.Formatter // persistent formatter across polls
+	agent       string               // agent protocol identity retained across formatter rebuilds
+	source      string               // job source retained for legacy mixed-log compatibility
+	seq         uint64               // monotonic seq; drops stale responses
+	streaming   bool                 // true while the job is still running
 }
 
-// logOutputMsg delivers output lines from the daemon
-type logOutputMsg struct {
-	lines     []logLine
-	hasMore   bool // true if job is still running
-	err       error
-	newOffset int64                // byte offset for next fetch
-	append    bool                 // true = append lines, false = replace
-	agent     string               // response identity used by fmtr
-	source    string               // response source used by fmtr
-	seq       uint64               // fetch sequence number for stale detection
-	fmtr      *streamfmt.Formatter // formatter used for rendering (persist for incremental reuse)
+// restart drops the buffered output and invalidates in-flight fetches, so
+// the next fetch rereads the log from the start rendered at width.
+func (s *logStream) restart(width int, style gansi.StyleConfig) {
+	s.seq++
+	s.offset = 0
+	s.lines = nil
+	s.pending = ""
+	s.pendingRows = 0
+	s.fmtr = streamfmt.NewWithWidth(
+		io.Discard, width, style, decoderForJobLog(s.agent, s.source),
+	)
 }
+
+// apply merges a successful fetch into the stream. When the unterminated
+// pending suffix changed, its new rows replace the rows it occupied.
+func (s *logStream) apply(r logFetchResult) {
+	if r.fmtr != nil {
+		s.fmtr = r.fmtr
+	}
+	s.agent = r.agent
+	s.source = r.source
+	replaceCount := 0
+	pendingChanged := r.append &&
+		(r.pending != s.pending || (s.pending != "" && len(r.lines) > 0))
+	if pendingChanged {
+		replaceCount = s.pendingRows
+	}
+	s.lines = applyIncrementalLogLines(s.lines, r.lines, r.append, replaceCount)
+	s.pending = r.pending
+	if !r.append || pendingChanged {
+		s.pendingRows = r.pendingRows
+	}
+	s.offset = r.newOffset
+	s.streaming = r.hasMore
+}
+
+// logOutputMsg delivers a log fetch for the full-screen log view.
+type logOutputMsg logFetchResult
 
 // logTickMsg triggers a refresh of the log output
 type logTickMsg struct{}
 
-// paneLogOutputMsg delivers output lines for the split detail pane's live
-// log tail. Mirrors logOutputMsg but is keyed to the pane's own
-// paneLog* model fields so it never collides with the full-screen log
-// view's independent offset/formatter/seq state.
-type paneLogOutputMsg struct {
-	jobID     int64 // job this fetch was issued for -- checked alongside seq (see handlePaneLogOutputMsg)
-	lines     []logLine
-	hasMore   bool // true if job is still running
-	err       error
-	newOffset int64                // byte offset for next fetch
-	append    bool                 // true = append lines, false = replace (server-side offset reset)
-	agent     string               // response identity used by fmtr
-	source    string               // response source used by fmtr
-	seq       uint64               // fetch sequence number for stale detection
-	fmtr      *streamfmt.Formatter // formatter used for rendering (persist for incremental reuse)
-}
+// paneLogOutputMsg delivers a log fetch for the split detail pane's live
+// tail. A separate type from logOutputMsg routes it to the pane's own
+// paneLog stream, never the full-screen view's.
+type paneLogOutputMsg logFetchResult
 
 // paneLogTickMsg triggers a poll of the split detail pane's live log tail.
 type paneLogTickMsg struct{ seq uint64 }
@@ -298,8 +338,8 @@ type (
 )
 
 type (
-	closedMsg       bool
 	closedResultMsg struct {
+		fromKey          bool
 		jobID            int64 // job ID for queue view rollback
 		reviewID         int64 // review ID for review view rollback
 		reviewView       bool  // true if from review view (rollback currentReview)
@@ -324,6 +364,8 @@ type pauseResultMsg struct {
 }
 type rerunResultMsg struct {
 	jobID         int64
+	agent         string
+	oldAgent      string
 	oldState      storage.JobStatus
 	oldStartedAt  *time.Time
 	oldFinishedAt *time.Time
@@ -361,10 +403,18 @@ type updateCheckMsg struct {
 	version    string // Latest version if available, empty if up to date
 	isDevBuild bool   // True if running a dev build
 }
+type releaseNotesMsg struct {
+	releases []storage.ReleaseNote
+	stale    bool
+}
+
+type releaseNotesErrMsg struct{ err error }
+
 type reposMsg struct {
-	repos          []repoFilterItem
 	identities     map[string][]string
-	branchFiltered bool // true if fetched with a branch constraint
+	repos          []repoFilterItem
+	checkout       *repoFilterItem // Unregistered checkout, excluded from repoNames and the All total
+	branchFiltered bool            // true if fetched with a branch constraint
 }
 
 // repoNamesMsg delivers the display-name-to-root-paths mapping from
@@ -381,9 +431,10 @@ type repoBranchesMsg struct {
 	repoIdx      int                // Which repo in filterTree
 	rootPaths    []string           // Repo identity (for stale message detection)
 	branches     []branchFilterItem // Branch data
-	err          error              // Non-nil on fetch failure
-	expandOnLoad bool               // Set expanded=true when branches arrive
-	searchSeq    int                // Search generation; stale errors don't set fetchFailed
+	totalCount   int
+	err          error // Non-nil on fetch failure
+	expandOnLoad bool  // Set expanded=true when branches arrive
+	searchSeq    int   // Search generation; stale errors don't set fetchFailed
 }
 
 // failedCommentsMsg delivers persisted comments for a job whose review is
@@ -463,7 +514,7 @@ type patchMsg struct {
 // error. On error the handler leaves the panel uncached so a later expand
 // retries.
 type panelMembersMsg struct {
-	runUUID string
+	runUUID uuid.UUID
 	members []storage.ReviewJob
 	err     error
 }
@@ -514,43 +565,19 @@ func withContext(ctx context.Context) option {
 	return func(o *options) { o.ctx = ctx }
 }
 
-// withExternalIODisabled disables daemon/config/git calls in newModel.
-func withExternalIODisabled() option {
-	return func(o *options) { o.disableExternalIO = true }
-}
-
-// withAutoFilterBranch simulates auto_filter_branch config in tests.
-func withAutoFilterBranch(branch string) option {
-	return func(o *options) {
-		o.autoFilterBranch = true
-		o.cwdBranch = branch
-	}
-}
-
-// withAutoFilterRepo simulates auto_filter_repo config in tests.
-func withAutoFilterRepo(repo string) option {
-	return func(o *options) {
-		o.autoFilterRepo = true
-		o.cwdRepoRoot = repo
-	}
-}
-
-func withCwdRepoIdentity(identity string) option {
-	return func(o *options) { o.cwdRepoIdentity = identity }
-}
-
 // options holds optional overrides for the TUI model, set from CLI flags.
 type options struct {
-	ctx               context.Context
-	repoFilter        string // --repo flag: lock filter to this repo path
-	branchFilter      string // --branch flag: lock filter to this branch
-	noQuit            bool   // --no-quit flag: suppress keyboard quit
-	disableExternalIO bool   // tests: disable daemon/config/git calls
-	autoFilterRepo    bool   // tests: simulate auto_filter_repo config
-	autoFilterBranch  bool   // tests: simulate auto_filter_branch config
-	cwdRepoRoot       string // tests: simulate detected repo root
-	cwdRepoIdentity   string // tests: simulate detected repo identity
-	cwdBranch         string // tests: simulate detected branch
+	ctx               context.Context //nolint:containedctx // Bubble Tea builds the model before its program starts
+	repoFilter        string          // --repo flag: lock filter to this repo path
+	branchFilter      string          // --branch flag: lock filter to this branch
+	noQuit            bool            // --no-quit flag: suppress keyboard quit
+	disableExternalIO bool            // tests: disable daemon/config/git calls
+	autoFilterRepo    bool            // tests: simulate [tui] filter_repo config
+	autoFilterBranch  bool            // tests: simulate [tui] filter_branch config
+	cwdRepoRoot       string          // tests: simulate detected repo root
+	cwdRepoIdentity   string          // tests: simulate detected repo identity
+	cwdWorktreePath   string          // tests: simulate detected worktree path
+	cwdBranch         string          // tests: simulate detected branch
 }
 
 // withNoQuit disables keyboard-initiated quit (q key).

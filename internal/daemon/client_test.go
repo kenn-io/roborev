@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func createTestGitRepo(t *testing.T) (string, func(args ...string)) {
@@ -29,7 +31,7 @@ func createTestGitRepo(t *testing.T) (string, func(args ...string)) {
 	require.NoError(t, os.MkdirAll(repoDir, 0o755))
 	run := func(args ...string) {
 		t.Helper()
-		cmd := exec.Command("git", args...)
+		cmd := exec.CommandContext(t.Context(), "git", args...)
 		cmd.Dir = repoDir
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "git %v\n%s", args, out)
@@ -88,7 +90,7 @@ func TestHTTPClientAddComment(t *testing.T) {
 		decodeJSON(t, r, &received)
 		w.WriteHeader(http.StatusCreated)
 	})
-	require.NoError(t, client.AddComment(42, "test-agent", "Fixed the issue"), "AddComment failed")
+	require.NoError(t, client.AddComment(t.Context(), 42, "test-agent", "Fixed the issue"), "AddComment failed")
 	assert.Equal(42, received.JobID)
 	assert.Equal("test-agent", received.Commenter)
 	assert.Equal("Fixed the issue", received.Comment)
@@ -118,7 +120,7 @@ func TestHTTPClientGetAllCommentsForJobSkipsLegacyLookupForDirtyJob(t *testing.T
 		}
 	})
 
-	got, err := client.GetAllCommentsForJob(11, 42, "dirty")
+	got, err := client.GetAllCommentsForJob(t.Context(), 11, 42, "dirty")
 	require.NoError(t, err)
 
 	require.Len(t, got, 1)
@@ -139,7 +141,7 @@ func TestHTTPClientMarkReviewClosed(t *testing.T) {
 		decodeJSON(t, r, &received)
 		w.WriteHeader(http.StatusOK)
 	})
-	require.NoError(t, client.MarkReviewClosed(99), "MarkReviewClosed failed")
+	require.NoError(t, client.MarkReviewClosed(t.Context(), 99), "MarkReviewClosed failed")
 	assert.Equal(99, received.JobID)
 	assert.True(received.Closed)
 }
@@ -163,7 +165,9 @@ func TestHTTPClientWaitForReviewUsesJobID(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			writeTestJSON(t, w, storage.Review{ID: 1, JobID: 1, Output: "Review complete"})
+			writeTestJSON(t, w, storage.Review{
+				VerdictBool: testutil.ReviewFixtureVerdict("Review complete"), ID: 1, JobID: 1, Output: "Review complete",
+			})
 			return
 		default:
 			assert.Empty(t, fmt.Sprintf("%s %s", r.Method, r.URL.Path), "unexpected request")
@@ -171,10 +175,77 @@ func TestHTTPClientWaitForReviewUsesJobID(t *testing.T) {
 		}
 	})
 	client.SetPollInterval(1 * time.Millisecond)
-	review, err := client.WaitForReview(1)
+	review, err := client.WaitForReview(t.Context(), 1)
 	require.NoError(t, err, "WaitForReview failed")
 	assert.Equal("Review complete", review.Output)
 	assert.GreaterOrEqual(reviewCalls.Load(), int32(2), "expected review to be retried after 404")
+}
+
+func TestHTTPClientWaitForReviewStopsWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var polls atomic.Int32
+	client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		assertRequest(t, r, http.MethodGet, "/api/jobs")
+		polls.Add(1)
+		// The caller gives up while the job is still running.
+		cancel()
+		writeTestJSON(t, w, map[string]any{
+			"jobs": []storage.ReviewJob{{ID: 1, Status: storage.JobStatusRunning}},
+		})
+	})
+	client.SetPollInterval(time.Hour)
+
+	review, err := client.WaitForReview(ctx, 1)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, review)
+	assert.Equal(t, int32(1), polls.Load())
+}
+
+func TestHTTPClientWaitForReviewStopsOnTerminalFailure(t *testing.T) {
+	for _, tc := range []struct {
+		job     storage.ReviewJob
+		wantErr string
+	}{
+		{storage.ReviewJob{ID: 1, Status: storage.JobStatusFailed, Error: "agent crashed"}, "job 1 failed: agent crashed"},
+		{storage.ReviewJob{ID: 1, Status: storage.JobStatusCanceled}, "job 1 was canceled"},
+	} {
+		t.Run(string(tc.job.Status), func(t *testing.T) {
+			var polls atomic.Int32
+			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				assertRequest(t, r, http.MethodGet, "/api/jobs")
+				polls.Add(1)
+				writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{tc.job}})
+			})
+			client.SetPollInterval(time.Hour)
+
+			review, err := client.WaitForReview(t.Context(), 1)
+
+			require.EqualError(t, err, tc.wantErr)
+			assert.Nil(t, review)
+			assert.Equal(t, int32(1), polls.Load())
+		})
+	}
+}
+
+// A skipped job has no review to wait for. WaitForReview ends with the skip
+// reason instead of polling until the caller gives up.
+func TestHTTPClientWaitForReviewReturnsSkip(t *testing.T) {
+	client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		assertRequest(t, r, http.MethodGet, "/api/jobs")
+		writeTestJSON(t, w, map[string]any{
+			"jobs": []storage.ReviewJob{{ID: 1, Status: storage.JobStatusSkipped, SkipReason: "nothing to review in abc1234: the diff is empty"}},
+		})
+	})
+	client.SetPollInterval(time.Hour)
+
+	review, err := client.WaitForReview(t.Context(), 1)
+
+	var skipped *ReviewSkippedError
+	require.ErrorAs(t, err, &skipped)
+	assert.Equal(t, "nothing to review in abc1234: the diff is empty", skipped.Reason)
+	assert.Nil(t, review)
 }
 
 func TestFindJobForCommit(t *testing.T) {
@@ -294,6 +365,7 @@ func TestFindJobForCommit(t *testing.T) {
 
 			handler := tc.setupMock(t)
 			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal("true", r.URL.Query().Get("omit_stats"))
 				handler(t, w, r)
 			})
 			job, err := client.FindJobForCommit(t.Context(), tc.queryRepo, sha)
@@ -342,15 +414,6 @@ func TestFindPendingJobForRef(t *testing.T) {
 			expectStatus:         storage.JobStatusQueued,
 			expectedRequestOrder: []string{"queued"},
 		},
-		{
-			name: "queries both queued and running when needed",
-			mockResponses: map[string][]storage.ReviewJob{
-				"running": {{ID: 2, GitRef: "abc123..def456", Status: storage.JobStatusRunning}},
-			},
-			expectJobID:          2,
-			expectStatus:         storage.JobStatusRunning,
-			expectedRequestOrder: []string{"queued", "running"},
-		},
 	}
 
 	for _, tc := range tests {
@@ -365,6 +428,7 @@ func TestFindPendingJobForRef(t *testing.T) {
 				assertRequest(t, r, http.MethodGet, "/api/jobs")
 
 				assertQuery(t, r, "git_ref", "abc123..def456")
+				assertQuery(t, r, "omit_stats", "true")
 
 				expectedRepo, err := filepath.Abs("/test/repo")
 				assert.NoError(err, "filepath.Abs failed: %v", err)
@@ -402,4 +466,36 @@ func TestFindPendingJobForRef(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHTTPClientInvalidUTF8(t *testing.T) {
+	client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		assertRequest(t, r, http.MethodPost, "/api/comment")
+		var got AddCommentRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		assert.Equal(t, "fixed caf�", got.Comment)
+		assert.Equal(t, "Ren�", got.Commenter)
+		w.WriteHeader(http.StatusCreated)
+	})
+	require.NoError(t, client.AddComment(t.Context(), 42, "Ren\xe9", "fixed caf\xe9"))
+	for _, tc := range []struct{ path, ref string }{{"/bad\xff", "HEAD"}, {"/repo", "bad\xff"}} {
+		_, err := client.EnqueueReview(t.Context(), tc.path, tc.ref, "")
+		require.ErrorContains(t, err, "encode enqueue request")
+	}
+}
+
+func TestHTTPClientBindCheckout(t *testing.T) {
+	root, run := createTestGitRepo(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	run("worktree", "add", "--detach", linked, "HEAD")
+	var client HTTPClient
+	client.BindCheckout(t.Context(), linked)
+	run("worktree", "remove", linked)
+	assert.Equal(t, root, client.reviewRoot(t.Context(), linked))
+	assert.Equal(t, linked, new(HTTPClient).reviewRoot(t.Context(), linked))
+
+	other, otherRun := createTestGitRepo(t)
+	otherLinked := filepath.Join(t.TempDir(), "other")
+	otherRun("worktree", "add", "--detach", otherLinked, "HEAD")
+	assert.Equal(t, other, client.reviewRoot(t.Context(), otherLinked))
 }

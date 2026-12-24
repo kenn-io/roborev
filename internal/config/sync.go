@@ -3,10 +3,15 @@
 package config
 
 import (
+	"fmt"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
+
+	"go.kenn.io/kit/secretref"
+
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // SyncConfig holds configuration for PostgreSQL sync
@@ -38,25 +43,42 @@ type SyncConfig struct {
 
 // PostgresURLExpanded returns the PostgreSQL URL with ${file:/path} references
 // resolved to the trimmed, URL-encoded password file contents and ${VAR}
-// environment variables expanded. Returns empty string if URL is not set. A
-// ${file:/path} that cannot be read (like an unset ${VAR}) expands to empty, so
-// the connection fails at dial time rather than the reference leaking through
-// verbatim.
-func (c *SyncConfig) PostgresURLExpanded() string {
+// environment variables expanded. Returns empty string if URL is not set. An
+// unset ${VAR} expands to empty. A ${file:/path} that is missing, empty, or not
+// private is an error, so the caller never dials without the configured secret.
+func (c *SyncConfig) PostgresURLExpanded() (string, error) {
 	if c.PostgresURL == "" {
-		return ""
+		return "", nil
 	}
-	return os.Expand(c.PostgresURL, func(key string) string {
+	var fileErr error
+	expanded := os.Expand(c.PostgresURL, func(key string) string {
 		if path, ok := strings.CutPrefix(key, "file:"); ok {
-			b, err := os.ReadFile(strings.TrimSpace(path))
+			password, err := postgresPasswordFile(path)
 			if err != nil {
+				fileErr = err
 				return ""
 			}
-			password := strings.TrimSpace(string(b))
 			return strings.TrimPrefix(url.UserPassword("", password).String(), ":")
 		}
 		return os.Getenv(key)
 	})
+	if fileErr != nil {
+		return "", fmt.Errorf("sync.postgres_url: %w", fileErr)
+	}
+	return expanded, nil
+}
+
+func postgresPasswordFile(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	// An empty Ref resolves without error, so reject ${file:} here.
+	if path == "" {
+		return "", &secretref.SourceError{Source: "file:", Reason: "file selector is empty"}
+	}
+	secret, err := secretfile.Resolve(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(secret.Value), nil
 }
 
 // GetRepoDisplayName returns the configured display name for a repo identity,
@@ -82,9 +104,8 @@ func (c *SyncConfig) Validate() []string {
 		return warnings
 	}
 
-	// Flag references that will expand to empty: an unset ${VAR}, or a
-	// ${file:/path} whose file cannot be read. Both leave the URL without a
-	// resolved value (typically the password) and the connection fails at dial.
+	// Flag references that cannot be resolved: an unset ${VAR} expands to empty,
+	// and a refused ${file:/path} stops the connection before dialing.
 	if strings.Contains(c.PostgresURL, "${") {
 		re := regexp.MustCompile(`\$\{([^}]+)\}`)
 		for _, match := range re.FindAllStringSubmatch(c.PostgresURL, -1) {
@@ -92,8 +113,8 @@ func (c *SyncConfig) Validate() []string {
 				continue
 			}
 			if path, ok := strings.CutPrefix(match[1], "file:"); ok {
-				if _, err := os.Stat(strings.TrimSpace(path)); err != nil {
-					warnings = append(warnings, "sync.postgres_url references a file that cannot be read: "+strings.TrimSpace(path))
+				if _, err := postgresPasswordFile(path); err != nil {
+					warnings = append(warnings, "sync.postgres_url references a file that cannot be read: "+err.Error())
 					break
 				}
 			} else if os.Getenv(match[1]) == "" {

@@ -1,16 +1,28 @@
 package storage
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testenv"
 )
+
+func beginSeedTx(t *testing.T, db *DB) *sql.Tx {
+	t.Helper()
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	return tx
+}
 
 var (
 	templateOnce sync.Once
@@ -25,6 +37,7 @@ func getTemplatePath() (string, error) {
 			templateErr = err
 			return
 		}
+		testenv.RemoveAfterMain(dir)
 		p := filepath.Join(dir, "template.db")
 		db, err := Open(p)
 		if err != nil {
@@ -37,7 +50,7 @@ func getTemplatePath() (string, error) {
 	return templatePath, templateErr
 }
 
-func openTestDB(t *testing.T) *DB {
+func openTestDB(t testing.TB) *DB {
 	t.Helper()
 	tmpl, err := getTemplatePath()
 	require.NoError(t, err, "Failed to create template DB: %v")
@@ -51,6 +64,8 @@ func openTestDB(t *testing.T) *DB {
 
 	db, err := Open(dbPath)
 	require.NoError(t, err, "Failed to open test DB: %v")
+	// Registered after t.TempDir, so the DB closes before its directory is removed.
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
 
 	return db
 }
@@ -61,6 +76,19 @@ func createRepo(t *testing.T, db *DB, path string) *Repo {
 	require.NoError(t, err, "Failed to create repo: %v")
 
 	return repo
+}
+
+// createLegacyRepo seeds a repo without relying on the current schema.
+func createLegacyRepo(t *testing.T, db *DB, path string) *Repo {
+	t.Helper()
+	root, err := normalizeRepoPath(path)
+	require.NoError(t, err)
+	name := filepath.Base(root)
+	result, err := db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name) VALUES (?, ?)`, root, name)
+	require.NoError(t, err)
+	id, err := result.LastInsertId()
+	require.NoError(t, err)
+	return &Repo{ID: id, RootPath: root, Name: name}
 }
 
 func createCommit(t *testing.T, db *DB, repoID int64, sha string) *Commit {
@@ -98,24 +126,16 @@ func mustEnqueuePromptJob(t *testing.T, db *DB, opts EnqueueOpts) *ReviewJob {
 
 func setJobStatus(t *testing.T, db *DB, jobID int64, status JobStatus) {
 	t.Helper()
-	var query string
-	switch status {
-	case JobStatusQueued:
-		query = `UPDATE review_jobs SET status = 'queued', started_at = NULL, finished_at = NULL, error = NULL WHERE id = ?`
-	case JobStatusRunning:
-		query = `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`
-	case JobStatusDone:
-		query = `UPDATE review_jobs SET status = 'done', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`
-	case JobStatusFailed:
-		query = `UPDATE review_jobs SET status = 'failed', started_at = datetime('now'), finished_at = datetime('now'), error = 'test error' WHERE id = ?`
-	case JobStatusCanceled:
-		query = `UPDATE review_jobs SET status = 'canceled', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`
-	default:
-		require.Condition(t, func() bool {
-			return false
-		}, "Unknown job status: %s", status)
-	}
-	res, err := db.Exec(query, jobID)
+	query, ok := map[JobStatus]string{
+		JobStatusQueued:   `UPDATE review_jobs SET status = 'queued', started_at = NULL, finished_at = NULL, error = NULL WHERE id = ?`,
+		JobStatusRunning:  `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`,
+		JobStatusDone:     `UPDATE review_jobs SET status = 'done', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`,
+		JobStatusFailed:   `UPDATE review_jobs SET status = 'failed', started_at = datetime('now'), finished_at = datetime('now'), error = 'test error' WHERE id = ?`,
+		JobStatusCanceled: `UPDATE review_jobs SET status = 'canceled', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`,
+		JobStatusSkipped:  `UPDATE review_jobs SET status = 'skipped', finished_at = datetime('now') WHERE id = ?`,
+	}[status]
+	require.True(t, ok, "Unknown job status: %s", status)
+	res, err := db.ExecContext(t.Context(), query, jobID)
 	require.NoError(t, err, "Failed to set job status to %s: %v", status)
 
 	rows, err := res.RowsAffected()
@@ -127,20 +147,20 @@ func setJobStatus(t *testing.T, db *DB, jobID int64, status JobStatus) {
 func backdateJobStart(t *testing.T, db *DB, jobID int64, d time.Duration) {
 	t.Helper()
 	startTime := time.Now().Add(-d).UTC().Format(time.RFC3339)
-	_, err := db.Exec(`UPDATE review_jobs SET status = 'running', started_at = ? WHERE id = ?`, startTime, jobID)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', started_at = ? WHERE id = ?`, startTime, jobID)
 	require.NoError(t, err, "failed to backdate job: %v")
 }
 
 func backdateJobStartWithOffset(t *testing.T, db *DB, jobID int64, d time.Duration, loc *time.Location) {
 	t.Helper()
 	startTime := time.Now().Add(-d).In(loc).Format(time.RFC3339)
-	_, err := db.Exec(`UPDATE review_jobs SET status = 'running', started_at = ? WHERE id = ?`, startTime, jobID)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', started_at = ? WHERE id = ?`, startTime, jobID)
 	require.NoError(t, err, "failed to backdate job with offset: %v")
 }
 
 func setJobBranch(t *testing.T, db *DB, jobID int64, branch string) {
 	t.Helper()
-	_, err := db.Exec(`UPDATE review_jobs SET branch = ? WHERE id = ?`, branch, jobID)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET branch = ? WHERE id = ?`, branch, jobID)
 	require.NoError(t, err, "failed to set job branch: %v")
 }
 
@@ -153,7 +173,7 @@ func setJobBranch(t *testing.T, db *DB, jobID int64, branch string) {
 // by TestMarkJobAgentInvoked_StaleWorkerIgnored.
 func setJobAgentInvoked(t *testing.T, db *DB, jobID int64) {
 	t.Helper()
-	_, err := db.Exec(
+	_, err := db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET command_line = ?, agent_invoked = 1 WHERE id = ?`,
 		fmt.Sprintf("test-agent review %d", jobID), jobID)
 	require.NoError(t, err, "failed to mark job agent-invoked")
@@ -165,7 +185,7 @@ func setJobAgentInvoked(t *testing.T, db *DB, jobID int64) {
 func getJobAgentInvoked(t *testing.T, db *DB, jobID int64) bool {
 	t.Helper()
 	var invoked int
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(t.Context(),
 		`SELECT agent_invoked FROM review_jobs WHERE id = ?`, jobID).Scan(&invoked),
 		"failed to read agent_invoked")
 	return invoked == 1
@@ -203,4 +223,40 @@ func seedJobs(t *testing.T, db *DB, repoPath string, n int) (*Repo, []*ReviewJob
 		jobs[i] = enqueueJob(t, db, repo.ID, commit.ID, sha)
 	}
 	return repo, jobs
+}
+
+func seedJobsBeforeSessionCLIMigration(t *testing.T, db *DB, repoPath string, n int) (*Repo, []*ReviewJob) {
+	t.Helper()
+	repo := createLegacyRepo(t, db, repoPath)
+	jobs := make([]*ReviewJob, n)
+	for i := range n {
+		sha := fmt.Sprintf("%s-sha%d", filepath.Base(repoPath), i)
+		jobs[i] = enqueueJobBeforeSessionCLIMigration(t, db, repo.ID, createCommit(t, db, repo.ID, sha).ID, sha)
+	}
+	return repo, jobs
+}
+
+func enqueueJobBeforeSessionCLIMigration(t *testing.T, db *DB, repoID, commitID int64, sha string) *ReviewJob {
+	t.Helper()
+	jobUUID := uuid.New()
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	result, err := db.ExecContext(t.Context(), `
+		INSERT INTO review_jobs (uuid, source_machine_id, repo_id, commit_id, git_ref, agent)
+		VALUES (?, ?, ?, ?, ?, 'codex')`, jobUUID, machineID, repoID, commitID, sha)
+	require.NoError(t, err, "failed to seed a job before session_cli exists")
+	id, err := result.LastInsertId()
+	require.NoError(t, err)
+	return &ReviewJob{
+		ID: id, RepoID: repoID, CommitID: &commitID, GitRef: sha,
+		Agent: "codex", Status: JobStatusQueued, UUID: &jobUUID, SourceMachineID: &machineID,
+	}
+}
+
+// markReviewSynced acknowledges a review as pushed without the snapshot
+// checks MarkReviewsSynced applies.
+func markReviewSynced(t *testing.T, db *DB, reviewID int64) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET synced_at = ? WHERE id = ?`, preciseTimestampAt(time.Now()), reviewID)
+	require.NoError(t, err)
 }

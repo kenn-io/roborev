@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -19,6 +18,7 @@ type WebAnalyticsInput struct {
 	Agent   string   `query:"agent" doc:"Exact agent filter for attempt metrics"`
 	Model   string   `query:"model" doc:"Exact model filter for attempt metrics"`
 	Bucket  string   `query:"bucket" doc:"UTC time bucket: hour, day, week, or month"`
+	Split   string   `query:"split" enum:"agent,model,project,source" doc:"Add one time series per agent, model, project, or source"`
 }
 
 type WebAnalyticsOutput struct {
@@ -59,6 +59,7 @@ func (s *Server) humaGetWebAnalytics(
 	}
 	opts := storage.AnalyticsOptions{
 		Since: since, Until: until, Projects: input.Project, Sources: input.Source, Bucket: bucket,
+		Split: storage.AnalyticsSplit(input.Split),
 	}
 	if input.Agent != "" {
 		opts.Agents = []string{input.Agent}
@@ -68,11 +69,6 @@ func (s *Server) humaGetWebAnalytics(
 	}
 	snapshot, err := s.db.GetAnalytics(opts)
 	if err != nil {
-		if errors.Is(err, storage.ErrAnalyticsRangeTooLarge) {
-			return nil, huma.Error400BadRequest(
-				"analytics range is too large for the selected time bucket",
-			)
-		}
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("get analytics: %v", err))
 	}
 	return &WebAnalyticsOutput{Body: snapshot}, nil

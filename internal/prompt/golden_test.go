@@ -2,6 +2,7 @@ package prompt
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -34,7 +34,29 @@ var (
 func scrubDynamic(s string) string {
 	s = dateScrubber.ReplaceAllString(s, "Current date: GOLDEN_DATE (UTC)")
 	s = tsScrubber.ReplaceAllString(s, "GOLDEN_TIMESTAMP")
-	return s
+	return collapseRepeatedLines(s)
+}
+
+// collapseRepeatedLines folds runs of 3+ identical non-empty lines into the
+// line plus a count marker. Oversized-diff fixtures are hundreds of repeated
+// filler lines; the goldens pin where truncation cuts, not the filler itself.
+func collapseRepeatedLines(s string) string {
+	lines := strings.Split(s, "\n")
+	out := lines[:0]
+	for i := 0; i < len(lines); {
+		j := i
+		for j < len(lines) && lines[j] == lines[i] {
+			j++
+		}
+		if run := j - i; run >= 3 && lines[i] != "" {
+			out = append(out, lines[i],
+				fmt.Sprintf("[golden: previous line repeated %d more times]", run-1))
+		} else {
+			out = append(out, lines[i:j]...)
+		}
+		i = j
+	}
+	return strings.Join(out, "\n")
 }
 
 // assertGolden compares got against testdata/golden/<name>, or rewrites the
@@ -64,7 +86,9 @@ func newGoldenTestRepo(t *testing.T) *testRepo {
 // writeFile is a small helper for golden scenarios.
 func (r *testRepo) writeFile(name, content string) {
 	r.t.Helper()
-	require.NoError(r.t, os.WriteFile(filepath.Join(r.dir, name), []byte(content), 0o644))
+	path := filepath.Join(r.dir, name)
+	require.NoError(r.t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(r.t, os.WriteFile(path, []byte(content), 0o644))
 }
 
 // commitFile stages a single file and commits with the supplied message,
@@ -77,26 +101,71 @@ func (r *testRepo) commitFile(name, content, message string) string {
 	return r.git("rev-parse", "HEAD")
 }
 
-func TestGoldenPrompt_SingleReviewDefault(t *testing.T) {
+func TestGoldenPrompt_SingleVariants(t *testing.T) {
 	r := newGoldenTestRepo(t)
 	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
+	b := NewBuilder(nil).ForRepo(r.dir, 0)
 
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "", "")
-	require.NoError(t, err)
+	tests := []struct {
+		name          string
+		agent         string
+		reviewType    string
+		minSeverity   string
+		additionalCtx string
+		golden        string
+	}{
+		{"default", "test", "", "", "", "single_review_default.golden"},
+		{"codex", "codex", "", "", "", "single_review_codex.golden"},
+		{"claude_code", "claude-code", "", "", "", "single_review_claude_code.golden"},
+		{"gemini", "gemini", "", "", "", "single_review_gemini.golden"},
+		{"security", "test", "security", "", "", "security_review.golden"},
+		{"design", "test", "design", "", "", "design_review.golden"},
+		{"lookahead", "test", "lookahead", "", "", "lookahead_review.golden"},
+		{"test_value", "test", "test-value", "", "", "test_value_review.golden"},
+		{"severity_filter", "test", "", "medium", "", "single_with_severity_filter.golden"},
+		{
+			name:          "additional_context",
+			agent:         "test",
+			additionalCtx: "## Pull Request Discussion\n\nReviewer noted the greeting should support i18n in a later PR.\n",
+			golden:        "single_with_additional_context.golden",
+		},
+	}
 
-	assertGolden(t, scrubDynamic(prompt), "single_review_default.golden")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				prompt string
+				err    error
+			)
+			if tt.additionalCtx != "" {
+				prompt, err = b.BuildWithAdditionalContext(sha, 0, tt.agent, tt.reviewType, tt.minSeverity, tt.additionalCtx)
+			} else {
+				prompt, err = b.Build(sha, 0, tt.agent, tt.reviewType, tt.minSeverity)
+			}
+			require.NoError(t, err)
+			assertGolden(t, scrubDynamic(prompt), tt.golden)
+		})
+	}
 }
 
-func TestGoldenPrompt_SingleReviewCodex(t *testing.T) {
+func TestGoldenPrompt_SingleWithToolchain(t *testing.T) {
 	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
+	r.writeFile("go.mod", "module example.com/app\n\ngo 1.27.0\n")
+	r.git("add", "go.mod")
+	r.git("commit", "-m", "add go.mod")
+	goSHA := r.commitFile("main.go", "package main\n\nfunc main() {}\n", "add main")
+	mdSHA := r.commitFile("notes.md", "hello world\n", "add notes")
+	b := NewBuilder(nil).ForRepo(r.dir, 0)
 
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "codex", "", "")
+	prompt, err := b.Build(goSHA, 0, "test", "", "")
 	require.NoError(t, err)
+	assertGolden(t, scrubDynamic(prompt), "single_with_toolchain.golden")
 
-	assertGolden(t, scrubDynamic(prompt), "single_review_codex.golden")
+	// Changes touching no Go files carry no version-gated findings, so the
+	// toolchain section stays out of the prompt.
+	mdPrompt, err := b.Build(mdSHA, 0, "test", "", "")
+	require.NoError(t, err)
+	assert.NotContains(t, mdPrompt, "## Toolchain")
 }
 
 func TestGoldenPrompt_RangeWithInRangeReviews(t *testing.T) {
@@ -140,81 +209,52 @@ func TestGoldenPrompt_DirtyReview(t *testing.T) {
 	assertGolden(t, scrubDynamic(prompt), "dirty_review.golden")
 }
 
-func TestGoldenPrompt_AddressWithSplitResponses(t *testing.T) {
+func TestGoldenPrompt_AddressVariants(t *testing.T) {
 	r := newGoldenTestRepo(t)
 	sha := r.commitFile("foo.go", "package foo\n", "add foo")
+	b := NewBuilder(nil).ForRepo(r.dir, 0)
 
-	b := NewBuilder(nil)
-	review := &storage.Review{
-		JobID:  42,
-		Agent:  "test",
-		Output: "- Medium: foo.go:1 missing doc comment",
-		Job:    &storage.ReviewJob{GitRef: sha},
+	tests := []struct {
+		name        string
+		jobID       int64
+		responses   []storage.Response
+		minSeverity string
+		golden      string
+	}{
+		{
+			name:  "with_split_responses",
+			jobID: 42,
+			responses: []storage.Response{
+				{Responder: "roborev-fix", Response: "Added doc comment", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
+				{Responder: "alice", Response: "Doc comments are optional here", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
+			},
+			minSeverity: "medium",
+			golden:      "address_with_split_responses.golden",
+		},
+		{
+			name:  "without_severity",
+			jobID: 99,
+			responses: []storage.Response{
+				{Responder: "roborev-fix", Response: "Added doc comment", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
+			},
+			golden: "address_without_severity.golden",
+		},
 	}
-	responses := []storage.Response{
-		{Responder: "roborev-fix", Response: "Added doc comment", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
-		{Responder: "alice", Response: "Doc comments are optional here", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			review := &storage.Review{
+				VerdictBool: testutil.ReviewFixtureVerdict("- Medium: foo.go:1 missing doc comment"),
+				JobID:       tt.jobID,
+				Agent:       "test",
+				Output:      "- Medium: foo.go:1 missing doc comment",
+				Job:         &storage.ReviewJob{GitRef: sha},
+			}
+			prompt, err := b.BuildAddressPrompt(review, tt.responses, tt.minSeverity)
+			require.NoError(t, err)
+			assertGolden(t, scrubDynamic(prompt), tt.golden)
+		})
 	}
-
-	prompt, err := b.ForRepo(r.dir, 0).BuildAddressPrompt(review, responses, "medium")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "address_with_split_responses.golden")
-}
-
-func TestGoldenPrompt_SecurityReview(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "security", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "security_review.golden")
-}
-
-func TestGoldenPrompt_DesignReview(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "design", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "design_review.golden")
-}
-
-func TestGoldenPrompt_LookaheadReview(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "lookahead", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "lookahead_review.golden")
-}
-
-func TestGoldenPrompt_SingleReviewClaudeCode(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "claude-code", "", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "single_review_claude_code.golden")
-}
-
-func TestGoldenPrompt_SingleReviewGemini(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "gemini", "", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "single_review_gemini.golden")
 }
 
 func TestGoldenPrompt_SingleWithPreviousReviews(t *testing.T) {
@@ -237,6 +277,45 @@ func TestGoldenPrompt_SingleWithPreviousReviews(t *testing.T) {
 	require.NoError(t, err)
 
 	assertGolden(t, scrubDynamic(prompt), "single_with_previous_reviews.golden")
+}
+
+// TestSinglePromptPreviousReviewsCarrySuppressionInstruction reproduces
+// issue #1031: a single-commit review whose parent commit has stored
+// findings — the roborev fix loop shape — receives those findings as
+// context, but the previous_reviews section must also tell the reviewer
+// to judge them against the current code, so a review of a fix commit
+// neither re-raises the resolved finding nor asks to undo the fix,
+// while still reporting genuine problems the fix itself introduced.
+func TestSinglePromptPreviousReviewsCarrySuppressionInstruction(t *testing.T) {
+	r := newGoldenTestRepo(t)
+	parent := r.commitFile("handler.go",
+		"func handle() error {\n\tif err := doWork(); err != nil {\n\t\t_ = err\n\t}\n\treturn nil\n}\n",
+		"add handler")
+	target := r.commitFile("handler.go",
+		"func handle() error {\n\treturn doWork()\n}\n",
+		"return the error from doWork")
+
+	db := testutil.OpenTestDB(t)
+	repo, err := db.GetOrCreateRepo(r.dir)
+	require.NoError(t, err)
+
+	testutil.CreateCompletedReview(t, db, repo.ID, parent, "test",
+		"**Problem**: handle() swallows the error returned by doWork().\n\nVerdict: FAIL")
+
+	b := NewBuilder(db)
+	prompt, err := b.ForRepo(r.dir, repo.ID).Build(target, 1, "test", "", "")
+	require.NoError(t, err)
+
+	// The parent finding itself is context for the review of the fix commit.
+	assert.Contains(t, prompt, "swallows the error returned by doWork()")
+
+	// The reviewer must be told to re-raise a previous finding only when it
+	// persists in the current code, and not to undo the fix that resolved it.
+	assert.Contains(t, prompt, "unless it persists in the current code")
+	assert.Contains(t, prompt, "do not ask to undo")
+	// Suppression must not silence real defects in the fixed code, but
+	// hardening requests against it belong in the summary.
+	assert.Contains(t, prompt, "to the defect bar")
 }
 
 // TestGoldenPrompt_PreviousReviewsWithComments exercises the review_comments
@@ -293,146 +372,4 @@ func TestGoldenPrompt_SingleWithGuidelines(t *testing.T) {
 	require.NoError(t, err)
 
 	assertGolden(t, scrubDynamic(prompt), "single_with_guidelines.golden")
-}
-
-func TestGoldenPrompt_SingleWithAdditionalContext(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	additional := "## Pull Request Discussion\n\nReviewer noted the greeting should support i18n in a later PR.\n"
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).BuildWithAdditionalContext(sha, 0, "test", "", "", additional)
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "single_with_additional_context.golden")
-}
-
-func TestGoldenPrompt_SingleWithSeverityFilter(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "", "medium")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "single_with_severity_filter.golden")
-}
-
-func TestGoldenPrompt_SingleTruncatedDiff(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	r.commitFile("base.txt", "base\n", "initial")
-
-	// A large change that exceeds the prompt cap and triggers the commit
-	// fallback rendering. The cap is kept above the system-prompt size so the
-	// truncated prompt still carries commit metadata and a diff view command,
-	// rather than truncating the system prompt itself.
-	large := strings.Repeat("line of content added\n", 800)
-	sha := r.commitFile("big.txt", large, "huge change")
-
-	cfg := &config.Config{DefaultMaxPromptSize: 5500}
-	b := NewBuilderWithConfig(nil, cfg)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "single_truncated_diff.golden")
-}
-
-func TestGoldenPrompt_SingleTruncatedDiffCodex(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	r.commitFile("base.txt", "base\n", "initial")
-
-	large := strings.Repeat("line of content added\n", 800)
-	sha := r.commitFile("big.txt", large, "huge change")
-
-	cfg := &config.Config{DefaultMaxPromptSize: 4000}
-	b := NewBuilderWithConfig(nil, cfg)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "codex", "", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "single_truncated_diff_codex.golden")
-}
-
-func TestGoldenPrompt_RangeTruncated(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	baseSHA := r.commitFile("base.txt", "base\n", "initial")
-
-	large := strings.Repeat("a content line\n", 500)
-	r.commitFile("big1.txt", large, "first large addition")
-	headSHA := r.commitFile("big2.txt", large, "second large addition")
-
-	cfg := &config.Config{DefaultMaxPromptSize: 5000}
-	b := NewBuilderWithConfig(nil, cfg)
-	prompt, err := b.ForRepo(r.dir, 0).Build(baseSHA+".."+headSHA, 0, "test", "", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "range_truncated.golden")
-}
-
-func TestGoldenPrompt_DirtyTruncated(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	r.commitFile("base.txt", "base\n", "initial")
-
-	diff := "diff --git a/big.txt b/big.txt\nnew file mode 100644\n" +
-		"index 0000000..1111111\n--- /dev/null\n+++ b/big.txt\n@@ -0,0 +1,500 @@\n" +
-		strings.Repeat("+a line of content\n", 500)
-
-	cfg := &config.Config{DefaultMaxPromptSize: 4000}
-	b := NewBuilderWithConfig(nil, cfg)
-	prompt, err := b.ForRepo(r.dir, 0).BuildDirty(diff, 0, "test", "", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "dirty_truncated.golden")
-}
-
-func TestGoldenPrompt_RangeTruncatedCodexPreservesInRangeReviews(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	baseSHA := r.commitFile("base.txt", "base\n", "initial")
-
-	large := strings.Repeat("a content line\n", 500)
-	commit1 := r.commitFile("big1.txt", large, "first large addition")
-	commit2 := r.commitFile("big2.txt", large, "second large addition")
-
-	db := testutil.OpenTestDB(t)
-	repo, err := db.GetOrCreateRepo(r.dir)
-	require.NoError(t, err)
-
-	testutil.CreateCompletedReview(t, db, repo.ID, commit1, "test",
-		"Found null-deref in big1.txt\n\nVerdict: FAIL")
-	testutil.CreateCompletedReview(t, db, repo.ID, commit2, "test",
-		"No issues found.\n\nVerdict: PASS")
-
-	cfg := &config.Config{DefaultMaxPromptSize: 6000}
-	b := NewBuilderWithConfig(db, cfg)
-	prompt, err := b.ForRepo(r.dir, repo.ID).Build(baseSHA+".."+commit2, 0, "codex", "", "")
-	require.NoError(t, err)
-
-	// Narrow invariant checks first — these are the regression we just
-	// fixed: the truncated codex range path must not drop InRangeReviews,
-	// and it must still select the codex-specific inspection fallback.
-	assert.Contains(t, prompt, "Per-Commit Reviews in This Range")
-	assert.Contains(t, prompt, "Found null-deref in big1.txt")
-	assert.Contains(t, prompt, "For Codex in read-only review mode, inspect the commit range locally")
-
-	assertGolden(t, scrubDynamic(prompt), "range_truncated_codex_in_range.golden")
-}
-
-func TestGoldenPrompt_AddressWithoutSeverity(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("foo.go", "package foo\n", "add foo")
-
-	b := NewBuilder(nil)
-	review := &storage.Review{
-		JobID:  99,
-		Agent:  "test",
-		Output: "- Medium: foo.go:1 missing doc comment",
-		Job:    &storage.ReviewJob{GitRef: sha},
-	}
-	responses := []storage.Response{
-		{Responder: "roborev-fix", Response: "Added doc comment", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
-	}
-
-	prompt, err := b.ForRepo(r.dir, 0).BuildAddressPrompt(review, responses, "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "address_without_severity.golden")
 }

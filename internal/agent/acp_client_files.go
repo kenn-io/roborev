@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -13,9 +12,11 @@ import (
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
+	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/pathresolve"
 )
 
-func readTextFileWindow(path string, startLine int, limit *int, maxBytes int) (string, error) {
+func readTextFileWindow(path string, startLine int, limit *int) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -30,58 +31,18 @@ func readTextFileWindow(path string, startLine int, limit *int, maxBytes int) (s
 	wroteLine := false
 	endedWithNewline := false
 
-	appendLine := func(line []byte) error {
-		additionalBytes := len(line)
-		if wroteLine {
-			additionalBytes++
-		}
-		if out.Len()+additionalBytes > maxBytes {
-			return fmt.Errorf("file content too large: exceeds max %d bytes", maxBytes)
-		}
-		if wroteLine {
-			out.WriteByte('\n')
-		}
-		if len(line) > 0 {
-			out.Write(line)
-		}
-		wroteLine = true
-		selectedLines++
-		return nil
-	}
-
-	lineBufferBudget := func() int {
-		budget := maxBytes - out.Len()
-		if wroteLine {
-			budget--
-		}
-		return budget
-	}
-
-	appendLineChunk := func(chunk []byte) error {
-		if len(chunk) == 0 {
-			return nil
-		}
-		if lineBufferBudget() < lineBuf.Len()+len(chunk) {
-			return fmt.Errorf("file content too large: exceeds max %d bytes", maxBytes)
-		}
-		_, err := lineBuf.Write(chunk)
-		return err
-	}
-
 	for {
 		chunk, readErr := reader.ReadSlice('\n')
 		if errors.Is(readErr, bufio.ErrBufferFull) {
 			if currentLine >= startLine && (limit == nil || selectedLines < *limit) {
-				if err := appendLineChunk(chunk); err != nil {
-					return "", err
-				}
+				lineBuf.Write(chunk)
 			}
 			continue
 		}
 		if readErr != nil && readErr != io.EOF {
 			return "", readErr
 		}
-		if len(chunk) == 0 && readErr == io.EOF {
+		if len(chunk) == 0 && readErr == io.EOF && lineBuf.Len() == 0 {
 			break
 		}
 
@@ -92,12 +53,13 @@ func readTextFileWindow(path string, startLine int, limit *int, maxBytes int) (s
 			if hasTrailingNewline {
 				chunk = chunk[:len(chunk)-1]
 			}
-			if err := appendLineChunk(chunk); err != nil {
-				return "", err
+			lineBuf.Write(chunk)
+			if wroteLine {
+				out.WriteByte('\n')
 			}
-			if err := appendLine(lineBuf.Bytes()); err != nil {
-				return "", err
-			}
+			out.Write(lineBuf.Bytes())
+			wroteLine = true
+			selectedLines++
 			lineBuf.Reset()
 			if limit != nil && selectedLines >= *limit {
 				return out.String(), nil
@@ -113,9 +75,6 @@ func readTextFileWindow(path string, startLine int, limit *int, maxBytes int) (s
 	// strings.Split preserves a trailing empty line when the file ends with '\n'.
 	if endedWithNewline && currentLine >= startLine && (limit == nil || selectedLines < *limit) {
 		if wroteLine {
-			if out.Len()+1 > maxBytes {
-				return "", fmt.Errorf("file content too large: exceeds max %d bytes", maxBytes)
-			}
 			out.WriteByte('\n')
 		}
 	}
@@ -124,15 +83,11 @@ func readTextFileWindow(path string, startLine int, limit *int, maxBytes int) (s
 }
 
 func writeTextFileAtomically(path string, content []byte) error {
-	parentDir := filepath.Dir(path)
-	baseName := filepath.Base(path)
-
-	existingInfo, statErr := os.Stat(path)
-	pathExists := statErr == nil
+	_, statErr := os.Stat(path)
 	if statErr != nil && !os.IsNotExist(statErr) {
 		return statErr
 	}
-	if pathExists {
+	if statErr == nil {
 		// Preserve write permission semantics for existing files.
 		writableProbe, err := os.OpenFile(path, os.O_WRONLY, 0)
 		if err != nil {
@@ -141,65 +96,12 @@ func writeTextFileAtomically(path string, content []byte) error {
 		_ = writableProbe.Close()
 	}
 
-	tempPerm := os.FileMode(0o644)
-	if pathExists {
-		tempPerm = existingInfo.Mode().Perm()
-	}
-
-	tempFile, err := createTempFileWithPerm(parentDir, baseName, tempPerm)
-	if err != nil {
-		return err
-	}
-	tempPath := tempFile.Name()
-	removeTemp := true
-	defer func() {
-		_ = tempFile.Close()
-		if removeTemp {
-			_ = os.Remove(tempPath)
-		}
-	}()
-
-	if _, err := tempFile.Write(content); err != nil {
-		return err
-	}
-	if pathExists {
-		if err := tempFile.Chmod(existingInfo.Mode().Perm()); err != nil {
-			return err
-		}
-	}
-	if err := tempFile.Sync(); err != nil {
-		return err
-	}
-	if err := tempFile.Close(); err != nil {
-		return err
-	}
-
-	if err := os.Rename(tempPath, path); err != nil {
-		return err
-	}
-	removeTemp = false
-	return nil
-}
-
-func createTempFileWithPerm(parentDir, baseName string, perm os.FileMode) (*os.File, error) {
-	for range 256 {
-		var suffix [8]byte
-		if _, err := rand.Read(suffix[:]); err != nil {
-			return nil, err
-		}
-		tempName := fmt.Sprintf(".%s.tmp-%x", baseName, suffix)
-		tempPath := filepath.Join(parentDir, tempName)
-
-		file, err := os.OpenFile(tempPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
-		if err == nil {
-			return file, nil
-		}
-		if os.IsExist(err) {
-			continue
-		}
-		return nil, err
-	}
-	return nil, fmt.Errorf("failed to create temporary file in %s", parentDir)
+	return atomicfile.WriteFile(
+		path,
+		content,
+		atomicfile.WithPreserveMode(),
+		atomicfile.WithCreatePerm(0o644),
+	)
 }
 
 func (c *acpClient) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
@@ -227,14 +129,6 @@ func (c *acpClient) ReadTextFile(ctx context.Context, params acp.ReadTextFileReq
 		return acp.ReadTextFileResponse{}, fmt.Errorf("invalid limit: %d (must be >= 0)", *params.Limit)
 	}
 
-	// Validate that line and limit are reasonable to prevent resource exhaustion
-	if params.Line != nil && *params.Line > 1000000 {
-		return acp.ReadTextFileResponse{}, fmt.Errorf("line number too large: %d (max 1,000,000)", *params.Line)
-	}
-	if params.Limit != nil && *params.Limit > 1000000 {
-		return acp.ReadTextFileResponse{}, fmt.Errorf("limit too large: %d (max 1,000,000)", *params.Limit)
-	}
-
 	var fileContent string
 
 	startLine := 0
@@ -242,7 +136,7 @@ func (c *acpClient) ReadTextFile(ctx context.Context, params acp.ReadTextFileReq
 		startLine = max(*params.Line-1, 0) // Convert to 0-based index
 	}
 
-	fileContent, err = readTextFileWindow(validatedPath, startLine, params.Limit, maxACPTextFileBytes)
+	fileContent, err = readTextFileWindow(validatedPath, startLine, params.Limit)
 	if err != nil {
 		return acp.ReadTextFileResponse{}, fmt.Errorf("failed to read file %s: %w", validatedPath, err)
 	}
@@ -261,6 +155,7 @@ func (c *acpClient) WriteTextFile(ctx context.Context, params acp.WriteTextFileR
 	// Enforce authorization at point of operation.
 	if !c.agent.mutatingOperationsAllowed() {
 		if c.agent.effectivePermissionMode() == c.agent.ReadOnlyMode {
+			c.recordToolRefusal()
 			return acp.WriteTextFileResponse{}, fmt.Errorf("write operation not permitted in read-only mode")
 		}
 		return acp.WriteTextFileResponse{}, fmt.Errorf("write operation not permitted unless auto-approve mode is explicitly enabled")
@@ -277,9 +172,8 @@ func (c *acpClient) WriteTextFile(ctx context.Context, params acp.WriteTextFileR
 		return acp.WriteTextFileResponse{}, fmt.Errorf("failed to validate write path %s: %w", params.Path, err)
 	}
 
-	// Validate content size to prevent resource exhaustion
-	if len(params.Content) > maxACPTextFileBytes {
-		return acp.WriteTextFileResponse{}, fmt.Errorf("content too large: %d bytes (max %d)", len(params.Content), maxACPTextFileBytes)
+	if err := os.MkdirAll(filepath.Dir(validatedPath), 0o755); err != nil {
+		return acp.WriteTextFileResponse{}, fmt.Errorf("failed to create parent directories for %s: %w", validatedPath, err)
 	}
 
 	// Write via temp file + rename to avoid validate-then-write races.
@@ -318,13 +212,13 @@ func (c *acpClient) validateAndResolvePath(requestedPath string, forWrite bool) 
 	if forWrite {
 		// For writes, validate parent directory only since file may not exist yet
 		parentDir := filepath.Dir(absPath)
-		resolvedParent, err := filepath.EvalSymlinks(parentDir)
+		resolvedParent, err := pathresolve.EvalSymlinksAllowMissing(parentDir)
 		if err != nil {
 			return "", fmt.Errorf("%w: failed to resolve parent directory symlinks for path %s: %w", ErrPathTraversal, requestedPath, err)
 		}
 
 		// Check if parent directory is within repository root
-		resolvedRepoRoot, err := filepath.EvalSymlinks(repoRootAbs)
+		resolvedRepoRoot, err := pathresolve.EvalSymlinks(repoRootAbs)
 		if err != nil {
 			return "", fmt.Errorf("failed to resolve repository root symlinks: %w", err)
 		}
@@ -352,7 +246,7 @@ func (c *acpClient) validateAndResolvePath(requestedPath string, forWrite bool) 
 			return validatedPath, nil
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			resolvedTarget, err := filepath.EvalSymlinks(validatedPath)
+			resolvedTarget, err := pathresolve.EvalSymlinks(validatedPath)
 			if err != nil {
 				return "", fmt.Errorf("%w: failed to resolve write target symlink for path %s: %w", ErrPathTraversal, requestedPath, err)
 			}
@@ -367,7 +261,7 @@ func (c *acpClient) validateAndResolvePath(requestedPath string, forWrite bool) 
 	}
 
 	// For reads, keep strict validation requiring full path to exist
-	resolvedPath, err := filepath.EvalSymlinks(absPath)
+	resolvedPath, err := pathresolve.EvalSymlinks(absPath)
 	if err != nil {
 		// If we can't resolve symlinks (e.g., broken symlink or permission issue),
 		// we treat this as an invalid path for security
@@ -377,7 +271,7 @@ func (c *acpClient) validateAndResolvePath(requestedPath string, forWrite bool) 
 	// Check if the resolved path is within the repository root
 	// This prevents directory traversal attacks like ../../../etc/passwd
 	// We need to ensure the path is within the repo root, accounting for symlinks
-	resolvedRepoRoot, err := filepath.EvalSymlinks(repoRootAbs)
+	resolvedRepoRoot, err := pathresolve.EvalSymlinks(repoRootAbs)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve repository root symlinks: %w", err)
 	}

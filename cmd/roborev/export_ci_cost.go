@@ -1,7 +1,9 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
 type exportCICostOpts struct {
@@ -41,31 +44,38 @@ Rows are ordered by finished_at and job_id for stable pagination. A fresh
 export over an overlapping window returns current pricing, allowing an
 idempotent consumer to pick up late prices. Use --cursor with the next_cursor
 value from a previous export. The cursor retains the original time bounds and
-cannot be used with --since or --until. A cursor from a different database is
-rejected with exit code 3.
+cannot be used with --since or --until.
+
+An empty --since or --until, or a --since later than --until, is an error.
+
+A cursor that can no longer resume exits with code 3: it is from another
+database, or its job was rerun or removed. Discard it and backfill with
+--since. Other cursor errors exit 1.
 
 Use --legacy to export eligible jobs from the frozen pre-panel CI era. The
 same structural grouping used by ci-metrics identifies historical CI units.
 Legacy cursors cannot be resumed against a regular export, or vice versa.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
+				return err
+			}
+			if err := rejectEmptyExportValues(cmd, "since", "until"); err != nil {
+				return err
+			}
 			limitSet := cmd.Flags().Changed("limit")
 			if err := validateExportCICostOpts(opts, limitSet); err != nil {
 				return usageErr(cmd, err)
 			}
 			if err := ensureDaemon(); err != nil {
-				return fmt.Errorf("daemon not running: %w", err)
+				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
 			doc, err := fetchAllExportCICosts(getDaemonEndpoint(), opts, limitSet)
 			if err != nil {
-				if errors.Is(err, errExportCursorDatabaseReset) {
-					return &exitError{code: exportReviewsCursorResetExitCode, cause: err}
-				}
-				return err
+				return exportCommandError(err)
 			}
-			enc := json.NewEncoder(cmd.OutOrStdout())
-			enc.SetIndent("", "  ")
-			return enc.Encode(doc)
+			enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
+			return json.MarshalEncode(enc, doc)
 		},
 	}
 	cmd.Flags().StringVar(&opts.format, "format", "json", "output format")
@@ -80,10 +90,10 @@ Legacy cursors cannot be resumed against a regular export, or vice versa.`),
 
 func validateExportCICostOpts(opts exportCICostOpts, limitSet bool) error {
 	if opts.format != "json" {
-		return fmt.Errorf("unsupported export format %q", opts.format)
+		return invalidValue(fmt.Errorf("unsupported export format %q", opts.format))
 	}
 	if limitSet && opts.limit <= 0 {
-		return errors.New("--limit must be greater than 0")
+		return invalidValue(errors.New("--limit must be greater than 0"))
 	}
 	if opts.cursor != "" && (opts.since != "" || opts.until != "") {
 		return errors.New("--cursor cannot be used with --since or --until; cursor already defines the export window")
@@ -104,7 +114,7 @@ func fetchAllExportCICosts(
 		}
 		page, err := fetchExportCICostPage(ep, opts, cursor, pageLimit)
 		if err != nil {
-			return nil, err
+			return nil, exportPageError(err, out != nil)
 		}
 		if out == nil {
 			copy := page
@@ -163,22 +173,21 @@ func fetchExportCICostPage(
 		params.Set("legacy", "true")
 	}
 
-	resp, err := ep.HTTPClient(30 * time.Second).Get(ep.BaseURL() + "/api/export/ci-costs?" + params.Encode())
+	resp, err := ep.APIClient(30*time.Second).ExportCiCostsRaw(context.Background(), nil, roborevclient.WithQuery(params))
 	if err != nil {
 		return daemon.ExportCICostDocument{}, fmt.Errorf("failed to connect to daemon: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode == http.StatusConflict {
-			return daemon.ExportCICostDocument{}, fmt.Errorf("%w: daemon returned %s: %s",
-				errExportCursorDatabaseReset, resp.Status, strings.TrimSpace(string(body)))
+		if err := exportCursorResponseError(resp.StatusCode, resp.Status, strings.TrimSpace(string(body))); err != nil {
+			return daemon.ExportCICostDocument{}, err
 		}
 		return daemon.ExportCICostDocument{}, fmt.Errorf("daemon returned %s: %s",
 			resp.Status, strings.TrimSpace(string(body)))
 	}
 	var doc daemon.ExportCICostDocument
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+	if err := json.UnmarshalRead(resp.Body, &doc); err != nil {
 		return daemon.ExportCICostDocument{}, fmt.Errorf("failed to parse export response: %w", err)
 	}
 	return doc, nil

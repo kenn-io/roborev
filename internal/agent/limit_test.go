@@ -7,16 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestLimitClassificationZeroValue(t *testing.T) {
-	var c LimitClassification
-	assert := assert.New(t)
-	assert.Equal(LimitKindNone, c.Kind)
-	assert.Empty(c.Agent)
-	assert.True(c.ResetAt.IsZero())
-	assert.Equal(time.Duration(0), c.CooldownFor)
-	assert.Empty(c.Message)
-}
-
 func TestClassifyLimitProductionPatterns(t *testing.T) {
 	// All nine substrings from the original isQuotaError set must
 	// produce LimitKindQuota. This is the byte-for-byte regression
@@ -78,6 +68,26 @@ func TestClassifyLimitTransientAndUsage(t *testing.T) {
 		want             LimitKind
 	}{
 		{
+			"codex denied reconnect", "codex",
+			`codex stream reported failure: Reconnecting... 1/5 (stream disconnected before completion: Access denied: web search is not authorized for this identity.)`,
+			LimitKindPermanent,
+		},
+		{
+			"codex denied terminal", "codex",
+			`stream disconnected before completion: Access denied: web search is not authorized for this identity.`,
+			LimitKindPermanent,
+		},
+		{
+			"codex missing auth reconnect", "codex",
+			`agent: codex failed: exit status 1 (parse error: codex stream reported failure: Reconnecting... 2/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: wss://api.openai.com/v1/responses))`,
+			LimitKindPermanent,
+		},
+		{"other agent missing auth", "gemini", "401 Unauthorized: Missing bearer or basic authentication in header", LimitKindNone},
+		{"isolated denial", "codex", "Access denied", LimitKindNone},
+		{"isolated authorization", "codex", "web search is not authorized for this identity", LimitKindNone},
+		{"other agent denial", "gemini", "stream disconnected before completion: Access denied", LimitKindTransient},
+		{"codex server error disconnect", "codex", "stream disconnected before completion: The server had an error while processing your request", LimitKindTransient},
+		{
 			"codex 429 retry limit", "codex",
 			`codex stream reported failure: exceeded retry limit, last status: 429 Too Many Requests, request id: abc`,
 			LimitKindTransient,
@@ -113,6 +123,11 @@ stream: stream errors: You've hit your session limit · resets 5:50am (UTC): exi
 			`codex stream reported failure: You've hit your usage limit, last status: 429 Too Many Requests`,
 			LimitKindQuota,
 		},
+		{
+			"bedrock image input rejected", "pi",
+			`pi structured review failed: pi provider error: Validation error: This model doesn't support the image field for user messages. Remove image and try again.`,
+			LimitKindPermanent,
+		},
 		// Genuine/deterministic MUST NOT be transient:
 		{"bare service unavailable not transient", "codex", `agent: codex failed: service unavailable`, LimitKindNone},
 		{
@@ -129,6 +144,62 @@ stream: stream errors: You've hit your session limit · resets 5:50am (UTC): exi
 			assert.Equal(t, tc.want, ClassifyLimit(tc.agent, tc.msg).Kind)
 		})
 	}
+}
+
+func TestClassifyLimitTypographicApostrophes(t *testing.T) {
+	cases := []struct {
+		name, agent, msg string
+		want             LimitKind
+	}{
+		{
+			// Captured from a production daemon log; Codex renders "You’ve" with U+2019.
+			"codex usage limit with right single quote", "codex",
+			"agent: codex failed: exit status 1 (parse error: codex stream reported failure: " +
+				"You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to " +
+				"purchase more credits or try again at Oct 14th, 2026 3:31 AM.)",
+			LimitKindQuota,
+		},
+		{
+			"claude session limit with right single quote", "claude-code",
+			"stream: stream errors: You\u2019ve hit your session limit \u00b7 resets 5:50am (UTC)",
+			LimitKindSession,
+		},
+		{
+			"claude weekly limit with right single quote", "claude-code",
+			"stream: stream errors: You\u2019ve hit your weekly limit \u00b7 resets 4pm (UTC)",
+			LimitKindQuota,
+		},
+		{
+			"claude session limit with left single quote", "claude-code",
+			"You\u2018ve hit your session limit",
+			LimitKindSession,
+		},
+		{
+			"codex wording stays agent scoped", "gemini",
+			"You\u2019ve hit your usage limit.",
+			LimitKindNone,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cls := ClassifyLimit(tc.agent, tc.msg)
+			assert.Equal(t, tc.want, cls.Kind)
+			assert.Equal(t, tc.msg, cls.Message)
+		})
+	}
+}
+
+func TestClassifyLimitWeeklyWordingIsAgentScoped(t *testing.T) {
+	const message = "agent: claude-code failed\nstream: stream errors: You've hit your weekly limit · resets 4pm (UTC)"
+
+	claude := ClassifyLimit("claude-code", message)
+	assert := assert.New(t)
+	assert.Equal(LimitKindQuota, claude.Kind)
+	assert.Equal("claude-code", claude.Agent)
+	assert.Equal(message, claude.Message)
+	assert.True(claude.ResetAt.IsZero())
+	assert.Zero(claude.CooldownFor)
+	assert.Equal(LimitKindNone, ClassifyLimit("codex", message).Kind)
 }
 
 func TestClassifyLimitWithRulesIsolatesSyntheticPattern(t *testing.T) {

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,7 +16,6 @@ import (
 func setupDBAndRepo(t *testing.T, name string) (*DB, *Repo) {
 	t.Helper()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), name))
 	return db, repo
 }
@@ -24,12 +24,11 @@ func setupDBAndRepo(t *testing.T, name string) (*DB, *Repo) {
 func completeTestJob(t *testing.T, db *DB, jobID int64, output string) {
 	t.Helper()
 	claimJob(t, db, "worker-1")
-	if err := db.CompleteJob(jobID, "codex", "prompt", output); err != nil {
-		require.NoError(t, err, "CompleteJob failed: %v")
-	}
+	require.NoError(t, completeReviewFixture(db, jobID, "codex", "prompt", output), "CompleteJob failed")
 }
 
 func TestEnqueuePromptJob(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		opts        EnqueueOpts
@@ -54,7 +53,7 @@ func TestEnqueuePromptJob(t *testing.T) {
 			},
 			checkSQL: func(t *testing.T, db *DB, jobID int64) {
 				var gitRef string
-				err := db.QueryRow("SELECT git_ref FROM review_jobs WHERE id = ?", jobID).Scan(&gitRef)
+				err := db.QueryRowContext(t.Context(), "SELECT git_ref FROM review_jobs WHERE id = ?", jobID).Scan(&gitRef)
 				require.NoError(t, err, "Failed to query git_ref: %v")
 
 				assert.Equal(t, "prompt", gitRef)
@@ -99,7 +98,7 @@ func TestEnqueuePromptJob(t *testing.T) {
 			},
 			checkSQL: func(t *testing.T, db *DB, jobID int64) {
 				var agentic bool
-				err := db.QueryRow("SELECT agentic FROM review_jobs WHERE id = ?", jobID).Scan(&agentic)
+				err := db.QueryRowContext(t.Context(), "SELECT agentic FROM review_jobs WHERE id = ?", jobID).Scan(&agentic)
 				require.NoError(t, err, "Failed to query agentic: %v")
 
 				assert.True(t, agentic, "DB agentic = false, want true")
@@ -121,7 +120,7 @@ func TestEnqueuePromptJob(t *testing.T) {
 			},
 			checkSQL: func(t *testing.T, db *DB, jobID int64) {
 				var agentic bool
-				err := db.QueryRow("SELECT agentic FROM review_jobs WHERE id = ?", jobID).Scan(&agentic)
+				err := db.QueryRowContext(t.Context(), "SELECT agentic FROM review_jobs WHERE id = ?", jobID).Scan(&agentic)
 				require.NoError(t, err, "Failed to query agentic: %v")
 
 				assert.False(t, agentic, "DB agentic = true, want false")
@@ -167,7 +166,7 @@ func TestEnqueuePromptJob(t *testing.T) {
 			},
 			checkSQL: func(t *testing.T, db *DB, jobID int64) {
 				var gitRef string
-				err := db.QueryRow("SELECT git_ref FROM review_jobs WHERE id = ?", jobID).Scan(&gitRef)
+				err := db.QueryRowContext(t.Context(), "SELECT git_ref FROM review_jobs WHERE id = ?", jobID).Scan(&gitRef)
 				require.NoError(t, err, "Failed to query git_ref: %v")
 
 				assert.Equal(t, "test-fixtures", gitRef)
@@ -224,6 +223,7 @@ func TestEnqueuePromptJob(t *testing.T) {
 }
 
 func TestPromptJobOutputProcessing(t *testing.T) {
+	t.Parallel()
 	t.Run("output_prefix is prepended to review output", func(t *testing.T) {
 		db, repo := setupDBAndRepo(t, "output-prefix-test")
 
@@ -268,6 +268,7 @@ func TestPromptJobOutputProcessing(t *testing.T) {
 }
 
 func TestRenameRepo(t *testing.T) {
+	t.Parallel()
 	db, repo := setupDBAndRepo(t, "rename-test")
 	initialPath := repo.RootPath
 
@@ -285,10 +286,11 @@ func TestRenameRepo(t *testing.T) {
 	})
 
 	t.Run("rename by name", func(t *testing.T) {
-		affected, err := db.RenameRepo("new-name", "another-name")
+		renamed, err := db.RenameRepoByName("new-name", "another-name")
 		require.NoError(t, err, "RenameRepo failed: %v")
-
-		assert.EqualValues(t, 1, affected)
+		require.NotNil(t, renamed)
+		assert.Equal(t, repo.ID, renamed.ID)
+		assert.Equal(t, "another-name", renamed.Name)
 
 		updated, err := db.GetRepoByID(repo.ID)
 		require.NoError(t, err, "GetRepoByID failed: %v")
@@ -305,8 +307,8 @@ func TestRenameRepo(t *testing.T) {
 }
 
 func TestListReposWithReviewCountsIncludesIdentity(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	identity := "https://github.com/test/renamed-repo.git"
 	repo, err := db.GetOrCreateRepo(
@@ -324,6 +326,7 @@ func TestListReposWithReviewCountsIncludesIdentity(t *testing.T) {
 }
 
 func TestMoveRepo(t *testing.T) {
+	t.Parallel()
 	t.Run("updates root_path", func(t *testing.T) {
 		db, repo := setupDBAndRepo(t, "move-test")
 		newPath := filepath.Join(t.TempDir(), "new-location")
@@ -355,6 +358,17 @@ func TestMoveRepo(t *testing.T) {
 		assert.Equal(t, repo.ID, fetched.ID)
 	})
 
+	t.Run("preserves the source of an unchanged identity", func(t *testing.T) {
+		db := openTestDB(t)
+		repo, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:org/project.git", "remote")
+		require.NoError(t, err)
+		require.NoError(t, db.MoveRepo(repo.ID, t.TempDir(), repo.Identity))
+		moved, err := db.GetRepoByIdentity(repo.Identity)
+		require.NoError(t, err)
+		require.NotNil(t, moved)
+		assert.Equal(t, "remote", moved.IdentitySource)
+	})
+
 	t.Run("preserves jobs after move", func(t *testing.T) {
 		db, repo := setupDBAndRepo(t, "move-jobs-test")
 		commit := createCommit(t, db, repo.ID, "abc123")
@@ -362,7 +376,7 @@ func TestMoveRepo(t *testing.T) {
 
 		// Verify a job exists for this repo
 		var beforeCount int
-		err := db.QueryRow(`SELECT COUNT(*) FROM commits WHERE repo_id = ?`, repo.ID).Scan(&beforeCount)
+		err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM commits WHERE repo_id = ?`, repo.ID).Scan(&beforeCount)
 		require.NoError(t, err)
 		assert.Equal(t, 1, beforeCount)
 
@@ -372,14 +386,13 @@ func TestMoveRepo(t *testing.T) {
 
 		// Commits remain associated by repo_id
 		var afterCount int
-		err = db.QueryRow(`SELECT COUNT(*) FROM commits WHERE repo_id = ?`, repo.ID).Scan(&afterCount)
+		err = db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM commits WHERE repo_id = ?`, repo.ID).Scan(&afterCount)
 		require.NoError(t, err)
 		assert.Equal(t, 1, afterCount)
 	})
 
 	t.Run("returns ErrRepoPathConflict when another repo has the target path", func(t *testing.T) {
 		db := openTestDB(t)
-		t.Cleanup(func() { db.Close() })
 
 		repoA := createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
 		repoB := createRepo(t, db, filepath.Join(t.TempDir(), "repo-b"))
@@ -395,10 +408,9 @@ func TestMoveRepo(t *testing.T) {
 
 	t.Run("returns ErrRepoPathConflict for normalized Windows target path", func(t *testing.T) {
 		db := openTestDB(t)
-		t.Cleanup(func() { db.Close() })
 
 		repoA := createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
-		_, err := db.Exec(
+		_, err := db.ExecContext(t.Context(),
 			`INSERT INTO repos (root_path, name) VALUES (?, ?)`,
 			`C:/Users/dev/workspace/repo-b`,
 			"repo-b",
@@ -425,9 +437,39 @@ func TestMoveRepo(t *testing.T) {
 	})
 }
 
+func TestRepoReviewStateLifecycle(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"move", "merge", "delete"} {
+		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			ctx := t.Context()
+			source := createRepo(t, db, filepath.Join(t.TempDir(), "source"))
+			require.NoError(t, db.SetRepoReviewState(ctx, source.RootPath, RepoReviewsPaused))
+			switch operation {
+			case "move":
+				newPath := filepath.Join(t.TempDir(), "moved")
+				require.NoError(t, db.MoveRepo(source.ID, newPath, ""))
+				state, err := db.RepoReviewState(ctx, newPath)
+				require.NoError(t, err)
+				assert.Equal(t, RepoReviewsPaused, state)
+			case "merge":
+				target := createRepo(t, db, filepath.Join(t.TempDir(), "target"))
+				_, err := db.MergeRepos(source.ID, target.ID)
+				require.NoError(t, err)
+			case "delete":
+				require.NoError(t, db.DeleteRepo(source.ID, false))
+			}
+			state, err := db.RepoReviewState(ctx, source.RootPath)
+			require.NoError(t, err)
+			assert.Empty(t, state)
+		})
+	}
+}
+
 func TestListRepos(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	t.Run("empty database", func(t *testing.T) {
 		repos, err := db.ListRepos()
@@ -437,20 +479,23 @@ func TestListRepos(t *testing.T) {
 	})
 
 	// Create repos
-	createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
+	a := createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
+	require.NoError(t, db.SetRepoIdentity(a.ID, "example.org/team/repo-a"))
 	createRepo(t, db, filepath.Join(t.TempDir(), "repo-b"))
 
 	t.Run("lists repos in order", func(t *testing.T) {
 		repos, err := db.ListRepos()
 		require.NoError(t, err, "ListRepos failed: %v")
 
-		assert.Len(t, repos, 2)
-		// Should be ordered by name
-		assert.False(t, len(repos) >= 2 && repos[0].Name > repos[1].Name)
+		require.Len(t, repos, 2)
+		assert.Equal(t, "example.org/team/repo-a", repos[0].Identity)
+		assert.Equal(t, "repo-b", repos[1].Name)
+		assert.Empty(t, repos[1].Identity)
 	})
 }
 
 func TestGetRepoByID(t *testing.T) {
+	t.Parallel()
 	db, repo := setupDBAndRepo(t, "getbyid-test")
 	const identity = "https://github.com/acme/api.git"
 	require.NoError(t, db.SetRepoIdentity(repo.ID, identity))
@@ -472,6 +517,7 @@ func TestGetRepoByID(t *testing.T) {
 }
 
 func TestGetRepoByName(t *testing.T) {
+	t.Parallel()
 	db, repo := setupDBAndRepo(t, "getbyname-test")
 
 	t.Run("found", func(t *testing.T) {
@@ -487,40 +533,22 @@ func TestGetRepoByName(t *testing.T) {
 	})
 }
 
-func TestFindRepo(t *testing.T) {
-	db, repo := setupDBAndRepo(t, "findrepo-test")
-	initialPath := repo.RootPath
+func TestGetRepoByPathParsesCreatedAt(t *testing.T) {
+	t.Parallel()
+	// SQLite CURRENT_TIMESTAMP has 1-second UTC resolution.
+	before := time.Now().UTC().Truncate(time.Second)
+	db, repo := setupDBAndRepo(t, "created-at-test")
+	after := time.Now().UTC()
 
-	t.Run("find by path", func(t *testing.T) {
-		found, err := db.FindRepo(initialPath)
-		require.NoError(t, err, "FindRepo by path failed: %v")
-
-		assert.Equal(t, found.ID, repo.ID)
-	})
-
-	t.Run("find by name", func(t *testing.T) {
-		found, err := db.FindRepo("findrepo-test")
-		require.NoError(t, err, "FindRepo by name failed: %v")
-
-		assert.Equal(t, found.ID, repo.ID)
-	})
-
-	t.Run("created_at is populated", func(t *testing.T) {
-		found, err := db.FindRepo(initialPath)
-		require.NoError(t, err, "FindRepo failed: %v")
-
-		assert.False(t, found.CreatedAt.IsZero(), "CreatedAt should not be zero (SQLite CURRENT_TIMESTAMP must be parsed)")
-		// Should be recent (within the last minute)
-		assert.LessOrEqual(t, time.Since(found.CreatedAt), time.Minute)
-	})
-
-	t.Run("not found", func(t *testing.T) {
-		_, err := db.FindRepo("nonexistent")
-		require.Error(t, err)
-	})
+	found, err := db.GetRepoByPath(repo.RootPath)
+	require.NoError(t, err)
+	assert.False(t, found.CreatedAt.IsZero(), "CreatedAt should not be zero (SQLite CURRENT_TIMESTAMP must be parsed)")
+	assert.False(t, found.CreatedAt.Before(before), "CreatedAt %v should not predate repo creation %v", found.CreatedAt, before)
+	assert.False(t, found.CreatedAt.After(after), "CreatedAt %v should not postdate repo creation %v", found.CreatedAt, after)
 }
 
 func TestGetRepoStats(t *testing.T) {
+	t.Parallel()
 	t.Run("empty repo", func(t *testing.T) {
 		db, repo := setupDBAndRepo(t, "stats-test")
 
@@ -569,6 +597,19 @@ func TestGetRepoStats(t *testing.T) {
 		assert.Equal(t, 2, stats.OpenReviews)
 	})
 
+	t.Run("unknown verdict is not counted as failed", func(t *testing.T) {
+		db, repo := setupDBAndRepo(t, "stats-unknown-verdict")
+		commit := createCommit(t, db, repo.ID, "stats-unknown-sha")
+		job := enqueueJob(t, db, repo.ID, commit.ID, commit.SHA)
+		completeTestJob(t, db, job.ID, "I am unable to read the diff file because it is ignored by configured ignore patterns.")
+
+		stats, err := db.GetRepoStats(repo.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 0, stats.PassedReviews)
+		assert.Equal(t, 0, stats.FailedReviews)
+		assert.Equal(t, 0, stats.OpenReviews)
+	})
+
 	t.Run("closed reviews counted", func(t *testing.T) {
 		db, repo := setupDBAndRepo(t, "stats-addressed-test")
 		commit1 := createCommit(t, db, repo.ID, "stats-sha1")
@@ -581,9 +622,7 @@ func TestGetRepoStats(t *testing.T) {
 		review, err := db.GetReviewByJobID(job1.ID)
 		require.NoError(t, err, "GetReviewByJobID failed: %v")
 
-		if err := db.MarkReviewClosed(review.ID, true); err != nil {
-			require.NoError(t, err, "MarkReviewClosed failed: %v")
-		}
+		require.NoError(t, db.MarkReviewClosed(review.ID, true), "MarkReviewClosed failed")
 
 		// Create a second job that will be open
 		commit2 := createCommit(t, db, repo.ID, "stats-sha2")
@@ -601,7 +640,6 @@ func TestGetRepoStats(t *testing.T) {
 
 	t.Run("nonexistent repo", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 		_, err := db.GetRepoStats(99999)
 		require.Error(t, err)
 	})
@@ -639,7 +677,7 @@ func TestGetRepoStats(t *testing.T) {
 		job := enqueueJob(t, db, repo.ID, commit.ID, "stats-stored-verdict-sha")
 		completeTestJob(t, db, job.ID, "**Verdict: PASS**\nLooks good!")
 
-		_, err := db.Exec(`UPDATE reviews SET verdict_bool = 0 WHERE job_id = ?`, job.ID)
+		_, err := db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = 0 WHERE job_id = ?`, job.ID)
 		require.NoError(t, err, "force stored verdict_bool failed: %v")
 
 		stats, err := db.GetRepoStats(repo.ID)
@@ -649,34 +687,42 @@ func TestGetRepoStats(t *testing.T) {
 		assert.Equal(t, 1, stats.FailedReviews)
 	})
 
-	t.Run("legacy null verdict_bool still falls back to parsed output", func(t *testing.T) {
+	t.Run("missing verdict does not parse Markdown", func(t *testing.T) {
 		db, repo := setupDBAndRepo(t, "stats-legacy-verdict-test")
 
 		commit := createCommit(t, db, repo.ID, "stats-legacy-verdict-sha")
 		job := enqueueJob(t, db, repo.ID, commit.ID, "stats-legacy-verdict-sha")
 		completeTestJob(t, db, job.ID, "**Verdict: PASS**\nLooks good!")
 
-		_, err := db.Exec(`UPDATE reviews SET verdict_bool = NULL WHERE job_id = ?`, job.ID)
+		_, err := db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = NULL WHERE job_id = ?`, job.ID)
 		require.NoError(t, err, "clear stored verdict_bool failed: %v")
 
 		stats, err := db.GetRepoStats(repo.ID)
 		require.NoError(t, err, "GetRepoStats failed: %v")
 
-		assert.Equal(t, 1, stats.PassedReviews)
+		assert.Equal(t, 0, stats.PassedReviews)
 		assert.Equal(t, 0, stats.FailedReviews)
 	})
 }
 
 func TestDeleteRepo(t *testing.T) {
+	t.Parallel()
 	t.Run("delete empty repo", func(t *testing.T) {
 		db, repo := setupDBAndRepo(t, "delete-empty")
 		db.SetMaxOpenConns(1)
-		_, err := db.Exec(`PRAGMA foreign_keys = OFF`)
+		_, err := db.ExecContext(t.Context(), `PRAGMA foreign_keys = OFF`)
 		require.NoError(t, err)
 		_, err = db.SetAgentHookSnooze(
 			repo.RootPath, repo.RootPath, "main", time.Now().Add(time.Hour),
 		)
 		require.NoError(t, err)
+		other := createRepo(t, db, filepath.Join(t.TempDir(), "other"))
+		last := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		require.NoError(t, db.SetAnalysisScheduleLastRun(t.Context(), repo.ID, last))
+		require.NoError(t, db.SetAnalysisScheduleLastRun(t.Context(), other.ID, last))
+		require.NoError(t, db.SetAnalysisScheduleRetry(t.Context(), repo.ID, []AnalysisScheduleEntry{{Type: "refactor"}}))
+		entries := []AnalysisScheduleEntry{{Type: "complexity"}}
+		require.NoError(t, db.SetAnalysisScheduleRetry(t.Context(), other.ID, entries))
 
 		err = db.DeleteRepo(repo.ID, false)
 		require.NoError(t, err, "DeleteRepo failed: %v")
@@ -685,17 +731,28 @@ func TestDeleteRepo(t *testing.T) {
 		_, err = db.GetRepoByID(repo.ID)
 		require.Error(t, err)
 		var snoozeCount int
-		require.NoError(t, db.QueryRow(
+		require.NoError(t, db.QueryRowContext(t.Context(),
 			`SELECT COUNT(*) FROM agent_hook_snoozes WHERE repo_id = ?`, repo.ID,
 		).Scan(&snoozeCount))
 		assert.Zero(t, snoozeCount)
+		deletedLast, err := db.AnalysisScheduleLastRun(t.Context(), repo.ID)
+		require.NoError(t, err)
+		assert.True(t, deletedLast.IsZero())
+		otherLast, err := db.AnalysisScheduleLastRun(t.Context(), other.ID)
+		require.NoError(t, err)
+		assert.Equal(t, last, otherLast)
+		retry, err := db.AnalysisScheduleRetry(t.Context(), repo.ID)
+		require.NoError(t, err)
+		assert.Empty(t, retry)
+		retry, err = db.AnalysisScheduleRetry(t.Context(), other.ID)
+		require.NoError(t, err)
+		assert.Equal(t, entries, retry)
 	})
 
 	t.Run("delete repo with jobs without cascade returns error", func(t *testing.T) {
 		db, repo := setupDBAndRepo(t, "delete-with-jobs")
 		commit := createCommit(t, db, repo.ID, "delete-sha")
 		enqueueJob(t, db, repo.ID, commit.ID, "delete-sha")
-
 		// Without cascade, delete should return ErrRepoHasJobs
 		err := db.DeleteRepo(repo.ID, false)
 		require.Error(t, err)
@@ -731,7 +788,6 @@ func TestDeleteRepo(t *testing.T) {
 
 	t.Run("delete nonexistent repo", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		err := db.DeleteRepo(99999, false)
 		require.Error(t, err)
@@ -740,9 +796,9 @@ func TestDeleteRepo(t *testing.T) {
 }
 
 func TestMergeRepos(t *testing.T) {
+	t.Parallel()
 	t.Run("merge repos moves jobs", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-target"))
@@ -786,7 +842,6 @@ func TestMergeRepos(t *testing.T) {
 
 	t.Run("merge empty source", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-empty-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-empty-target"))
@@ -803,7 +858,6 @@ func TestMergeRepos(t *testing.T) {
 
 	t.Run("merge moves commits to target", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-commits-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-commits-target"))
@@ -816,7 +870,7 @@ func TestMergeRepos(t *testing.T) {
 
 		// Verify commits belong to source before merge
 		var sourceCommitCount int
-		db.QueryRow(`SELECT COUNT(*) FROM commits WHERE repo_id = ?`, source.ID).Scan(&sourceCommitCount)
+		db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM commits WHERE repo_id = ?`, source.ID).Scan(&sourceCommitCount)
 		assert.Equal(t, 2, sourceCommitCount)
 
 		_, err := db.MergeRepos(source.ID, target.ID)
@@ -824,18 +878,17 @@ func TestMergeRepos(t *testing.T) {
 
 		// Verify commits now belong to target
 		var targetCommitCount int
-		db.QueryRow(`SELECT COUNT(*) FROM commits WHERE repo_id = ?`, target.ID).Scan(&targetCommitCount)
+		db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM commits WHERE repo_id = ?`, target.ID).Scan(&targetCommitCount)
 		assert.Equal(t, 2, targetCommitCount)
 
 		// Verify no commits remain with source ID (source is deleted)
 		var orphanedCount int
-		db.QueryRow(`SELECT COUNT(*) FROM commits WHERE repo_id = ?`, source.ID).Scan(&orphanedCount)
+		db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM commits WHERE repo_id = ?`, source.ID).Scan(&orphanedCount)
 		assert.Equal(t, 0, orphanedCount)
 	})
 
 	t.Run("merge preserves source snoozes and later conflict deadline", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-snooze-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-snooze-target"))
@@ -855,6 +908,11 @@ func TestMergeRepos(t *testing.T) {
 			target.RootPath, sharedWorktree, "main", now.Add(2*time.Hour),
 		)
 		require.NoError(t, err)
+		require.NoError(t, db.SetAnalysisScheduleRetry(t.Context(), source.ID, []AnalysisScheduleEntry{{Type: "refactor"}}))
+		require.NoError(t, db.SetAnalysisScheduleRetry(t.Context(), target.ID, []AnalysisScheduleEntry{{Type: "complexity"}}))
+		last := now.Truncate(time.Second)
+		require.NoError(t, db.SetAnalysisScheduleLastRun(t.Context(), source.ID, last))
+		require.NoError(t, db.SetAnalysisScheduleLastRun(t.Context(), target.ID, last))
 
 		_, err = db.MergeRepos(source.ID, target.ID)
 		require.NoError(t, err)
@@ -871,14 +929,27 @@ func TestMergeRepos(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, unique)
 		var sourceCount int
-		require.NoError(t, db.QueryRow(
+		require.NoError(t, db.QueryRowContext(t.Context(),
 			`SELECT COUNT(*) FROM agent_hook_snoozes WHERE repo_id = ?`, source.ID,
 		).Scan(&sourceCount))
 		assert.Zero(t, sourceCount)
+		retry, err := db.AnalysisScheduleRetry(t.Context(), source.ID)
+		require.NoError(t, err)
+		assert.Empty(t, retry)
+		retry, err = db.AnalysisScheduleRetry(t.Context(), target.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []AnalysisScheduleEntry{{Type: "complexity"}}, retry)
+		sourceLast, err := db.AnalysisScheduleLastRun(t.Context(), source.ID)
+		require.NoError(t, err)
+		assert.True(t, sourceLast.IsZero())
+		targetLast, err := db.AnalysisScheduleLastRun(t.Context(), target.ID)
+		require.NoError(t, err)
+		assert.Equal(t, last, targetLast)
 	})
 }
 
 func TestDeleteRepoCascadeDeletesCommits(t *testing.T) {
+	t.Parallel()
 	db, repo := setupDBAndRepo(t, "delete-commits-test")
 	commit1 := createCommit(t, db, repo.ID, "del-commit-1")
 	commit2 := createCommit(t, db, repo.ID, "del-commit-2")
@@ -887,7 +958,7 @@ func TestDeleteRepoCascadeDeletesCommits(t *testing.T) {
 
 	// Verify commits exist before delete
 	var beforeCount int
-	db.QueryRow(`SELECT COUNT(*) FROM commits WHERE repo_id = ?`, repo.ID).Scan(&beforeCount)
+	db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM commits WHERE repo_id = ?`, repo.ID).Scan(&beforeCount)
 	assert.Equal(t, 2, beforeCount)
 
 	err := db.DeleteRepo(repo.ID, true)
@@ -895,11 +966,12 @@ func TestDeleteRepoCascadeDeletesCommits(t *testing.T) {
 
 	// Verify commits are deleted
 	var afterCount int
-	db.QueryRow(`SELECT COUNT(*) FROM commits WHERE repo_id = ?`, repo.ID).Scan(&afterCount)
+	db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM commits WHERE repo_id = ?`, repo.ID).Scan(&afterCount)
 	assert.Equal(t, 0, afterCount)
 }
 
 func TestDeleteRepoCascadeDeletesLegacyCommitResponses(t *testing.T) {
+	t.Parallel()
 	db, repo := setupDBAndRepo(t, "delete-legacy-resp-test")
 	commit := createCommit(t, db, repo.ID, "legacy-resp-commit")
 
@@ -909,7 +981,7 @@ func TestDeleteRepoCascadeDeletesLegacyCommitResponses(t *testing.T) {
 
 	// Verify comment exists
 	var beforeCount int
-	db.QueryRow(`SELECT COUNT(*) FROM responses WHERE commit_id = ?`, commit.ID).Scan(&beforeCount)
+	db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM responses WHERE commit_id = ?`, commit.ID).Scan(&beforeCount)
 	assert.Equal(t, 1, beforeCount)
 
 	err = db.DeleteRepo(repo.ID, true)
@@ -917,11 +989,12 @@ func TestDeleteRepoCascadeDeletesLegacyCommitResponses(t *testing.T) {
 
 	// Verify legacy responses are deleted (by checking all responses - commit is gone)
 	var afterCount int
-	db.QueryRow(`SELECT COUNT(*) FROM responses WHERE commit_id = ?`, commit.ID).Scan(&afterCount)
+	db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM responses WHERE commit_id = ?`, commit.ID).Scan(&afterCount)
 	assert.Equal(t, 0, afterCount)
 }
 
 func TestVerdictSuppressionForPromptJobs(t *testing.T) {
+	t.Parallel()
 	t.Run("prompt jobs do not get verdict computed", func(t *testing.T) {
 		db, repo := setupDBAndRepo(t, "verdict-prompt-test")
 
@@ -953,7 +1026,7 @@ func TestVerdictSuppressionForPromptJobs(t *testing.T) {
 		job := enqueueJob(t, db, repo.ID, commit.ID, "verdict-sha")
 		claimJob(t, db, "worker-1")
 		// Output that should be parsed as PASS
-		db.CompleteJob(job.ID, "codex", "prompt", "No issues found in this commit.")
+		completeReviewFixture(db, job.ID, "codex", "prompt", "No issues found in this commit.")
 
 		// Fetch via ListJobs and check verdict is set
 		jobs, _ := db.ListJobs("", repo.RootPath, 100, 0)
@@ -978,13 +1051,13 @@ func TestVerdictSuppressionForPromptJobs(t *testing.T) {
 		commit := createCommit(t, db, repo.ID, "branch-prompt-sha")
 
 		// Enqueue with git_ref = "prompt" but WITH a commit_id (simulating review of branch "prompt")
-		result, _ := db.Exec(`INSERT INTO review_jobs (repo_id, commit_id, git_ref, agent, reasoning, status) VALUES (?, ?, 'prompt', 'codex', 'thorough', 'queued')`,
+		result, _ := db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, commit_id, git_ref, agent, reasoning, status) VALUES (?, ?, 'prompt', 'codex', 'thorough', 'queued')`,
 			repo.ID, commit.ID)
 		jobID, _ := result.LastInsertId()
 
 		claimJob(t, db, "worker-1")
 		// Output that should be parsed as FAIL
-		db.CompleteJob(jobID, "codex", "prompt", "Found issues:\n1. Bug found")
+		completeReviewFixture(db, jobID, "codex", "prompt", "**Verdict**: FAIL\n\n1. Bug found")
 
 		// Fetch via ListJobs and check verdict IS computed (because commit_id is not NULL)
 		jobs, _ := db.ListJobs("", repo.RootPath, 100, 0)
@@ -1011,6 +1084,7 @@ func TestVerdictSuppressionForPromptJobs(t *testing.T) {
 // the job to be misidentified as a prompt-native job (task/compact).
 // This is the storage-level regression test for the UsesStoredPrompt gate.
 func TestRetriedReviewJobNotRoutedAsPromptJob(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name               string
 		setupJob           func(t *testing.T, db *DB, repoID int64) *ReviewJob
@@ -1101,9 +1175,7 @@ func TestRetriedReviewJobNotRoutedAsPromptJob(t *testing.T) {
 			claimed := claimJob(t, db, "worker-1")
 
 			if tt.manuallySavePrompt {
-				if err := db.SaveJobPrompt(claimed.ID, "Saved prompt..."); err != nil {
-					require.NoError(t, err, "SaveJobPrompt failed: %v")
-				}
+				require.NoError(t, db.SaveJobPrompt(claimed.ID, "Saved prompt..."), "SaveJobPrompt failed")
 			}
 
 			retried, err := db.RetryJob(claimed.ID, "", 3, 0)
@@ -1116,4 +1188,170 @@ func TestRetriedReviewJobNotRoutedAsPromptJob(t *testing.T) {
 			assert.Equal(t, tt.expectedPrompt, reclaimed.Prompt)
 		})
 	}
+}
+
+func TestRepoNameAmbiguity(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	root := t.TempDir()
+	var repos []*Repo
+	for _, checkout := range []string{"z-checkout", "a-checkout", "m-checkout"} {
+		repo := createRepo(t, db, filepath.Join(root, checkout))
+		_, err := db.RenameRepo(repo.RootPath, "widgets")
+		require.NoError(t, err)
+		repos = append(repos, repo)
+	}
+
+	found, err := db.GetRepoByName("widgets")
+	require.Error(t, err)
+	assert.Nil(t, found)
+	ambiguity, ok := errors.AsType[*AmbiguousRepoNameError](err)
+	require.True(t, ok)
+	assert.Equal(t, []string{repos[1].RootPath, repos[2].RootPath, repos[0].RootPath}, ambiguity.Paths)
+	assert.Contains(t, err.Error(), "ambiguous")
+	assert.Contains(t, err.Error(), "use a repository path")
+	for _, repo := range repos {
+		assert.Contains(t, err.Error(), repo.RootPath)
+	}
+	assert.Less(t, strings.Index(err.Error(), repos[1].RootPath), strings.Index(err.Error(), repos[2].RootPath))
+	assert.Less(t, strings.Index(err.Error(), repos[2].RootPath), strings.Index(err.Error(), repos[0].RootPath))
+
+	for _, newName := range []string{"friendly", "widgets"} {
+		renamed, err := db.RenameRepoByName("widgets", newName)
+		require.Error(t, err)
+		assert.Nil(t, renamed)
+		ambiguity, ok := errors.AsType[*AmbiguousRepoNameError](err)
+		require.True(t, ok)
+		assert.Equal(t, "widgets", ambiguity.Name)
+		for _, repo := range repos {
+			stored, err := db.GetRepoByID(repo.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "widgets", stored.Name)
+		}
+	}
+}
+
+func TestRenameRepoByNameReturnsSelectedRepo(t *testing.T) {
+	t.Parallel()
+	db, source := setupDBAndRepo(t, "source")
+	db.SetMaxOpenConns(1)
+	target := createRepo(t, db, filepath.Join(t.TempDir(), "friendly"))
+	renamed, err := db.RenameRepoByName(source.Name, target.Name)
+	require.NoError(t, err)
+	require.NotNil(t, renamed)
+	assert.Equal(t, source.ID, renamed.ID)
+	assert.Equal(t, source.RootPath, renamed.RootPath)
+	assert.Equal(t, target.Name, renamed.Name)
+	stored, err := db.GetRepoByID(target.ID)
+	require.NoError(t, err)
+	assert.Equal(t, target.Name, stored.Name)
+	_, err = db.RenameRepoByName("missing", "friendly")
+	require.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+func TestRepoReviewCountsMatchExport(t *testing.T) {
+	t.Parallel()
+	db, repo := setupDBAndRepo(t, "review-counts")
+	empty, err := db.GetOrCreateRepo("/empty-review-counts")
+	require.NoError(t, err)
+	commit := createCommit(t, db, repo.ID, "failed-review")
+	failed := enqueueJob(t, db, repo.ID, commit.ID, commit.SHA)
+	claimJob(t, db, "worker")
+	_, err = db.FailJob(failed.ID, "worker", "agent error")
+	require.NoError(t, err)
+	commit = createCommit(t, db, repo.ID, "queued-review")
+	enqueueJob(t, db, repo.ID, commit.ID, commit.SHA)
+	panel := testUUID("review-count-panel")
+	for i, name := range []string{"one", "two", "three"} {
+		seedPanelExportJob(t, db, repo.ID, panel, "member", name, i, "codex", "", "2026-06-29 00:00:01", "No issues found.")
+	}
+	seedPanelExportJob(t, db, repo.ID, panel, "synthesis", "", 0, "codex", "", "2026-06-29 00:00:02", "No issues found.")
+
+	repos, _, err := db.ListReposWithReviewCounts(WithRepoReviewCounts())
+	require.NoError(t, err)
+	require.Len(t, repos, 2)
+	counts := make(map[string]int)
+	for _, r := range repos {
+		require.NotNil(t, r.ReviewCount)
+		counts[r.RootPath] = *r.ReviewCount
+	}
+	assert.Equal(t, map[string]int{repo.RootPath: 1, empty.RootPath: 0}, counts)
+	stats, err := db.GetRepoStats(repo.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stats.ReviewCounts)
+	assert.Equal(t, 1, stats.OpenReviews)
+	assert.Equal(t, 0, stats.ClosedReviews)
+	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: repo.Name, Limit: 10})
+	require.NoError(t, err)
+	assert.Len(t, page.Reviews, counts[repo.RootPath])
+}
+
+func TestReviewHistorySeparatesCheckoutState(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	ctx := t.Context()
+	var clones []int64
+	for _, remote := range []string{"https://example.com/org/widgets.git", "git@example.com:org/widgets", "ssh://git@EXAMPLE.com:22/org/widgets.git"} {
+		r, err := db.GetOrCreateRepo(t.TempDir(), remote, "remote")
+		require.NoError(t, err)
+		clones = append(clones, r.ID)
+	}
+	for _, other := range []string{"alice@example.com:org/widgets", "https://example.com/org/Widgets.git", "https://example.com:8443/org/widgets"} {
+		_, err := db.GetOrCreateRepo(t.TempDir(), other, "remote")
+		require.NoError(t, err)
+	}
+	for _, id := range clones {
+		ids, err := db.HistoryRepoIDs(ctx, Repo{ID: id})
+		require.NoError(t, err)
+		assert.ElementsMatch(t, clones, ids)
+	}
+	dirty, err := db.EnqueueJob(EnqueueOpts{RepoID: clones[0], Agent: "test", JobType: JobTypeDirty, GitRef: "dirty", DiffContent: "example diff"})
+	require.NoError(t, err)
+	for _, id := range clones {
+		jobs, err := db.ListJobs("", "", 0, 0, WithRepoIDs(clones), WithHistoryCheckout(id))
+		require.NoError(t, err)
+		if id == dirty.RepoID {
+			require.Len(t, jobs, 1)
+			assert.Equal(t, dirty.ID, jobs[0].ID)
+		} else {
+			assert.Empty(t, jobs)
+		}
+	}
+}
+
+func TestRemoteHistoryIsSeparateFromIdenticalExplicitID(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	ctx := t.Context()
+	const origin = "http://example.com/team/project.git"
+	legacy, err := db.GetOrCreateRepoByIdentity(origin, "")
+	require.NoError(t, err)
+	explicit, err := db.GetOrCreateRepo(t.TempDir(), origin, "explicit")
+	require.NoError(t, err)
+	_, err = db.EnqueueJob(EnqueueOpts{RepoID: explicit.ID, GitRef: "abc123", Agent: "test", JobType: JobTypeReview})
+	require.NoError(t, err)
+
+	fresh := Repo{RootPath: t.TempDir(), Identity: origin, IdentitySource: "remote"}
+	ids, err := db.HistoryRepoIDs(ctx, fresh)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{legacy}, ids)
+	remote, err := db.GetOrCreateRepo(fresh.RootPath, origin, "remote")
+	require.NoError(t, err)
+	clone, err := db.GetOrCreateRepo(t.TempDir(), origin, "remote")
+	require.NoError(t, err)
+	ids, err = db.HistoryRepoIDs(ctx, *remote)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{legacy, remote.ID, clone.ID}, ids)
+	ids, err = db.HistoryRepoIDs(ctx, *explicit)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{explicit.ID}, ids)
+
+	opts := EnqueueOpts{RepoID: remote.ID, GitRef: "abc123", Agent: "test", JobType: JobTypeReview}
+	_, duplicate, err := db.EnqueuePostCommitJob(ctx, opts)
+	require.NoError(t, err)
+	assert.False(t, duplicate)
+	opts.RepoID = clone.ID
+	_, duplicate, err = db.EnqueuePostCommitJob(ctx, opts)
+	require.NoError(t, err)
+	assert.True(t, duplicate)
 }

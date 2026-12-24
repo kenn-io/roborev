@@ -51,7 +51,7 @@ func writeTestFile(t *testing.T, dir, filename, content string) {
 // execGit executes a git command in the given directory and returns its output.
 func execGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -61,4 +61,39 @@ func execGit(t *testing.T, dir string, args ...string) string {
 		require.NoError(t, err, "git %v failed", args)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// loadGlobalTOML loads content as a global config file.
+func loadGlobalTOML(t *testing.T, content string) *Config {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	cfg, err := LoadGlobalFrom(path)
+	require.NoError(t, err)
+	return cfg
+}
+
+// newCommittedRepo creates a git repository whose first commit holds one file.
+func newCommittedRepo(t *testing.T, name, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	execGit(t, dir, "init")
+	execGit(t, dir, "config", "user.email", "test@example.com")
+	execGit(t, dir, "config", "user.name", "Test")
+	writeTestFile(t, dir, name, content)
+	execGit(t, dir, "add", name)
+	execGit(t, dir, "commit", "-m", "initial")
+	return dir
+}
+
+// newIgnoredConfigWorktree creates a main checkout whose .roborev.toml is
+// gitignored, and a linked worktree that therefore has no config of its own.
+func newIgnoredConfigWorktree(t *testing.T, config string) (main, wt string) {
+	t.Helper()
+	main = newCommittedRepo(t, "base.txt", "base\n")
+	writeTestFile(t, main, ".gitignore", ".roborev.toml\n")
+	writeRepoConfigStr(t, main, config)
+	wt = filepath.Join(t.TempDir(), "wt")
+	execGit(t, main, "worktree", "add", wt, "HEAD")
+	return main, wt
 }

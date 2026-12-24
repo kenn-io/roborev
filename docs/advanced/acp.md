@@ -3,7 +3,7 @@ title: Agent Client Protocol (ACP)
 description: Integrate any ACP-compatible agent with roborev
 ---
 
-ACP is an [open protocol from Zed](https://zed.dev/blog/acp) for editor-to-agent
+ACP is an [open protocol from Zed](https://zed.dev/acp) for editor-to-agent
 communication over stdin/stdout JSON-RPC. roborev uses ACP to integrate agents
 that don't have built-in adapters. If an agent speaks ACP (or has a wrapper that
 does), you can plug it in.
@@ -40,14 +40,6 @@ command = "codex-acp"
 ```
 
 Grok Build is a first-class CommandAgent (`--agent grok`), not an ACP adapter.
-
-### Environment Variable Override
-
-Override the ACP command for a single invocation without editing config files:
-
-```bash
-ROBOREV_ACP_ADAPTER_COMMAND=/opt/agents/my-custom-acp roborev review HEAD
-```
 
 ### Verifying the Setup
 
@@ -152,12 +144,12 @@ disable_mode_negotiation = true
 
 ### Example: Model-Selectable Gemini via a Bridge
 
-The `agy` (Antigravity) CLI does not support explicit Gemini model selection, so
-the built-in `gemini` agent runs default-model-only when it resolves to `agy`.
-An ACP bridge that wraps the Google Antigravity SDK restores model selection
-(including thinking-level control) through the generic ACP agent — no roborev
-changes required. One such bridge is
-[agy-acp](https://github.com/mjacobs/agy-acp) (`uv tool install agy-acp`):
+The built-in `gemini` agent already passes a configured model to `agy`, and only
+the built-in agent can run custom review types, because ACP has no way to
+request schema-shaped output. An ACP bridge that wraps the Google Antigravity
+SDK is another way to reach Gemini models for built-in review types. One such
+bridge is [agy-acp](https://github.com/mjacobs/agy-acp)
+(`uv tool install agy-acp`):
 
 ```toml
 # ~/.roborev/config.toml or .roborev.toml
@@ -219,9 +211,9 @@ Pick by how you authenticate to Gemini:
     `gemini` agent via the `agy` CLI. No model selection is possible on this
     path: an explicit model errors whenever the agent resolves to `agy` — even
     with the legacy `gemini` CLI also installed — unless you pin
-    `gemini_cmd = "gemini"` (see [Supported Agents](/agents/)). The underlying
-    SDK has no OAuth path, so an ACP bridge cannot restore model selection
-    either.
+    `gemini_cmd = "gemini"` (see [Supported Agents](/docs/agents/)). The
+    underlying SDK has no OAuth path, so an ACP bridge cannot restore model
+    selection either.
 - **`GEMINI_API_KEY` (AI Studio key):** use the agy-acp bridge above. Full model
     and thinking-suffix selection.
 - **GCP Vertex (application-default credentials):** use the agy-acp bridge with
@@ -255,7 +247,7 @@ disable_mode_negotiation = false   # Skip SetSessionMode RPC
 | `timeout` | int | `600` | Command timeout in seconds |
 | `read_only_mode` | string | `"plan"` | Mode value sent for review (read-only) flows |
 | `auto_approve_mode` | string | `"auto-approve"` | Mode value sent for agentic flows |
-| `mode` | string | | Default agent mode (overrides `read_only_mode` unless explicitly opting in) |
+| `mode` | string | | Mode value sent for review and planning flows, overriding `read_only_mode`. Fixes still use `auto_approve_mode`. Ignored when it equals `auto_approve_mode` |
 | `disable_mode_negotiation` | bool | `false` | Skip ACP `SetSessionMode` RPC while keeping authorization behavior |
 
 The subtable key is the agent name. It must not be empty, contain dots, or
@@ -331,9 +323,11 @@ roborev selects the ACP session mode automatically based on the workflow.
 
 ### Review Flow
 
-Uses `read_only_mode` (default: `"plan"`). The agent can read files but cannot
-write or run commands. This is used during `roborev review` and `roborev run`
-(without `--agentic`).
+Uses `mode` if set, otherwise `read_only_mode` (default: `"plan"`). roborev
+ignores a `mode` equal to `auto_approve_mode`. `mode`, like `read_only_mode`,
+must name a read-only agent mode: roborev refuses edits and commands the agent
+asks it to allow, but can't stop an agent that edits without asking. This is
+used during `roborev review`, `roborev run` (without `--agentic`), and planning.
 
 ### Fix/Refine Flow
 
@@ -364,6 +358,18 @@ ACP agents run as subprocesses with the following guardrails:
 
 ## Troubleshooting
 
+### "stopped because roborev refused"
+
+Read-only jobs can't run commands or edit files. When roborev refuses one, some
+agents, including Codex, may end the whole turn. roborev then asks the agent
+once more, telling it not to run commands or edit files, and to say so if it
+can't read something it needs.
+
+If you see this error, the review didn't finish. The job log may show which
+command or edit was refused. Pass `--agent <other>` to use another reviewer, or
+set [`default_backup_agent`](/docs/configuration/#backup-agents) so roborev
+switches for you.
+
 ### "no Codex ACP wrapper command was found"
 
 The ACP wrapper package is not installed. Install it:
@@ -386,25 +392,28 @@ names.
 
 ### Which model wins for an ACP agent?
 
-Workflow models follow their paired workflow agent. If `review_agent = "codex"`
-and `review_model = "gpt-5.4"`, selecting a Gemini ACP agent with
-`--agent acp.agy-sdk` does not pass `gpt-5.4` to that agent; the ACP agent keeps
-its `[acp.agy-sdk].model` instead. This also applies when the workflow agent is
-inherited from the default agent.
+Workflow models follow their paired workflow agent, as they do for every agent
+(see
+[Workflow-Specific Agent and Model](/docs/configuration/#workflow-specific-agent-and-model)).
+If `review_agent = "codex"` and `review_model = "gpt-5.4"`, selecting a Gemini
+ACP agent with `--agent acp.agy-sdk` does not pass `gpt-5.4` to that agent; the
+ACP agent keeps its `[acp.agy-sdk].model` instead. This also applies when the
+workflow agent is inherited from the default agent.
 
 A workflow model does apply when its workflow agent resolves to the selected ACP
 agent. An explicit `--model` wins on the single-agent path (if `default_panel`
 is configured, panel member jobs choose their own models — add `--panel none`;
 see below), and a generic `model` or `default_model` still applies when the
 selected ACP agent is also the matching default agent. To confirm which agent
-and model served a job, run `roborev show --job <id> --json` and inspect
+and model served a job, run `roborev job show --job <id> --json` and inspect
 `job.agent` and `job.model`.
 
 Backup models follow the same pairing rule. A global `default_backup_model`
 belongs to `default_backup_agent`; it is not passed to a different ACP agent
 selected by a more-specific workflow or repo backup setting. On a mismatch, the
 selected ACP agent keeps its `[acp.<name>].model`. See
-[Backup Agents](/configuration/#backup-agents) for the full resolution order.
+[Backup Agents](/docs/configuration/#backup-agents) for the full resolution
+order.
 
 ### `--agent` is ignored and a panel runs instead
 
@@ -419,7 +428,7 @@ you need file edits, use `roborev refine` or `roborev run --agentic`.
 
 ## See Also
 
-- [Supported Agents](/agents/): Built-in agent adapters and auto-detection
-- [Custom Tasks & Agentic Mode](/advanced/custom-tasks/): Review vs agentic
+- [Supported Agents](/docs/agents/): Built-in agent adapters and auto-detection
+- [Custom Tasks & Agentic Mode](/docs/advanced/custom-tasks/): Review vs agentic
     modes
-- [Configuration](/configuration/): Global and per-repo settings
+- [Configuration](/docs/configuration/): Global and per-repo settings

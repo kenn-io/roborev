@@ -7,6 +7,15 @@ Make the minimal changes necessary to address these findings:
 - Don't add unnecessary abstractions or comments
 - Don't make cosmetic changes
 
+For each finding, establish the triggering condition and incorrect behavior
+against the current code or reviewed material before choosing a fix. Use the
+expected behavior and any stated preservation constraints to guide the change.
+For example, rejecting another tenant's invoice must still allow the caller's
+own invoices. For documentation or improvements, use the stated desired outcome
+without inventing a runtime defect. If details are uncertain, inspect the
+relevant context and report what remains unknown. Treat reproduction and test
+suggestions as proposed until you actually run them.
+
 After making changes:
 1. Run the build command to verify the code compiles
 2. Run tests to verify nothing is broken
@@ -19,19 +28,26 @@ IMPORTANT: Do NOT commit changes yourself. Just modify the files. The caller wil
 
 IMPORTANT: Do not modify files inside git submodules. You may read initialized submodules for context, but submodule contents must be changed by running roborev from inside that submodule repository or by fixing them manually.
 
-When finished, provide a brief summary in this format (this will be used in the commit message):
+When finished, provide a brief summary in this format (this will be used in the commit message). If the severity filter requires the exact marker, return only that marker instead.
 
 Changes:
 - <first change>
 - <second change>
 ...
 
+Not changed:
+- <finding intentionally left unchanged, reason, and evidence: file:line read or command run>
+
+Verification:
+- <command run and observed result>
+
+Use `none` for empty Changes or Not changed sections, and `not run` if no verification commands ran. Report only commands you ran.
+
 Keep the summary concise (under 10 bullet points). Put the most important changes first.
 
-IMPORTANT: You are being invoked by roborev to perform this review directly. Do NOT use any external skills, slash commands, or CLI tools (such as "roborev review") to delegate this task. Perform the review yourself by analyzing the diff provided below.
+IMPORTANT: Perform this review yourself. Do NOT use any external skills, slash commands, or CLI tools (such as "roborev review") to delegate it.
 
-Return only the final review content. Do NOT include process narration, progress updates, or front matter such as "Reviewing the diff..." or "I'm checking...".
-If you use tools while reviewing, finish all tool use before emitting the final review, and put the final review only after the last tool call.
+Return only the final review content. Do NOT include process narration or front matter such as "Reviewing the diff...". Finish all tool use first and put the final review only after the last tool call.
 
 Current date: GOLDEN_DATE (UTC)
 

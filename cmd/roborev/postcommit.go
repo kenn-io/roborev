@@ -2,9 +2,9 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
+	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
 // hookHTTPClient returns an HTTP client for hook requests with the given
@@ -26,8 +27,8 @@ import (
 // daemon never blocks a commit. The timeout is resolved from config (see
 // config.ResolveHookTimeout). Tests override this variable to inject custom
 // transports.
-var hookHTTPClient = func(timeout time.Duration) *http.Client {
-	return getDaemonHTTPClient(timeout)
+var hookHTTPClient = func(endpoint daemon.DaemonEndpoint, timeout time.Duration) *http.Client {
+	return endpoint.HTTPClient(timeout)
 }
 
 // hookLogPath can be overridden in tests.
@@ -45,20 +46,27 @@ func postCommitCmd() *cobra.Command {
 		flushPush   bool
 		flushBranch string
 		flushHead   string
+		quietHead   string
 	)
 
 	cmd := &cobra.Command{
 		Use:   "post-commit",
 		Short: "Hook entry point: enqueue a review after commit",
 		Args:  cobra.NoArgs,
-		// Hook entrypoint: any failure must be silent (logged to the
-		// hook log file, never printed to git's stderr). Set both
-		// silences explicitly so future changes that return non-nil
-		// from RunE don't leak Cobra-formatted output to git.
+		// Hook entrypoint: every outcome goes to the hook log file. Git
+		// shows stderr to the committer, so a commit that will not be
+		// reviewed prints there (see warnNotQueued), as does any daemon
+		// start or recovery progress. Set both silences
+		// explicitly so future changes that return non-nil from RunE don't
+		// leak Cobra-formatted output to git.
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+			notQueued := func(root, reason string) {
+				hookLog(root, "fail", reason)
+				warnNotQueued(cmd.ErrOrStderr(), reason, "")
+			}
 			if repoPath == "" {
 				repoPath = "."
 			}
@@ -83,7 +91,7 @@ func postCommitCmd() *cobra.Command {
 			// replays commits. Pre-push flushes carry an explicit branch and
 			// pushed SHA that a rebase in this worktree cannot corrupt, and
 			// skipping them would push pending commits unreviewed.
-			if flushBranch == "" && git.IsRebaseInProgress(root) {
+			if flushBranch == "" && git.IsRebaseInProgress(root) && !git.IsApplyingPatches(root) {
 				hookLog(root, "skip", "rebase in progress")
 				return nil
 			}
@@ -93,7 +101,9 @@ func postCommitCmd() *cobra.Command {
 			_ = gitrepo.EnsureAbsoluteHooksPath(ctx, root)
 			var batch postCommitBatchDecision
 			batchSize := 0
+			quietPeriod := time.Duration(0)
 			unlock, err := acquirePostCommitBatchLock(ctx, root)
+			locked := err == nil
 			switch {
 			case err != nil && (flush || flushBranch != ""):
 				// A flush can wait: its pending range is recorded, so a
@@ -101,6 +111,10 @@ func postCommitCmd() *cobra.Command {
 				hookLog(root, "fail", fmt.Sprintf(
 					"acquire post-commit lock: %v", err,
 				))
+				if quietHead != "" {
+					// The daemon retries a quiet flush that reports failure.
+					return fmt.Errorf("acquire post-commit lock: %w", err)
+				}
 				return nil
 			case err != nil:
 				// Fail open like every other error: an immediate
@@ -116,12 +130,16 @@ func postCommitCmd() *cobra.Command {
 				// response would let a concurrent hook plan from stale batch
 				// state.
 				defer func() { _ = unlock() }()
+
 				var err error
+				quietPeriod, err = config.ResolvePostCommitQuietPeriod(root)
+				if err != nil {
+					notQueued(root, fmt.Sprintf("load quiet-period config: %v", err))
+					return nil
+				}
 				batchSize, err = config.ResolvePostCommitBatchSizeWithError(root)
 				if err != nil {
-					hookLog(root, "fail", fmt.Sprintf(
-						"load batch config: %v", err,
-					))
+					notQueued(root, fmt.Sprintf("load batch config: %v", err))
 					return nil
 				}
 				if flushBranch != "" {
@@ -129,27 +147,110 @@ func postCommitCmd() *cobra.Command {
 						ctx, root, batchSize, flushBranch, flushHead,
 					)
 				} else {
-					batch = planPostCommitBatch(ctx, root, batchSize)
+					batch = planPostCommitBatch(ctx, root, batchSize, quietPeriod > 0)
 				}
+			}
+			// Compare the planned tip, rather than resolving the branch separately:
+			// git can advance the ref even while its post-commit hook waits on our lock.
+			if quietHead != "" && batch.Head != quietHead {
+				return nil
 			}
 			testHookAfterBatchPlan()
 			if flush && !batch.Enabled {
 				hookLog(root, "skip", "batch flush disabled")
 				return nil
 			}
+			upgradeDeferred := false
 			if batch.Enabled && !batch.Ready && (!flush || batch.Pending == 0) {
 				hookLog(root, "skip", fmt.Sprintf(
 					"batch pending branch=%s commits=%d threshold=%d",
 					batch.Branch, batch.Pending, batchSize,
 				))
+				if quietPeriod == 0 || batch.Pending == 0 {
+					return nil
+				}
+				if err := schedulePostCommitBatch(ctx, root, batch); err == nil {
+					return nil
+				} else {
+					upgradeDeferred = errors.Is(err, errUpgradeDeferred)
+					// If the timer cannot be registered, enqueue the accumulated range
+					// now. The checkpoint still advances only after a successful enqueue.
+					if !upgradeDeferred {
+						hookLog(root, "fail", fmt.Sprintf("schedule quiet flush: %v", err))
+					}
+				}
+			}
+
+			// keepPending runs when the daemon did not accept the review and
+			// returns how the commit will still be reviewed. A planned range
+			// keeps its checkpoint on failure, so the next hook retries it. An
+			// immediate review has no range yet, so record one that starts at
+			// this commit; the next commit or push then reviews it. Writing
+			// state requires the batch lock this hook holds.
+			// Capture the commit before contacting the daemon: another
+			// process can advance the branch while this hook waits.
+			var pendingBranch, pendingHead string
+			if !batch.Track {
+				pendingBranch = git.GetCurrentBranch(root)
+				if pendingBranch != "" {
+					pendingHead, _ = git.ResolveSHACtx(ctx, root, "refs/heads/"+pendingBranch)
+				}
+			}
+			keepPending := func(singleCommit bool) string {
+				if batch.Track {
+					if batch.Reason != "" {
+						return ""
+					}
+					if err := extendPendingTip(ctx, root, batch); err != nil {
+						hookLog(root, "fail", fmt.Sprintf("record pending tip: %v", err))
+					}
+					return "the next commit or push will retry it"
+				}
+				if !singleCommit || pendingHead == "" {
+					return ""
+				}
+				if !locked {
+					// This hook fell back to an immediate review because another
+					// hook held the batch lock. The daemon drops an enqueue its
+					// hook abandoned, so take the lock now, with the same bounded
+					// wait, to record the commit instead of losing it.
+					relock, err := acquirePostCommitBatchLock(ctx, root)
+					if err != nil {
+						hookLog(root, "fail", fmt.Sprintf("record pending commit: acquire post-commit lock: %v", err))
+						return ""
+					}
+					defer func() { _ = relock() }()
+				}
+				recorded, err := rememberFailedPostCommit(ctx, root, pendingBranch, pendingHead)
+				if err != nil {
+					hookLog(root, "fail", fmt.Sprintf("record pending commit: %v", err))
+				}
+				if !recorded {
+					return ""
+				}
+				return "the next commit or push will retry it"
+			}
+			// failed reports a review the daemon did not accept. Git ignores
+			// a hook's exit status, but a daemon-scheduled quiet flush reads
+			// it: an error makes the daemon retry the flush.
+			failed := func(reason, shown string, singleCommit bool) error {
+				retry := keepPending(singleCommit)
+				if retry != "" {
+					reason += "; " + retry
+				}
+				hookLog(root, "fail", reason)
+				warnNotQueued(cmd.ErrOrStderr(), shown, retry)
+				if quietHead != "" {
+					return errors.New("quiet flush not queued: " + reason)
+				}
 				return nil
 			}
 
-			if err := ensureDaemon(); err != nil {
-				hookLog(root, "fail", fmt.Sprintf(
-					"daemon unavailable: %v", err,
-				))
-				return nil
+			if !upgradeDeferred {
+				if err := ensureDaemonForHook(); err != nil {
+					reason := fmt.Sprintf("daemon unavailable: %v", err)
+					return failed(reason, reason, !batch.Enabled)
+				}
 			}
 
 			gitRef := "HEAD"
@@ -177,13 +278,18 @@ func postCommitCmd() *cobra.Command {
 			); ok {
 				gitRef = ref
 			}
-
-			reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+			// A retry of a failed branch review drains the recorded range
+			// through tryBranchReviewForRef, so it keeps the branch scope.
+			singleCommit := !batch.Enabled
+			reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 				RepoPath: root,
 				GitRef:   gitRef,
 				Branch:   branchName,
 				Source:   "post_commit",
 			})
+			if err != nil {
+				return failed(err.Error(), err.Error(), singleCommit)
+			}
 
 			// Resolve the hook timeout from config (per-repo > global >
 			// platform default). ResolveHookTimeout is strictly filesystem-only
@@ -194,33 +300,33 @@ func postCommitCmd() *cobra.Command {
 			timeout := config.ResolveHookTimeout(root, globalCfg)
 
 			ep := getDaemonEndpoint()
-			resp, err := hookHTTPClient(timeout).Post(
-				ep.BaseURL()+"/api/enqueue",
-				"application/json",
-				bytes.NewReader(reqBody),
-			)
+			resp, err := newDaemonAPI(ep.BaseURL(), hookHTTPClient(ep, timeout)).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(reqBody))
 			if err != nil {
-				hookLog(root, "fail", fmt.Sprintf(
-					"enqueue request failed: %v", err,
-				))
-				return nil
+				reason := fmt.Sprintf("enqueue request failed: %v", err)
+				return failed(reason, reason, singleCommit)
 			}
 			defer resp.Body.Close()
 
 			body, _ := io.ReadAll(resp.Body)
 			if resp.StatusCode >= 400 {
-				hookLog(root, "fail", fmt.Sprintf(
+				return failed(fmt.Sprintf(
 					"daemon returned %d: %s",
 					resp.StatusCode,
 					truncateBytes(body, 200),
-				))
-				return nil
+				), daemonErrorMessage(resp.StatusCode, body), singleCommit)
 			}
 
 			checkpointErr := advancePostCommitBatch(ctx, root, batch)
+			var skipped daemon.EnqueueSkippedResponse
+			_ = json.Unmarshal(body, &skipped)
 			message := fmt.Sprintf(
 				"enqueued ref=%s branch=%s", gitRef, branchName,
 			)
+			outcome := "ok"
+			if skipped.Skipped {
+				outcome = "skip"
+				message = fmt.Sprintf("skipped ref=%s branch=%s reason=%s", gitRef, branchName, skipped.Reason)
+			}
 			if batch.Enabled {
 				message += fmt.Sprintf(" batch_commits=%d", batch.Pending)
 			}
@@ -230,7 +336,7 @@ func postCommitCmd() *cobra.Command {
 			if checkpointErr != nil {
 				message += " checkpoint_error=" + checkpointErr.Error()
 			}
-			hookLog(root, "ok", message)
+			hookLog(root, outcome, message)
 			return nil
 		},
 	}
@@ -245,6 +351,8 @@ func postCommitCmd() *cobra.Command {
 	_ = cmd.Flags().MarkHidden("flush-push")
 	cmd.Flags().StringVar(&flushBranch, "flush-branch", "", "branch to flush")
 	_ = cmd.Flags().MarkHidden("flush-branch")
+	cmd.Flags().StringVar(&quietHead, "quiet-head", "", "flush only if the branch still has this tip")
+	_ = cmd.Flags().MarkHidden("quiet-head")
 	cmd.Flags().StringVar(&flushHead, "flush-head", "", "pushed commit to flush")
 	_ = cmd.Flags().MarkHidden("flush-head")
 	cmd.Flags().StringVar(
@@ -339,16 +447,43 @@ func enqueueCmd() *cobra.Command {
 	return cmd
 }
 
+// postCommitLogPath returns the JSONL file hookLog appends to.
+func postCommitLogPath() string {
+	if hookLogPath != "" {
+		return hookLogPath
+	}
+	return filepath.Join(config.DataDir(), "post-commit.log")
+}
+
+// warnNotQueued tells the committer that this commit will not be reviewed.
+// Without it the failure would only reach the hook log.
+// retry, when set, says how the commit will still get a review.
+func warnNotQueued(w io.Writer, reason, retry string) {
+	reason, _, _ = strings.Cut(reason, "\n")
+	fmt.Fprintf(w, "roborev: commit not queued for review: %s\n", reason)
+	if retry != "" {
+		fmt.Fprintf(w, "roborev: %s\n", retry)
+	}
+	fmt.Fprintln(w, "roborev: run 'roborev doctor' to diagnose")
+}
+
+// daemonErrorMessage returns the error a daemon response reports, or the
+// status code when the body has none.
+func daemonErrorMessage(status int, body []byte) string {
+	var resp struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &resp); err == nil && resp.Error != "" {
+		return resp.Error
+	}
+	return fmt.Sprintf("daemon returned %d", status)
+}
+
 // hookLog appends a single JSONL entry to the post-commit log.
 // Best-effort: errors are silently ignored so the hook never
 // blocks a commit.
 func hookLog(repo, outcome, message string) {
-	logPath := hookLogPath
-	if logPath == "" {
-		logPath = filepath.Join(
-			config.DataDir(), "post-commit.log",
-		)
-	}
+	logPath := postCommitLogPath()
 
 	entry := struct {
 		TS      string `json:"ts"`
@@ -357,9 +492,9 @@ func hookLog(repo, outcome, message string) {
 		Message string `json:"message"`
 	}{
 		TS:      time.Now().Format(time.RFC3339),
-		Repo:    repo,
+		Repo:    strings.ToValidUTF8(repo, "\uFFFD"),
 		Outcome: outcome,
-		Message: message,
+		Message: strings.ToValidUTF8(message, "\uFFFD"),
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
@@ -386,4 +521,25 @@ func truncateBytes(b []byte, max int) string {
 		return string(b)
 	}
 	return string(b[:max]) + "..."
+}
+
+func schedulePostCommitBatch(ctx context.Context, root string, batch postCommitBatchDecision) error {
+	if err := ensureDaemonWith(true); err != nil {
+		return err
+	}
+	body, err := json.Marshal(daemon.PostCommitScheduleRequest{RepoPath: root, Branch: batch.Branch, Head: batch.Head})
+	if err != nil {
+		return fmt.Errorf("encode schedule request: %w", err)
+	}
+	global, _ := config.LoadGlobal()
+	ep := getDaemonEndpoint()
+	response, err := newDaemonAPI(ep.BaseURL(), hookHTTPClient(ep, config.ResolveHookTimeout(root, global))).SchedulePostCommitRaw(ctx, nil, roborevclient.WithBody(body))
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("daemon returned HTTP %d", response.StatusCode)
+	}
+	return nil
 }

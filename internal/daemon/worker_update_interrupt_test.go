@@ -2,7 +2,8 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
+	"database/sql"
+	"encoding/json/jsontext"
 	"io"
 	"testing"
 	"time"
@@ -12,7 +13,9 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestHandleUpdateInterruptionRequeuesAttemptWithoutRetry(t *testing.T) {
@@ -20,7 +23,7 @@ func TestHandleUpdateInterruptionRequeuesAttemptWithoutRetry(t *testing.T) {
 	job := tc.createAndClaimJob(t, "update-interrupt", "worker-update")
 
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	requeued := tc.Pool.handleUpdateInterruption(ctx, "worker-update", job)
@@ -38,7 +41,7 @@ func TestHandleUpdateInterruptionRequeuesTargetBeforeContextCancellation(t *test
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
 
 	handled := tc.Pool.handleUpdateInterruption(
-		context.Background(), "worker-update", job,
+		t.Context(), "worker-update", job,
 	)
 
 	assert.True(t, handled)
@@ -52,7 +55,7 @@ func TestHandleUpdateInterruptionDoesNotOverrideUserCancel(t *testing.T) {
 
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
 	require.NoError(t, tc.DB.CancelJob(job.ID))
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	requeued := tc.Pool.handleUpdateInterruption(ctx, "worker-update", job)
@@ -65,7 +68,7 @@ func TestHandleUpdateInterruptionSuppressesSideEffectsWhenRequeueFails(t *testin
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJob(t, "update-requeue-failure", "worker-update")
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.NoError(t, tc.DB.Close())
 
@@ -80,17 +83,18 @@ func TestRegisterRunningJobCancelsUpdateTarget(t *testing.T) {
 	canceled := make(chan struct{})
 
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
-	tc.Pool.registerRunningJob(job.ID, func() { close(canceled) })
+	tc.Pool.registerRunningJob(job.ID, func() { close(canceled) }, time.Time{}, nil)
 
 	require.True(t, waitForUpdateSignal(canceled, time.Second),
 		"update target was not canceled during registration")
 }
 
 func TestUpdateInterruptionSuppressesCancellationSideEffects(t *testing.T) {
+	t.Parallel()
 	tc := newWorkerTestContext(t, 1)
 	started := make(chan struct{})
 	agentName := "update-interrupt-agent"
-	agent.Register(&agent.FakeAgent{
+	agent.RegisterForTest(t, &agent.FakeAgent{
 		NameStr: agentName,
 		ReviewFn: func(ctx context.Context, _, _, _ string, _ io.Writer) (string, error) {
 			close(started)
@@ -98,7 +102,6 @@ func TestUpdateInterruptionSuppressesCancellationSideEffects(t *testing.T) {
 			return "", ctx.Err()
 		},
 	})
-	t.Cleanup(func() { agent.Unregister(agentName) })
 
 	sha := tc.GitRepo.CommitFile("update.txt", "update\n", "update side effects")
 	job := tc.createAndClaimJobWithAgent(t, sha, "worker-update", agentName)
@@ -109,7 +112,7 @@ func TestUpdateInterruptionSuppressesCancellationSideEffects(t *testing.T) {
 		tc.Pool.processJob("worker-update", job)
 	}()
 
-	require.True(t, waitForUpdateSignal(started, 5*time.Second), "agent did not start")
+	require.True(t, waitForUpdateSignal(started, workerStartTimeout), "agent did not start")
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
 	require.True(t, waitForUpdateSignal(done, 5*time.Second), "worker did not unwind")
 
@@ -126,10 +129,11 @@ func TestUpdateInterruptionSuppressesCancellationSideEffects(t *testing.T) {
 }
 
 func TestUpdateInterruptionDoesNotReleasePanelSynthesis(t *testing.T) {
+	t.Parallel()
 	tc := newWorkerTestContext(t, 1)
 	started := make(chan struct{})
 	agentName := "update-panel-interrupt-agent"
-	agent.Register(&agent.FakeAgent{
+	agent.RegisterForTest(t, &agent.FakeAgent{
 		NameStr: agentName,
 		ReviewFn: func(ctx context.Context, _, _, _ string, _ io.Writer) (string, error) {
 			close(started)
@@ -137,19 +141,22 @@ func TestUpdateInterruptionDoesNotReleasePanelSynthesis(t *testing.T) {
 			return "", ctx.Err()
 		},
 	})
-	t.Cleanup(func() { agent.Unregister(agentName) })
 
 	runUUID, _, _ := enqueuePanelRun(t, tc, "update-panel", []memberSpec{
 		{name: "member", agent: agentName},
 	})
 	job := claimNext(t, tc)
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
+		require.True(t, waitForUpdateSignal(done, 30*time.Second), "panel member did not stop during cleanup")
+	})
 	go func() {
 		defer close(done)
 		tc.Pool.processJob(testWorkerID, job)
 	}()
 
-	require.True(t, waitForUpdateSignal(started, 5*time.Second), "panel member did not start")
+	require.True(t, waitForUpdateSignal(started, workerStartTimeout), "panel member did not start")
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
 	require.True(t, waitForUpdateSignal(done, 5*time.Second), "panel member did not unwind")
 
@@ -160,12 +167,13 @@ func TestUpdateInterruptionDoesNotReleasePanelSynthesis(t *testing.T) {
 }
 
 func TestUserCancelWinsUpdateInterruptionRace(t *testing.T) {
+	t.Parallel()
 	tc := newWorkerTestContext(t, 1)
 	started := make(chan struct{})
 	cancelObserved := make(chan struct{})
 	releaseAgent := make(chan struct{})
 	agentName := "update-user-cancel-agent"
-	agent.Register(&agent.FakeAgent{
+	agent.RegisterForTest(t, &agent.FakeAgent{
 		NameStr: agentName,
 		ReviewFn: func(ctx context.Context, _, _, _ string, _ io.Writer) (string, error) {
 			close(started)
@@ -175,7 +183,6 @@ func TestUserCancelWinsUpdateInterruptionRace(t *testing.T) {
 			return "", ctx.Err()
 		},
 	})
-	t.Cleanup(func() { agent.Unregister(agentName) })
 
 	runUUID, _, _ := enqueuePanelRun(t, tc, "update-user-cancel-panel", []memberSpec{
 		{name: "member", agent: agentName},
@@ -187,7 +194,7 @@ func TestUserCancelWinsUpdateInterruptionRace(t *testing.T) {
 		defer close(done)
 		tc.Pool.processJob(testWorkerID, job)
 	}()
-	require.True(t, waitForUpdateSignal(started, 5*time.Second), "panel member did not start")
+	require.True(t, waitForUpdateSignal(started, workerStartTimeout), "panel member did not start")
 
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
 	require.True(t, waitForUpdateSignal(cancelObserved, 5*time.Second), "agent did not observe interruption")
@@ -218,7 +225,7 @@ func TestUpdateInterruptionPreemptsQuotaCooldown(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJobWithAgent(t, "update-quota", "worker-update", "codex")
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	tc.Pool.failOrRetryAgentContext(
@@ -233,7 +240,7 @@ func TestUpdateInterruptionPreemptsClassifierTerminalPath(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJob(t, "update-classifier", "worker-update")
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	tc.Pool.completeClassifyAsSkipContext(
@@ -244,56 +251,58 @@ func TestUpdateInterruptionPreemptsClassifierTerminalPath(t *testing.T) {
 }
 
 func TestUpdateInterruptionPreemptsClassifierBackup(t *testing.T) {
+	t.Parallel()
 	tc := newWorkerTestContext(t, 1)
 	started := make(chan struct{})
 	backupInvoked := make(chan struct{}, 1)
 	primaryName := "update-classifier-primary"
 	backupName := "update-classifier-backup"
-	agent.Register(&fakeSchemaAgent{
+	agent.RegisterForTest(t, &fakeSchemaAgent{
 		name: primaryName,
-		classifyFn: func(ctx context.Context) (json.RawMessage, error) {
+		classifyFn: func(ctx context.Context) (jsontext.Value, error) {
 			close(started)
 			<-ctx.Done()
 			return nil, ctx.Err()
 		},
 	})
-	agent.Register(&fakeSchemaAgent{
+	agent.RegisterForTest(t, &fakeSchemaAgent{
 		name: backupName,
-		classifyFn: func(context.Context) (json.RawMessage, error) {
+		classifyFn: func(context.Context) (jsontext.Value, error) {
 			backupInvoked <- struct{}{}
 			return []byte(`{"design_review":false,"reason":"backup"}`), nil
 		},
-	})
-	t.Cleanup(func() {
-		agent.Unregister(primaryName)
-		agent.Unregister(backupName)
 	})
 	cfg := config.DefaultConfig()
 	cfg.ClassifyAgent = primaryName
 	cfg.ClassifyBackupAgent = backupName
 	tc.Pool.cfgGetter = NewStaticConfig(cfg)
-	job := tc.createAndClaimClassifyJob(
-		t, "update-classifier-backup", "subject", "+diff\n",
-	)
+	jobID, err := tc.DB.EnqueueAutoDesignJob(storage.EnqueueOpts{
+		RepoID:      tc.Repo.ID,
+		GitRef:      "update-classifier-backup",
+		Agent:       storage.AutoDesignAgentSentinel,
+		JobType:     storage.JobTypeClassify,
+		ReviewType:  "design",
+		DiffContent: "+diff\n",
+		Prompt:      "subject",
+	})
+	require.NoError(t, err)
+	job, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, jobID, job.ID)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		tc.Pool.processJob(testWorkerID, job)
 	}()
 
-	require.True(t, waitForUpdateSignal(started, 5*time.Second))
+	require.True(t, waitForUpdateSignal(started, workerStartTimeout))
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
 	require.True(t, waitForUpdateSignal(done, 5*time.Second))
 
 	tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-	assert.Never(t, func() bool {
-		select {
-		case <-backupInvoked:
-			return true
-		default:
-			return false
-		}
-	}, 50*time.Millisecond, 5*time.Millisecond)
+	// processJob has returned, so any backup attempt has already sent.
+	assert.Empty(t, backupInvoked)
 }
 
 func TestUpdateInterruptionPreemptsSynthesisCompletion(t *testing.T) {
@@ -301,11 +310,21 @@ func TestUpdateInterruptionPreemptsSynthesisCompletion(t *testing.T) {
 	job := tc.createAndClaimJob(t, "update-synthesis", "worker-update")
 	tc.Pool.InterruptJobsForUpdate([]int64{job.ID})
 
+	// A valid result would complete the job, so only the interruption can
+	// requeue it, and that must not use up a retry.
 	tc.Pool.completeSynthesisContext("worker-update", job, synthesisResult{
-		agentName: "test", prompt: "prompt", output: "No issues found.",
+		review: reviewpkg.ReviewResult{
+			Agent: "test", Output: "No issues found.", Verdict: storage.VerdictPass,
+			StructuredOutput: testutil.ReviewFixtureJSON("No issues found."),
+		},
 	})
 
 	tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+	stored, err := tc.DB.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Zero(t, stored.RetryCount)
+	_, err = tc.DB.GetReviewByJobID(job.ID)
+	require.ErrorIs(t, err, sql.ErrNoRows)
 }
 
 func waitForUpdateSignal(ch <-chan struct{}, timeout time.Duration) bool {

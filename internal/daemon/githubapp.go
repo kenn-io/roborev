@@ -1,19 +1,24 @@
 package daemon
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/v2"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/cenkalti/backoff/v7"
+
+	ghpkg "go.kenn.io/roborev/internal/github"
 )
 
 // cachedToken holds a cached installation access token with its expiry.
@@ -29,8 +34,7 @@ type GitHubAppTokenProvider struct {
 	appID int64
 	key   *rsa.PrivateKey
 
-	// baseURL overrides the GitHub API base URL for testing.
-	// Empty string means https://api.github.com.
+	// baseURL is the GitHub REST API base URL. Empty uses public GitHub.
 	baseURL string
 
 	mu     sync.Mutex
@@ -53,7 +57,7 @@ func NewGitHubAppTokenProvider(appID int64, pemData string) (*GitHubAppTokenProv
 
 // TokenForInstallation returns a valid access token for the given installation,
 // refreshing if needed.
-func (p *GitHubAppTokenProvider) TokenForInstallation(installationID int64) (string, error) {
+func (p *GitHubAppTokenProvider) TokenForInstallation(ctx context.Context, installationID int64) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -69,7 +73,7 @@ func (p *GitHubAppTokenProvider) TokenForInstallation(installationID int64) (str
 		return "", fmt.Errorf("sign JWT: %w", err)
 	}
 
-	token, expires, err := p.exchangeToken(jwt, installationID)
+	token, expires, err := p.exchangeToken(ctx, jwt, installationID)
 	if err != nil {
 		return "", fmt.Errorf("exchange token: %w", err)
 	}
@@ -104,40 +108,65 @@ type installationTokenResponse struct {
 }
 
 // exchangeToken exchanges a JWT for an installation access token.
-func (p *GitHubAppTokenProvider) exchangeToken(jwt string, installationID int64) (string, time.Time, error) {
+// It retries once on a broken pooled connection (for example after an HTTP/2
+// ping health check evicts a dead socket) so a fresh dial can succeed, but
+// never retries client timeouts because TokenForInstallation holds p.mu.
+func (p *GitHubAppTokenProvider) exchangeToken(ctx context.Context, jwt string, installationID int64) (string, time.Time, error) {
 	baseURL := p.baseURL
 	if baseURL == "" {
 		baseURL = "https://api.github.com"
 	}
 
 	url := fmt.Sprintf("%s/app/installations/%d/access_tokens", baseURL, installationID)
-	req, err := http.NewRequest("POST", url, nil)
+	client := &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: ghpkg.DefaultHTTPTransport(),
+	}
+
+	result, err := backoff.Retry(ctx, func() (installationTokenResponse, error) {
+		var zero installationTokenResponse
+		if err := ctx.Err(); err != nil {
+			return zero, backoff.Permanent(err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+		if err != nil {
+			return zero, backoff.Permanent(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+jwt)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "roborev")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			if ctx.Err() != nil || !ghpkg.IsConnectionInterruption(err) {
+				return zero, backoff.Permanent(err)
+			}
+			return zero, err
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			if ctx.Err() != nil || !ghpkg.IsConnectionInterruption(readErr) {
+				return zero, backoff.Permanent(readErr)
+			}
+			return zero, readErr
+		}
+
+		if resp.StatusCode != http.StatusCreated {
+			return zero, backoff.Permanent(fmt.Errorf("GitHub API %d: %s", resp.StatusCode, body))
+		}
+
+		var parsed installationTokenResponse
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return zero, backoff.Permanent(fmt.Errorf("parse response: %w", err))
+		}
+		return parsed, nil
+	}, backoff.WithBackOff(&backoff.ZeroBackOff{}), backoff.WithMaxTries(2), backoff.WithMaxElapsedTime(0))
 	if err != nil {
+		if retryErr := backoff.AsRetryError(err); retryErr != nil && retryErr.LastErr != nil {
+			return "", time.Time{}, retryErr.LastErr
+		}
 		return "", time.Time{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+jwt)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "roborev")
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-
-	if resp.StatusCode != http.StatusCreated {
-		return "", time.Time{}, fmt.Errorf("GitHub API %d: %s", resp.StatusCode, body)
-	}
-
-	var result installationTokenResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return "", time.Time{}, fmt.Errorf("parse response: %w", err)
 	}
 	return result.Token, result.ExpiresAt, nil
 }
@@ -170,10 +199,4 @@ func parsePrivateKey(pemBytes []byte) (*rsa.PrivateKey, error) {
 // base64URLEncode encodes data as base64url without padding.
 func base64URLEncode(data []byte) string {
 	return base64.RawURLEncoding.EncodeToString(data)
-}
-
-// base64URLDecode decodes base64url data (with or without padding).
-func base64URLDecode(s string) ([]byte, error) {
-	// RawURLEncoding handles no-padding; also handle padded input
-	return base64.RawURLEncoding.DecodeString(s)
 }

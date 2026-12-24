@@ -1,17 +1,15 @@
 package tui
 
 import (
-	"encoding/json"
-
-	tea "charm.land/bubbletea/v2"
+	"encoding/json/jsontext"
 
 	"go.kenn.io/roborev/internal/storage"
 )
 
 // controlRequest is the JSON envelope for incoming control commands.
 type controlRequest struct {
-	Command string          `json:"command"`
-	Params  json.RawMessage `json:"params,omitempty"`
+	Command string         `json:"command"`
+	Params  jsontext.Value `json:"params,omitempty"`
 }
 
 // controlResponse is the JSON envelope for outgoing control responses.
@@ -21,16 +19,9 @@ type controlResponse struct {
 	Data  any    `json:"data,omitempty"`
 }
 
-// controlQueryMsg is sent through tea.Program.Send to query TUI state.
-// The Update handler writes the response to respCh.
-type controlQueryMsg struct {
-	req    controlRequest
-	respCh chan<- controlResponse
-}
-
-// controlMutationMsg is sent through tea.Program.Send to mutate TUI state.
-// The Update handler writes the response to respCh and returns side-effect cmds.
-type controlMutationMsg struct {
+// controlMsg carries a control command through tea.Program.Send. The
+// Update handler writes the response to respCh and returns side-effect cmds.
+type controlMsg struct {
 	req    controlRequest
 	respCh chan<- controlResponse
 }
@@ -104,6 +95,10 @@ func (v viewKind) String() string {
 		return "patch"
 	case viewColumnOptions:
 		return "column-options"
+	case viewReleaseNotes:
+		return "release-notes"
+	case viewRerunAgent:
+		return "rerun-agent"
 	default:
 		return "unknown"
 	}
@@ -121,35 +116,3 @@ func parseViewKind(s string) viewKind {
 		return -1
 	}
 }
-
-// controlQueryCommands are commands that only read state.
-var controlQueryCommands = map[string]bool{
-	"get-state":    true,
-	"get-filter":   true,
-	"get-jobs":     true,
-	"get-selected": true,
-}
-
-// controlMutationCommands are commands that modify state.
-var controlMutationCommands = map[string]bool{
-	"set-filter":      true,
-	"clear-filter":    true,
-	"set-hide-closed": true,
-	"select-job":      true,
-	"set-view":        true,
-	"close-review":    true,
-	"cancel-job":      true,
-	"rerun-job":       true,
-	"quit":            true,
-}
-
-// isControlCommand returns true and the message type for known commands.
-func isControlCommand(cmd string) (isQuery bool, isMutation bool) {
-	return controlQueryCommands[cmd], controlMutationCommands[cmd]
-}
-
-// Ensure control messages satisfy tea.Msg at compile time.
-var (
-	_ tea.Msg = controlQueryMsg{}
-	_ tea.Msg = controlMutationMsg{}
-)

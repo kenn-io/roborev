@@ -32,6 +32,20 @@
   height: 1.35rem;
 }
 
+/* The theme hides the header logo when the drawer button shows; keep the
+   app icon beside the menu button instead. */
+@media screen and (max-width: 76.234375em) {
+  .md-header__button.md-logo {
+    display: inline-block;
+    margin-left: 0;
+    padding-left: 0.2rem;
+  }
+
+  .md-header__button[for="__drawer"] {
+    order: -1;
+  }
+}
+
 .md-typeset a {
   color: var(--md-primary-fg-color--light);
 }

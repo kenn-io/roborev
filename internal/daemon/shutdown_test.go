@@ -1,10 +1,17 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +21,36 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 )
+
+func TestStopReturnsWithHungShellHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	server := setupTestServer(t)
+	var logs bytes.Buffer
+	server.hookRunner.logger = log.New(&logs, "", 0)
+	server.hookRunner.shutdownGrace = 200 * time.Millisecond
+	marker := filepath.Join(t.TempDir(), "started")
+	command := fmt.Sprintf("echo started > %s; sleep 5 & wait", ShellEscape(marker))
+	server.hookRunner.cfgGetter = NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{
+		Event: "review.completed", Command: command,
+	}}})
+	server.broadcaster.Broadcast(Event{Type: "review.completed"})
+	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 3*time.Second, 10*time.Millisecond)
+	done := make(chan error, 1)
+	go func() { done <- server.Stop() }()
+	var stopErr error
+	require.Eventually(t, func() bool {
+		select {
+		case stopErr = <-done:
+			return true
+		default:
+			return false
+		}
+	}, 3*time.Second, 10*time.Millisecond)
+	require.NoError(t, stopErr)
+	assert.Contains(t, logs.String(), fmt.Sprintf("Hook stopped at shutdown (cmd=%q", command))
+}
 
 func TestShutdownEndpointSignalsGracefulShutdown(t *testing.T) {
 	assert := assert.New(t)
@@ -25,9 +62,7 @@ func TestShutdownEndpointSignalsGracefulShutdown(t *testing.T) {
 	default:
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/shutdown", nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodPost, "/api/shutdown", nil)
 
 	assert.Equal(http.StatusOK, w.Code)
 	var body struct {
@@ -45,16 +80,14 @@ func TestShutdownEndpointSignalsGracefulShutdown(t *testing.T) {
 
 	// A second request must not panic (close-once semantics).
 	w = httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/shutdown", nil))
+	server.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/shutdown", nil))
 	assert.Equal(http.StatusOK, w.Code)
 }
 
 func TestShutdownEndpointRejectsGet(t *testing.T) {
 	server := setupTestServer(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/shutdown", nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, "/api/shutdown", nil)
 
 	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	select {
@@ -73,7 +106,7 @@ func TestShutdownBlocksClaimsWithoutChangingQueuePause(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(
-		w, httptest.NewRequest(http.MethodPost, "/api/shutdown", nil),
+		w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/shutdown", nil),
 	)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	draining, err := server.db.IsShutdownDraining()
@@ -94,13 +127,13 @@ func TestShutdownRejectsQueueMutationsWhileDraining(t *testing.T) {
 
 	shutdown := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(
-		shutdown, httptest.NewRequest(http.MethodPost, "/api/shutdown", nil),
+		shutdown, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/shutdown", nil),
 	)
 	require.Equal(t, http.StatusOK, shutdown.Code, shutdown.Body.String())
 
 	unpause := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(
-		unpause, httptest.NewRequest(http.MethodPost, "/api/queue/unpause", nil),
+		unpause, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/queue/unpause", nil),
 	)
 	assert.Equal(t, http.StatusConflict, unpause.Code)
 	draining, err := server.db.IsShutdownDraining()
@@ -111,11 +144,11 @@ func TestShutdownRejectsQueueMutationsWhileDraining(t *testing.T) {
 func TestStopRetriesDrainPreparationAfterTransientFailure(t *testing.T) {
 	server := setupTestServer(t)
 
-	_, err := server.db.Exec(`DROP TABLE daemon_state`)
+	_, err := server.db.ExecContext(t.Context(), `DROP TABLE daemon_state`)
 	require.NoError(t, err)
 	require.ErrorContains(t, server.Stop(), "block job claims for shutdown")
 
-	_, err = server.db.Exec(`
+	_, err = server.db.ExecContext(t.Context(), `
 		CREATE TABLE daemon_state (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL,
@@ -127,48 +160,42 @@ func TestStopRetriesDrainPreparationAfterTransientFailure(t *testing.T) {
 }
 
 func TestStopBoundsDrainStateCleanupWithSharedContext(t *testing.T) {
-	testenv.SetDataDir(t)
-	server := setupTestServer(t)
-	require.NoError(t, WriteRuntime(
-		DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"},
-		nil,
-		"test",
-		nil,
-	))
+	synctest.Test(t, func(t *testing.T) {
+		testenv.SetDataDir(t)
+		server := setupTestServer(t)
+		require.NoError(t, WriteRuntime(
+			DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"},
+			nil,
+			"test",
+			nil,
+		))
 
-	originalTimeout := shutdownCleanupTimeout
-	originalRetryInterval := shutdownCleanupRetryInterval
-	shutdownCleanupTimeout = 30 * time.Millisecond
-	shutdownCleanupRetryInterval = time.Millisecond
-	t.Cleanup(func() {
-		shutdownCleanupTimeout = originalTimeout
-		shutdownCleanupRetryInterval = originalRetryInterval
-	})
+		originalTimeout := shutdownCleanupTimeout
+		originalRetryInterval := shutdownCleanupRetryInterval
+		shutdownCleanupTimeout = 30 * time.Millisecond
+		shutdownCleanupRetryInterval = time.Millisecond
+		t.Cleanup(func() {
+			shutdownCleanupTimeout = originalTimeout
+			shutdownCleanupRetryInterval = originalRetryInterval
+		})
 
-	server.workerPool.wg.Add(1)
-	close(server.workerPool.readyCh)
-	stopDone := make(chan error, 1)
-	go func() { stopDone <- server.Stop() }()
-	require.Eventually(t, func() bool {
+		server.workerPool.wg.Add(1)
+		close(server.workerPool.readyCh)
+		stopDone := make(chan error, 1)
+		go func() { stopDone <- server.Stop() }()
+		synctest.Wait()
 		draining, err := server.db.IsShutdownDraining()
-		return err == nil && draining
-	}, time.Second, time.Millisecond)
+		require.NoError(t, err)
+		assert.True(t, draining)
 
-	_, err := server.db.Exec(`DROP TABLE daemon_state`)
-	require.NoError(t, err)
-	server.workerPool.wg.Done()
+		_, err = server.db.ExecContext(t.Context(), `DROP TABLE daemon_state`)
+		require.NoError(t, err)
+		server.workerPool.wg.Done()
 
-	var stopErr error
-	require.Eventually(t, func() bool {
-		select {
-		case stopErr = <-stopDone:
-			return true
-		default:
-			return false
-		}
-	}, time.Second, time.Millisecond)
-	require.ErrorContains(t, stopErr, "clear shutdown drain state")
-	assert.NoFileExists(t, RuntimePath())
+		stopErr := <-stopDone
+		require.ErrorContains(t, stopErr, "clear shutdown drain state")
+		assert.NoFileExists(t, RuntimePath())
+	})
 }
 
 func TestServerStartClearsInterruptedShutdownDrain(t *testing.T) {
@@ -190,46 +217,33 @@ func TestServerStartClearsInterruptedShutdownDrain(t *testing.T) {
 }
 
 func TestStopKeepsRuntimePublishedUntilWorkersFinish(t *testing.T) {
-	testenv.SetDataDir(t)
-	server := setupTestServer(t)
-	require.NoError(t, WriteRuntime(
-		DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"},
-		nil,
-		"test",
-		nil,
-	))
+	synctest.Test(t, func(t *testing.T) {
+		testenv.SetDataDir(t)
+		server := setupTestServer(t)
+		require.NoError(t, WriteRuntime(
+			DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"},
+			nil,
+			"test",
+			nil,
+		))
 
-	server.workerPool.wg.Add(1)
-	close(server.workerPool.readyCh)
-	stopDone := make(chan error, 1)
-	go func() { stopDone <- server.Stop() }()
+		server.workerPool.wg.Add(1)
+		close(server.workerPool.readyCh)
+		stopDone := make(chan error, 1)
+		go func() { stopDone <- server.Stop() }()
 
-	require.Eventually(t, func() bool {
+		synctest.Wait()
 		draining, err := server.db.IsShutdownDraining()
-		return err == nil && draining
-	}, time.Second, time.Millisecond)
-	assert.FileExists(t, RuntimePath())
-	assert.Never(t, func() bool {
-		select {
-		case <-stopDone:
-			return true
-		default:
-			return false
-		}
-	}, 20*time.Millisecond, time.Millisecond)
+		require.NoError(t, err)
+		assert.True(t, draining)
+		assert.FileExists(t, RuntimePath())
+		assert.Empty(t, stopDone)
 
-	server.workerPool.wg.Done()
-	var stopErr error
-	require.Eventually(t, func() bool {
-		select {
-		case stopErr = <-stopDone:
-			return true
-		default:
-			return false
-		}
-	}, time.Second, time.Millisecond)
-	require.NoError(t, stopErr)
-	assert.NoFileExists(t, RuntimePath())
+		server.workerPool.wg.Done()
+		stopErr := <-stopDone
+		require.NoError(t, stopErr)
+		assert.NoFileExists(t, RuntimePath())
+	})
 }
 
 func TestStopKeepsBrowserAvailableUntilWorkersFinish(t *testing.T) {
@@ -237,7 +251,7 @@ func TestStopKeepsBrowserAvailableUntilWorkersFinish(t *testing.T) {
 	server.allowWebCompilationStub = true
 	web := config.DefaultConfig().Web
 	web.Listen = "127.0.0.1:0"
-	runtime, err := server.startBrowserServer(web)
+	runtime, err := server.startBrowserServer(t.Context(), web)
 	require.NoError(t, err)
 	require.NotNil(t, runtime)
 
@@ -246,29 +260,31 @@ func TestStopKeepsBrowserAvailableUntilWorkersFinish(t *testing.T) {
 	stopDone := make(chan error, 1)
 	go func() { stopDone <- server.Stop() }()
 
+	// Wall-clock wait: real browser listener and worker shutdown.
 	require.Eventually(t, func() bool {
 		draining, drainErr := server.db.IsShutdownDraining()
 		return drainErr == nil && draining
 	}, time.Second, time.Millisecond)
-	response, err := http.Get(runtime.Origin + "/api/ping")
+	pingRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, runtime.Origin+"/api/ping", nil)
+	require.NoError(t, err)
+	response, err := http.DefaultClient.Do(pingRequest)
 	require.NoError(t, err)
 	require.NoError(t, response.Body.Close())
 	assert.Equal(t, http.StatusOK, response.StatusCode)
 
 	server.workerPool.wg.Done()
-	var stopErr error
-	require.Eventually(t, func() bool {
-		select {
-		case stopErr = <-stopDone:
-			return true
-		default:
+	// Wait for graceful HTTP teardown too. net/http may wait for connections
+	// that have been accepted but have not sent request headers yet.
+	stopErr := <-stopDone
+	require.NoError(t, stopErr)
+	// Wall-clock wait: real browser listener and worker shutdown.
+	assert.Eventually(t, func() bool {
+		client := &http.Client{Timeout: time.Second}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, runtime.Origin+"/api/ping", nil)
+		if err != nil {
 			return false
 		}
-	}, time.Second, time.Millisecond)
-	require.NoError(t, stopErr)
-	assert.Eventually(t, func() bool {
-		client := &http.Client{Timeout: 50 * time.Millisecond}
-		response, requestErr := client.Get(runtime.Origin + "/api/ping")
+		response, requestErr := client.Do(request)
 		if response != nil {
 			_ = response.Body.Close()
 		}

@@ -2,32 +2,62 @@ name: CI
 
 on:
   workflow_call:
+    outputs:
+      jobs:
+        description: Result and outputs of every job, for the CI gate.
+        value: ${{ toJSON(jobs) }}
+  workflow_dispatch:
   push:
     branches: [main]
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  # Each main push gets its own group. A push only tests the paths it changed, so
+  # a newer push cannot stand in for a cancelled run, and some jobs skip the queue.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.head_ref || github.ref }}
   cancel-in-progress: true
 
+env:
+  GOTRACEBACK: all
+  # "|" falls back to the source repo on any proxy error, including HTTP/2 stream resets mid-download.
+  GOPROXY: https://proxy.golang.org|direct
+  # Module-relative source paths keep build cache entries independent of the checkout path.
+  GOFLAGS: -trimpath
+  # -race also turns on checkptr, which made SQLite tests several times slower
+  # because modernc.org/sqlite is C translated to Go. Race detection stays on for
+  # every package, and checkptr stays on outside modernc.org.
+  RACE_FLAGS: -race -gcflags=modernc.org/...=-d=checkptr=0
+
+# Pull requests run test-fast, lint, and the API checks, and add another suite only
+# when they change files it covers, such as Windows code. The merge queue adds the
+# jobs that catch PRs that pass alone but break together. Main runs everything, so
+# race, platform, and real daemon failures can first show up there.
+# When adding or removing a job, update the expected jobs in ci-pr.yml's gate.
 jobs:
   go-changes:
-    runs-on: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'kenn-linux-x64-public' || 'ubuntu-latest' }}
+    runs-on: namespace-profile-linux-1cpu
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      changed: ${{ steps.filter.outputs.go }}
-      lint: ${{ steps.filter.outputs.lint }}
-      web: ${{ steps.filter.outputs.web }}
+      changed: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.go == 'true' }}
+      lint: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.lint == 'true' }}
+      web: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.web == 'true' }}
+      release-commands: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.release-commands == 'true' }}
+      image: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs[github.event_name == 'pull_request' && 'image-build' || 'image'] == 'true' }}
+      full: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && steps.filter.outputs.go == 'true') }}
+      platforms: ${{ github.event_name == 'workflow_dispatch' || (steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.platforms == 'true')) }}
+      integration: ${{ steps.filter.outputs.integration == 'true' }}
+      postgres: ${{ github.event_name == 'workflow_dispatch' || (steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.postgres == 'true')) }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
       - name: Detect Go changes
+        if: github.event_name != 'workflow_dispatch'
         id: filter
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d  # v4.0.3
+        uses: step-security/paths-filter@v4.0.3
         with:
-          base: ${{ github.ref }}
           filters: |
             go:
               - '*.go'
@@ -36,6 +66,33 @@ jobs:
               - 'go.sum'
               - 'go.work'
               - 'go.work.sum'
+              - 'mise.toml'
+              - 'mise.lock'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'docs/screenshots/prepare-demo-db.sh'
+              - 'scripts/ci-test-fast.sh'
+              - '.custom-gcl.yml'
+              - '.golangci.yml'
+              # It pins fastgcl, which builds the linter.
+              - 'Makefile'
+            platforms:
+              - '**/*_{windows,darwin,nonlinux,other}.go'
+              - '**/*_{windows,darwin}_*.go'
+              - 'internal/procutil/loginpath_unix*.go'
+              # Exercises filesystem error handling that differs on Windows.
+              - 'cmd/roborev/analyze_integration_test.go'
+            # Files with the integration build tag. internal/storage uses the
+            # postgres tag for files with the same naming.
+            integration:
+              - 'cmd/**/*integration*.go'
+              - 'internal/{agent,daemon,git,goalreview,sandbox,testutil}/*integration*.go'
+              - 'cmd/roborev/list_test.go'
+              - 'internal/agent/{kilo,opencode}_test.go'
+              - 'internal/daemon/worker_snapshot_test.go'
+            postgres:
+              - 'internal/storage/**'
+              - 'internal/daemon/*{sync,postgres}*.go'
             lint:
               - '*.go'
               - '**/*.go'
@@ -43,6 +100,8 @@ jobs:
               - 'go.sum'
               - 'go.work'
               - 'go.work.sum'
+              - '.custom-gcl.yml'
+              - '.golangci.yml'
               - 'docs/**/*.md'
               - 'docs/zensical.toml'
               - 'docs/pyproject.toml'
@@ -53,6 +112,7 @@ jobs:
               - 'Makefile'
               - 'prek.toml'
               - '.github/workflows/ci.yml'
+              - '.github/actions/**'
             web:
               - 'package.json'
               - 'bun.lock'
@@ -64,72 +124,112 @@ jobs:
               - 'Makefile'
               - '.goreleaser.yaml'
               - '.github/workflows/ci.yml'
+            release-commands:
+              - 'README.md'
+              - 'scripts/install.sh'
+              - 'scripts/install.ps1'
+              - '.github/workflows/release-commands.yml'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/actions.lock'
+            image-build:
+              - '.dockerignore'
+              - 'docker-bake.hcl'
+              - 'docker/release/**'
+            image:
+              - '.dockerignore'
+              - 'docker-bake.hcl'
+              - 'docker/release/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'package.json'
+              - 'bun.lock'
+              - 'web/**'
+              - 'packages/roborev-ui/**'
+              - 'internal/web/**'
+              - '.github/workflows/ci.yml'
+
+  release-commands:
+    needs: go-changes
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.release-commands == 'true'
+    uses: ./.github/workflows/release-commands.yml
 
   api:
     needs: go-changes
     if: needs.go-changes.outputs.changed == 'true'
-    runs-on: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'kenn-linux-x64-public' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
-        with:
-          go-version: '1.27.0'
-          cache: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'false' || 'true' }}
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
+      - uses: actions/setup-go@v7.0.0
         with:
-          bun-version: '1.3.14'
+          go-version: '1.27.5'
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '26.12.1'
+
+      - uses: step-security/setup-bun@v2.1.3
+        with:
+          bun-version: '1.4.4'
 
       - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
+        run: kit-retry 3 5 bun install --frozen-lockfile
 
       - name: Verify generated API contract
-        run: make api-check
+        run: make api-check DOWNLOAD_RETRY="kit-retry 3 5"
 
       - name: Verify checks leave the tree unchanged
         run: git diff --exit-code
 
   api-breaking:
     needs: go-changes
-    if: github.event_name == 'pull_request' && needs.go-changes.outputs.changed == 'true'
-    runs-on: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'kenn-linux-x64-public' || 'ubuntu-latest' }}
+    if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.go-changes.outputs.changed == 'true'
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.0'
-          cache: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'false' || 'true' }}
+          go-version: '1.27.5'
 
       - name: Check for breaking API contract changes
         env:
-          BASE_REF: ${{ github.base_ref }}
-        run: make api-breaking BASE_REF="origin/$BASE_REF"
+          BASE_REF: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || format('origin/{0}', github.base_ref) }}
+        run: make api-breaking BASE_REF="$BASE_REF"
 
   web:
     needs: go-changes
     if: needs.go-changes.outputs.web == 'true'
-    runs-on: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'kenn-linux-x64-public' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+    timeout-minutes: 31
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
-        with:
-          go-version: '1.27.0'
-          cache: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'false' || 'true' }}
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
+      - uses: actions/setup-go@v7.0.0
         with:
-          bun-version: '1.3.14'
+          go-version: '1.27.5'
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '26.12.1'
+
+      - uses: step-security/setup-bun@v2.1.3
+        with:
+          bun-version: '1.4.4'
 
       - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
+        run: kit-retry 3 5 bun install --frozen-lockfile
 
       - name: Verify generated API contract
-        run: make api-check
+        run: make api-check DOWNLOAD_RETRY="kit-retry 3 5"
 
       - name: Check frontend
         run: bun run web:check
@@ -137,11 +237,38 @@ jobs:
       - name: Test frontend packages
         run: bun run web:test
 
+      - name: Upload Vitest web results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vitest-web-attempt-${{ github.run_attempt }}
+          path: web/test-results/vitest/web.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload Vitest roborev-ui results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vitest-roborev-ui-attempt-${{ github.run_attempt }}
+          path: packages/roborev-ui/test-results/vitest/roborev-ui.json
+          retention-days: 14
+          if-no-files-found: ignore
+
       - name: Install browser test runtime
-        run: bun run --cwd web playwright install --with-deps chromium
+        run: kit-retry 3 5 bun run --cwd web playwright install --with-deps chromium
 
       - name: Test embedded browser application
         run: bun run web:test:e2e
+
+      - name: Upload Playwright results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: playwright-web-attempt-${{ github.run_attempt }}
+          path: web/test-results/playwright/*.json
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Validate embedded release assets
         run: make web-release-check
@@ -149,69 +276,286 @@ jobs:
       - name: Verify checks leave the tree unchanged
         run: git diff --exit-code
 
+  # Build the per-platform OCI archives the release process publishes as
+  # ghcr.io/kenn-io/roborev, then run the native image. Publishes nothing.
+  release-image:
+    needs: go-changes
+    if: github.event_name == 'workflow_dispatch' || (github.event_name != 'merge_group' && needs.go-changes.outputs.image == 'true')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      VERSION: v0.0.0-snapshot
+      OCI_VERSION: 0.0.0-snapshot
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure Docker Hub mirror
+        run: |
+          config=$(mktemp)
+          input=/dev/null
+          if [ -f /etc/docker/daemon.json ]; then input=/etc/docker/daemon.json; fi
+          sudo jq -s '(.[0] // {}) + {"registry-mirrors": ["https://mirror.gcr.io"]}' "$input" > "$config"
+          sudo install -D -m 644 "$config" /etc/docker/daemon.json
+          rm "$config"
+          sudo systemctl restart docker
+
+      - name: Set up image emulation
+        uses: step-security/setup-qemu-action@v4.4.0
+
+      - name: Set up image builder
+        uses: step-security/setup-buildx-action@v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Build release image archives
+        run: |
+          export OCI_OUTPUT_DIR="$RUNNER_TEMP/oci"
+          mkdir -p "$OCI_OUTPUT_DIR"
+          COMMIT="${GITHUB_SHA::8}" REVISION="$GITHUB_SHA" \
+            BUILD_DATE="$(git show -s --format=%cI HEAD)" \
+            docker buildx bake "--allow=fs.write=$OCI_OUTPUT_DIR" oci-amd64 oci-arm64 \
+            --provenance=mode=min,version=v1 --sbom=true
+          test -s "$OCI_OUTPUT_DIR/amd64.oci.tar"
+          test -s "$OCI_OUTPUT_DIR/arm64.oci.tar"
+
+      - name: Load the native release image
+        run: >-
+          docker buildx bake image --load
+          --set image.platform=linux/amd64
+          --set image.tags=roborev-release:snapshot
+
+      - name: Exercise the native release image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=roborev-release:snapshot
+          test "$(docker image inspect "$image" --format '{{.Config.User}}')" = '1000:1000'
+          docker run --rm "$image" version | grep -F "$VERSION"
+          docker run --rm "$image" verify-web-assets
+          if docker run --rm "$image" update > update.log 2>&1; then
+            echo 'roborev update must refuse to replace the image binary' >&2
+            exit 1
+          fi
+          grep -F 'pull a newer ghcr.io/kenn-io/roborev image' update.log
+
+          data_dir=$(mktemp -d)
+          sudo chown 1000:1000 "$data_dir"
+          container=""
+          trap 'if [ -n "$container" ]; then docker logs "$container" || true; docker rm -f "$container" >/dev/null || true; fi' EXIT
+          container=$(docker run -d -v "$data_dir:/data" "$image")
+          # --server pins every command to the image's daemon, so a command
+          # cannot start a second daemon and hide a failed entrypoint.
+          rr() { docker exec "$container" roborev --server 127.0.0.1:7373 "$@"; }
+          wait_ready() {
+            for ((attempt=0; attempt<60; attempt++)); do
+              # workflowretry: allow Poll the local daemon for readiness.
+              if rr daemon status --json 2>/dev/null | jq -e '.running == true and .daemon != null and ((.error // "") == "")' >/dev/null; then
+                return 0
+              fi
+              sleep 1
+            done
+            echo 'The daemon did not become ready' >&2
+            return 1
+          }
+          wait_ready
+          test "$(docker exec "$container" id -u)" = 1000
+          test "$(docker exec "$container" cat /proc/1/comm)" = tini
+          docker exec "$container" sh -c 'git init -q /data/fixture &&
+            git -C /data/fixture -c user.name=smoke -c user.email=smoke@example.invalid commit -q --allow-empty -m fixture'
+          docker exec -w /data/fixture "$container" roborev --server 127.0.0.1:7373 init --no-daemon
+          rr repo list | grep -F fixture
+          docker restart "$container"
+          wait_ready
+          rr repo list | grep -F fixture
+          docker exec "$container" test -s /data/reviews.db
+
+  # Runs on main too, only to save the small cache that pull requests restore.
+  test-fast:
+    needs: go-changes
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.changed == 'true'
+    name: test (fast)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          group: fast-Linux
+
+      # prepare-demo-db.sh tests run the uv pinned in mise.lock.
+      - uses: jdx/mise-action@v5.2.5
+
+      - name: Test
+        env:
+          TEST_TAGS: ${{ needs.go-changes.outputs.integration == 'true' && 'integration' || '' }}
+        run: ./scripts/ci-test-fast.sh gotestsum
+
+      - name: Upload test JSON
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fast-test-json
+          path: gotestsum/*.json
+          if-no-files-found: ignore
+
+      - name: Save Go caches
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/go-cache-save
+
   test:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
+    if: needs.go-changes.outputs.full == 'true'
+    name: test (${{ matrix.shard || matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ contains(fromJSON('["ubuntu-latest","ubuntu-24.04","ubuntu-22.04"]'), matrix.os) && github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'kenn-linux-x64-public' || matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        include:
+          - os: ubuntu-latest
+            runner: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+            shard: ubuntu-latest
+            # Only test-platforms sets these, but both jobs share the steps below.
+            package: ''
+            pattern: ''
+            skip: ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps: &test-steps
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+      - name: Configure Windows Go paths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($name in 'GOCACHE', 'GOMODCACHE', 'GOTMPDIR') {
+            $path = Join-Path $env:RUNNER_TEMP $name
+            New-Item -ItemType Directory -Force -Path $path | Out-Null
+            "$name=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.0'
-          cache: ${{ contains(fromJSON('["ubuntu-latest","ubuntu-24.04","ubuntu-22.04"]'), matrix.os) && github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'false' || 'true' }}
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          group: ${{ runner.os }}
+
+      # prepare-demo-db.sh tests run the uv pinned in mise.lock.
+      - uses: jdx/mise-action@v5.2.5
 
       - name: Build
+        if: runner.os != 'Windows' || matrix.shard == 'windows-remaining'
         run: go build ./...
 
       - name: Test with race detection (Linux)
         if: matrix.os == 'ubuntu-latest'
+        env:
+          SUITE: ${{ matrix.shard || matrix.os }}
         run: |
           set -o pipefail
-          mkdir -p test-results
           # The daemon package is large enough to exceed Go's package timeout
           # under the race detector, so dedicated jobs shard it below.
-          go list ./... |
-            grep -v '^go\.kenn\.io/roborev/internal/daemon$' |
-            xargs go test -json -timeout 30m -race -shuffle=on -tags integration 2>&1 |
-            tee "test-results/${{ matrix.os }}-test.jsonl"
+          packages="$(go list ./... | grep -v '^go\.kenn\.io/roborev/internal/daemon$')"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text \
+            --jsonfile "gotestsum/$SUITE.json" \
+            --rerun-fails=2 --rerun-fails-report "gotestsum/$SUITE-reruns.txt" \
+            --packages "$packages" \
+            -- -timeout 15m $RACE_FLAGS -shuffle=on -tags integration
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+        if: matrix.os == 'ubuntu-latest'
+
+      - name: Test connection with current Kata (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -o pipefail
+          GOBIN="$RUNNER_TEMP/kata-bin" kit-retry 3 5 go install go.kenn.io/kata/cmd/kata@v0.25.0
+          test -x "$RUNNER_TEMP/kata-bin/kata"
+          export PATH="$RUNNER_TEMP/kata-bin:$PATH"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text \
+            --jsonfile gotestsum/kata-connection.json \
+            --packages "./internal/kata" \
+            -- -timeout 15m $RACE_FLAGS -count=1 -tags kata -run '^Test(API|CLI)ClientE2E$'
+          for test in TestAPIClientE2E TestCLIClientE2E; do
+            jq -ser --arg test "$test" '
+              [ .[] | select(.Package == "go.kenn.io/roborev/internal/kata" and .Test == $test) | .Action ] |
+              if index("run") != null and index("pass") != null and index("skip") == null
+              then "RUN and PASS: \($test)"
+              else error("missing run/pass evidence for \($test)") end
+            ' gotestsum/kata-connection.json
+          done
 
       - name: Test (macOS)
         if: matrix.os == 'macos-latest'
+        env:
+          ROBOREV_TEST_LAUNCHD: '1'
+          SUITE: ${{ matrix.shard || matrix.os }}
         run: |
-          set -o pipefail
-          mkdir -p test-results
           # Go's race detector can intermittently hang/crash while spawning child
           # processes on darwin/arm64; Linux keeps the race coverage for CI.
-          go test -json -timeout 30m -shuffle=on -tags integration ./... 2>&1 |
-            tee "test-results/${{ matrix.os }}-test.jsonl"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text \
+            --jsonfile "gotestsum/$SUITE.json" \
+            --rerun-fails=2 --rerun-fails-report "gotestsum/$SUITE-reruns.txt" \
+            --packages "./..." \
+            -- -timeout 15m -shuffle=on -tags integration
 
       - name: Test (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
+        env:
+          SUITE: ${{ matrix.shard || matrix.os }}
         run: |
-          New-Item -ItemType Directory -Force -Path test-results | Out-Null
+          $packages = @('${{ matrix.package }}')
+          if (-not '${{ matrix.package }}') {
+            $packages = go list -tags integration ./...
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $packages = @($packages | Where-Object { $_ -notin 'go.kenn.io/roborev/internal/daemon', 'go.kenn.io/roborev/cmd/roborev' })
+          }
+          $testArgs = @()
+          if ('${{ matrix.pattern }}') { $testArgs = @('-run', '${{ matrix.pattern }}') }
+          if ('${{ matrix.skip }}') { $testArgs += @('-skip', '${{ matrix.skip }}') }
+          $jsonFile = "gotestsum/$env:SUITE.json"
           # go test on Windows can exit 1 due to temp .exe cleanup
           # ("go: remove ...\.exe: Access is denied") even when all
-          # tests pass. Only suppress that specific pattern.
-          $testResultPath = "test-results/${{ matrix.os }}-test.jsonl"
-          go test -json -timeout 30m -shuffle=on -tags integration ./... > $testResultPath 2>&1
+          # tests pass. Keep a copy of the output to recognize only that error.
+          $outputFile = "gotestsum/$env:SUITE-output.log"
+          New-Item -ItemType Directory -Force -Path gotestsum | Out-Null
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text `
+            --jsonfile $jsonFile `
+            --rerun-fails=2 --rerun-fails-report "gotestsum/$env:SUITE-reruns.txt" `
+            --packages ($packages -join ' ') `
+            -- -timeout 15m -shuffle=on -tags integration @testArgs 2>&1 |
+            Tee-Object -FilePath $outputFile
           $exitCode = $LASTEXITCODE
           if ($exitCode -ne 0) {
-            Write-Host "go test failed; recent output:"
-            Get-Content -Path $testResultPath -Tail 200
-
-            $failed = Select-String -Path $testResultPath -Pattern '"Action":"fail"'
-            if ($failed) {
+            # A rerun can pass a test that failed first, so judge each test
+            # and package by its last result.
+            $results = @{}
+            Select-String -Path $jsonFile -Pattern '"Action":"(pass|fail|skip)"' | ForEach-Object {
+              $event = $_.Line | ConvertFrom-Json
+              $results["$($event.Package) $($event.Test)"] = $event
+            }
+            $failed = @($results.Values | Where-Object { $_.Action -eq 'fail' })
+            if ($failed.Count -gt 0) {
               Write-Host "Tests failed:"
-              $failed | Select-Object -First 50 | ForEach-Object { Write-Host $_.Line }
+              $failed | Select-Object -First 50 | ForEach-Object { Write-Host "$($_.Package) $($_.Test)" }
               exit 1
             }
-            $cleanup = Select-String -Path $testResultPath -Pattern "go: remove .+\.exe: Access is denied"
+            $cleanup = Select-String -Path $outputFile -Pattern "go: remove .+\.exe: Access is denied"
             if (-not $cleanup) {
               Write-Host "go test failed with unknown error"
               exit $exitCode
@@ -222,166 +566,320 @@ jobs:
 
       - name: Upload test JSON
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: ${{ matrix.os }}-test-json
-          path: test-results/${{ matrix.os }}-test.jsonl
+          name: ${{ matrix.shard || matrix.os }}-test-json
+          path: gotestsum/${{ matrix.shard || matrix.os }}.json
+          if-no-files-found: ignore
+
+      - name: Upload gotestsum results
+        if: failure() || github.run_attempt > 1 || hashFiles(format('gotestsum/{0}-reruns.txt', matrix.shard || matrix.os)) != ''
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: gotestsum-${{ matrix.shard || matrix.os }}-attempt-${{ github.run_attempt }}
+          path: gotestsum/*.json
+          retention-days: 14
           if-no-files-found: ignore
 
       - name: Build with CGO disabled
+        if: runner.os != 'Windows' || matrix.shard == 'windows-remaining'
         run: go build ./...
         env:
           CGO_ENABLED: 0
 
+      - name: Save Go caches
+        if: ${{ !cancelled() && (runner.os != 'Windows' || matrix.shard == 'windows-remaining') }}
+        uses: $/.github/actions/go-cache-save
+
+  test-platforms:
+    needs: go-changes
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.platforms == 'true'
+    name: test (${{ matrix.shard || matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            runner: macos-latest
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-remaining
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-daemon-a-f
+            package: ./internal/daemon
+            pattern: &daemon-a-f '^(Test([A-F]|[^A-Z]|$)|Example|Fuzz)'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-daemon-g-m-t-z
+            package: ./internal/daemon
+            pattern: &daemon-g-m-t-z '^Test[G-MT-Z]'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-daemon-n-s
+            package: ./internal/daemon
+            pattern: &daemon-n-s '^Test[N-S]'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-cli-other
+            package: ./cmd/roborev
+            skip: &cli-refine '^TestRefine'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-cli-refine
+            package: ./cmd/roborev
+            pattern: *cli-refine
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps: *test-steps
+
   daemon-race:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.full == 'true'
     name: daemon race (${{ matrix.shard.name }})
     strategy:
       fail-fast: false
       matrix:
         shard:
           - name: a-f
-            pattern: '^Test[A-F]'
+            pattern: *daemon-a-f
           - name: g-m-t-z
-            pattern: '^Test[G-MT-Z]'
+            pattern: *daemon-g-m-t-z
           - name: n-s
-            pattern: '^Test[N-S]'
-    runs-on: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'kenn-linux-x64-public' || 'ubuntu-latest' }}
+            pattern: *daemon-n-s
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.0'
-          cache: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'false' || 'true' }}
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          group: Linux
 
       - name: Test daemon with race detection
+        env:
+          SUITE: daemon-${{ matrix.shard.name }}
         run: |
-          set -o pipefail
-          mkdir -p test-results
-          go test -json -timeout 20m -race -shuffle=on -tags integration \
-            -run '${{ matrix.shard.pattern }}' ./internal/daemon 2>&1 |
-            tee "test-results/daemon-${{ matrix.shard.name }}.jsonl"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text \
+            --jsonfile "gotestsum/$SUITE.json" \
+            --rerun-fails=2 --rerun-fails-report "gotestsum/$SUITE-reruns.txt" \
+            --packages "./internal/daemon" \
+            -- -timeout 10m $RACE_FLAGS -shuffle=on -tags integration \
+            -run '${{ matrix.shard.pattern }}'
 
       - name: Upload test JSON
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: daemon-${{ matrix.shard.name }}-test-json
-          path: test-results/daemon-${{ matrix.shard.name }}.jsonl
+          path: gotestsum/daemon-${{ matrix.shard.name }}.json
           if-no-files-found: ignore
 
+      - name: Upload gotestsum results
+        if: failure() || github.run_attempt > 1 || hashFiles(format('gotestsum/daemon-{0}-reruns.txt', matrix.shard.name)) != ''
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: gotestsum-daemon-${{ matrix.shard.name }}-attempt-${{ github.run_attempt }}
+          path: gotestsum/*.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # Also runs in the merge queue: it is the only queue job that runs every
+  # internal/daemon test, which the Linux test job leaves to daemon-race.
   coverage:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
-    runs-on: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'kenn-linux-x64-public' || 'ubuntu-latest' }}
+    if: needs.go-changes.outputs.full == 'true'
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.0'
-          cache: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'false' || 'true' }}
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          group: Linux
+
+      # prepare-demo-db.sh tests run the uv pinned in mise.lock.
+      - uses: jdx/mise-action@v5.2.5
 
       - name: Test with coverage
-        # -p 1 serializes package execution to avoid ROBOREV_DATA_DIR race conditions
-        # between tests in different packages that modify this environment variable.
         # Race coverage runs in the test and daemon-race jobs; repeating it here
         # makes the daemon package exceed its timeout without improving coverage.
-        run: go test -timeout 30m -shuffle=on -tags integration -p 1 -coverprofile=coverage.out ./...
+        # No reruns here: a rerun would rewrite coverage.out with only the
+        # rerun's coverage.
+        run: |
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text \
+            --jsonfile gotestsum/coverage.json \
+            --packages "./..." \
+            -- -timeout 10m -shuffle=on -tags integration -coverprofile=coverage.out
+
+      - name: Upload coverage test timings
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-test-json
+          path: gotestsum/coverage.json
+          if-no-files-found: ignore
+
+      - name: Upload gotestsum results
+        if: failure() || github.run_attempt > 1
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: gotestsum-coverage-attempt-${{ github.run_attempt }}
+          path: gotestsum/*.json
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Upload coverage
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f  # v7.0.0
+        uses: step-security/codecov-action@v7.1.1
         with:
           file: coverage.out
         continue-on-error: true
 
   integration:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
-    runs-on: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'kenn-linux-x64-public' || 'ubuntu-latest' }}
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_USER: roborev_test
-          POSTGRES_PASSWORD: roborev_test_password
-          POSTGRES_DB: roborev_test
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U roborev_test -d roborev_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+    if: needs.go-changes.outputs.postgres == 'true'
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+    timeout-minutes: 14
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+
+      - name: Start PostgreSQL
+        run: |
+          # renovate: datasource=docker depName=postgres
+          PG_TAG=18-alpine
+          image=mirror.gcr.io/library/postgres:$PG_TAG
+          if ! kit-retry 3 5 docker pull "$image"; then
+            image=postgres:$PG_TAG
+            kit-retry 3 5 docker pull "$image"
+          fi
+          docker run -d --name roborev-postgres --pull never \
+            -e POSTGRES_USER=roborev_test \
+            -e POSTGRES_PASSWORD=roborev_test_password \
+            -e POSTGRES_DB=roborev_test \
+            -p 5433:5432 \
+            --health-cmd "pg_isready -U roborev_test -d roborev_test" \
+            --health-interval 10s --health-timeout 5s --health-retries 5 \
+            "$image"
+          for i in {1..30}; do
+            status=$(docker inspect --format '{{.State.Health.Status}}' roborev-postgres)
+            if [ "$status" = healthy ]; then exit 0; fi
+            if [ "$status" = unhealthy ]; then break; fi
+            sleep 2
+          done
+          docker logs roborev-postgres
+          exit 1
+
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.0'
-          cache: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'false' || 'true' }}
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          group: Linux
 
       - name: Run integration tests
-        run: go test -shuffle=on -tags=postgres -v ./internal/storage/... -run Integration
+        run: make test-postgres-ci GOFLAGS=-shuffle=on
         env:
           TEST_POSTGRES_URL: postgres://roborev_test:roborev_test_password@localhost:5433/roborev_test
+
+      # test-postgres-ci runs two suites; give each its own artifact.
+      - name: Upload gotestsum storage results
+        if: failure() || github.run_attempt > 1 || hashFiles('gotestsum/postgres-storage-reruns.txt') != ''
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: gotestsum-postgres-storage-attempt-${{ github.run_attempt }}
+          path: gotestsum/postgres-storage.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload gotestsum daemon results
+        if: failure() || github.run_attempt > 1 || hashFiles('gotestsum/postgres-daemon-reruns.txt') != ''
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: gotestsum-postgres-daemon-attempt-${{ github.run_attempt }}
+          path: gotestsum/postgres-daemon.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker rm --force roborev-postgres || true
 
   lint:
     needs: go-changes
     if: needs.go-changes.outputs.lint == 'true'
-    runs-on: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'kenn-linux-x64-public' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+
+      - uses: actions/setup-go@v7.0.0
+        id: setup_go
         if: needs.go-changes.outputs.changed == 'true'
         with:
-          go-version: '1.27.0'
-          cache: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'false' || 'true' }}
+          go-version: '1.27.5'
+          cache: false
 
-      - name: Resolve pinned golangci-lint version
+      - name: Resolve linter version
         if: needs.go-changes.outputs.changed == 'true'
         id: golangci
-        run: echo "version=v$(make -s print-golangci-lint-version)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(make -s print-fastgcl-version)" >> "$GITHUB_OUTPUT"
 
-      - name: golangci-lint
+      - name: Restore linter cache
         if: needs.go-changes.outputs.changed == 'true'
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9.3.0
+        uses: $/.github/actions/go-cache-restore
         with:
-          version: ${{ steps.golangci.outputs.version }}
+          group: lint-${{ steps.golangci.outputs.version }}-${{ hashFiles('.custom-gcl.yml') }}-${{ steps.setup_go.outputs.go-version }}
+          path: |
+            ${{ github.workspace }}/custom-gcl
+            ~/.cache/golangci-lint
 
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      # Build only on a cache miss; the key validates the custom binary.
+      - name: Build custom linter
+        if: needs.go-changes.outputs.changed == 'true' && hashFiles('custom-gcl') == ''
+        env:
+          GOCACHE: ${{ runner.temp }}/custom-gcl-build
+          GOMODCACHE: ${{ runner.temp }}/custom-gcl-mod
+          FASTGCL_VERSION: ${{ steps.golangci.outputs.version }}
+        run: kit-retry 3 5 go run "go.kenn.io/fastgcl@$FASTGCL_VERSION" -destination . -name custom-gcl
+
+      # On Windows this lints the packages that differ there and type checks the rest.
+      - name: golangci-lint for Linux and Windows
+        if: needs.go-changes.outputs.changed == 'true'
+        run: |
+          ./custom-gcl config verify
+          ./custom-gcl platforms --goos linux,windows -- ./...
+
+      - name: Save linter cache
+        if: needs.go-changes.outputs.changed == 'true'
+        uses: $/.github/actions/go-cache-save
+
+      - uses: astral-sh/setup-uv@v10.3.3
         with:
+          version: '0.13.6'
           enable-cache: true
           cache-dependency-glob: docs/uv.lock
 
       - name: Install docs lint dependencies
-        run: uv sync --project docs --frozen
+        run: kit-retry 3 5 uv sync --project docs --frozen
 
       - name: Markdown format
         run: make markdown-ci
-
-  nix:
-    needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
-    runs-on: ${{ github.repository == 'kenn-io/roborev' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository)) && 'kenn-linux-x64-public' || 'ubuntu-latest' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-
-      - uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342  # v31.11.0
-        with:
-          nix_path: nixpkgs=channel:nixos-unstable
-
-      - name: Check flake
-        run: nix flake check
-
-      - name: Build package
-        run: nix build
-
-      - name: Verify binaries
-        run: ./result/bin/roborev version
-
-      - name: Verify nix apps
-        run: nix run .#roborev -- version

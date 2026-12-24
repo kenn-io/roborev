@@ -4,7 +4,6 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/roborev/internal/testenv"
 )
 
 const (
@@ -62,7 +62,7 @@ func TestACPReviewViaExternalAdapter(t *testing.T) {
 
 	gitRun := func(arguments ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", arguments...)
+		cmd := exec.CommandContext(t.Context(), "git", arguments...)
 		cmd.Dir = repoPath
 		out, err := cmd.CombinedOutput()
 		assert.Equal(t, false, err != nil)
@@ -94,10 +94,14 @@ func TestACPReviewViaExternalAdapter(t *testing.T) {
 	if model := strings.TrimSpace(os.Getenv(acpIntegrationModelEnv)); model != "" {
 		agent.Model = model
 	}
+	for _, entry := range testenv.UserAgentEnv() {
+		key, value, _ := strings.Cut(entry, "=")
+		t.Setenv(key, value)
+	}
 
 	var streamOutput bytes.Buffer
 	result, err := agent.Review(
-		context.Background(),
+		t.Context(),
 		repoPath,
 		commitSHA,
 		"Connectivity smoke test: respond with exactly 'ACP_OK' after reading README.md. Do not run roborev commands.",

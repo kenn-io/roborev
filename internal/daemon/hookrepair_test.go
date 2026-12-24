@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -23,6 +24,25 @@ func writeFakeBinary(t *testing.T, name string) string {
 
 func TestRepairRepoHooksAtStartup(t *testing.T) {
 	t.Parallel()
+
+	t.Run("never writes individual hooks symlinked into worktree", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation requires elevated privileges on Windows")
+		}
+		repo := testutil.NewTestRepoWithCommit(t)
+		for _, name := range githook.HookNames {
+			stale := "#!/bin/sh\n# roborev " + name + " hook v0\necho custom\n"
+			repo.CommitFile(".githooks/"+name, stale, "Add tracked hook")
+		}
+		for _, name := range githook.HookNames {
+			require.NoError(t, os.Symlink(filepath.Join(repo.Root, ".githooks", name), repo.GetHookPath(name)))
+		}
+
+		repairRepoHooksAtStartup(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
+
+		assert.Empty(t, repo.Run("status", "--porcelain"))
+	})
 
 	t.Run("rewrites stale managed hook to current binary", func(t *testing.T) {
 		t.Parallel()
@@ -116,6 +136,7 @@ func TestRepairRepoHooksAtStartup(t *testing.T) {
 		t.Parallel()
 		gone := filepath.Join(t.TempDir(), "gone")
 		repairRepoHooksAtStartup(t.Context(), gone, writeFakeBinary(t, "roborev"))
+		assert.NoDirExists(t, gone)
 	})
 }
 
@@ -135,42 +156,22 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 		t.Parallel()
 		repo, hooksDir := setupWorktreeHooks(t)
 		oldBinary := writeFakeBinary(t, "roborev")
-		for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
-			content := githook.GeneratePostCommitWithBinary(oldBinary)
-			switch name {
-			case "post-rewrite":
-				content = githook.GeneratePostRewriteWithBinary(oldBinary)
-			case "pre-push":
-				content = githook.GeneratePrePushWithBinary(oldBinary)
-			}
-			require.NoError(t, os.WriteFile(filepath.Join(hooksDir, name), []byte(content), 0o755))
-		}
+		require.NoError(t, githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{BinaryPath: oldBinary}))
 
-		warnings := readOnlyHookWarnings(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
-		require.Len(t, warnings, 3)
-		assert.Contains(t, warnings[0], "post-commit")
-		assert.Contains(t, warnings[0], "stale")
-		assert.Contains(t, warnings[1], "post-rewrite")
-		assert.Contains(t, warnings[1], "stale")
-		assert.Contains(t, warnings[2], "pre-push")
-		assert.Contains(t, warnings[2], "stale")
+		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
+		require.Len(t, warnings, len(githook.HookNames))
+		for i, name := range githook.HookNames {
+			assert.Contains(t, warnings[i], name)
+			assert.Contains(t, warnings[i], "stale")
+		}
 	})
 
 	t.Run("current hooks produce no warnings", func(t *testing.T) {
 		t.Parallel()
 		repo, hooksDir := setupWorktreeHooks(t)
 		binary := writeFakeBinary(t, "roborev")
-		require.NoError(t, os.WriteFile(
-			filepath.Join(hooksDir, "post-commit"),
-			[]byte(githook.GeneratePostCommitWithBinary(binary)), 0o755))
-		require.NoError(t, os.WriteFile(
-			filepath.Join(hooksDir, "post-rewrite"),
-			[]byte(githook.GeneratePostRewriteWithBinary(binary)), 0o755))
-		require.NoError(t, os.WriteFile(
-			filepath.Join(hooksDir, "pre-push"),
-			[]byte(githook.GeneratePrePushWithBinary(binary)), 0o755))
-
-		assert.Empty(t, readOnlyHookWarnings(t.Context(), repo.Root, binary))
+		require.NoError(t, githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{BinaryPath: binary}))
+		assert.Empty(t, ReadOnlyHookWarnings(t.Context(), repo.Root, binary))
 	})
 
 	t.Run("outdated marker warns without duplicate stale warning", func(t *testing.T) {
@@ -179,15 +180,30 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 		legacy := "#!/bin/sh\n# roborev post-commit hook v1\nroborev enqueue\n"
 		require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "post-commit"), []byte(legacy), 0o755))
 
-		warnings := readOnlyHookWarnings(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
+		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
 		var postCommitWarnings []string
 		for _, w := range warnings {
-			if strings.Contains(w, "post-commit") {
+			if strings.Contains(w, "post-commit hook") {
 				postCommitWarnings = append(postCommitWarnings, w)
 			}
 		}
 		require.Len(t, postCommitWarnings, 1)
 		assert.Contains(t, postCommitWarnings[0], "outdated")
+	})
+
+	t.Run("non-executable post-applypatch warns", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("requires executable bits")
+		}
+		repo, hooksDir := setupWorktreeHooks(t)
+		binary := writeFakeBinary(t, "roborev")
+		require.NoError(t, githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{BinaryPath: binary}))
+		require.NoError(t, os.Chmod(filepath.Join(hooksDir, "post-applypatch"), 0o644))
+
+		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, binary)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "post-applypatch")
 	})
 
 	t.Run("missing post-rewrite warns", func(t *testing.T) {
@@ -201,8 +217,9 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 			filepath.Join(hooksDir, "pre-push"),
 			[]byte(githook.GeneratePrePushWithBinary(binary)), 0o755))
 
-		warnings := readOnlyHookWarnings(t.Context(), repo.Root, binary)
-		require.Len(t, warnings, 1)
+		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, binary)
+		require.Len(t, warnings, 2)
+		assert.Contains(t, warnings[1], "post-applypatch")
 		assert.Contains(t, warnings[0], "post-rewrite")
 	})
 }

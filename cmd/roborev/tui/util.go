@@ -15,6 +15,9 @@ func shortRef(ref string) string {
 }
 
 func shortJobRef(job storage.ReviewJob) string {
+	if job.AnalysisType != "" {
+		return job.AnalysisType
+	}
 	if job.CommitID == nil && job.DiffContent == nil {
 		if job.GitRef == "prompt" {
 			return "run"
@@ -31,6 +34,14 @@ func formatAgentLabel(agent string, model string) string {
 		return fmt.Sprintf("%s: %s", agent, model)
 	}
 	return agent
+}
+
+func displayReasoning(reasoning string) string {
+	reasoning = strings.TrimSpace(stripControlChars(reasoning))
+	if reasoning == "" {
+		return "—"
+	}
+	return reasoning
 }
 
 // detachedBranchLabel formats a placeholder branch label for a review job
@@ -51,7 +62,7 @@ func formatAgentLabel(agent string, model string) string {
 // from task or custom-prompt parents (and syntheses of prompt panels)
 // reuse the parent's prompt-word ref.
 func detachedBranchLabel(job storage.ReviewJob) string {
-	if job.Branch != "" || job.IsDirtyJob() || job.IsCIReview() {
+	if job.Branch != "" || job.IsDirtyJob() || job.IsCIReview() || job.IsGoalReviewJob() {
 		return ""
 	}
 	if !job.IsReviewJob() && !job.IsFixJob() && !job.IsSynthesisJob() {

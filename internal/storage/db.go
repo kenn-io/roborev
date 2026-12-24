@@ -10,12 +10,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+	"uuid"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 
 	"go.kenn.io/roborev/internal/config"
 )
+
+// sqliteUUIDExpr generates UUID v4 text while backfilling legacy rows.
+const sqliteUUIDExpr = `lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' ||
+  substr(hex(randomblob(2)),2) || '-' || substr('89ab',abs(random()) % 4 + 1, 1) ||
+  substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))`
 
 const schema = `
 CREATE TABLE IF NOT EXISTS repos (
@@ -44,6 +51,7 @@ CREATE TABLE IF NOT EXISTS review_jobs (
   ci_base_branch TEXT,
   session_id TEXT,
   session_resumed INTEGER NOT NULL DEFAULT 0,
+  session_isolated INTEGER NOT NULL DEFAULT 0,
   resume_source_job_uuid TEXT,
   agent TEXT NOT NULL DEFAULT 'codex',
   model TEXT,
@@ -77,7 +85,9 @@ CREATE TABLE IF NOT EXISTS reviews (
   prompt TEXT NOT NULL,
   output TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  closed INTEGER NOT NULL DEFAULT 0
+  closed INTEGER NOT NULL DEFAULT 0,
+  reviewed_file_count INTEGER,
+  excluded_file_count INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS responses (
@@ -124,7 +134,8 @@ CREATE TABLE IF NOT EXISTS ci_pr_panels (
   synthesis_agent TEXT,
   synthesis_model TEXT,
   allow_stale_post INTEGER NOT NULL DEFAULT 0,
-  UNIQUE(github_repo, pr_number, head_sha)
+  final_status_state TEXT NOT NULL DEFAULT '',
+  final_status_description TEXT NOT NULL DEFAULT ''
 );
 
 -- ci_pr_review_attempts holds local CI-poller retry state keyed by
@@ -159,6 +170,15 @@ CREATE TABLE IF NOT EXISTS daemon_state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- release_notes_cache is local-only presentation data fetched from GitHub.
+-- It is deliberately not synced to PostgreSQL.
+CREATE TABLE IF NOT EXISTS release_notes_cache (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  etag TEXT NOT NULL DEFAULT '',
+  releases_json TEXT NOT NULL,
+  fetched_at TEXT NOT NULL
 );
 
 -- agent_hook_snoozes is local-only workspace state. It is deliberately not
@@ -217,6 +237,15 @@ CREATE INDEX IF NOT EXISTS idx_commits_sha ON commits(sha);
 
 type DB struct {
 	*sql.DB
+	attempts      jobAttempts
+	onUsageStored func(int64)
+
+	machineIDMu sync.Mutex
+	machineID   uuid.UUID
+	// Only tests set these. claimAttemptTimeout replaces claimJobBusyAttemptTimeout,
+	// and claimRetryNotify hears about each claim attempt that will be retried.
+	claimAttemptTimeout time.Duration
+	claimRetryNotify    func(error, time.Duration)
 }
 
 // DefaultDBPath returns the default database path
@@ -232,24 +261,20 @@ func Open(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("create db directory: %w", err)
 	}
 
-	// Open with WAL mode and busy timeout.
-	// 30s busy_timeout gives enough headroom for concurrent writers
-	// (worker pool + sync worker) to wait for locks rather than failing.
-	db, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(30000)")
+	if err := registerContentFunctions(); err != nil {
+		return nil, err
+	}
+
+	// Queue in-process writers fairly; busy_timeout covers other processes.
+	connector, err := sqlite.NewConnector(fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(%d)", dbPath, sqliteWriteWait.Milliseconds()))
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
+	db := sql.OpenDB(newWriteGateConnector(connector))
 
-	wrapped := &DB{db}
+	wrapped := &DB{DB: db}
 
-	// Initialize schema (CREATE IF NOT EXISTS is idempotent)
-	if _, err := db.Exec(schema); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("initialize schema: %w", err)
-	}
-
-	// Run migrations for existing databases
-	if err := wrapped.migrate(); err != nil {
+	if err := wrapped.runSchemaMigrations(context.Background(), schemaMigrations); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -257,9 +282,46 @@ func Open(dbPath string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("initialize database ID: %w", err)
 	}
-	if _, err := wrapped.BackfillVerdictBool(); err != nil {
+	done, err := wrapped.GetSyncState(SyncStateHistoricalReviewsMigrated)
+	if err != nil {
 		db.Close()
-		return nil, fmt.Errorf("backfill verdicts: %w", err)
+		return nil, fmt.Errorf("read historical review migration state: %w", err)
+	}
+	if done != "done" {
+		log.Printf("Database migration: converting historical reviews")
+		if err := wrapped.migrateLegacyReviews(); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate legacy reviews: %w", err)
+		}
+	}
+
+	log.Printf("Database migration: preserving job IDs")
+	if err := wrapped.migrateJobIDs(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("preserve job IDs: %w", err)
+	}
+
+	if err := wrapped.migrateRepoIDs(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("preserve repository IDs: %w", err)
+	}
+
+	if done != "done" {
+		log.Printf("Database migration: restoring archived reviews")
+		if err := wrapped.restoreLegacyReviews(); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("restore legacy reviews: %w", err)
+		}
+
+		log.Printf("Database migration: backfilling review verdicts")
+		if _, err := wrapped.BackfillVerdictBool(); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("backfill JSON verdicts: %w", err)
+		}
+		if err := wrapped.SetSyncState(SyncStateHistoricalReviewsMigrated, "done"); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("record historical review migration completion: %w", err)
+		}
 	}
 
 	return wrapped, nil
@@ -279,9 +341,12 @@ func OpenReadOnly(dbPath string) (*DB, error) {
 	dsn := url.URL{Scheme: "file", Path: uriPath}
 	query := dsn.Query()
 	query.Set("mode", "ro")
-	query.Add("_pragma", "busy_timeout(30000)")
+	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteWriteWait.Milliseconds()))
 	dsn.RawQuery = query.Encode()
 
+	if err := registerContentFunctions(); err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("open database read-only: %w", err)
@@ -293,7 +358,7 @@ func OpenReadOnly(dbPath string) (*DB, error) {
 		}
 		return nil, openErr
 	}
-	return &DB{db}, nil
+	return &DB{DB: db}, nil
 }
 
 // migrate runs any needed migrations for existing databases
@@ -875,6 +940,26 @@ func (db *DB) migrate() error {
 			return fmt.Errorf("add structured_output column: %w", err)
 		}
 	}
+	count = 0
+	err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('reviews') WHERE name = 'reviewed_file_count'`).Scan(&count)
+	if err != nil {
+		return fmt.Errorf("check reviewed_file_count column: %w", err)
+	}
+	if count == 0 {
+		if _, err = db.Exec(`ALTER TABLE reviews ADD COLUMN reviewed_file_count INTEGER`); err != nil {
+			return fmt.Errorf("add reviewed_file_count column: %w", err)
+		}
+	}
+	count = 0
+	err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('reviews') WHERE name = 'excluded_file_count'`).Scan(&count)
+	if err != nil {
+		return fmt.Errorf("check excluded_file_count column: %w", err)
+	}
+	if count == 0 {
+		if _, err = db.Exec(`ALTER TABLE reviews ADD COLUMN excluded_file_count INTEGER`); err != nil {
+			return fmt.Errorf("add excluded_file_count column: %w", err)
+		}
+	}
 
 	// Migration: add provider column to review_jobs if missing
 	err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = 'provider'`).Scan(&count)
@@ -1032,6 +1117,29 @@ func (db *DB) migrate() error {
 		}
 	}
 
+	// Budget selection is local scheduling state, like claim_blocked. It does
+	// not sync to PostgreSQL because it protects this daemon's retry chain.
+	err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = 'budget_routing_locked'`).Scan(&count)
+	if err != nil {
+		return fmt.Errorf("check budget_routing_locked column: %w", err)
+	}
+	if count == 0 {
+		if _, err = db.Exec(`ALTER TABLE review_jobs ADD COLUMN budget_routing_locked INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("add budget_routing_locked column: %w", err)
+		}
+	}
+	for _, column := range []string{"budget_original_agent", "budget_original_backup_agent", "budget_original_backup_model"} {
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = ?`, column).Scan(&count)
+		if err != nil {
+			return fmt.Errorf("check %s column: %w", column, err)
+		}
+		if count == 0 {
+			if _, err = db.Exec(`ALTER TABLE review_jobs ADD COLUMN ` + column + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return fmt.Errorf("add %s column: %w", column, err)
+			}
+		}
+	}
+
 	// Migration: add panel columns to review_jobs if missing.
 	// Subagent review panels: a panel run is N member jobs + 1 synthesis
 	// job sharing panel_run_uuid. Six columns sync as ordinary job
@@ -1059,6 +1167,21 @@ func (db *DB) migrate() error {
 			if err != nil {
 				return fmt.Errorf("add %s column: %w", col.name, err)
 			}
+		}
+	}
+
+	// Migration: add non_voting to review_jobs if missing. A non-voting panel
+	// member runs and stores its review but is excluded from synthesis and the
+	// verdict; the flag syncs as an ordinary job column so every machine can
+	// label the review and compose its advisory banner.
+	err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = 'non_voting'`).Scan(&count)
+	if err != nil {
+		return fmt.Errorf("check non_voting column: %w", err)
+	}
+	if count == 0 {
+		_, err = db.Exec(`ALTER TABLE review_jobs ADD COLUMN non_voting INTEGER NOT NULL DEFAULT 0`)
+		if err != nil {
+			return fmt.Errorf("add non_voting column: %w", err)
 		}
 	}
 
@@ -1130,6 +1253,22 @@ func (db *DB) migrate() error {
 		_, err = db.Exec(`ALTER TABLE ci_pr_panels ADD COLUMN allow_stale_post INTEGER NOT NULL DEFAULT 0`)
 		if err != nil {
 			return fmt.Errorf("add allow_stale_post column: %w", err)
+		}
+	}
+
+	if err := db.migrateCIPanelHistory(); err != nil {
+		return fmt.Errorf("migrate CI panel history: %w", err)
+	}
+	// Final status delivery was added after panel history. Existing history
+	// tables need the same columns as fresh databases, without a rebuild.
+	for _, name := range []string{"final_status_state", "final_status_description"} {
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('ci_pr_panels') WHERE name = ?`, name).Scan(&count); err != nil {
+			return fmt.Errorf("check %s column: %w", name, err)
+		}
+		if count == 0 {
+			if _, err := db.Exec(`ALTER TABLE ci_pr_panels ADD COLUMN ` + name + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return fmt.Errorf("add %s column: %w", name, err)
+			}
 		}
 	}
 
@@ -1336,6 +1475,25 @@ func (db *DB) migrate() error {
 		return fmt.Errorf("create idx_review_jobs_started_session: %w", err)
 	}
 
+	// Analytics reads finished jobs and their review verdicts. Both indexes
+	// let it skip the large prompt columns stored before the values it needs;
+	// analyticsJobsIndexSQL explains the job index. analyticsRowsQuery names
+	// idx_reviews_job_verdict with INDEXED BY, so the two must stay in sync.
+	// listJobsQuery also names idx_review_jobs_analytics with INDEXED BY.
+	if _, err = db.Exec(analyticsJobsIndexSQL()); err != nil {
+		return fmt.Errorf("create idx_review_jobs_analytics: %w", err)
+	}
+	if _, err = db.Exec(analyticsReviewsIndexSQL); err != nil {
+		return fmt.Errorf("create idx_reviews_job_verdict: %w", err)
+	}
+
+	// Queue counts read metadata after large prompt/diff columns. Cover the
+	// default browser filters so counting history never walks those payloads.
+	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_review_jobs_queue_stats
+		ON review_jobs(status, repo_id, job_type, source, panel_role)`); err != nil {
+		return fmt.Errorf("create idx_review_jobs_queue_stats: %w", err)
+	}
+
 	// A session present at enqueue time is a resumed provider session. Provider
 	// usage for such sessions is cumulative, so late reconciliation must retain
 	// this attempt-scoped fact after completion instead of inferring it from
@@ -1353,15 +1511,44 @@ func (db *DB) migrate() error {
 		// enqueue. Repeated IDs prove that at least one legacy attempt resumed
 		// cumulative provider usage, so conservatively exclude every matching
 		// attempt from delayed reconciliation rather than assigning the total to
-		// an arbitrary job.
-		if _, err = db.Exec(`UPDATE review_jobs AS job
+		// an arbitrary job. Group once: a correlated lookup would scan the
+		// full history for every job because unstarted sessions are not in
+		// idx_review_jobs_started_session.
+		if _, err = db.Exec(`UPDATE review_jobs
 			SET session_resumed = 1
-			WHERE session_id IS NOT NULL AND session_id != ''
-			  AND EXISTS (
-				SELECT 1 FROM review_jobs AS other
-				WHERE other.id != job.id AND other.session_id = job.session_id
-			  )`); err != nil {
+			WHERE session_id IN (
+				SELECT session_id FROM review_jobs
+				WHERE session_id IS NOT NULL AND session_id != ''
+				GROUP BY session_id HAVING COUNT(*) > 1
+			)`); err != nil {
 			return fmt.Errorf("mark legacy reused sessions: %w", err)
+		}
+	}
+
+	// Session reuse is local to the machine that ran the attempt. Keep this
+	// marker SQLite-only, like session_resumed, and reset it when claiming a
+	// new attempt. Usage backfill may populate session_id after completion.
+	err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = 'session_isolated'`).Scan(&count)
+	if err != nil {
+		return fmt.Errorf("check session_isolated column: %w", err)
+	}
+	if count == 0 {
+		if _, err = db.Exec(`ALTER TABLE review_jobs ADD COLUMN session_isolated INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("add session_isolated column: %w", err)
+		}
+	}
+
+	// Analysis metadata is local SQLite history. Keep it nullable so legacy
+	// and pulled jobs remain distinguishable from jobs created by analyze.
+	for _, col := range []string{"analysis_type", "analysis_files", "analysis_commit_sha"} {
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = ?`, col).Scan(&count)
+		if err != nil {
+			return fmt.Errorf("check %s column: %w", col, err)
+		}
+		if count == 0 {
+			if _, err = db.Exec(fmt.Sprintf(`ALTER TABLE review_jobs ADD COLUMN %s TEXT`, col)); err != nil {
+				return fmt.Errorf("add %s column: %w", col, err)
+			}
 		}
 	}
 
@@ -1408,6 +1595,10 @@ func (db *DB) migrate() error {
 	// so it observes the final review_jobs state after the rebuilds above.
 	if err := db.drainAndDropOldCIBatchTables(); err != nil {
 		return err
+	}
+
+	if err := db.migrateRepoNames(); err != nil {
+		return fmt.Errorf("migrate repository names: %w", err)
 	}
 
 	return nil
@@ -1799,6 +1990,12 @@ func (db *DB) migrateSyncColumns() error {
 		return fmt.Errorf("create idx_responses_sync: %w", err)
 	}
 
+	// Create index for legacy commit-based comment lookups (GetCommentsForCommit)
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_responses_commit_id ON responses(commit_id)`)
+	if err != nil {
+		return fmt.Errorf("create idx_responses_commit_id: %w", err)
+	}
+
 	// Migration: Add identity column to repos
 	has, err := hasColumn("repos", "identity")
 	if err != nil {
@@ -1821,7 +2018,7 @@ func (db *DB) migrateSyncColumns() error {
 	// Note: identity is NOT unique because multiple local clones of the same repo
 	// (e.g., ~/project-1 and ~/project-2 both cloned from the same remote)
 	// should be allowed and will share the same identity.
-	// See: https://github.com/roborev-dev/roborev/issues/131
+	// See: https://github.com/kenn-io/roborev/issues/131
 
 	// Migration: If an old UNIQUE index exists, drop it first
 	var indexSQL sql.NullString
@@ -2163,10 +2360,8 @@ func demoteConflictingAutoDesignJobs(tx *sql.Tx, sourceRepoID, targetRepoID int6
 }
 
 // ResetStaleJobs marks all running jobs as queued (for daemon restart).
-// session_id and token_usage are cleared so a job interrupted mid-run (which
-// may have streamed a session id, or had a late usage write land on it) does
-// not carry the prior attempt's cost into the requeued run, matching the
-// other requeue paths (ReenqueueJob, RetryJob, FailoverJob).
+// Attempt data is cleared so a job does not carry the prior run's cost into
+// the requeued run. Rebuttals keep the session they need as input.
 func (db *DB) ResetStaleJobs() error {
 	if _, err := db.Exec(`
 		UPDATE ci_pr_panels
@@ -2192,30 +2387,42 @@ func (db *DB) ResetStaleJobs() error {
 	_, err := db.Exec(`
 		UPDATE review_jobs
 		SET status = 'queued', worker_id = NULL, started_at = NULL,
-		    session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL,
-		    token_usage = NULL, command_line = NULL, agent_invoked = 0, synced_at = NULL
+		    session_id = CASE WHEN source = ? THEN session_id ELSE NULL END,
+		    session_resumed = CASE WHEN source = ? THEN session_resumed ELSE 0 END,
+		    resume_source_job_uuid = NULL,
+		    token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`,
+		    rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL
 		WHERE status = 'running'
-	`)
+	`, JobSourceRebuttal, JobSourceRebuttal)
 	return err
 }
 
-// CountStalledJobs returns the number of jobs that have been running longer than the threshold
-func (db *DB) CountStalledJobs(threshold time.Duration) (int, error) {
+// ListStalledJobIDs returns IDs of jobs running longer than the threshold.
+func (db *DB) ListStalledJobIDs(threshold time.Duration) ([]int64, error) {
 	// Use threshold in seconds for SQLite datetime arithmetic
 	// This avoids timezone issues with RFC3339 string comparison
 	thresholdSecs := int64(threshold.Seconds())
 
-	var count int
-	err := db.QueryRow(`
-		SELECT COUNT(*) FROM review_jobs
+	rows, err := db.Query(`
+		SELECT id FROM review_jobs
 		WHERE status = 'running'
 		AND started_at IS NOT NULL
 		AND datetime(started_at) < datetime('now', ? || ' seconds')
-	`, -thresholdSecs).Scan(&count)
+		ORDER BY id
+	`, -thresholdSecs)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return count, nil
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // migrateReviewJobsConstraintsForAutoDesign rebuilds review_jobs to:
@@ -2364,15 +2571,38 @@ func (db *DB) migrateReviewJobsConstraintsForAutoDesign() error {
 		return fmt.Errorf("create auto-design dedup index: %w", err)
 	}
 
-	// The narrow form (commit_id IS NULL only) prevents two commitless
-	// rows but lets a commitless row coexist with a commit-backed row
-	// for the same git_ref. Widen to cover ALL auto_design rows so
-	// the cross-case race is enforced at the storage layer instead of
-	// only via the read-side HasAutoDesignSlotForCommit pre-check.
-	//
-	// If existing duplicates would block the wider index, log and skip;
-	// the narrow index keeps current correctness guarantees and the
-	// LEFT JOIN in HasAutoDesignSlotForCommit catches the common case.
+	if err := ensureAutoDesignDedupRefIndex(tx); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+// ensureAutoDesignDedupRefIndex installs the dedup_ref index in its wider
+// form when it is missing or narrow.
+//
+// The narrow form (commit_id IS NULL only) prevents two commitless
+// rows but lets a commitless row coexist with a commit-backed row
+// for the same git_ref. The wider form covers ALL auto_design rows so
+// the cross-case race is enforced at the storage layer instead of
+// only via the read-side HasAutoDesignSlotForCommit pre-check.
+//
+// If existing duplicates would block the wider index, log and keep the
+// narrow one; it keeps current correctness guarantees and the
+// LEFT JOIN in HasAutoDesignSlotForCommit catches the common case.
+func ensureAutoDesignDedupRefIndex(tx *sql.Tx) error {
+	var indexSQL string
+	err := tx.QueryRow(`
+		SELECT sql FROM sqlite_master
+		WHERE type = 'index' AND name = 'idx_review_jobs_auto_design_dedup_ref'
+	`).Scan(&indexSQL)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read auto-design dedup ref index: %w", err)
+	}
+	if err == nil && !strings.Contains(indexSQL, "commit_id IS NULL") {
+		return nil
+	}
+
 	var dupes int
 	if err := tx.QueryRow(`
 		SELECT COUNT(*) FROM (
@@ -2405,5 +2635,55 @@ func (db *DB) migrateReviewJobsConstraintsForAutoDesign() error {
 		}
 	}
 
+	return nil
+}
+
+// migrateRepoNames replaces the old directory-based defaults once. Keep custom
+// names and all checkout paths, including paths that no longer exist on disk.
+func (db *DB) migrateRepoNames() error {
+	const stateKey = "repo_names_from_identity"
+	done, err := db.GetSyncState(stateKey)
+	if err != nil || done == "done" {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(`SELECT id, root_path, name, identity FROM repos
+		WHERE identity IS NOT NULL AND identity != ''`)
+	if err != nil {
+		return err
+	}
+	var repos []Repo
+	for rows.Next() {
+		var repo Repo
+		if err := rows.Scan(&repo.ID, &repo.RootPath, &repo.Name, &repo.Identity); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if repo.Name == filepath.Base(normalizeStoredRepoPath(repo.RootPath)) {
+			repos = append(repos, repo)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, repo := range repos {
+		name := ExtractRepoNameFromIdentity(repo.Identity)
+		if name != repo.Name {
+			if _, err := tx.Exec("UPDATE repos SET name = ? WHERE id = ?", name, repo.ID); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec("INSERT INTO sync_state (key, value) VALUES (?, 'done')", stateKey); err != nil {
+		return err
+	}
 	return tx.Commit()
 }

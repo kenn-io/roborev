@@ -1,8 +1,14 @@
 package daemon
 
 import (
+	"net/url"
+	"strings"
 	"time"
+	"uuid"
 
+	"github.com/danielgtaylor/huma/v2"
+
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/storage"
@@ -10,25 +16,36 @@ import (
 )
 
 type EnqueueRequest struct {
-	RepoPath     string   `json:"repo_path"`
-	CommitSHA    string   `json:"commit_sha,omitempty"` // Single commit (for backwards compat)
-	GitRef       string   `json:"git_ref,omitempty"`    // Single commit, range like "abc..def", or "dirty"
-	Branch       string   `json:"branch,omitempty"`     // Branch name at time of job creation
-	Since        string   `json:"since,omitempty"`      // RFC3339 lower bound for insights datasets
-	Agent        string   `json:"agent,omitempty"`
-	Model        string   `json:"model,omitempty"`         // Model to use (for opencode: provider/model format)
-	DiffContent  string   `json:"diff_content,omitempty"`  // Pre-captured diff for dirty reviews
-	DirtyFiles   []string `json:"dirty_files,omitempty"`   // Unfiltered dirty file names for prompt metadata
-	Reasoning    string   `json:"reasoning,omitempty"`     // Legacy or exact reasoning level
-	ReviewType   string   `json:"review_type,omitempty"`   // Review type (e.g., "security") — changes system prompt
-	CustomPrompt string   `json:"custom_prompt,omitempty"` // Custom prompt for ad-hoc agent work
-	Agentic      bool     `json:"agentic,omitempty"`       // Enable agentic mode (allow file edits)
-	OutputPrefix string   `json:"output_prefix,omitempty"` // Prefix to prepend to review output
-	JobType      string   `json:"job_type,omitempty"`      // Explicit job type (review/range/dirty/task/insights/compact/fix)
-	Provider     string   `json:"provider,omitempty"`      // Provider for pi agent (e.g., "anthropic")
-	MinSeverity  string   `json:"min_severity,omitempty"`  // Minimum severity filter: critical, high, medium, low
-	Panel        string   `json:"panel,omitempty"`         // Panel name; "none" forces single-agent
-	Source       string   `json:"source,omitempty"`        // Provenance, e.g. "post_commit" (empty = foreground)
+	ReviewSettings    *SuppliedReviewSettings `json:"review_settings,omitempty"` // Authoritative policy for review_prompt; ignores repository configuration
+	SpecFile          *string                 `json:"spec_file,omitempty"`
+	PlanFile          *string                 `json:"plan_file,omitempty"`
+	RepoPath          string                  `json:"repo_path"`
+	CommitSHA         string                  `json:"commit_sha,omitempty"` // Single commit (for backwards compat)
+	GitRef            string                  `json:"git_ref,omitempty"`    // Single commit, range like "abc..def", or "dirty"
+	Branch            string                  `json:"branch,omitempty"`     // Branch name at time of job creation
+	Since             string                  `json:"since,omitempty"`      // RFC3339 lower bound for insights datasets
+	Agent             string                  `json:"agent,omitempty"`
+	Model             string                  `json:"model,omitempty"`               // Model to use (for opencode: provider/model format)
+	DiffContent       string                  `json:"diff_content,omitempty"`        // Pre-captured diff for dirty reviews
+	DirtyFiles        []string                `json:"dirty_files,omitempty"`         // Unfiltered dirty file names for prompt metadata
+	Reasoning         string                  `json:"reasoning,omitempty"`           // Legacy or exact reasoning level
+	ReviewType        string                  `json:"review_type,omitempty"`         // Review type (e.g., "security") — changes system prompt
+	CustomPrompt      string                  `json:"custom_prompt,omitempty"`       // Custom prompt for ad-hoc agent work
+	ReviewPrompt      string                  `json:"review_prompt,omitempty"`       // Supplied review prompt for a committed revision; runs in an exact checkout
+	Agentic           bool                    `json:"agentic,omitempty"`             // Enable agentic mode (allow file edits)
+	OutputPrefix      string                  `json:"output_prefix,omitempty"`       // Prefix to prepend to review output
+	AnalysisType      string                  `json:"analysis_type,omitempty"`       // Recorded analyze type
+	AnalysisFiles     []string                `json:"analysis_files,omitempty"`      // Repository-relative files supplied to analyze
+	AnalysisCommitSHA string                  `json:"analysis_commit_sha,omitempty"` // Commit whose contents were supplied to analyze
+	JobType           string                  `json:"job_type,omitempty"`            // Explicit job type (review/range/dirty/task/insights/compact/fix)
+	Provider          string                  `json:"provider,omitempty"`            // Provider for pi agent (e.g., "anthropic")
+	MinSeverity       string                  `json:"min_severity,omitempty"`        // Minimum severity filter: critical, high, medium, low
+	Panel             string                  `json:"panel,omitempty"`               // Panel name; "none" forces single-agent
+	HoldSynthesis     bool                    `json:"hold_synthesis,omitempty"`      // Wait for an explicit synthesis request; requires a named foreground panel
+	Source            string                  `json:"source,omitempty"`              // Provenance, e.g. "post_commit" (empty = foreground)
+
+	// Receipt is saved with the queued jobs so a retried request queues once.
+	Receipt *storage.PanelEnqueueRequest `json:"-"`
 }
 
 // EnqueueCreatedResponse is returned when an enqueue creates a single job.
@@ -39,7 +56,7 @@ type EnqueueRequest struct {
 // always emitted and OpenAPI marks it required.
 type EnqueueCreatedResponse struct {
 	*storage.ReviewJob
-	UUID string `json:"uuid"`
+	UUID uuid.UUID `json:"uuid"`
 }
 
 // PanelEnqueueResponse is returned when an enqueue fans out into a panel run.
@@ -51,8 +68,8 @@ type PanelEnqueueResponse struct {
 	// keeps the shallower field, so PanelRunUUID is the authoritative response
 	// key and (unlike the embedded omitempty field) is always emitted.
 	*storage.ReviewJob
-	PanelRunUUID string  `json:"panel_run_uuid"`
-	MemberJobIDs []int64 `json:"member_job_ids"`
+	PanelRunUUID uuid.UUID `json:"panel_run_uuid"`
+	MemberJobIDs []int64   `json:"member_job_ids"`
 }
 
 type ErrorResponse struct {
@@ -90,24 +107,34 @@ type RemapMapping struct {
 //     values like -1 are treated as unlimited, matching legacy)
 //   - Offset: default -1 (negative offsets clamp to 0)
 type ListJobsInput struct {
-	ID                 int64    `query:"id" default:"-1" doc:"Return a single job by ID"`
-	Status             string   `query:"status" doc:"Filter by job status"`
-	Repo               []string `query:"repo,explode" doc:"Filter by repo root path (repeatable)"`
-	GitRef             string   `query:"git_ref" doc:"Filter by git ref"`
-	Branch             string   `query:"branch" doc:"Filter by branch name"`
-	BranchEmpty        string   `query:"branch_empty" doc:"Only jobs with empty or unset branch" enum:"true,false,"`
-	BranchIncludeEmpty string   `query:"branch_include_empty" doc:"Include jobs with no branch when filtering by branch" enum:"true,false,"`
-	Closed             string   `query:"closed" doc:"Filter by review closed state" enum:"true,false,"`
-	JobType            string   `query:"job_type" doc:"Filter by job type"`
-	ExcludeJobType     string   `query:"exclude_job_type" doc:"Exclude jobs of this type"`
-	HideClassifyJobs   string   `query:"hide_classify_jobs" doc:"Hide auto-design-router rows (job_type=classify and status=skipped)" enum:"true,false,"`
-	PanelRun           string   `query:"panel_run" doc:"Return all jobs (members + synthesis) of one panel run"`
-	OmitPrompt         string   `query:"omit_prompt" doc:"Omit prompt and diff content from returned jobs (metadata-only listing; queued/running jobs keep their prompt)" enum:"true,false,"`
-	RepoPrefix         string   `query:"repo_prefix" doc:"Filter repos by path prefix"`
-	Limit              int      `query:"limit" default:"-999999" doc:"Max results (default 50, 0=unlimited, max 10000)"`
-	Offset             int      `query:"offset" default:"-1" doc:"Skip N results (requires limit>0)"`
-	Before             int64    `query:"before" default:"-1" doc:"Deprecated numeric job cursor retained for compatibility"`
-	Cursor             string   `query:"cursor" doc:"Opaque next_cursor from a previous page; resumes after its immutable enqueue-time position"`
+	SharedHistory       bool      `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
+	ID                  int64     `query:"id" default:"-1" doc:"Return a single job by ID"`
+	Status              string    `query:"status" doc:"Filter by job status"`
+	Repo                []string  `query:"repo,explode" doc:"Filter by repo root path (repeatable)"`
+	GitRef              string    `query:"git_ref" doc:"Filter by git ref"`
+	Search              string    `query:"search" doc:"Match jobs whose git ref or range head starts with this text or whose branch contains it, or CI reviews of a pull request number (123, #123, or PR 123)"`
+	AnalysisType        string    `query:"analysis_type" doc:"Filter by recorded analysis type"`
+	AnalysisFile        []string  `query:"analysis_file,explode" doc:"Filter by recorded analysis file (repeatable)"`
+	Branch              string    `query:"branch" doc:"Filter by branch name"`
+	BranchEmpty         string    `query:"branch_empty" doc:"Only jobs with empty/unset branch or the \"(none)\" placeholder stored when no branch was found" enum:"true,false,"`
+	BranchIncludeEmpty  string    `query:"branch_include_empty" doc:"Include jobs with no branch when filtering by branch" enum:"true,false,"`
+	Closed              string    `query:"closed" doc:"Filter by review closed state" enum:"true,false,"`
+	JobType             string    `query:"job_type" doc:"Filter by job type"`
+	ExcludeJobType      string    `query:"exclude_job_type" doc:"Exclude jobs of this type"`
+	HideClassifyJobs    string    `query:"hide_classify_jobs" doc:"Hide auto-design-router rows (job_type=classify and status=skipped)" enum:"true,false,"`
+	PanelRun            uuid.UUID `query:"panel_run" doc:"Return all jobs (members + synthesis) of one panel run"`
+	IncludePanelMembers string    `query:"include_panel_members" doc:"Include individual panel member jobs alongside panel synthesis jobs" enum:"true,false,"`
+	IncludeTotals       string    `query:"include_totals" doc:"Include total jobs and distinct repository counts in stats" enum:"true,false,"`
+	OmitStats           string    `query:"omit_stats" doc:"Skip the queue counts (stats and filtered_stats) for callers that only read jobs" enum:"true,false,"`
+	OmitPrompt          string    `query:"omit_prompt" doc:"Omit prompt and diff content from returned jobs (metadata-only listing; queued/running jobs keep their prompt)" enum:"true,false,"`
+	IncludeFindings     string    `query:"include_findings" doc:"Include nullable finding severity counts for eligible completed reviews" enum:"true,false,"`
+	RepoPrefix          string    `query:"repo_prefix" doc:"Filter repos by path prefix"`
+	Limit               int       `query:"limit" default:"-999999" doc:"Max results (default 50, 0=unlimited, max 10000)"`
+	Offset              int       `query:"offset" default:"-1" doc:"Skip N results (requires limit>0)"`
+	Before              int64     `query:"before" default:"-1" doc:"Deprecated numeric job cursor retained for compatibility"`
+	Cursor              string    `query:"cursor" doc:"Opaque next_cursor from a previous page with the same sort; resumes after its last job"`
+	Sort                string    `query:"sort" doc:"Order by id, repo, agent, review_type, status, verdict, closed, elapsed, cost, findings, or enqueued_at (default); ties break by id"`
+	Direction           string    `query:"direction" doc:"Sort direction: asc or desc (default)"`
 }
 
 // ListJobsOutput is the response for GET /api/jobs.
@@ -125,6 +152,7 @@ type ListJobsOutput struct {
 
 // GetReviewInput holds query parameters for fetching a review.
 type GetReviewInput struct {
+	Repo  string `query:"repo" doc:"Scope SHA lookup to the review history of this local repository path"`
 	JobID int64  `query:"job_id" default:"-1" doc:"Look up review by job ID"`
 	SHA   string `query:"sha" doc:"Look up review by commit SHA"`
 }
@@ -136,17 +164,96 @@ type GetReviewOutput struct {
 
 // -- GET /api/export/reviews --
 
+// exportReviewsSchemaVersion preserves handler-owned HTTP 400 errors for
+// malformed and unsupported schema_version values while publishing the integer
+// contract consumed by generated clients. Supported versions are documented in
+// prose rather than as an OpenAPI enum so the Go client generator does not
+// emit bare numeric constants (e.g. N2) that break callers on future additions.
+type exportReviewsSchemaVersion string
+
+func (exportReviewsSchemaVersion) Schema(huma.Registry) *huma.Schema {
+	minimum := float64(1)
+	return &huma.Schema{
+		Type:    huma.TypeInteger,
+		Default: ExportReviewsSchemaVersion,
+		Minimum: &minimum,
+	}
+}
+
 // ExportReviewsInput holds query parameters for exporting completed reviews.
+// GET /api/export/reviews sets SkipValidateParams so schema constraint tags on
+// this struct are documentation-only; every parameter constraint must be
+// validated in humaExportReviews.
 type ExportReviewsInput struct {
-	Format     string `query:"format" default:"json" doc:"Output format; only json is supported"`
-	Profile    string `query:"profile" default:"content" doc:"Export profile: content or metadata"`
-	Since      string `query:"since" doc:"Inclusive completed_at lower bound (RFC3339 or YYYY-MM-DD)"`
-	Until      string `query:"until" doc:"Exclusive completed_at upper bound (RFC3339 or YYYY-MM-DD; date-only means through that UTC day)"`
-	ClosedOnly bool   `query:"closed_only" doc:"Only include reviews marked closed"`
-	Repo       string `query:"repo" doc:"Exact exported repo identifier filter"`
-	Project    string `query:"project" doc:"Exact project display-name filter"`
-	Limit      int    `query:"limit" default:"500" doc:"Maximum top-level reviews in this page"`
-	Cursor     string `query:"cursor" doc:"Opaque next_cursor from a previous page. Resumes strictly after its (completed_at, review_id) position; mutually exclusive with since."`
+	Format        string                     `query:"format" default:"json" doc:"Output format; only json is supported"`
+	Profile       string                     `query:"profile" default:"content" doc:"Export profile: content or metadata"`
+	SchemaVersion exportReviewsSchemaVersion `query:"schema_version" doc:"Requested export schema version (supported: 2); omit to use the daemon's current default (2)"`
+	Since         string                     `query:"since" doc:"Inclusive completed_at lower bound (RFC3339 or YYYY-MM-DD)"`
+	Until         string                     `query:"until" doc:"Exclusive completed_at upper bound (RFC3339 or YYYY-MM-DD; date-only means through that UTC day)"`
+	ClosedOnly    bool                       `query:"closed_only" doc:"Only include reviews marked closed"`
+	UpdatedSince  string                     `query:"updated_since" doc:"Inclusive updated_at lower bound (RFC3339 or YYYY-MM-DD). A filter that combines with since, until, cursor, and the other filters; ordering stays on completed_at."`
+	Repo          string                     `query:"repo" doc:"Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address"`
+	Project       string                     `query:"project" doc:"Exact project display-name filter"`
+	Limit         int                        `query:"limit" default:"500" doc:"Maximum top-level reviews in this page"`
+	Cursor        string                     `query:"cursor" doc:"Opaque next_cursor from a previous page. Resumes strictly after its (completed_at, review_id) position; mutually exclusive with since."`
+
+	schemaVersionPresent  bool
+	schemaVersionMultiple bool
+	schemaVersionInvalid  bool
+}
+
+// Resolve scans the raw query string for schema_version so the handler can
+// distinguish an omitted parameter from an explicit empty, duplicate, or
+// invalidly percent-encoded one (which url.URL.Query silently drops).
+func (i *ExportReviewsInput) Resolve(ctx huma.Context) []error {
+	rawQuery := ctx.URL().RawQuery
+	if rawQuery == "" {
+		return nil
+	}
+	count := 0
+	for part := range strings.SplitSeq(rawQuery, "&") {
+		if part == "" {
+			continue
+		}
+		rawKey, rawVal, hasEq := strings.Cut(part, "=")
+		key, keyErr := url.QueryUnescape(rawKey)
+		if (keyErr == nil && key == "schema_version") || rawKey == "schema_version" {
+			count++
+			if hasEq {
+				if _, valErr := url.QueryUnescape(rawVal); valErr != nil {
+					i.schemaVersionInvalid = true
+				}
+			}
+		}
+	}
+	if count > 0 {
+		i.schemaVersionPresent = true
+	}
+	if count > 1 {
+		i.schemaVersionMultiple = true
+	}
+	return validateExportFilters(ctx, "since", "until", "updated_since", "repo", "project")
+}
+
+func (ExportCIMetricsInput) Resolve(ctx huma.Context) []error {
+	return validateExportFilters(ctx, "since", "until")
+}
+
+func (ExportCICostInput) Resolve(ctx huma.Context) []error {
+	return validateExportFilters(ctx, "since", "until")
+}
+
+func validateExportFilters(ctx huma.Context, names ...string) []error {
+	u := ctx.URL()
+	query := u.Query()
+	for _, name := range names {
+		for _, value := range query[name] {
+			if strings.TrimSpace(value) == "" {
+				return []error{huma.Error400BadRequest(name + " cannot be empty")}
+			}
+		}
+	}
+	return nil
 }
 
 type ExportReviewsWindow struct {
@@ -160,7 +267,7 @@ type ExportReviewsDocument struct {
 	Tool          string                 `json:"tool"`
 	ToolVersion   string                 `json:"tool_version"`
 	GeneratedAt   string                 `json:"generated_at"`
-	DatabaseID    string                 `json:"database_id" doc:"Stable identity for the local review database; changes when the database is recreated."`
+	DatabaseID    uuid.UUID              `json:"database_id" doc:"Stable identity for the local review database; changes when the database is recreated."`
 	Profile       string                 `json:"profile"`
 	Window        ExportReviewsWindow    `json:"window"`
 	Truncated     bool                   `json:"truncated" doc:"True when more matching rows are available immediately."`
@@ -171,6 +278,44 @@ type ExportReviewsDocument struct {
 // ExportReviewsOutput is the response for GET /api/export/reviews.
 type ExportReviewsOutput struct {
 	Body ExportReviewsDocument
+}
+
+// -- GET /api/search --
+
+// searchLimit preserves the endpoint's stable handler-owned HTTP 400 errors
+// while publishing the integer contract consumed by generated clients.
+type searchLimit string
+
+func (searchLimit) Schema(huma.Registry) *huma.Schema {
+	minimum := float64(1)
+	maximum := float64(100)
+	return &huma.Schema{
+		Type: huma.TypeInteger, Default: 20,
+		Minimum: &minimum, Maximum: &maximum,
+	}
+}
+
+// SearchInput contains review-search text and filters. String query fields are
+// validated by the handler so invalid requests consistently return HTTP 400.
+type SearchInput struct {
+	Query   string      `query:"q" required:"true" minLength:"1" maxLength:"2000" doc:"Required review search query (maximum 2,000 UTF-8 runes)"`
+	Mode    string      `query:"mode" default:"auto" enum:"auto,lexical,hybrid,semantic" doc:"Search mode: auto, lexical, hybrid, or semantic"`
+	Repo    string      `query:"repo" doc:"Repository path, name, or registered identity"`
+	Branch  string      `query:"branch" doc:"Exact branch name"`
+	Since   string      `query:"since" doc:"Go duration or RFC3339 lower bound"`
+	Verdict string      `query:"verdict" enum:"pass,fail" doc:"Review verdict: pass or fail"`
+	State   string      `query:"state" default:"all" enum:"all,open,closed" doc:"Review state: all, open, or closed"`
+	Limit   searchLimit `query:"limit" doc:"Maximum grouped results (default 20, range 1..100)"`
+}
+
+type SearchCoverage = storage.SearchCoverage
+
+type SearchHit = storage.SearchHit
+
+type SearchResponse = storage.SearchResponse
+
+type SearchOutput struct {
+	Body SearchResponse
 }
 
 // -- GET /api/export/ci-metrics --
@@ -192,7 +337,7 @@ type ExportCIMetricsDocument struct {
 	Tool          string                  `json:"tool"`
 	ToolVersion   string                  `json:"tool_version"`
 	GeneratedAt   string                  `json:"generated_at"`
-	DatabaseID    string                  `json:"database_id" doc:"Stable identity for the local review database; changes when the database is recreated."`
+	DatabaseID    uuid.UUID               `json:"database_id" doc:"Stable identity for the local review database; changes when the database is recreated."`
 	Window        ExportReviewsWindow     `json:"window"`
 	Truncated     bool                    `json:"truncated" doc:"True when more matching rows are available immediately."`
 	NextCursor    *string                 `json:"next_cursor" doc:"Opaque resume cursor emitted when panels is non-empty."`
@@ -222,7 +367,7 @@ type ExportCICostDocument struct {
 	Tool          string                    `json:"tool"`
 	ToolVersion   string                    `json:"tool_version"`
 	GeneratedAt   string                    `json:"generated_at"`
-	DatabaseID    string                    `json:"database_id" doc:"Stable identity for the local review database; changes when the database is recreated."`
+	DatabaseID    uuid.UUID                 `json:"database_id" doc:"Stable identity for the local review database; changes when the database is recreated."`
 	Legacy        bool                      `json:"legacy"`
 	Window        ExportReviewsWindow       `json:"window"`
 	Truncated     bool                      `json:"truncated" doc:"True when more matching rows are available immediately."`
@@ -244,22 +389,25 @@ type CancelJobRequest struct {
 
 // RerunJobRequest is the JSON body for POST /api/job/rerun.
 type RerunJobRequest struct {
-	JobID     int64  `json:"job_id"`
-	RequestID string `json:"request_id,omitempty"`
+	JobID     int64      `json:"job_id"`
+	RequestID *uuid.UUID `json:"request_id,omitempty"`
+	Agent     string     `json:"agent,omitempty"`
 }
 
 // AddCommentRequest is the JSON body for POST /api/comment.
 type AddCommentRequest struct {
-	SHA       string `json:"sha,omitempty"`    // Legacy: link to commit by SHA
-	JobID     int64  `json:"job_id,omitempty"` // Preferred: link to job
-	Commenter string `json:"commenter"`
-	Comment   string `json:"comment"`
+	SHA                string     `json:"sha,omitempty"`    // Legacy: link to commit by SHA
+	JobID              int64      `json:"job_id,omitempty"` // Preferred: link to job
+	Commenter          string     `json:"commenter"`
+	Comment            string     `json:"comment"`
+	ExpectedReviewUUID *uuid.UUID `json:"expected_review_uuid,omitempty"`
 }
 
 // CloseReviewRequest is the JSON body for POST /api/review/close.
 type CloseReviewRequest struct {
-	JobID  int64 `json:"job_id"`
-	Closed bool  `json:"closed"`
+	JobID              int64      `json:"job_id"`
+	Closed             bool       `json:"closed"`
+	ExpectedReviewUUID *uuid.UUID `json:"expected_review_uuid,omitempty"`
 }
 
 // JobOutputResponse is the response for GET /api/job/output.
@@ -294,10 +442,10 @@ type RerunJobInput struct {
 // RerunJobOutput is the response for POST /api/job/rerun.
 type RerunJobOutput struct {
 	Body struct {
-		Success   bool   `json:"success"`
-		JobID     int64  `json:"job_id"`
-		RequestID string `json:"request_id"`
-		RunUUID   string `json:"run_uuid,omitempty"`
+		Success   bool       `json:"success"`
+		JobID     int64      `json:"job_id"`
+		RequestID uuid.UUID  `json:"request_id"`
+		RunUUID   *uuid.UUID `json:"run_uuid,omitempty"`
 	}
 }
 
@@ -347,8 +495,9 @@ type ListCommentsOutput struct {
 
 // ListReposInput holds query parameters for listing repos.
 type ListReposInput struct {
-	Branch string `query:"branch" doc:"Filter to repos with jobs on this branch"`
-	Prefix string `query:"prefix" doc:"Filter repos by path prefix"`
+	Branch       string `query:"branch" doc:"Filter to repos with jobs on this branch"`
+	Prefix       string `query:"prefix" doc:"Filter repos by path prefix"`
+	ReviewCounts bool   `query:"review_counts" doc:"Include completed review counts"`
 }
 
 // ListReposOutput is the response for GET /api/repos.
@@ -412,6 +561,20 @@ type AgentHookSessionsOutput struct {
 	}
 }
 
+type AgentHookFixDoneRequest struct {
+	FixSessionID uuid.UUID `json:"fix_session_id"`
+}
+
+type AgentHookFixDoneInput struct {
+	Body AgentHookFixDoneRequest
+}
+
+type AgentHookFixDoneOutput struct {
+	Body struct {
+		OK bool `json:"ok"`
+	}
+}
+
 type AgentHookEventInput struct {
 	Body agenthook.Request
 }
@@ -439,7 +602,8 @@ type AgentHookResetOutput struct {
 
 // ListBranchesInput holds query parameters for listing branches.
 type ListBranchesInput struct {
-	Repo []string `query:"repo,explode" doc:"Filter to branches in these repo paths"`
+	SharedHistory bool     `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
+	Repo          []string `query:"repo,explode" doc:"Filter to branches in these repo paths"`
 }
 
 // ListBranchesOutput is the response for GET /api/branches.
@@ -459,6 +623,13 @@ type GetStatusInput struct{}
 // GetStatusOutput is the response for GET /api/status.
 type GetStatusOutput struct {
 	Body storage.DaemonStatus
+}
+
+type RecheckAgentsOutput struct {
+	Body struct {
+		ReviewAgentsAvailable          bool `json:"review_agents_available"`
+		AutomaticReviewAgentsAvailable bool `json:"automatic_review_agents_available"`
+	}
 }
 
 // -- POST /api/update/{prepare,renew,release} --
@@ -522,10 +693,14 @@ type QueuePauseOutput struct {
 
 // GetSummaryInput holds query parameters for the summary endpoint.
 type GetSummaryInput struct {
-	Since  string `query:"since" doc:"Time window (e.g. 7d, 24h). Default: 7d"`
-	Repo   string `query:"repo" doc:"Filter by repo root path"`
-	Branch string `query:"branch" doc:"Filter by branch name"`
-	All    string `query:"all" doc:"Include per-repo breakdown" enum:"true,false"`
+	SharedHistory bool   `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
+	Findings      string `query:"findings" doc:"Include finding outcomes" enum:"true,false"`
+	By            string `query:"by" doc:"Finding grouping" enum:"severity,review-type,agent,model,arm,member"`
+	MinSamples    int    `query:"min_samples" minimum:"1" doc:"Minimum labeled findings for displaying a rate (default 5)"`
+	Since         string `query:"since" doc:"Time window (e.g. 7d, 24h). Default: 7d"`
+	Repo          string `query:"repo" doc:"Filter by repo root path"`
+	Branch        string `query:"branch" doc:"Filter by branch name"`
+	All           string `query:"all" doc:"Include per-repo breakdown" enum:"true,false"`
 }
 
 // GetSummaryOutput is the response for GET /api/summary.
@@ -537,10 +712,11 @@ type GetSummaryOutput struct {
 
 // GetCostInput holds query parameters for the cost endpoint.
 type GetCostInput struct {
-	Repo        []string `query:"repo,explode" doc:"Repo root paths (repeatable)"`
-	Branch      string   `query:"branch" doc:"Filter by branch name"`
-	BranchEmpty string   `query:"branch_empty" doc:"Only jobs with empty/unset branch" enum:"true,false"`
-	Since       string   `query:"since" doc:"Time window (e.g. 7d); default all-time"`
+	SharedHistory bool     `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
+	Repo          []string `query:"repo,explode" doc:"Repo root paths (repeatable)"`
+	Branch        string   `query:"branch" doc:"Filter by branch name"`
+	BranchEmpty   string   `query:"branch_empty" doc:"Only jobs with empty/unset branch or the \"(none)\" placeholder stored when no branch was found" enum:"true,false"`
+	Since         string   `query:"since" doc:"Time window (e.g. 7d); default all-time"`
 }
 
 // GetCostOutput is the response for GET /api/cost.
@@ -587,9 +763,17 @@ type RegisterRepoInput struct {
 	Body RegisterRepoRequest
 }
 
+// RegisterRepoResponse is the registered repository, plus the review agent
+// and the reason when this checkout's automatic reviews can't run.
+type RegisterRepoResponse struct {
+	storage.Repo
+	ReviewAgent        string `json:"review_agent,omitempty"`
+	ReviewAgentProblem string `json:"review_agent_problem,omitempty"`
+}
+
 // RegisterRepoOutput is the response for POST /api/repos/register.
 type RegisterRepoOutput struct {
-	Body *storage.Repo
+	Body *RegisterRepoResponse
 }
 
 // UpdateJobBranchRequest is the request body for POST /api/job/update-branch.
@@ -623,6 +807,7 @@ type RemapOutput struct {
 
 // FixJobRequest is the request body for POST /api/job/fix.
 type FixJobRequest struct {
+	PlanFirst   bool   `json:"plan_first,omitempty"`
 	ParentJobID int64  `json:"parent_job_id"`
 	Prompt      string `json:"prompt,omitempty"`
 	GitRef      string `json:"git_ref,omitempty"`
@@ -680,12 +865,26 @@ type ShutdownOutput struct {
 	}
 }
 
+// SyncPendingCounts reports the same capped pending queues used by sync status.
+type SyncPendingCounts struct {
+	Jobs     int `json:"jobs"`
+	Reviews  int `json:"reviews"`
+	Comments int `json:"comments"`
+}
+
 // SyncStatusOutput is the response for GET /api/sync/status.
 type SyncStatusOutput struct {
 	Body struct {
-		Enabled   bool   `json:"enabled"`
-		Connected bool   `json:"connected"`
-		Message   string `json:"message"`
+		Enabled           bool              `json:"enabled"`
+		Connected         bool              `json:"connected"`
+		Message           string            `json:"message"`
+		Interval          string            `json:"interval"`
+		MachineName       string            `json:"machine_name"`
+		MachineID         *uuid.UUID        `json:"machine_id,omitempty"`
+		Warnings          []string          `json:"warnings"`
+		PendingPush       SyncPendingCounts `json:"pending_push"`
+		PendingLimit      int               `json:"pending_limit"`
+		PendingIncomplete bool              `json:"pending_incomplete"`
 	}
 }
 
@@ -697,6 +896,8 @@ type JobOutputInput struct {
 
 // JobLogInput holds query parameters for GET /api/job/log.
 type JobLogInput struct {
+	Raw           bool   `query:"raw" doc:"Return the complete raw log, including orphaned logs"`
+	Path          bool   `query:"path" doc:"Return the daemon log path without reading the file"`
 	JobID         string `query:"job_id" doc:"Job ID"`
 	Offset        string `query:"offset" doc:"Byte offset into the log file"`
 	PreviousAgent string `header:"X-Job-Agent" doc:"Agent identity used for the previous log chunk"`
@@ -731,4 +932,74 @@ type BackfillTokensOutput struct {
 // StreamEventsInput holds query parameters for GET /api/stream/events.
 type StreamEventsInput struct {
 	Repo string `query:"repo" doc:"Filter events by repo root path"`
+}
+
+// -- GET /api/doctor/agents --
+
+// DoctorAgentsInput holds query parameters for the daemon's agent diagnosis.
+type DoctorAgentsInput struct {
+	Repo  string   `query:"repo" doc:"Repository root whose .roborev.toml supplies ACP agents, overrides, and hooks"`
+	Agent []string `query:"agent,explode" doc:"Agent names to resolve exactly as the daemon would (repeatable)"`
+}
+
+// DoctorAgentsOutput is the response for GET /api/doctor/agents. It reports
+// agent and hook-tool availability as the daemon process sees it, which can
+// differ from a user's shell when the daemon started with a different PATH.
+type DoctorAgentsOutput struct {
+	Body struct {
+		PathEnv         string                `json:"path_env" doc:"PATH environment variable of the daemon process"`
+		Agents          []agent.Diagnosis     `json:"agents" doc:"Every agent the daemon knows"`
+		Requested       []agent.Diagnosis     `json:"requested" doc:"The requested agent names, resolved by the daemon; unknown names report an error"`
+		HookTools       []agent.Diagnosis     `json:"hook_tools" doc:"CLI tools used by configured kata and beads hooks or enabled rubric transport, resolved on the daemon PATH"`
+		Panels          []DoctorPanel         `json:"panels" doc:"Review panels selected for this repository, resolved the way the daemon resolves them when queueing a panel review"`
+		RubricSetup     *DoctorRubricSetup    `json:"rubric_setup,omitempty" doc:"Rubric archiving diagnosis from the daemon process"`
+		KataConnection  *DoctorKataConnection `json:"kata_connection,omitempty" doc:"The daemon's Kata API connection, evaluated for the repository"`
+		UsageProvider   *DoctorUsageProvider  `json:"usage_provider,omitempty" doc:"Usage provider and authenticated probe result from the daemon process"`
+		PanelsError     string                `json:"panels_error,omitempty" doc:"Why the review experiment configuration could not be applied; panels were not checked"`
+		RepoConfigError string                `json:"repo_config_error,omitempty" doc:"Why the repository config could not be loaded; results use global config only"`
+	}
+}
+
+// DoctorRubricSetup is a secret-free diagnosis of rubric archiving.
+type DoctorRubricSetup struct {
+	Mode    string `json:"mode" doc:"Resolved rubric archiving mode"`
+	State   string `json:"state" doc:"Diagnostic state"`
+	Project string `json:"project,omitempty" doc:"Bound Kata project"`
+	Error   string `json:"error,omitempty" doc:"Safe binding or health error"`
+}
+
+// DoctorKataConnection is the daemon's view of its [integrations.kata]
+// connection. It carries no credential and no endpoint.
+type DoctorKataConnection struct {
+	Enabled          bool   `json:"enabled" doc:"Whether [integrations.kata] is enabled on the daemon"`
+	State            string `json:"state" doc:"Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready"`
+	Project          string `json:"project,omitempty" doc:"Project a review hook files into for this repository: its binding, else the default project"`
+	DefaultProject   string `json:"default_project,omitempty" doc:"The configured default project"`
+	ServerVersion    string `json:"server_version,omitempty" doc:"Kata server version"`
+	APISchemaVersion string `json:"api_schema_version,omitempty" doc:"Kata API schema version"`
+	Message          string `json:"message" doc:"Plain description of the state"`
+	SecurityNote     string `json:"security_note,omitempty" doc:"Reduced security guarantee on this platform, if any"`
+}
+
+// DoctorUsageProvider is the daemon's secret-free usage provider diagnosis.
+type DoctorUsageProvider struct {
+	Provider string `json:"provider" doc:"Selected provider: local_cli, cost_endpoint, or agentsview"`
+	URL      string `json:"url,omitempty" doc:"Validated AgentsView base URL, when selected"`
+	Error    string `json:"error,omitempty" doc:"Configuration or probe failure; empty means the diagnosis succeeded"`
+}
+
+// DoctorPanel is one selected review panel as the daemon would queue it.
+type DoctorPanel struct {
+	Name       string              `json:"name"`
+	UsedFor    []string            `json:"used_for" doc:"Which reviews select this panel: post_commit, manual, or both"`
+	Experiment string              `json:"experiment,omitempty" doc:"ID of the review experiment whose experimental arm runs this panel; empty for the default configuration"`
+	Error      string              `json:"error,omitempty" doc:"Why queueing this panel would be rejected"`
+	Members    []DoctorPanelMember `json:"members"`
+	Synthesis  agent.Diagnosis     `json:"synthesis" doc:"The agent that combines member results; its name is empty when the panel has one voting member, because that member's result is passed through"`
+}
+
+// DoctorPanelMember is one panel member and the agent queueing selects for it.
+type DoctorPanelMember struct {
+	Name  string `json:"name"`
+	Agent string `json:"agent"`
 }

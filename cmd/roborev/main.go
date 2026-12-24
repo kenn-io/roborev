@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"os"
 	// Embed the IANA timezone database as a last-resort fallback for
 	// time.LoadLocation: releases are static CGO_ENABLED=0 binaries, and
@@ -15,31 +14,51 @@ import (
 var (
 	serverAddr string
 	verbose    bool
+	fromSkill  bool
 )
 
 func main() {
+	snapshotCLIConsent()
+	code := executeCLI(newRootCmd(), os.Args[1:])
+	waitCLIUse()
+	if code != 0 {
+		os.Exit(code)
+	}
+}
+
+func newRootCmd() *cobra.Command {
 	rootCmd := &cobra.Command{
-		Use:   "roborev",
-		Short: "Automatic code review for git commits",
-		Long:  "roborev automatically reviews git commits using AI agents (Codex, Claude Code, Gemini, Copilot, OpenCode, Cursor, Kiro, Pi)",
+		Use:           "roborev",
+		Short:         "Automatic code review for git commits",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Long:          "roborev automatically reviews git commits using AI agents (Codex, Claude Code, Gemini, Copilot, OpenCode, Cursor, Kiro, Pi)",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			// validateServerFlag is itself part of the invocation contract
-			// (an invalid --server value is a usage problem, not a runtime
-			// problem), so run it first while SilenceUsage is still false.
 			if err := validateServerFlag(); err != nil {
-				return err
+				if isCLIHook(cmd) {
+					return err
+				}
+				return validationErr(cmd, err)
 			}
-			// Past this point cobra has validated everything it can, so
-			// errors from RunE just get a plain "Error: ..." line without
-			// the usage wall.
+			if err := validateRemoteCommandFor(cmd); err != nil {
+				if isCLIHook(cmd) {
+					return err
+				}
+				return usageErr(cmd, err)
+			}
+			// Runtime failures are rendered centrally without a usage block.
 			cmd.SilenceUsage = true
+			armCLIUse(cmd)
 			return nil
 		},
 	}
 
-	rootCmd.PersistentFlags().StringVar(&serverAddr, "server", "", "daemon server address (e.g. 127.0.0.1:7373 or unix://)")
+	rootCmd.PersistentFlags().StringVar(&serverAddr, "server", "", "daemon address (loopback, unix://, or explicit remote HTTPS base URL)")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
+	rootCmd.PersistentFlags().BoolVar(&fromSkill, "from-skill", false, "set by bundled agent skills; the command is not counted as an app open")
+	_ = rootCmd.PersistentFlags().MarkHidden("from-skill")
 
+	rootCmd.AddCommand(signingInitCmd())
 	rootCmd.AddCommand(initCmd())
 	rootCmd.AddCommand(quickstartCmd())
 	rootCmd.AddCommand(reviewCmd())
@@ -52,6 +71,7 @@ func main() {
 	rootCmd.AddCommand(unpauseCmd())
 	rootCmd.AddCommand(listCmd())
 	rootCmd.AddCommand(showCmd())
+	rootCmd.AddCommand(searchCmd())
 	rootCmd.AddCommand(commentCmd())
 	rootCmd.AddCommand(respondCmd()) // hidden alias for backward compatibility
 	rootCmd.AddCommand(closeCmd())
@@ -62,6 +82,7 @@ func main() {
 	rootCmd.AddCommand(streamCmd())
 	rootCmd.AddCommand(tuiCmd())
 	rootCmd.AddCommand(uiCmd())
+	rootCmd.AddCommand(mcpCmd())
 	rootCmd.AddCommand(refineCmd())
 	rootCmd.AddCommand(runCmd())
 	rootCmd.AddCommand(analyzeCmd())
@@ -76,24 +97,23 @@ func main() {
 	rootCmd.AddCommand(remapCmd())
 	rootCmd.AddCommand(agentHookCmd())
 	rootCmd.AddCommand(checkAgentsCmd())
+	rootCmd.AddCommand(doctorCmd())
+	rootCmd.AddCommand(kataCmd())
 	rootCmd.AddCommand(ciCmd())
 	rootCmd.AddCommand(logCmd())
 	rootCmd.AddCommand(summaryCmd())
 	rootCmd.AddCommand(costCmd())
 	rootCmd.AddCommand(backfillVerdictsCmd())
+	rootCmd.AddCommand(legacyReviewsCmd())
 	rootCmd.AddCommand(configCmd())
 	rootCmd.AddCommand(backfillTokensCmd())
 	rootCmd.AddCommand(updateCmd())
 	rootCmd.AddCommand(versionCmd())
 	rootCmd.AddCommand(verifyWebAssetsCmd())
 
-	if err := rootCmd.Execute(); err != nil {
-		// exitError carries a specific exit code; the RunE that returned
-		// it has already silenced cobra's error printing via silentExit.
-		if exitErr, ok := errors.AsType[*exitError](err); ok {
-			os.Exit(exitErr.code)
-		}
-		// All other errors: cobra already printed them.
-		os.Exit(1)
-	}
+	applyCommandGrammar(rootCmd)
+	rootCmd.AddCommand(cliSearchCmd(rootCmd))
+	applyRootHelp(rootCmd)
+	configureCLIErrors(rootCmd)
+	return rootCmd
 }

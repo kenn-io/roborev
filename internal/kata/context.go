@@ -61,7 +61,7 @@ func ResolveContext(ctx context.Context, client Client, mode string, commitMessa
 		}
 		return ContextResult{Issues: excludeRoborevFiled(issues)}, nil
 	case ModeCurrent:
-		return resolveCurrent(ctx, client, binding.Project, commitMessages)
+		return resolveCurrent(ctx, client, binding, commitMessages)
 	default:
 		return ContextResult{}, nil
 	}
@@ -86,11 +86,12 @@ func excludeRoborevFiled(issues []Issue) []Issue {
 	return kept
 }
 
-func resolveCurrent(ctx context.Context, client Client, project string, messages []string) (ContextResult, error) {
+func resolveCurrent(ctx context.Context, client Client, binding Binding, messages []string) (ContextResult, error) {
 	var res ContextResult
+	project := binding.Project
 	seen := make(map[string]bool)
 	for _, msg := range messages {
-		for _, ref := range ParseRefs(msg, project) {
+		for _, ref := range ParseRefs(msg, project, binding.CommittedName) {
 			if seen[ref] {
 				continue
 			}

@@ -39,16 +39,24 @@ type subprocessConfig struct {
 
 type subprocessOption func(*subprocessConfig)
 
-// withGitHubCredentials keeps GH_TOKEN/GITHUB_TOKEN in the child
-// environment. Only for agent CLIs that authenticate with a GitHub token
-// and cannot start without it (copilot, kiro-cli); see forge_env.go.
+// HookSuppressEnv is set on every agent roborev launches. The user's Agent
+// Hook is registered globally, so without it the hook fires inside review,
+// synthesis, and fix agents and asks them to triage roborev's own reviews.
+// `roborev agent-hook run` exits as a no-op when it sees this variable.
+const HookSuppressEnv = "ROBOREV_AGENT_HOOK_SUPPRESS"
+
+// hookSuppressEnvEntry is appended to agent environments.
+const hookSuppressEnvEntry = HookSuppressEnv + "=1"
+
+// withGitHubCredentials retains legacy GitHub authentication for local
+// Copilot and Kiro launches. CI reviews always strip publishing tokens.
 func withGitHubCredentials() subprocessOption {
 	return func(cfg *subprocessConfig) {
 		cfg.keepGitHubCredentials = true
 	}
 }
 
-func configureSubprocess(cmd *exec.Cmd, opts ...subprocessOption) *subprocessTracker {
+func configureSubprocess(ctx context.Context, cmd *exec.Cmd, opts ...subprocessOption) *subprocessTracker {
 	var cfg subprocessConfig
 	for _, opt := range opts {
 		opt(&cfg)
@@ -75,9 +83,13 @@ func configureSubprocess(cmd *exec.Cmd, opts ...subprocessOption) *subprocessTra
 	// that error points at roborev having removed the token.
 	cmd.Env = logRemovedUntrustedEnv(
 		cmd.Env,
-		stripUntrustedEnv(cmd.Env, cfg.keepGitHubCredentials),
+		stripUntrustedEnv(cmd.Env, cfg.keepGitHubCredentials && !isCIReview(ctx)),
 		"agent "+filepath.Base(cmd.Path))
-	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", hookSuppressEnvEntry)
+	if isCIReview(ctx) {
+		cmd.Env = ciReviewEnv(cmd.Env, ciReviewDir(ctx), cmd.Dir)
+	}
+	cmd.Env = untrustedCheckoutEnv(ctx, cmd.Env)
 
 	tracker := &subprocessTracker{}
 	// Ensure Cancel is always set. Go's exec.CommandContext only provides a
@@ -100,7 +112,7 @@ func configureSubprocess(cmd *exec.Cmd, opts ...subprocessOption) *subprocessTra
 	return tracker
 }
 
-func configureCapabilityProbe(cmd *exec.Cmd) {
+func configureCapabilityProbe(ctx context.Context, cmd *exec.Cmd) {
 	procutil.HideConsole(cmd)
 	// A probe runs the agent binary (`claude --help` and friends) before any
 	// review starts, so it needs the same environment scrub as the review
@@ -119,6 +131,9 @@ func configureCapabilityProbe(cmd *exec.Cmd) {
 		if absPath, err := filepath.Abs(cmd.Path); err == nil {
 			cmd.Path = absPath
 		}
+	}
+	if isCIReview(ctx) {
+		cmd.Env = ciReviewEnv(cmd.Env, ciReviewDir(ctx), "")
 	}
 	cmd.Dir = os.TempDir()
 }
@@ -191,17 +206,16 @@ func parseErrIndicatesClosedPipe(err error) bool {
 }
 
 func processErrIndicatesContextTermination(err error) bool {
-	if _, ok := errors.AsType[*exec.ExitError](err); !ok {
-		return false
-	}
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
 	msg := err.Error()
-	return strings.Contains(msg, "signal: killed") ||
-		strings.Contains(msg, "signal: terminated") ||
+	return ok && (strings.Contains(msg, "signal: killed") ||
+		// A sandbox supervisor exits 128+SIGTERM after a graceful scope stop.
+		strings.Contains(msg, "signal: terminated") || exitErr.ExitCode() == 143 ||
 		// A subprocess that writes to its stdout pipe AFTER the
 		// context-cancel path closed it dies of SIGPIPE before the kill
 		// signal can land -- the same context-caused termination through a
 		// different delivery race. Safe to classify here because the call
 		// site additionally requires canceledByContext: a broken pipe is
 		// only treated as context termination when WE closed the pipe.
-		strings.Contains(msg, "signal: broken pipe")
+		strings.Contains(msg, "signal: broken pipe"))
 }

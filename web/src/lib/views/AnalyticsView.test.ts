@@ -1,14 +1,12 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
+import { describe, expect, it, vi } from "vitest";
 
-import type { components } from "../api/generated";
+import type { AnalyticsSnapshot } from "../api/generated/models";
 import type {
   AnalyticsFilters,
   AnalyticsStore,
 } from "../stores/analytics.svelte";
 import AnalyticsView from "./AnalyticsView.svelte";
-
-type AnalyticsSnapshot = components["schemas"]["AnalyticsSnapshot"];
 
 const filters: AnalyticsFilters = {
   range: "30d",
@@ -17,6 +15,7 @@ const filters: AnalyticsFilters = {
   agent: "",
   model: "",
   bucket: "auto",
+  split: "",
 };
 
 function makeSnapshot(
@@ -78,6 +77,7 @@ function makeSnapshot(
     sources: [{ value: "ci", ...summary }],
     agents: [{ value: "agent-a", ...summary }],
     models: [{ value: "model-a", ...summary }],
+    split_series: [],
     options: {
       projects: ["project-a"],
       sources: ["ci"],
@@ -105,9 +105,24 @@ function storeFor(
   };
 }
 
-afterEach(cleanup);
-
 describe("AnalyticsView", () => {
+  it("shows active agent and model filters missing from the options", () => {
+    const store = storeFor(makeSnapshot(0));
+    store.getFilters = () => ({
+      ...filters,
+      agent: "agent-b",
+      model: "model-b",
+    });
+    render(AnalyticsView, { store });
+
+    expect(
+      screen.getByRole("combobox", { name: "Agent: agent-b" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("combobox", { name: "Model: model-b" }),
+    ).toBeTruthy();
+  });
+
   it("shows verdict failures, run errors, and incomplete estimated cost", () => {
     render(AnalyticsView, { store: storeFor(makeSnapshot()) });
 
@@ -119,17 +134,64 @@ describe("AnalyticsView", () => {
     ).toBeTruthy();
     expect(screen.getAllByText("22%").length).toBeGreaterThan(1);
     expect(
-      screen.getAllByText("2 failed verdicts of 9 rated reviews").length,
-    ).toBeGreaterThan(1);
+      screen.getByText("2 failed reviews out of 9 reviews with a verdict"),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("img", {
+        name: "7 passed, 1 failed and addressed, 1 failed and open",
+      }),
+    ).toBeTruthy();
     expect(
       screen.getByText("1 run error · 1 canceled · 1 skipped"),
     ).toBeTruthy();
     expect(screen.getAllByText("Estimated cost").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Pricing coverage").length).toBeGreaterThan(0);
     expect(screen.getByText("2 of 4 eligible attempts priced")).toBeTruthy();
     expect(screen.getByText("Estimated cost is a lower bound")).toBeTruthy();
-    expect(screen.getByRole("cell", { name: "project-a" })).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Project analytics" });
+    expect(table.textContent).toContain("project-a");
     expect(screen.getByRole("row", { name: /project-a 12 22%/ })).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Chart series" })).toBeNull();
+  });
+
+  it("splits charts and the breakdown table by the chosen dimension", async () => {
+    const snapshot = makeSnapshot();
+    snapshot.filters.split = "model";
+    const fast = structuredClone(snapshot.summary);
+    fast.reviews.total = 3;
+    snapshot.split_series = [
+      {
+        value: "model-large",
+        summary: snapshot.summary,
+        time_series: snapshot.time_series ?? [],
+      },
+      {
+        value: "",
+        summary: fast,
+        time_series: [{ ...snapshot.time_series![0]!, ...fast }],
+      },
+    ];
+    const store = storeFor(snapshot);
+    render(AnalyticsView, { store });
+
+    const legend = screen.getByRole("group", { name: "Chart series" });
+    const large = within(legend).getByRole("button", {
+      name: "model-large 12",
+    });
+    expect(legend.textContent).toContain("Default model");
+    expect(
+      screen.getByRole("button", {
+        name: "Jul 31: model-large 12, Default model 3",
+      }),
+    ).toBeTruthy();
+    expect(screen.getByRole("table", { name: "Model analytics" })).toBeTruthy();
+    expect(screen.getByRole("row", { name: /Default model 3/ })).toBeTruthy();
+
+    await fireEvent.click(large);
+    expect(large).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "Jul 31: 3" })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("radio", { name: "Agent" }));
+    expect(store.setFilters).toHaveBeenCalledWith({ split: "agent" });
   });
 
   it("formats automatic time buckets from the server-selected bucket", () => {
@@ -148,7 +210,7 @@ describe("AnalyticsView", () => {
     });
 
     expect(screen.getByRole("status").textContent).toContain(
-      "Showing stale data",
+      "Showing earlier analytics",
     );
     await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(store.refresh).toHaveBeenCalledOnce();

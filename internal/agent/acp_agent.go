@@ -6,14 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -27,7 +26,6 @@ const (
 	defaultACPReadOnlyMode    = "plan"
 	defaultACPAutoApproveMode = "auto-approve"
 	defaultACPTimeoutSeconds  = 600
-	maxACPTextFileBytes       = 10_000_000
 )
 
 // ACPAgent runs code reviews using the Agent Client Protocol via acp-go-sdk
@@ -88,9 +86,11 @@ func NewACPAgentFromConfig(name string, config *config.ACPAgentConfig) *ACPAgent
 	}
 	if config.DisableModeNegotiation {
 		agent.Mode = ""
-	} else if mode := strings.TrimSpace(config.Mode); mode != "" {
-		agent.Mode = mode
 	} else {
+		// A review mode must never select the mode that permits edits.
+		if mode := strings.TrimSpace(config.Mode); mode != "" && mode != agent.AutoApproveMode {
+			agent.ReadOnlyMode = mode
+		}
 		agent.Mode = agent.ReadOnlyMode
 	}
 
@@ -113,6 +113,16 @@ func (a *ACPAgent) CommandName() string {
 
 func (a *ACPAgent) CommandLine() string {
 	return a.Command + " " + strings.Join(a.Args, " ")
+}
+
+// PlanningCommandLine describes the ACP mode negotiated for a read-only plan.
+func (a *ACPAgent) PlanningCommandLine() string {
+	planningAgent := a.withPlanningMode()
+	commandLine := planningAgent.CommandLine()
+	if planningAgent.Mode == "" {
+		return commandLine + " (ACP mode negotiation disabled)"
+	}
+	return fmt.Sprintf("%s (ACP mode: %s)", commandLine, planningAgent.Mode)
 }
 
 func (a *ACPAgent) WithReasoning(level ReasoningLevel) Agent {
@@ -177,34 +187,92 @@ func (a *ACPAgent) WithModel(model string) Agent {
 }
 
 // Review implements the main review functionality using ACP SDK
-func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-	reviewPrompt := fmt.Sprintf("Review the code changes in commit %s.\n\nRepository: %s\n\nPrompt: %s",
-		commitSHA, repoPath, prompt)
-	return a.runPrompt(ctx, repoPath, reviewPrompt, output, true)
+func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, task string, output io.Writer) (string, error) {
+	if planningReadOnly(ctx) {
+		a = a.withPlanningMode()
+	}
+	review, err := a.runPrompt(ctx, repoPath, commitSHA, task, output)
+	var cancelled *acpCancelledError
+	if !errors.As(err, &cancelled) || !cancelled.refusedTool {
+		return review, err
+	}
+
+	if output != nil {
+		fmt.Fprintln(output, "\nThe agent stopped after roborev refused a command or edit. Asking it to try again without them.")
+	}
+	review, err = a.runPrompt(ctx, repoPath, commitSHA, task+"\n\n"+retryReviewNotice, output)
+	if err == nil {
+		return review, nil
+	}
+	err = fmt.Errorf("%s stopped because roborev refused a command or edit, and a second attempt also failed. This job is read-only. The job log may show what was refused.\n\nTo use another reviewer, pass --agent <other>. To switch automatically next time, set default_backup_agent in your config.\n\nDetails: %w", a.Name(), err)
+	if errors.As(err, &cancelled) {
+		err = WithLimitClassification(err, LimitClassification{Kind: LimitKindPermanent, Agent: a.Name(), Message: err.Error()})
+	}
+	return "", err
 }
 
-// Synthesize combines supplied review outputs without wrapping the prompt as a
-// code review or advertising repository capabilities.
-func (a *ACPAgent) Synthesize(ctx context.Context, prompt string, output io.Writer) (string, error) {
-	return a.runPrompt(ctx, "", prompt, output, false)
+const retryReviewNotice = "Your previous attempt ended when roborev refused a command or edit. This job is read-only. Do not run commands or edit files. If you can't read something the task needs, say so."
+
+type acpCancelledError struct {
+	refusedTool bool
+}
+
+func (*acpCancelledError) Error() string {
+	return "agent did not complete processing: cancelled"
+}
+
+const readOnlyReviewNotice = "This review is read-only: read files directly. Shell commands such as git and edits may be refused."
+
+func (a *ACPAgent) reviewPrompt(commitSHA, repoPath, prompt string, info *acp.Implementation) string {
+	notice := ""
+	if info != nil && info.Name == "Antigravity ACP Server" && !a.mutatingOperationsAllowed() {
+		notice = "\n\n" + readOnlyReviewNotice
+	}
+	return fmt.Sprintf("Review the code changes in commit %s.\n\nRepository: %s%s\n\nPrompt: %s", commitSHA, repoPath, notice, prompt)
+}
+
+func (a *ACPAgent) withPlanningMode() *ACPAgent {
+	clone := *a
+	clone.Agentic = false
+	if strings.TrimSpace(clone.Mode) != "" {
+		clone.Mode = clone.ReadOnlyMode
+	}
+	return &clone
 }
 
 func (a *ACPAgent) runPrompt(
-	ctx context.Context, repoPath, prompt string, output io.Writer, exposeRepo bool,
-) (string, error) {
+	ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer,
+) (_ string, err error) {
 	// Set timeout context
 	var cancel context.CancelFunc
-	var err error
 	ctx, cancel = context.WithTimeout(ctx, a.Timeout)
 	defer cancel()
 
 	// Build the command with arguments
-	cmd := exec.CommandContext(ctx, a.Command, a.Args...)
+	cmd := procutil.CommandContext(ctx, a.Command, a.Args...)
 	procutil.HideConsole(cmd)
 	// ACP agents do not go through configureSubprocess, so strip forge
 	// credentials here too (see forge_env.go). There is no opt-out, so log
 	// what was removed to keep a resulting auth failure diagnosable.
-	cmd.Env = StripUntrustedEnvLogged(cmd.Environ(), "acp agent "+a.Command)
+	cmd.Env = append(StripUntrustedEnvLogged(cmd.Environ(), "acp agent "+a.Command), hookSuppressEnvEntry)
+	if isCIReview(ctx) {
+		cmd.Env = ciReviewEnv(cmd.Env, ciReviewDir(ctx), repoPath)
+	}
+	cmd.Env = untrustedCheckoutEnv(ctx, cmd.Env)
+
+	// Keep the agent's stderr so a crash or startup failure explains itself
+	// instead of surfacing only as a closed ACP connection. This defer runs
+	// after the cleanup defer below has waited for the process, so the buffer
+	// is complete and no longer being written. WaitDelay stops a descendant
+	// that inherited stderr from holding that wait open.
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = streamingCLIWaitDelay
+	defer func() {
+		if msg := strings.TrimSpace(stderr.String()); err != nil && msg != "" {
+			err = fmt.Errorf("%w\nstderr: %s", err, msg)
+		}
+	}()
 
 	// Set up stdio pipes for communication with the agent
 	var stdinPipe io.WriteCloser
@@ -246,29 +314,23 @@ func (a *ACPAgent) runPrompt(
 	}
 
 	// Start the agent process
-	if err := cmd.Start(); err != nil {
+	proc, err := proctrack.Start(ctx, cmd)
+	if err != nil {
 		_ = pipesCleanup()
 		return "", fmt.Errorf("failed to start ACP agent: %w", err)
 	}
 
-	repoRoot := ""
-	cwd := os.TempDir()
-	clientCapabilities := acp.ClientCapabilities{}
-	if exposeRepo {
-		repoRoot = repoPath
-		cwd = repoPath
-		clientCapabilities = acp.ClientCapabilities{
-			Fs: acp.FileSystemCapabilities{
-				ReadTextFile:  true,
-				WriteTextFile: true,
-			},
-			Terminal: true,
-		}
+	repoRoot := repoPath
+	cwd := repoPath
+	clientCapabilities := acp.ClientCapabilities{
+		Fs:       acp.FileSystemCapabilities{ReadTextFile: true, WriteTextFile: true},
+		Terminal: true,
 	}
 
 	// Defer cleanup in proper order: terminals -> pipes -> process
 	// Create a client that handles agent responses
 	client := &acpClient{
+		ciReviewDir:    ciReviewDir(ctx),
 		agent:          a,
 		output:         output,
 		result:         &bytes.Buffer{},
@@ -276,6 +338,7 @@ func (a *ACPAgent) runPrompt(
 		repoRoot:       repoRoot,
 		terminals:      make(map[string]*acpTerminal),
 		nextTerminalID: 1,
+		procScope:      proctrack.FromContext(ctx),
 	}
 
 	// Deferred cleanup to ensure no orphaned terminal processes
@@ -297,21 +360,22 @@ func (a *ACPAgent) runPrompt(
 			if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
 				_ = cmd.Process.Kill()
 			}
-			_ = cmd.Wait()
+			_ = proc.Wait()
 		}
 	}()
 
 	// Create the ACP connection
 	conn := acp.NewClientSideConnection(client, stdinPipe, stdoutPipe)
 
-	if _, err := conn.Initialize(ctx, acp.InitializeRequest{
+	initResp, err := conn.Initialize(ctx, acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		ClientInfo: &acp.Implementation{
 			Name:    "roborev",
 			Version: version.Version,
 		},
 		ClientCapabilities: clientCapabilities,
-	}); err != nil {
+	})
+	if err != nil {
 		// Check process state to provide better error context
 		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
 			return "", fmt.Errorf("failed to initialize ACP connection (agent exited with code %d): %w",
@@ -363,7 +427,7 @@ func (a *ACPAgent) runPrompt(
 	promptRequest := acp.PromptRequest{
 		SessionId: sessionResp.SessionId,
 		Prompt: []acp.ContentBlock{
-			acp.TextBlock(prompt),
+			acp.TextBlock(a.reviewPrompt(commitSHA, repoPath, prompt, initResp.AgentInfo)),
 		},
 	}
 
@@ -373,6 +437,11 @@ func (a *ACPAgent) runPrompt(
 	}
 
 	// Wait for the agent to finish processing
+	if promptResponse.StopReason == acp.StopReasonCancelled {
+		client.resultMutex.Lock()
+		defer client.resultMutex.Unlock()
+		return "", &acpCancelledError{refusedTool: client.refusedTool}
+	}
 	if promptResponse.StopReason != acp.StopReasonEndTurn {
 		return "", fmt.Errorf("agent did not complete processing: %s", promptResponse.StopReason)
 	}

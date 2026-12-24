@@ -10,22 +10,24 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
+	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
 // safeRecorder wraps httptest.ResponseRecorder with mutex protection for concurrent access
@@ -74,30 +76,16 @@ func (s *safeRecorder) wasFlushed() bool {
 	return s.Flushed
 }
 
-// waitForSubscriberIncrease polls until subscriber count increases from initialCount
-func waitForSubscriberIncrease(b Broadcaster, initialCount int, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if b.SubscriberCount() > initialCount {
-			return true
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	return false
+// Call from the bubble root so the subscription settles before inspection.
+func waitForSubscriberIncrease(b Broadcaster, initialCount int) bool {
+	synctest.Wait()
+	return b.SubscriberCount() > initialCount
 }
 
-// waitForEvents polls until the response body contains at least minEvents newline-delimited events
-func waitForEvents(w *safeRecorder, minEvents int, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		body := w.bodyString()
-		count := strings.Count(body, "\n")
-		if count >= minEvents {
-			return true
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	return false
+// Call from the bubble root so event writes settle before inspection.
+func waitForEvents(w *safeRecorder, minEvents int) bool {
+	synctest.Wait()
+	return strings.Count(w.bodyString(), "\n") >= minEvents
 }
 
 // newTestServer creates a Server with a test DB and default config.
@@ -120,44 +108,37 @@ func setJobStatus(t *testing.T, db *storage.DB, jobID int64, status storage.JobS
 			return false
 		}, "unsupported status in helper: %v", status)
 	}
-	res, err := db.Exec(query, jobID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to set job status: %v", err)
-	}
-	if rows, err := res.RowsAffected(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to get rows affected: %v", err)
-	} else if rows != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected 1 row affected when setting job status, got %d", rows)
-	}
+	res, err := db.ExecContext(t.Context(), query, jobID)
+	require.NoError(t, err, "failed to set job status")
+	rows, err := res.RowsAffected()
+	require.NoError(t, err, "failed to get rows affected")
+	require.EqualValues(t, 1, rows, "rows affected when setting job status")
 }
 
 // createTestJob is a helper to reduce boilerplate for creating a test repo, commit, and job.
 func createTestJob(t *testing.T, db *storage.DB, dir, gitRef, agent string) *storage.ReviewJob {
 	t.Helper()
 	repo, err := db.GetOrCreateRepo(dir)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo failed")
 	commit, err := db.GetOrCreateCommit(repo.ID, gitRef, "Author", "Subject", time.Now())
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateCommit failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateCommit failed")
 	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: gitRef, Agent: agent})
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "EnqueueJob failed: %v", err)
-	}
+	require.NoError(t, err, "EnqueueJob failed")
+	return job
+}
+
+func createTestGoalReviewJob(t *testing.T, db *storage.DB, dir string) *storage.ReviewJob {
+	t.Helper()
+	repo, err := db.GetOrCreateRepo(dir)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:     repo.ID,
+		GitRef:     "goal-review-digest",
+		Agent:      "test",
+		ReviewType: "goal",
+		JobType:    storage.JobTypeGoalReview,
+	})
+	require.NoError(t, err)
 	return job
 }
 
@@ -174,6 +155,33 @@ func newTestServer(t *testing.T) (*Server, *storage.DB, string) {
 	// background work.
 	t.Cleanup(func() { _ = server.Close() })
 	return server, db, tmpDir
+}
+
+type handlerRoundTripper struct {
+	handler http.Handler
+}
+
+func (rt handlerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer func() { _ = req.Body.Close() }()
+	}
+	w := httptest.NewRecorder()
+	rt.handler.ServeHTTP(w, req.Clone(req.Context()))
+	resp := w.Result()
+	resp.Request = req
+	return resp, nil
+}
+
+// newHandlerAPIClient returns a generated API client wired directly to handler
+// in memory so tests exercise the typed HTTP client without allocating loopback
+// TCP sockets or exhausting Windows ephemeral ports.
+func newHandlerAPIClient(t *testing.T, handler http.Handler) *roborevclient.Client {
+	t.Helper()
+	api, err := roborevclient.NewWithHTTPClient("http://roborev.test", &http.Client{
+		Transport: handlerRoundTripper{handler: handler},
+	})
+	require.NoError(t, err)
+	return api
 }
 
 func newTestErrorLog() *ErrorLog {
@@ -208,22 +216,27 @@ func setShortRuntimeDir(t *testing.T) string {
 func startServerAndWaitForRuntime(t *testing.T, server *Server) (<-chan error, *RuntimeInfo) {
 	t.Helper()
 	errCh := make(chan error, 1)
-	go func() { errCh <- server.Start(context.Background()) }()
+	go func() { errCh <- server.Start(t.Context()) }()
 
-	var info *RuntimeInfo
 	var startErr error
-	require.Eventually(t, func() bool {
-		select {
-		case startErr = <-errCh:
-			return true
-		default:
-		}
-		var err error
-		info, err = ReadRuntime()
-		return err == nil
-	}, 5*time.Second, 10*time.Millisecond)
+	ready := false
+	select {
+	case startErr = <-errCh:
+	case <-server.readyCh:
+		ready = true
+	case <-t.Context().Done():
+		require.NoError(t, t.Context().Err(), "context ended before daemon published runtime info")
+	}
 	require.NoError(t, startErr)
-	require.NotNil(t, info)
+	require.True(t, ready, "daemon exited before publishing runtime info")
+
+	info, err := ReadRuntime()
+	require.NoError(t, err)
+	require.Equal(t, os.Getpid(), info.PID)
+	server.endpointMu.Lock()
+	endpointAddr := server.endpoint.Address
+	server.endpointMu.Unlock()
+	require.Equal(t, endpointAddr, info.Address)
 	return errCh, info
 }
 
@@ -231,6 +244,7 @@ func stopTestServer(t *testing.T, server *Server, errCh <-chan error) {
 	t.Helper()
 	require.NoError(t, server.Stop())
 	var stopErr error
+	// Wall-clock wait: real daemon listener shutdown.
 	require.Eventually(t, func() bool {
 		select {
 		case stopErr = <-errCh:
@@ -258,35 +272,18 @@ func TestServerStartRejectsNonLoopbackBindAddr(t *testing.T) {
 			cfg.ServerAddr = tt.addr
 
 			server := NewServer(db, cfg, "")
-			err := server.Start(context.Background())
-			if err == nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "expected start error for %q", tt.addr)
-			}
-			if !strings.Contains(err.Error(), "loopback host") {
-				require.Condition(t, func() bool {
-					return false
-				}, "unexpected error for %q: %v", tt.addr, err)
-			}
+			err := server.Start(t.Context())
+			require.Error(t, err, "expected start error for %q", tt.addr)
+			require.Contains(t, err.Error(), "loopback host", "unexpected error for %q: %v", tt.addr, err)
 		})
 	}
 }
 
-func TestServerStartRejectsAccessDeniedExistingDaemon(t *testing.T) {
+func TestServerStartRejectsExistingDaemonWithOtherKey(t *testing.T) {
 	testenv.SetDataDir(t)
-	require.NoError(t, WriteRuntime(
-		DaemonEndpoint{Network: "tcp", Address: defaultTestAddr},
-		nil,
-		"test-version",
-		nil,
-	))
-
-	origProbe := probeRuntimeEndpoint
-	probeRuntimeEndpoint = func(context.Context, DaemonEndpoint) (*PingInfo, error) {
-		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.EACCES}
-	}
-	t.Cleanup(func() { probeRuntimeEndpoint = origProbe })
+	existing := httptest.NewServer(newAuthTestServer(t, "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210").httpServer.Handler)
+	defer existing.Close()
+	require.NoError(t, WriteRuntime(authEndpoint(t, existing.URL), nil, "test-version", nil))
 
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
@@ -294,8 +291,9 @@ func TestServerStartRejectsAccessDeniedExistingDaemon(t *testing.T) {
 	server := NewServer(db, cfg, "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 
+	// Ping answers without the other daemon's key, so startup still finds it.
 	err := server.Start(t.Context())
-	require.ErrorIs(t, err, ErrDaemonAccessDenied)
+	require.ErrorContains(t, err, "daemon already running")
 	assert.FileExists(t, RuntimePath())
 	assert.Empty(t, server.endpoint.Address)
 }
@@ -305,104 +303,90 @@ func TestWaitForServerReadySurfacesServeError(t *testing.T) {
 	wantErr := errors.New("serve failed")
 	serveErrCh <- wantErr
 
-	ready, serveExited, err := waitForServerReady(context.Background(), DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, 50*time.Millisecond, serveErrCh)
-	if ready {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected ready=false when serve exits early")
-	}
-	if !serveExited {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected serveExited=true when serveErrCh was consumed")
-	}
-	if !errors.Is(err, wantErr) {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected error %v, got %v", wantErr, err)
-	}
+	ready, serveExited, err := waitForServerReady(t.Context(), DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, time.Second, serveErrCh, config.ClientAuth{})
+	require.False(t, ready, "expected ready=false when serve exits early")
+	require.True(t, serveExited, "expected serveExited=true when serveErrCh was consumed")
+	require.ErrorIs(t, err, wantErr)
+}
+
+func TestWaitForServerReadyWaitsForSlowListener(t *testing.T) {
+	// A busy host can take longer than the failure budget to answer the first
+	// probe. The listener is serving, so startup must keep waiting. This test
+	// uses wall-clock time because the probe goes through a real socket.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"service":"roborev"}`))
+	}))
+	defer server.Close()
+
+	//nolint:kennlint // deadlinetest: the budget bounds refused connections; this listener accepts, so the result does not depend on timing
+	ready, serveExited, err := waitForServerReady(t.Context(), authEndpoint(t, server.URL), 50*time.Millisecond, make(chan error), config.ClientAuth{})
+	require.NoError(t, err)
+	assert.True(t, ready)
+	assert.False(t, serveExited)
+}
+
+func TestWaitForServerReadyGivesUpWhenNothingListens(t *testing.T) {
+	//nolint:kennlint // deadlinetest: nothing listens, so every probe is refused and the budget always expires
+	ready, serveExited, err := waitForServerReady(t.Context(), DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, 50*time.Millisecond, make(chan error), config.ClientAuth{})
+	require.ErrorContains(t, err, "failed to become ready")
+	assert.False(t, ready)
+	assert.False(t, serveExited)
 }
 
 func TestWaitForServerReadyLeavesServeExitUnreadWhenContextAlreadyCanceled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	serveErrCh := make(chan error, 1)
 	serveErrCh <- http.ErrServerClosed
 
-	ready, serveExited, err := waitForServerReady(ctx, DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, 50*time.Millisecond, serveErrCh)
-	if ready {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected ready=false when startup is canceled")
-	}
-	if serveExited {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected serveExited=false when waitForServerReady exits before reading serveErrCh")
-	}
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected nil error, got %v", err)
-	}
+	ready, serveExited, err := waitForServerReady(ctx, DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, time.Second, serveErrCh, config.ClientAuth{})
+	require.False(t, ready, "expected ready=false when startup is canceled")
+	require.False(t, serveExited, "expected serveExited=false when waitForServerReady exits before reading serveErrCh")
+	require.NoError(t, err)
 }
 
 func TestAwaitServeExitOnUnreadyStartupReturnsImmediatelyWhenServeAlreadyExited(t *testing.T) {
-	serveErrCh := make(chan error)
-	done := make(chan error, 1)
-	go func() {
-		done <- awaitServeExitOnUnreadyStartup(true, serveErrCh)
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		serveErrCh := make(chan error)
+		done := make(chan error, 1)
+		go func() {
+			done <- awaitServeExitOnUnreadyStartup(true, serveErrCh)
+		}()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected nil error, got %v", err)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		default:
+			require.FailNow(t, "serve-exited path did not return")
 		}
-	case <-time.After(time.Second):
-		require.Condition(t, func() bool {
-			return false
-		}, "awaitServeExitOnUnreadyStartup blocked even though serve had already exited")
-	}
+	})
 }
 
 func TestAwaitServeExitOnUnreadyStartupWaitsForServeExit(t *testing.T) {
-	t.Parallel()
-	serveErrCh := make(chan error)
-	done := make(chan error, 1)
-	go func() {
-		done <- awaitServeExitOnUnreadyStartup(false, serveErrCh)
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		serveErrCh := make(chan error)
+		done := make(chan error, 1)
+		go func() {
+			done <- awaitServeExitOnUnreadyStartup(false, serveErrCh)
+		}()
 
-	select {
-	case err := <-done:
-		require.Condition(t, func() bool {
-			return false
-		}, "expected helper to block before serve exit, got %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
+		synctest.Wait()
+		require.Empty(t, done)
 
-	serveErrCh <- http.ErrServerClosed
-
-	select {
-	case err := <-done:
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected nil error, got %v", err)
-		}
-	case <-time.After(time.Second):
-		require.Condition(t, func() bool {
-			return false
-		}, "awaitServeExitOnUnreadyStartup did not return after serve exited")
-	}
+		serveErrCh <- http.ErrServerClosed
+		require.NoError(t, <-done)
+	})
 }
 
 func TestServerStartReadinessFailureDoesNotLeavePanelSweep(t *testing.T) {
 	testenv.SetDataDir(t)
+	oldTimeout := serverReadyTimeout
+	serverReadyTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { serverReadyTimeout = oldTimeout })
 
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
@@ -412,7 +396,7 @@ func TestServerStartReadinessFailureDoesNotLeavePanelSweep(t *testing.T) {
 
 	server.httpServer.Handler = http.NotFoundHandler()
 
-	err := server.Start(context.Background())
+	err := server.Start(t.Context())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to become ready")
 
@@ -422,8 +406,126 @@ func TestServerStartReadinessFailureDoesNotLeavePanelSweep(t *testing.T) {
 	assert.Nil(t, sweepCancel, "panel sweep must not remain active after startup readiness failure")
 }
 
+func TestServerStartReadySignalsAfterRuntimePublication(t *testing.T) {
+	t.Run("closes readyCh only after readiness and runtime publication", func(t *testing.T) {
+		testenv.SetDataDir(t)
+		db, _ := testutil.OpenTestDBWithDir(t)
+		cfg := config.DefaultConfig()
+		cfg.ServerAddr = "127.0.0.1:0"
+		cfg.Web.Enabled = false
+		server := NewServer(db, cfg, "")
+		t.Cleanup(func() { require.NoError(t, server.Close()) })
+
+		pingEntered := make(chan struct{})
+		allowPing := make(chan struct{})
+		var enteredOnce sync.Once
+		baseHandler := server.httpServer.Handler
+		server.httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/ping" {
+				enteredOnce.Do(func() { close(pingEntered) })
+				select {
+				case <-allowPing:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			baseHandler.ServeHTTP(w, r)
+		})
+
+		errCh := make(chan error, 1)
+		go func() { errCh <- server.Start(t.Context()) }()
+
+		var startErr error
+		pingReached := false
+		select {
+		case <-pingEntered:
+			pingReached = true
+		case startErr = <-errCh:
+		}
+		require.NoError(t, startErr)
+		require.True(t, pingReached, "server exited before readiness probe")
+
+		// While the readiness probe is blocked, startup has not published runtime
+		// metadata and must not signal readiness.
+		readyEarly := false
+		select {
+		case <-server.readyCh:
+			readyEarly = true
+		default:
+		}
+		assert.False(t, readyEarly)
+		assert.NoFileExists(t, RuntimePath())
+
+		close(allowPing)
+
+		ready := false
+		select {
+		case <-server.readyCh:
+			ready = true
+		case startErr = <-errCh:
+		}
+		require.NoError(t, startErr)
+		require.True(t, ready, "server exited before signaling ready")
+
+		info, err := ReadRuntime()
+		require.NoError(t, err)
+		assert.Equal(t, os.Getpid(), info.PID)
+		server.endpointMu.Lock()
+		endpointAddr := server.endpoint.Address
+		server.endpointMu.Unlock()
+		assert.Equal(t, endpointAddr, info.Address)
+		assert.Equal(t, WebDisabledReasonConfig, info.WebDisabledReason)
+
+		stopTestServer(t, server, errCh)
+	})
+
+	t.Run("leaves readyCh open on startup error", func(t *testing.T) {
+		testenv.SetDataDir(t)
+		db, _ := testutil.OpenTestDBWithDir(t)
+		cfg := config.DefaultConfig()
+		cfg.ServerAddr = "0.0.0.0:0"
+		server := NewServer(db, cfg, "")
+		t.Cleanup(func() { require.NoError(t, server.Close()) })
+
+		require.Error(t, server.Start(t.Context()))
+		ready := false
+		select {
+		case <-server.readyCh:
+			ready = true
+		default:
+		}
+		assert.False(t, ready)
+	})
+}
+
+func TestServerStartRefusesLegacyLivePID(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux process identities")
+	}
+	testenv.SetDataDir(t)
+	setShortRuntimeDir(t)
+	mockIdentifyProcess(t, func(int) processIdentity { return processUnknown })
+	rec := kitdaemon.RuntimeRecord{
+		PID: os.Getppid(), Network: "tcp", Address: "127.0.0.1:1",
+	}
+	path, err := runtimeStore().Write(rec)
+	require.NoError(t, err)
+	db, _ := testutil.OpenTestDBWithDir(t)
+	cfg := config.DefaultConfig()
+	cfg.ServerAddr = "127.0.0.1:0"
+	server := NewServer(db, cfg, "")
+	t.Cleanup(func() { _ = server.Close() })
+	// Bound a regression that starts a real listener instead of refusing.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
+	defer stop()
+	require.ErrorContains(t, server.Start(ctx), "daemon process still running")
+	assert.FileExists(t, path)
+}
+
 func TestServerStartSupportsIPv6LoopbackBindAddr(t *testing.T) {
-	ln, err := net.Listen("tcp", "[::1]:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "[::1]:0")
 	if err != nil {
 		t.Skipf("IPv6 loopback not available: %v", err)
 	}
@@ -436,59 +538,11 @@ func TestServerStartSupportsIPv6LoopbackBindAddr(t *testing.T) {
 	cfg.ServerAddr = "[::1]:0"
 	server := NewServer(db, cfg, "")
 
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- server.Start(context.Background())
-	}()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-errCh:
-			require.Condition(t, func() bool {
-				return false
-			}, "server exited before becoming ready: %v", err)
-		default:
-		}
-
-		info, err := ReadRuntime()
-		if err == nil {
-			host, _, splitErr := net.SplitHostPort(info.Address)
-			if splitErr != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "runtime addr %q is invalid: %v", info.Address, splitErr)
-			}
-			if host != "::1" {
-				require.Condition(t, func() bool {
-					return false
-				}, "expected IPv6 loopback host, got %q", host)
-			}
-			if stopErr := server.Stop(); stopErr != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "server.Stop() error: %v", stopErr)
-			}
-			select {
-			case err := <-errCh:
-				if err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "server.Start() returned error after stop: %v", err)
-				}
-			case <-time.After(5 * time.Second):
-				require.Condition(t, func() bool {
-					return false
-				}, "timed out waiting for server to stop")
-			}
-			return
-		}
-
-		time.Sleep(10 * time.Millisecond)
-	}
-	require.Condition(t, func() bool {
-		return false
-	}, "timed out waiting for IPv6 daemon runtime")
+	errCh, info := startServerAndWaitForRuntime(t, server)
+	host, _, err := net.SplitHostPort(info.Address)
+	require.NoError(t, err, "runtime addr %q is invalid", info.Address)
+	assert.Equal(t, "::1", host)
+	stopTestServer(t, server, errCh)
 }
 
 func TestServerServesPrimaryAndAuxiliaryEndpoints(t *testing.T) {
@@ -539,6 +593,8 @@ func TestServerContinuesWhenAuxiliaryListenerFails(t *testing.T) {
 	assert.Len(t, info.Endpoints(), 1)
 	_, err := ProbeDaemon(info.Endpoint(), time.Second)
 	require.NoError(t, err)
+	// SetOutput waits for in-flight log writes and keeps workers from changing the buffer.
+	log.SetOutput(origLogOutput)
 	assert.Contains(t, logOutput.String(), "auxiliary Unix listener")
 	assert.Contains(t, logOutput.String(), "synthetic auxiliary bind failure")
 
@@ -549,7 +605,7 @@ func TestServerSocketActivationSkipsAuxiliaryListener(t *testing.T) {
 	testenv.SetDataDir(t)
 	setShortRuntimeDir(t)
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	endpoint := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
 	origSystemd := getSystemdListenerForServer
@@ -595,11 +651,7 @@ func TestNewServerAllowUnsafeAgents(t *testing.T) {
 
 		_ = NewServer(db, cfg, "")
 
-		if agent.AllowUnsafeAgents() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected AllowUnsafeAgents to be false when config is nil")
-		}
+		assert.False(t, agent.AllowUnsafeAgents(), "expected AllowUnsafeAgents to be false when config is nil")
 	})
 
 	t.Run("config false sets agent state false", func(t *testing.T) {
@@ -615,11 +667,7 @@ func TestNewServerAllowUnsafeAgents(t *testing.T) {
 
 		_ = NewServer(db, cfg, "")
 
-		if agent.AllowUnsafeAgents() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected AllowUnsafeAgents to be false when config is false")
-		}
+		assert.False(t, agent.AllowUnsafeAgents(), "expected AllowUnsafeAgents to be false when config is false")
 	})
 
 	t.Run("config true sets agent state true", func(t *testing.T) {
@@ -635,11 +683,7 @@ func TestNewServerAllowUnsafeAgents(t *testing.T) {
 
 		_ = NewServer(db, cfg, "")
 
-		if !agent.AllowUnsafeAgents() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected AllowUnsafeAgents to be true when config is true")
-		}
+		assert.True(t, agent.AllowUnsafeAgents(), "expected AllowUnsafeAgents to be true when config is true")
 	})
 }
 
@@ -648,27 +692,15 @@ func TestNewServerAllowUnsafeAgents(t *testing.T) {
 func seedRepoWithJobs(t *testing.T, db *storage.DB, repoPath string, jobCount int, shaPrefix string) (*storage.Repo, []*storage.ReviewJob) {
 	t.Helper()
 	repo, err := db.GetOrCreateRepo(repoPath)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo failed")
 
 	var jobs []*storage.ReviewJob
 	for i := range jobCount {
 		sha := fmt.Sprintf("%ssha%c", shaPrefix, 'a'+i)
 		commit, err := db.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetOrCreateCommit failed: %v", err)
-		}
+		require.NoError(t, err, "GetOrCreateCommit failed")
 		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Agent: "test"})
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "EnqueueJob failed: %v", err)
-		}
+		require.NoError(t, err, "EnqueueJob failed")
 		jobs = append(jobs, job)
 	}
 	return repo, jobs
@@ -677,108 +709,39 @@ func seedRepoWithJobs(t *testing.T, db *storage.DB, repoPath string, jobCount in
 // setJobBranch directly updates a job's branch in the DB (for test setup).
 func setJobBranch(t *testing.T, db *storage.DB, jobID int64, branch string) {
 	t.Helper()
-	if _, err := db.Exec("UPDATE review_jobs SET branch = ? WHERE id = ?", branch, jobID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "setJobBranch failed: %v", err)
-	}
+	_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = ? WHERE id = ?", branch, jobID)
+	require.NoError(t, err)
 }
 
-func TestGetMachineID_CachingBehavior(t *testing.T) {
-	t.Run("caches valid machine ID", func(t *testing.T) {
-		server, _, _ := newTestServer(t)
+func TestGetMachineID(t *testing.T) {
+	t.Run("returns database machine ID", func(t *testing.T) {
+		server, db, _ := newTestServer(t)
 
-		// First call should fetch from DB and cache
 		id1 := server.getMachineID()
-		if id1 == "" {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected non-empty machine ID on first call")
-		}
-
-		// Second call should return cached value
-		id2 := server.getMachineID()
-		if id2 != id1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected cached value %q, got %q", id1, id2)
-		}
-
-		// Verify internal state is cached
-		server.machineIDMu.Lock()
-		cachedID := server.machineID
-		server.machineIDMu.Unlock()
-		if cachedID != id1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected internal machineID to be %q, got %q", id1, cachedID)
-		}
+		require.NotNil(t, id1, "Expected non-empty machine ID on first call")
+		assert.NotEqual(t, uuid.Nil(), *id1)
+		want, err := db.GetMachineID()
+		require.NoError(t, err)
+		assert.Equal(t, want, *id1)
 	})
 
-	t.Run("error then success caches on success", func(t *testing.T) {
-		// This tests the error→success retry path:
-		// 1. First call fails (DB closed) → returns empty, not cached
-		// 2. DB replaced with working one
-		// 3. Second call succeeds → returns valid ID and caches it
+	t.Run("omits nil UUID", func(t *testing.T) {
+		server, db, _ := newTestServer(t)
+		_, err := db.ExecContext(t.Context(), "UPDATE sync_state SET value = ? WHERE key = ?", uuid.Nil(), storage.SyncStateMachineID)
+		require.NoError(t, err)
 
-		server, db, tmpDir := newTestServer(t)
+		assert.Nil(t, server.getMachineID())
+	})
+
+	t.Run("returns nil on database error", func(t *testing.T) {
+		server, db, _ := newTestServer(t)
 
 		// Close the DB to simulate error condition
-		db.Close()
+		require.NoError(t, db.Close())
 
-		// First call should return empty since DB is closed
+		// The uncached lookup fails because the DB is closed.
 		id1 := server.getMachineID()
-		if id1 != "" {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected empty machine ID on error, got %q", id1)
-		}
-
-		// Verify nothing was cached
-		server.machineIDMu.Lock()
-		if server.machineID != "" {
-			server.machineIDMu.Unlock()
-			require.Condition(t, func() bool {
-				return false
-			}, "Should not cache on error")
-		}
-		server.machineIDMu.Unlock()
-
-		// "Fix" the error by opening a new DB and replacing it
-		newDB, err := storage.Open(filepath.Join(tmpDir, "reviews.db"))
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Failed to reopen DB: %v", err)
-		}
-		t.Cleanup(func() { newDB.Close() })
-		server.db = newDB
-
-		// Second call should succeed and cache
-		id2 := server.getMachineID()
-		if id2 == "" {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected non-empty machine ID after DB recovery")
-		}
-
-		// Verify it's now cached
-		server.machineIDMu.Lock()
-		cachedID := server.machineID
-		server.machineIDMu.Unlock()
-		if cachedID != id2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected cached ID %q, got %q", id2, cachedID)
-		}
-
-		// Third call should return cached value
-		id3 := server.getMachineID()
-		if id3 != id2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected cached ID %q on third call, got %q", id2, id3)
-		}
+		require.Nil(t, id1, "Expected empty machine ID on error")
 	})
 }
 
@@ -791,6 +754,11 @@ func TestParseDuration(t *testing.T) {
 		{"7d", 7 * 24 * time.Hour, false},
 		{"24h", 24 * time.Hour, false},
 		{"2w", 14 * 24 * time.Hour, false},
+		{"106751d", 106751 * 24 * time.Hour, false},
+		{"106752d", 0, true},
+		{"999999d", 0, true},
+		{"2562048h", 0, true},
+		{"15251w", 0, true},
 		{"1d", 24 * time.Hour, false},
 		// Error cases
 		{"", 0, true},
@@ -802,58 +770,41 @@ func TestParseDuration(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			got, err := parseDuration(tt.input)
+			got, err := ParseReportDuration(tt.input)
 			if tt.err {
 				if err == nil {
-					t.Errorf("parseDuration(%q) expected error, got %v", tt.input, got)
+					t.Errorf("ParseReportDuration(%q) expected error, got %v", tt.input, got)
 				}
 				return
 			}
 			if err != nil {
-				t.Errorf("parseDuration(%q) unexpected error: %v", tt.input, err)
+				t.Errorf("ParseReportDuration(%q) unexpected error: %v", tt.input, err)
 				return
 			}
 			if got != tt.want {
-				t.Errorf("parseDuration(%q) = %v, want %v", tt.input, got, tt.want)
+				t.Errorf("ParseReportDuration(%q) = %v, want %v", tt.input, got, tt.want)
 			}
 		})
 	}
 }
 
 func TestServerStop_StopsCIPoller(t *testing.T) {
-	server, db, _ := newTestServer(t)
-
-	cfg := config.DefaultConfig()
-	cfg.CI.Enabled = true
-	cfg.CI.PollInterval = "1h"
-
-	poller := NewCIPoller(db, NewStaticConfig(cfg), server.Broadcaster())
-	if err := poller.Start(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Start poller: %v", err)
-	}
-
-	healthy, _ := poller.HealthCheck()
-	if !healthy {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected poller running after Start")
-	}
-
-	server.SetCIPoller(poller)
-	if err := server.Stop(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Server.Stop: %v", err)
-	}
-
-	healthy, msg := poller.HealthCheck()
-	if healthy {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected poller stopped after Server.Stop, got (%v, %q)", healthy, msg)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		server, db, _ := newTestServer(t)
+		cfg := config.DefaultConfig()
+		cfg.CI.Enabled = true
+		cfg.CI.PollInterval = "1h"
+		poller := NewCIPoller(db, NewStaticConfig(cfg), server.Broadcaster())
+		require.NoError(t, poller.Start())
+		synctest.Wait()
+		healthy, _ := poller.HealthCheck()
+		assert.True(t, healthy)
+		server.SetCIPoller(poller)
+		require.NoError(t, server.Stop())
+		healthy, msg := poller.HealthCheck()
+		assert.False(t, healthy)
+		assert.Equal(t, "not running", msg)
+	})
 }
 
 func TestCostOptionsFromInput(t *testing.T) {
@@ -901,10 +852,10 @@ func TestServerServesPprof(t *testing.T) {
 	server, _, _ := newTestServer(t)
 
 	index := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(index, httptest.NewRequest(http.MethodGet, "/debug/pprof/", nil))
+	server.httpServer.Handler.ServeHTTP(index, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/pprof/", nil))
 	assert.Equal(http.StatusOK, index.Code)
 
 	heap := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(heap, httptest.NewRequest(http.MethodGet, "/debug/pprof/heap", nil))
+	server.httpServer.Handler.ServeHTTP(heap, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/pprof/heap", nil))
 	assert.Equal(http.StatusOK, heap.Code)
 }

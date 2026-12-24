@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,6 +74,25 @@ func ParseReasoningLevel(s string) ReasoningLevel {
 	}
 }
 
+// reasoningEffort maps levels to the effort values shared by Claude, Grok, and Muse.
+// An empty value leaves the agent's default in effect.
+func reasoningEffort(level ReasoningLevel) string {
+	switch level {
+	case ReasoningMaximum, ReasoningMax:
+		return "max"
+	case ReasoningXHigh:
+		return "xhigh"
+	case ReasoningThorough, ReasoningHigh:
+		return "high"
+	case ReasoningMedium:
+		return "medium"
+	case ReasoningFast, ReasoningLow:
+		return "low"
+	default:
+		return ""
+	}
+}
+
 // Agent defines the interface for code review agents
 type Agent interface {
 	// Name returns the agent identifier (e.g., "codex", "claude-code")
@@ -105,6 +123,23 @@ type Agent interface {
 	CommandLine() string
 }
 
+type planningCommandLineProvider interface {
+	PlanningCommandLine() string
+}
+
+// CommandLineForPlanning returns the representative command line used for a
+// read-only planning pass, without applying the global unsafe-agent override.
+func CommandLineForPlanning(a Agent) string {
+	planningAgent := a.WithAgentic(false)
+	if sessionAgent, ok := planningAgent.(SessionAgent); ok {
+		planningAgent = sessionAgent.WithSessionID("")
+	}
+	if provider, ok := planningAgent.(planningCommandLineProvider); ok {
+		return provider.PlanningCommandLine()
+	}
+	return planningAgent.CommandLine()
+}
+
 // CommandAgent is an agent that uses an external command
 type CommandAgent interface {
 	Agent
@@ -124,6 +159,14 @@ type SessionAgent interface {
 	WithSessionID(sessionID string) Agent
 }
 
+// SessionResumeChecker is implemented by session agents that can tell, before
+// running, whether a session can be resumed in a directory. CheckSessionResume
+// returns nil when it can and otherwise the reason it cannot. It works on an
+// agent not bound to a session because the session id is an argument.
+type SessionResumeChecker interface {
+	CheckSessionResume(sessionID, dir string) error
+}
+
 // SupportsSessionResume reports whether the registered agent can consume a
 // prior session ID. Unknown agents are not resumable.
 func SupportsSessionResume(name string) bool {
@@ -133,12 +176,6 @@ func SupportsSessionResume(name string) bool {
 	}
 	_, ok := a.(SessionAgent)
 	return ok
-}
-
-// SynthesisAgent is implemented by agents that can combine review outputs
-// without wrapping the prompt as a code-review request.
-type SynthesisAgent interface {
-	Synthesize(ctx context.Context, prompt string, output io.Writer) (result string, err error)
 }
 
 // Registry holds available agents
@@ -264,69 +301,7 @@ func IsAvailable(name string) bool {
 // before the hardcoded fallback chain. This lets callers honor
 // default_backup_agent config without changing the global chain order.
 func GetAvailable(preferred string, backups ...string) (Agent, error) {
-	// Resolve alias upfront for consistent comparisons
-	preferred = resolveAlias(preferred)
-
-	// Reject unknown agent names (typos, config mistakes).
-	// Known-but-unavailable agents still fall back below.
-	if preferred != "" {
-		registryMu.RLock()
-		_, ok := registry[preferred]
-		registryMu.RUnlock()
-		if !ok {
-			known := Available()
-			sort.Strings(known)
-			return nil, &UnknownAgentError{
-				Name:  preferred,
-				Known: known,
-			}
-		}
-	}
-
-	// Try preferred agent first
-	if preferred != "" && IsAvailable(preferred) {
-		a, _ := Get(preferred)
-		return applyResolvedCommand(a), nil
-	}
-
-	// Try backup agents before the hardcoded fallback chain.
-	for _, b := range backups {
-		b = resolveAlias(b)
-		if b == "" || b == preferred {
-			continue
-		}
-		registryMu.RLock()
-		_, ok := registry[b]
-		registryMu.RUnlock()
-		if ok && IsAvailable(b) {
-			a, _ := Get(b)
-			return applyResolvedCommand(a), nil
-		}
-	}
-
-	for _, name := range fallbackAgentOrder {
-		if name != preferred && IsAvailable(name) {
-			a, _ := Get(name)
-			return applyResolvedCommand(a), nil
-		}
-	}
-
-	// List what's actually available for error message (exclude test agent)
-	var available []string
-	registryMu.RLock()
-	for name := range registry {
-		if name != "test" && IsAvailable(name) {
-			available = append(available, name)
-		}
-	}
-	registryMu.RUnlock()
-
-	if len(available) == 0 {
-		return nil, fmt.Errorf("no agents available (install one of: %s)\nYou may need to run 'roborev daemon restart' from a shell that has access to your agents", strings.Join(installHintAgentNames(), ", "))
-	}
-
-	a, _ := Get(available[0])
-	return applyResolvedCommand(a), nil
+	return resolveAgent(nil, nil, preferred, backups, resolveAllowFallback)
 }
 
 func firstAvailableCommand(a CommandAgent) string {
@@ -394,17 +369,11 @@ func applyResolvedCommand(a Agent) Agent {
 	if command == "" || command == ca.CommandName() {
 		return a
 	}
-	spec, ok := agentSpecsByName[resolveAlias(a.Name())]
-	if !ok || spec.CloneWithCommand == nil {
+	cloner, ok := a.(commandCloner)
+	if !ok {
 		return a
 	}
-	resolved := spec.CloneWithCommand(a, command)
-	if gemini, ok := resolved.(*GeminiAgent); ok {
-		clone := *gemini
-		clone.CommandAuto = true
-		return &clone
-	}
-	return resolved
+	return cloner.WithCommand(command)
 }
 
 // syncWriter wraps an io.Writer with mutex protection for concurrent writes.

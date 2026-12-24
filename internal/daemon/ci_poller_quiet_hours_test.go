@@ -80,7 +80,7 @@ func TestCIPollerProcessPR_QuietHoursThrottlesBypassUser(t *testing.T) {
 	}
 
 	// First push — no prior review, reviewed immediately even in the window.
-	err := h.Poller.processPR(context.Background(), "acme/api", pr("first-sha"), h.Cfg)
+	err := h.Poller.processPR(t.Context(), "acme/api", pr("first-sha"), h.Cfg)
 	require.NoError(t, err, "first processPR")
 	assert.True(h.hasPanel(t, "acme/api", 90, "first-sha"), "first review is never blocked")
 
@@ -94,7 +94,7 @@ func TestCIPollerProcessPR_QuietHoursThrottlesBypassUser(t *testing.T) {
 
 	// Second push within the quiet interval — throttled despite bypass.
 	captured := h.CaptureCommitStatuses()
-	err = h.Poller.processPR(context.Background(), "acme/api", pr("second-sha"), h.Cfg)
+	err = h.Poller.processPR(t.Context(), "acme/api", pr("second-sha"), h.Cfg)
 	require.NoError(t, err, "second processPR")
 	assert.False(h.hasPanel(t, "acme/api", 90, "second-sha"),
 		"quiet hours must throttle bypass users")
@@ -114,27 +114,39 @@ func TestCIPollerProcessPR_QuietHoursThrottlesBypassUser(t *testing.T) {
 		"member must not be canceled")
 }
 
-func TestCIPollerProcessPR_QuietHoursBypassSkipsQuietThrottle(t *testing.T) {
-	now := time.Now()
-	h := newQuietHoursHarness(t, "1h", []string{"trusted-user"}, now)
-	h.Cfg.CI.QuietHours.BypassUsers = []string{"TRUSTED-USER"}
-	h.Poller.quietHours = quietWindow(t, now, "1h", true)
+func TestCIPollerProcessPR_QuietHoursBypassUserReviewedImmediately(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		quietBypass []string
+		active      bool
+	}{
+		// The quiet-hours bypass list matches the login case-insensitively.
+		{"active window with quiet bypass", []string{"TRUSTED-USER"}, true},
+		{"inactive window keeps throttle bypass", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			h := newQuietHoursHarness(t, "1h", []string{"trusted-user"}, now)
+			h.Cfg.CI.QuietHours.BypassUsers = tc.quietBypass
+			h.Poller.quietHours = quietWindow(t, now, "1h", tc.active)
 
-	pr := func(sha string) ghPR {
-		return ghPR{
-			Number: 98, HeadRefOid: sha, BaseRefName: "main",
-			Author: ghPRAuthor{Login: "trusted-user"},
-		}
+			pr := func(sha string) ghPR {
+				return ghPR{
+					Number: 98, HeadRefOid: sha, BaseRefName: "main",
+					Author: ghPRAuthor{Login: "trusted-user"},
+				}
+			}
+
+			err := h.Poller.processPR(t.Context(), "acme/api", pr("first-sha"), h.Cfg)
+			require.NoError(t, err, "first processPR")
+			require.True(t, h.hasPanel(t, "acme/api", 98, "first-sha"))
+
+			err = h.Poller.processPR(t.Context(), "acme/api", pr("second-sha"), h.Cfg)
+			require.NoError(t, err, "second processPR")
+			assert.True(t, h.hasPanel(t, "acme/api", 98, "second-sha"),
+				"bypass user should be reviewed immediately")
+		})
 	}
-
-	err := h.Poller.processPR(context.Background(), "acme/api", pr("first-sha"), h.Cfg)
-	require.NoError(t, err, "first processPR")
-	require.True(t, h.hasPanel(t, "acme/api", 98, "first-sha"))
-
-	err = h.Poller.processPR(context.Background(), "acme/api", pr("second-sha"), h.Cfg)
-	require.NoError(t, err, "second processPR")
-	assert.True(t, h.hasPanel(t, "acme/api", 98, "second-sha"),
-		"author bypassing both throttle layers should be reviewed immediately")
 }
 
 func TestCIPollerProcessPR_QuietHoursBypassPreservesBaseThrottle(t *testing.T) {
@@ -150,11 +162,11 @@ func TestCIPollerProcessPR_QuietHoursBypassPreservesBaseThrottle(t *testing.T) {
 		}
 	}
 
-	err := h.Poller.processPR(context.Background(), "acme/api", pr("first-sha"), h.Cfg)
+	err := h.Poller.processPR(t.Context(), "acme/api", pr("first-sha"), h.Cfg)
 	require.NoError(t, err, "first processPR")
 	require.True(t, h.hasPanel(t, "acme/api", 99, "first-sha"))
 
-	err = h.Poller.processPR(context.Background(), "acme/api", pr("second-sha"), h.Cfg)
+	err = h.Poller.processPR(t.Context(), "acme/api", pr("second-sha"), h.Cfg)
 	require.NoError(t, err, "second processPR")
 	assert.False(t, h.hasPanel(t, "acme/api", 99, "second-sha"),
 		"quiet-hours bypass must not bypass the ordinary throttle")
@@ -180,11 +192,11 @@ func TestCIPollerProcessPR_QuietHoursElapsedBaseKeepsPanel(t *testing.T) {
 		}
 	}
 
-	err := h.Poller.processPR(context.Background(), "acme/api", pr("first-sha"), h.Cfg)
+	err := h.Poller.processPR(t.Context(), "acme/api", pr("first-sha"), h.Cfg)
 	require.NoError(t, err, "first processPR")
 	require.True(t, h.hasPanel(t, "acme/api", 93, "first-sha"))
 
-	err = h.Poller.processPR(context.Background(), "acme/api", pr("second-sha"), h.Cfg)
+	err = h.Poller.processPR(t.Context(), "acme/api", pr("second-sha"), h.Cfg)
 	require.NoError(t, err, "second processPR")
 	assert.False(h.hasPanel(t, "acme/api", 93, "second-sha"),
 		"quiet-hours interval must still throttle after the base interval elapses")
@@ -192,29 +204,6 @@ func TestCIPollerProcessPR_QuietHoursElapsedBaseKeepsPanel(t *testing.T) {
 	active, err := h.DB.GetActivePanelsForPR("acme/api", 93)
 	require.NoError(t, err)
 	assert.Len(active, 1, "in-flight panel must survive a quiet-hours-only deferral")
-}
-
-func TestCIPollerProcessPR_QuietHoursInactiveKeepsBypass(t *testing.T) {
-	now := time.Now()
-	h := newQuietHoursHarness(t, "1h", []string{"wesm"}, now)
-	h.Poller.quietHours = quietWindow(t, now, "1h", false)
-
-	pr := func(sha string) ghPR {
-		return ghPR{
-			Number: 91, HeadRefOid: sha, BaseRefName: "main",
-			Author: ghPRAuthor{Login: "wesm"},
-		}
-	}
-
-	err := h.Poller.processPR(context.Background(), "acme/api", pr("first-sha"), h.Cfg)
-	require.NoError(t, err, "first processPR")
-	require.True(t, h.hasPanel(t, "acme/api", 91, "first-sha"))
-
-	// Outside the window, bypass users keep their existing behavior.
-	err = h.Poller.processPR(context.Background(), "acme/api", pr("second-sha"), h.Cfg)
-	require.NoError(t, err, "second processPR")
-	assert.True(t, h.hasPanel(t, "acme/api", 91, "second-sha"),
-		"bypass user must not be throttled outside quiet hours")
 }
 
 func TestCIPollerProcessPR_QuietHoursBaseThrottleWins(t *testing.T) {
@@ -233,11 +222,11 @@ func TestCIPollerProcessPR_QuietHoursBaseThrottleWins(t *testing.T) {
 		}
 	}
 
-	err := h.Poller.processPR(context.Background(), "acme/api", pr("first-sha"), h.Cfg)
+	err := h.Poller.processPR(t.Context(), "acme/api", pr("first-sha"), h.Cfg)
 	require.NoError(t, err, "first processPR")
 	assert.True(h.hasPanel(t, "acme/api", 92, "first-sha"))
 
-	err = h.Poller.processPR(context.Background(), "acme/api", pr("second-sha"), h.Cfg)
+	err = h.Poller.processPR(t.Context(), "acme/api", pr("second-sha"), h.Cfg)
 	require.NoError(t, err, "second processPR")
 	assert.False(h.hasPanel(t, "acme/api", 92, "second-sha"),
 		"base throttle interval must still apply when longer than the quiet interval")
@@ -265,9 +254,9 @@ func TestCIPollerProcessPR_QuietHoursSnapshotPostsAfterHeadAdvance(t *testing.T)
 
 	// First push starts a panel; the second is deferred by quiet hours only
 	// and must flag the retained panel to post despite the HEAD advance.
-	err := h.Poller.processPR(context.Background(), "acme/api", pr("first-sha"), h.Cfg)
+	err := h.Poller.processPR(t.Context(), "acme/api", pr("first-sha"), h.Cfg)
 	require.NoError(t, err, "first processPR")
-	err = h.Poller.processPR(context.Background(), "acme/api", pr("second-sha"), h.Cfg)
+	err = h.Poller.processPR(t.Context(), "acme/api", pr("second-sha"), h.Cfg)
 	require.NoError(t, err, "second processPR")
 
 	panel, err := h.DB.GetCIPanelByPRSHA("acme/api", 94, "first-sha")
@@ -297,99 +286,72 @@ func TestCIPollerProcessPR_QuietHoursSnapshotPostsAfterHeadAdvance(t *testing.T)
 // goroutine race: the event listener loads the panel row, then a concurrent
 // quiet-hours poll flags allow_stale_post, then posting proceeds. The
 // posting path must re-read the row under the claim and post the snapshot
-// instead of retiring on the stale in-memory flag.
+// instead of retiring on the stale in-memory flag. In the narrowest
+// interleaving the flag lands during the GitHub target lookup, after any row
+// (re)load, so stale-head retirement must be the atomic
+// retire-unless-flagged statement.
 func TestCIPollerQuietHoursFlagSetAfterRowLoadStillPosts(t *testing.T) {
-	assert := assert.New(t)
-	now := time.Now()
-	h := newQuietHoursHarness(t, "0", []string{"wesm"}, now)
-	h.Poller.quietHours = quietWindow(t, now, "1h", true)
-	comments := h.CaptureComments()
+	for _, tc := range []struct {
+		name string
+		// duringLookup marks the panel while the posting goroutine is inside
+		// the target lookup, after every load the posting path does.
+		duringLookup bool
+	}{
+		{"after the row load", false},
+		{"during the target lookup", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			now := time.Now()
+			h := newQuietHoursHarness(t, "0", []string{"wesm"}, now)
+			h.Poller.quietHours = quietWindow(t, now, "1h", true)
+			comments := h.CaptureComments()
 
-	err := h.Poller.processPR(context.Background(), "acme/api",
-		ghPR{
-			Number: 95, HeadRefOid: "first-sha", BaseRefName: "main",
-			Author: ghPRAuthor{Login: "wesm"},
-		}, h.Cfg)
-	require.NoError(t, err, "first processPR")
+			err := h.Poller.processPR(t.Context(), "acme/api",
+				ghPR{
+					Number: 95, HeadRefOid: "first-sha", BaseRefName: "main",
+					Author: ghPRAuthor{Login: "wesm"},
+				}, h.Cfg)
+			require.NoError(t, err, "first processPR")
 
-	panel, err := h.DB.GetCIPanelByPRSHA("acme/api", 95, "first-sha")
-	require.NoError(t, err)
-	members, err := h.DB.GetPanelMembers(panel.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	h.markJobDoneWithReview(t, members[0].ID, "codex", "Snapshot finding")
-	synth, err := h.DB.GetSynthesisJob(panel.PanelRunUUID)
-	require.NoError(t, err)
-	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nsnapshot findings")
+			panel, err := h.DB.GetCIPanelByPRSHA("acme/api", 95, "first-sha")
+			require.NoError(t, err)
+			members, err := h.DB.GetPanelMembers(panel.PanelRunUUID)
+			require.NoError(t, err)
+			require.Len(t, members, 1)
+			h.markJobDoneWithReview(t, members[0].ID, "codex", "Snapshot finding")
+			synth, err := h.DB.GetSynthesisJob(panel.PanelRunUUID)
+			require.NoError(t, err)
+			h.completeSynthesisWithReview(t, synth.ID, "## Combined\nsnapshot findings")
 
-	// Load the row as the event listener would, BEFORE the marking poll.
-	staleRow, err := h.DB.GetCIPanelBySynthesisJobID(synth.ID)
-	require.NoError(t, err)
-	require.False(t, staleRow.AllowStalePost, "row loaded before the flag is set")
+			// Load the row as the event listener would, before the marking poll.
+			row, err := h.DB.GetCIPanelBySynthesisJobID(synth.ID)
+			require.NoError(t, err)
+			require.False(t, row.AllowStalePost, "row loaded before the flag is set")
 
-	// Concurrent poll marks the panel and the PR advances.
-	marked, err := h.DB.MarkPanelsAllowStalePost("acme/api", 95, "second-sha")
-	require.NoError(t, err)
-	require.Equal(t, int64(1), marked)
-	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-		return panelPostTarget{Open: true, HeadSHA: "second-sha"}, nil
+			// A concurrent poll marks the panel and the PR advances.
+			mark := func() {
+				marked, err := h.DB.MarkPanelsAllowStalePost("acme/api", 95, "second-sha")
+				require.NoError(t, err)
+				require.Equal(t, int64(1), marked)
+			}
+			if !tc.duringLookup {
+				mark()
+			}
+			h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
+				if tc.duringLookup {
+					mark()
+				}
+				return panelPostTarget{Open: true, HeadSHA: "second-sha"}, nil
+			}
+
+			h.Poller.postPanelRun(t.Context(), row)
+
+			require.Len(t, *comments, 1, "posting must honor the flag set after the row was loaded")
+			assert.True(h.panelPostedAt(t, panel.ID), "panel is marked posted")
+			assert.False(h.panelRetiredAt(t, panel.ID), "panel is not retired on the stale in-memory flag")
+		})
 	}
-
-	h.Poller.postPanelRun(context.Background(), staleRow)
-
-	require.Len(t, *comments, 1, "posting must honor the flag set after the row was loaded")
-	assert.True(h.panelPostedAt(t, panel.ID), "panel is marked posted")
-	assert.False(h.panelRetiredAt(t, panel.ID), "panel is not retired on the stale in-memory flag")
-}
-
-// TestCIPollerQuietHoursFlagSetDuringTargetLookupStillPosts covers the
-// narrowest interleaving: the quiet-hours poll marks allow_stale_post while
-// the posting goroutine is inside the GitHub target lookup, after any row
-// (re)load. Stale-head retirement must be the atomic retire-unless-flagged
-// statement, so the marking winning the race turns the outcome into a
-// posted snapshot instead of a lost review.
-func TestCIPollerQuietHoursFlagSetDuringTargetLookupStillPosts(t *testing.T) {
-	assert := assert.New(t)
-	now := time.Now()
-	h := newQuietHoursHarness(t, "0", []string{"wesm"}, now)
-	h.Poller.quietHours = quietWindow(t, now, "1h", true)
-	comments := h.CaptureComments()
-
-	err := h.Poller.processPR(context.Background(), "acme/api",
-		ghPR{
-			Number: 96, HeadRefOid: "first-sha", BaseRefName: "main",
-			Author: ghPRAuthor{Login: "wesm"},
-		}, h.Cfg)
-	require.NoError(t, err, "first processPR")
-
-	panel, err := h.DB.GetCIPanelByPRSHA("acme/api", 96, "first-sha")
-	require.NoError(t, err)
-	members, err := h.DB.GetPanelMembers(panel.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	h.markJobDoneWithReview(t, members[0].ID, "codex", "Snapshot finding")
-	synth, err := h.DB.GetSynthesisJob(panel.PanelRunUUID)
-	require.NoError(t, err)
-	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nsnapshot findings")
-
-	row, err := h.DB.GetCIPanelBySynthesisJobID(synth.ID)
-	require.NoError(t, err)
-	require.False(t, row.AllowStalePost, "flag unset when posting begins")
-
-	// The concurrent poll marks the panel while the posting goroutine is
-	// inside the target lookup — after every load the posting path does.
-	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-		marked, err := h.DB.MarkPanelsAllowStalePost("acme/api", 96, "second-sha")
-		require.NoError(t, err)
-		require.Equal(t, int64(1), marked, "poll marks the panel mid-lookup")
-		return panelPostTarget{Open: true, HeadSHA: "second-sha"}, nil
-	}
-
-	h.Poller.postPanelRun(context.Background(), row)
-
-	require.Len(t, *comments, 1, "flag set during target lookup must still post the snapshot")
-	assert.True(h.panelPostedAt(t, panel.ID), "panel is marked posted")
-	assert.False(h.panelRetiredAt(t, panel.ID), "panel is not retired on the stale in-memory flag")
 }
 
 // TestCIPollerQuietHoursPanelCompletingDuringStatusStillPosts pins the
@@ -411,7 +373,7 @@ func TestCIPollerQuietHoursPanelCompletingDuringStatusStillPosts(t *testing.T) {
 		}
 	}
 
-	err := h.Poller.processPR(context.Background(), "acme/api", pr("first-sha"), h.Cfg)
+	err := h.Poller.processPR(t.Context(), "acme/api", pr("first-sha"), h.Cfg)
 	require.NoError(t, err, "first processPR")
 
 	panel, err := h.DB.GetCIPanelByPRSHA("acme/api", 97, "first-sha")
@@ -436,12 +398,12 @@ func TestCIPollerQuietHoursPanelCompletingDuringStatusStillPosts(t *testing.T) {
 	h.Poller.setCommitStatusFn = func(_, _, _, desc string) error {
 		if strings.Contains(desc, "Review deferred") && !posted {
 			posted = true
-			h.Poller.postPanelRun(context.Background(), row)
+			h.Poller.postPanelRun(t.Context(), row)
 		}
 		return nil
 	}
 
-	err = h.Poller.processPR(context.Background(), "acme/api", pr("second-sha"), h.Cfg)
+	err = h.Poller.processPR(t.Context(), "acme/api", pr("second-sha"), h.Cfg)
 	require.NoError(t, err, "second processPR")
 
 	require.Len(t, *comments, 1, "panel completing during the deferred-status call must post")

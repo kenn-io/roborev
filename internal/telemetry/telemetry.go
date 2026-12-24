@@ -5,91 +5,235 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"time"
 
-	kittelemetry "go.kenn.io/kit/telemetry"
+	"go.kenn.io/kit/telemetry/posthog"
 
 	"go.kenn.io/roborev/internal/storage"
 )
 
 const (
+	// NotificationTimeout shares the CLI's existing one-second bound with MCP database work.
+	NotificationTimeout = time.Second
+	// ExitWaitLimit caps the CLI, MCP, and TUI exit wait for unfinished reports.
+	ExitWaitLimit        = 50 * time.Millisecond
 	EnabledEnv           = "ROBOREV_TELEMETRY_ENABLED"
-	GenericEnabledEnv    = kittelemetry.GenericTelemetryEnabledEnv
+	GenericEnabledEnv    = posthog.GenericEnabledEnv
 	installIDMetadataKey = "telemetry.install_id"
-	postHogAPIKey        = "phc_AzHd9YvuHR7M5poKzC6eW654d3SgKyBdoQPuwkWhimUf"
+	installedAtKey       = "telemetry.installed_at"
 
-	EventDaemonStarted = "daemon_started"
-	EventDaemonActive  = "daemon_active"
+	EventDaemonStarted      = "daemon_started"
+	EventDaemonActive       = "daemon_active"
+	EventSetupFinished      = "setup_finished"
+	EventAppOpened          = "app_opened"
+	EventSessionEnded       = "session_ended"
+	EventScreenViewed       = "screen_viewed"
+	EventReviewViewed       = "review_viewed"
+	EventFindingFixed       = "finding_fixed"
+	EventReviewClosed       = "review_closed"
+	EventErrorShown         = "error_shown"
+	EventSyncFailed         = "sync_failed"
+	PropertyKind            = "kind"
+	PropertyReason          = "reason"
+	PropertySyncSource      = "sync_source"
+	SyncSourcePostgres      = "postgres"
+	EventSearchEmpty        = "search_empty"
+	EventAgentActive        = "agent_active"
+	EventAgentCallCount     = "agent_call_count"
+	PropertyCallCountBucket = "call_count_bucket"
+
+	PropertyScreen = "screen"
+	// PropertySurface names the interface that sent a usage event.
+	PropertySurface        = "surface"
+	PropertyDurationBucket = "duration_bucket"
+	DurationUnder1m        = "under_1m"
+	Duration1To5m          = "1_to_5m"
+	Duration5To30m         = "5_to_30m"
+	DurationOver30m        = "over_30m"
+	Count0To5              = "0-5"
+	Count6To20             = "6-20"
+	Count21To100           = "21-100"
+	CountOver100           = "over-100"
+	SurfaceWeb             = "web"
+	SurfaceTUI             = "tui"
+	SurfaceCLI             = "cli"
 )
 
-var ErrUnsupportedEvent = kittelemetry.ErrUnsupportedTelemetryEvent
+var ErrUnsupportedEvent = posthog.ErrUnsupportedEvent
 
-type Client = kittelemetry.PostHogClient
+type SendGroup = posthog.SendGroup
 
-type Reporter = kittelemetry.PostHogReporter
+type Client = posthog.Client
+
+type Reporter = posthog.Reporter
 
 type Options struct {
 	Database *storage.DB
 	Version  string
+	// APIKey overrides the PostHog project key. Leave it empty to use the key
+	// that release builds set at link time; builds without one send nothing.
+	APIKey          string
+	Endpoint        string
+	DailyClaimsPath string
+}
+
+func DailyClaimsPath(dbPath string) string {
+	return filepath.Join(filepath.Dir(dbPath), "telemetry-daily.json")
 }
 
 func EnabledFromEnv() bool {
-	return kittelemetry.PostHogTelemetryEnabledFromEnv("ROBOREV")
+	return posthog.EnabledFromEnv("ROBOREV")
 }
 
 func NewReporter(opts Options) (*Reporter, error) {
 	if !EnabledFromEnv() {
-		return DisabledReporter(), nil
+		// An opted-out kit reporter keeps the allowlist, so the capture route can still reject unknown events.
+		return posthog.NewReporter(posthog.Options{EnvPrefix: "ROBOREV"}, allowedEventOptions()...)
 	}
 	if opts.Database == nil {
 		return nil, errors.New("telemetry database is required")
 	}
 
-	distinctID, err := loadOrCreateInstallID(opts.Database)
+	distinctID, installedAt, err := loadOrCreateInstall(opts.Database)
 	if err != nil {
 		return nil, err
 	}
 
-	return kittelemetry.NewPostHogReporter(kittelemetry.PostHogOptions{
-		APIKey:      postHogAPIKey,
+	claims := posthog.NewDailyClaims(opts.DailyClaimsPath)
+	return posthog.NewReporter(posthog.Options{
+		Logger:      slog.New(slog.DiscardHandler),
+		APIKey:      opts.APIKey,
+		Endpoint:    opts.Endpoint,
 		Application: "roborev",
 		EnvPrefix:   "ROBOREV",
 		DistinctID:  distinctID,
+		InstalledAt: installedAt,
 		Version:     opts.Version,
 		Source:      "daemon",
-	}, allowedEventOptions()...)
+	}, append(allowedEventOptions(),
+		posthog.WithDailyEvent(EventScreenViewed, PropertyScreen, claims),
+		posthog.WithDailyEvent(EventReviewViewed, PropertySurface, claims),
+		posthog.WithDailyEvent(EventFindingFixed, PropertySurface, claims),
+		posthog.WithDailyEvent(EventReviewClosed, PropertySurface, claims),
+	)...)
 }
 
 func DisabledReporter() *Reporter {
-	return kittelemetry.DisabledPostHogReporter()
+	return posthog.DisabledReporter()
 }
 
 func NewReporterOrDisabled(opts Options) *Reporter {
 	reporter, err := NewReporter(opts)
 	if err != nil {
-		log.Printf("Warning: telemetry disabled: %v", err)
 		return DisabledReporter()
 	}
 	return reporter
 }
 
-func allowedEventOptions() []kittelemetry.PostHogOption {
-	daemonProperties := []kittelemetry.AllowedTelemetryProperty{
-		kittelemetry.AllowTelemetryProperty("repo_count", kittelemetry.AllowTelemetryNumber),
-		kittelemetry.AllowTelemetryProperty("review_count", kittelemetry.AllowTelemetryNumber),
-		kittelemetry.AllowTelemetryProperty("sync_enabled", kittelemetry.AllowTelemetryBool),
-		kittelemetry.AllowTelemetryProperty("ci_enabled", kittelemetry.AllowTelemetryBool),
-		kittelemetry.AllowTelemetryProperty("auto_design_enabled", kittelemetry.AllowTelemetryBool),
+func allowedEventOptions() []posthog.Option {
+	countBuckets := []string{Count0To5, Count6To20, Count21To100, CountOver100}
+	daemonProperties := []posthog.AllowedProperty{
+		posthog.AllowProperty("repo_count", posthog.AllowStringValues(countBuckets...)),
+		posthog.AllowProperty("review_count", posthog.AllowStringValues(countBuckets...)),
+		posthog.AllowProperty("sync_enabled", posthog.AllowBool),
+		posthog.AllowProperty("ci_enabled", posthog.AllowBool),
+		posthog.AllowProperty("auto_design_enabled", posthog.AllowBool),
 	}
 
-	return []kittelemetry.PostHogOption{
-		kittelemetry.WithAllowedEvent(EventDaemonStarted, daemonProperties...),
-		kittelemetry.WithAllowedEvent(EventDaemonActive, daemonProperties...),
+	actionSurface := posthog.RequireProperty(PropertySurface, posthog.AllowStringValues(SurfaceWeb, SurfaceTUI, SurfaceCLI))
+	return []posthog.Option{
+		posthog.WithAllowedEvent(EventSetupFinished),
+		posthog.WithAllowedEvent(EventReviewViewed, actionSurface),
+		posthog.WithAllowedEvent(EventFindingFixed, posthog.RequireProperty(PropertySurface, posthog.AllowStringValues(SurfaceTUI, SurfaceCLI))),
+		posthog.WithAllowedEvent(EventReviewClosed, actionSurface),
+		posthog.WithAllowedEvent(EventErrorShown, posthog.RequireProperty(PropertySurface, posthog.AllowStringValues(SurfaceWeb, SurfaceTUI)),
+			posthog.RequireProperty(PropertyKind, outcomeValues(EventReviewViewed, EventFindingFixed, EventReviewClosed))),
+		posthog.WithAllowedEvent(EventSyncFailed,
+			posthog.RequireProperty(PropertySyncSource, outcomeValues(SyncSourcePostgres)),
+			posthog.RequireProperty(PropertyReason, outcomeValues("auth", "network", "timeout"))),
+		posthog.WithAllowedEvent(EventSearchEmpty, posthog.RequireProperty(PropertySurface, posthog.AllowStringValues(SurfaceWeb, SurfaceCLI))),
+		posthog.WithAllowedEvent(EventAgentActive,
+			posthog.AllowProperty(PropertyCallCountBucket, posthog.AllowStringValues("1-10"))),
+		posthog.WithAllowedEvent(EventAgentCallCount,
+			posthog.AllowProperty(PropertyCallCountBucket, posthog.AllowStringValues("11-100", CountOver100))),
+		posthog.WithAllowedEvent(EventDaemonStarted, daemonProperties...),
+		posthog.WithAllowedEvent(EventDaemonActive, daemonProperties...),
+		posthog.WithAllowedEvent(EventScreenViewed,
+			posthog.RequireProperty(PropertyScreen, posthog.AllowStringValues(
+				"reviews", "analytics", "settings", "queue", "review", "prompt", "filter", "comment", "commit-msg", "help", "log", "tasks", "worktree-confirm", "patch", "column-options", "release-notes", "rerun-agent")),
+			posthog.AllowProperty(PropertySurface, posthog.AllowStringValues(SurfaceWeb, SurfaceTUI))),
+		posthog.WithAllowedEvent(EventAppOpened,
+			posthog.AllowProperty(PropertySurface, posthog.AllowStringValues(SurfaceWeb, SurfaceTUI, SurfaceCLI))),
+		posthog.WithAllowedEvent(EventSessionEnded,
+			posthog.AllowProperty(PropertySurface, posthog.AllowStringValues(SurfaceWeb, SurfaceTUI)),
+			posthog.AllowProperty(PropertyDurationBucket, posthog.AllowStringValues(DurationUnder1m, Duration1To5m, Duration5To30m, DurationOver30m))),
 	}
 }
 
-func loadOrCreateInstallID(database *storage.DB) (string, error) {
-	return database.GetOrCreateSyncStateValue(installIDMetadataKey, randomInstallID)
+func outcomeValues(values ...string) posthog.PropertyFilter {
+	allowed := posthog.AllowStringValues(values...)
+	return func(value any) (any, bool) {
+		if value, ok := allowed(value); ok {
+			return value, true
+		}
+		return "other", true
+	}
+}
+
+// CountBucket groups totals without sending an exact count.
+func CountBucket(count int) string {
+	switch {
+	case count <= 5:
+		return Count0To5
+	case count <= 20:
+		return Count6To20
+	case count <= 100:
+		return Count21To100
+	default:
+		return CountOver100
+	}
+}
+
+// DurationBucket groups elapsed time without sending an exact duration.
+func DurationBucket(elapsed time.Duration) string {
+	switch {
+	case elapsed < time.Minute:
+		return DurationUnder1m
+	case elapsed < 5*time.Minute:
+		return Duration1To5m
+	case elapsed <= 30*time.Minute:
+		return Duration5To30m
+	default:
+		return DurationOver30m
+	}
+}
+
+// loadOrCreateInstall returns the install ID and when it was created. An ID
+// created before roborev recorded that time returns a zero time, so its
+// events carry no install age.
+func loadOrCreateInstall(database *storage.DB) (string, time.Time, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	id, err := database.GetOrCreateSyncStateValueWith(installIDMetadataKey, randomInstallID,
+		map[string]string{installedAtKey: now})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+
+	stored, err := database.GetSyncState(installedAtKey)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if strings.TrimSpace(stored) == "" {
+		return id, time.Time{}, nil
+	}
+	installedAt, err := time.Parse(time.RFC3339Nano, stored)
+	if err != nil {
+		return id, time.Time{}, nil
+	}
+	return id, installedAt, nil
 }
 
 func randomInstallID() (string, error) {

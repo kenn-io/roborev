@@ -1,53 +1,79 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
+	"uuid"
 )
+
+// ErrReviewChanged means a guarded rebuttal mutation targeted an earlier
+// review version than the one currently stored for the job.
+var ErrReviewChanged = errors.New("review changed since rebuttal was queued")
 
 // GetReviewByJobID finds a review by its job ID
 func (db *DB) GetReviewByJobID(jobID int64) (*Review, error) {
+	return db.getReviewByJobID(jobID, false)
+}
+
+// GetReviewByJobIDWithFindingCounts loads a review and requests its job's
+// nullable finding-count projection for queue ID lookups.
+func (db *DB) GetReviewByJobIDWithFindingCounts(jobID int64) (*Review, error) {
+	return db.getReviewByJobID(jobID, true)
+}
+
+func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review, error) {
 	var r Review
 	var reviewFields reviewScanFields
 	var job ReviewJob
 	var jobFields reviewJobScanFields
 	reviewDestinations := reviewScanDestinations(&r, &reviewFields)
-	jobDestinations := []any{
-		&job.ID, &job.UUID, &job.RepoID, &jobFields.CommitID, &job.GitRef, &jobFields.Branch, &jobFields.CIBaseBranch, &jobFields.SessionID, &jobFields.ResumeSourceUUID, &job.Agent, &job.Reasoning, &job.Status, &jobFields.EnqueuedAt,
-		&jobFields.StartedAt, &jobFields.FinishedAt, &jobFields.WorkerID, &jobFields.Error, &jobFields.Model, &jobFields.Provider, &jobFields.RequestedModel, &jobFields.RequestedProvider, &jobFields.JobType, &jobFields.ReviewType, &jobFields.PatchID,
-		&job.RepoPath, &job.RepoName, &jobFields.CommitSubject, &jobFields.TokenUsage, &jobFields.MinSeverity, &jobFields.BackupAgent, &jobFields.BackupModel,
-		&jobFields.PanelRunUUID, &jobFields.PanelRole, &jobFields.PanelName, &jobFields.PanelMemberName, &jobFields.PanelMemberIndex, &jobFields.PanelMemberConfig, &jobFields.ClaimBlocked,
-	}
+	jobDestinations := jobScanDestinations(&job, &jobFields)
+	diffContentExpr := findingCountsDiffContentExpr(includeFindingCounts)
 	err := db.QueryRow(`
 		SELECT `+reviewSelectColumns+`,
-		       j.id, COALESCE(j.uuid, ''), j.repo_id, j.commit_id, j.git_ref, j.branch, j.ci_base_branch, j.session_id, j.resume_source_job_uuid, j.agent, j.reasoning, j.status, j.enqueued_at,
-		       j.started_at, j.finished_at, j.worker_id, j.error, j.model, j.provider, j.requested_model, j.requested_provider, j.job_type, j.review_type, j.patch_id,
-		       rp.root_path, rp.name, c.subject, j.token_usage, COALESCE(j.min_severity, ''), COALESCE(j.backup_agent, ''), COALESCE(j.backup_model, ''),
-		       COALESCE(j.panel_run_uuid, ''), COALESCE(j.panel_role, ''), COALESCE(j.panel_name, ''), COALESCE(j.panel_member_name, ''), j.panel_member_index, COALESCE(j.panel_member_config_json, ''), COALESCE(j.claim_blocked, 0)
+		       `+jobSelectColumns(jobTextColumns{Prompt: "NULL", Diff: diffContentExpr, Patch: "NULL"})+`
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
-		JOIN repos rp ON rp.id = j.repo_id
+		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id
+		LEFT JOIN job_content jc ON jc.job_id = j.id
 		WHERE rv.job_id = ?
 	`, jobID).Scan(append(reviewDestinations, jobDestinations...)...)
+	if errors.Is(err, sql.ErrNoRows) {
+		var unresolved int
+		archiveErr := db.QueryRow(`SELECT count(*) FROM legacy_reviews WHERE job_id = ? AND resolved_at IS NULL`, jobID).Scan(&unresolved)
+		if archiveErr == nil && unresolved > 0 {
+			return nil, ErrLegacyReviewMigration
+		}
+	}
+
 	if err != nil {
 		return nil, err
 	}
-	applyReviewScan(&r, reviewFields)
+	if err := applyReviewScan(&r, reviewFields); err != nil {
+		return nil, err
+	}
 	applyReviewJobScan(&job, jobFields)
 	if err := db.attachExperimentAssignments(&job); err != nil {
 		return nil, err
 	}
 	applyJobVerdict(&job, reviewFields.VerdictBool, r.Output, r.Output != "")
+	if includeFindingCounts {
+		applyJobFindingCounts(&job, reviewFields.StructuredOutput)
+	}
 
 	r.Job = &job
 
 	return &r, nil
 }
+
+const refReviewSQL = `j.job_type IN ('review','range','dirty','synthesis','compact')
+		  AND COALESCE(j.panel_role, '') != 'member'`
 
 // GetReviewByCommitSHA finds the review for a commit SHA (searches git_ref
 // field). It first resolves the latest review-producing JOB for the ref (newest
@@ -62,16 +88,24 @@ func (db *DB) GetReviewByJobID(jobID int64) (*Review, error) {
 // "no review yet" signal callers already handle — instead of a stale older
 // review.
 func (db *DB) GetReviewByCommitSHA(sha string) (*Review, error) {
+	return db.ReviewByRef(context.Background(), sha, nil)
+}
+
+// ReviewByRef selects the latest canonical job within the requested history.
+// A nil scope preserves global lookup for callers without a checkout.
+func (db *DB) ReviewByRef(ctx context.Context, sha string, ids []int64) (*Review, error) {
+	filter, args := "1=1", []any(nil)
+	if ids != nil {
+		filter, args = repoIDFilter(ids)
+	}
 	var jobID int64
-	err := db.QueryRow(`
+	err := db.QueryRowContext(ctx, `
 		SELECT j.id
 		FROM review_jobs j
-		WHERE j.git_ref = ?
-		  AND j.job_type IN ('review','range','dirty','synthesis','compact')
-		  AND COALESCE(j.panel_role, '') != 'member'
+		WHERE `+filter+` AND j.git_ref = ? AND `+refReviewSQL+`
 		ORDER BY `+sqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
 		LIMIT 1
-	`, sha).Scan(&jobID)
+	`, append(args, sha)...).Scan(&jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -79,121 +113,76 @@ func (db *DB) GetReviewByCommitSHA(sha string) (*Review, error) {
 }
 
 // GetAllReviewsForGitRef returns all reviews for a git ref (commit SHA or range) for re-review context
-func (db *DB) GetAllReviewsForGitRef(gitRef string) ([]Review, error) {
-	rows, err := db.Query(`
+func (db *DB) GetAllReviewsForGitRef(ctx context.Context, gitRef string, ids []int64) ([]Review, error) {
+	filter, args := repoIDFilter(ids)
+	rows, err := db.QueryContext(ctx, `
 		SELECT `+reviewSelectColumns+`
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
-		WHERE j.git_ref = ?
+		WHERE `+filter+` AND j.git_ref = ?
+		  AND `+refReviewSQL+`
+		ORDER BY `+sqliteNormalizedTimestampExpr("rv.created_at")+` ASC, rv.id ASC
+	`, append(args, gitRef)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var reviews []Review
+	for rows.Next() {
+		r, err := scanReview(rows)
+		if err != nil {
+			return nil, err
+		}
+		reviews = append(reviews, r)
+	}
+
+	return reviews, rows.Err()
+}
+
+// RangeReviewCandidate identifies a canonical review row whose ref may be
+// resolved and checked against the range currently being prompted.
+type RangeReviewCandidate struct {
+	JobID  int64
+	GitRef string
+}
+
+// GetRecentRangeReviewCandidates returns canonical range review metadata,
+// newest first. Read it once: OFFSET pages repeatedly join and sort the same
+// history before Git topology can decide which candidates are contained.
+func (db *DB) GetRecentRangeReviewCandidates(ctx context.Context, repoID int64) ([]RangeReviewCandidate, error) {
+	if repoID <= 0 {
+		return nil, nil
+	}
+	ids, err := db.HistoryRepoIDs(ctx, Repo{ID: repoID})
+	if err != nil {
+		return nil, err
+	}
+	filter, args := repoIDFilter(ids)
+	rows, err := db.QueryContext(ctx, `
+		SELECT j.id, j.git_ref
+		FROM reviews rv
+		JOIN review_jobs j ON j.id = rv.job_id
+		WHERE `+filter+`
+		  AND COALESCE(NULLIF(j.job_type, ''), 'review') IN ('review', 'range', 'dirty', 'synthesis', 'compact')
+		  AND j.git_ref LIKE '%..%'
 		  AND COALESCE(j.panel_role, '') != 'member'
-		ORDER BY rv.created_at ASC
-	`, gitRef)
+		ORDER BY `+sqliteNormalizedTimestampExpr("rv.created_at")+` DESC, rv.id DESC
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var reviews []Review
+	var candidates []RangeReviewCandidate
 	for rows.Next() {
-		r, err := scanReview(rows)
-		if err != nil {
+		var candidate RangeReviewCandidate
+		if err := rows.Scan(&candidate.JobID, &candidate.GitRef); err != nil {
 			return nil, err
 		}
-		reviews = append(reviews, r)
+		candidates = append(candidates, candidate)
 	}
-
-	return reviews, rows.Err()
-}
-
-// GetRecentReviewsForRepo returns the N most recent reviews for a repo
-func (db *DB) GetRecentReviewsForRepo(repoID int64, limit int) ([]Review, error) {
-	rows, err := db.Query(`
-		SELECT `+reviewSelectColumns+`
-		FROM reviews rv
-		JOIN review_jobs j ON j.id = rv.job_id
-		WHERE j.repo_id = ?
-		ORDER BY rv.created_at DESC
-		LIMIT ?
-	`, repoID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var reviews []Review
-	for rows.Next() {
-		r, err := scanReview(rows)
-		if err != nil {
-			return nil, err
-		}
-		reviews = append(reviews, r)
-	}
-
-	return reviews, rows.Err()
-}
-
-// FindReusableSessionCandidates returns recent completed jobs with reusable
-// sessions for the same repo, branch, agent, and review type, newest first.
-func (db *DB) FindReusableSessionCandidates(
-	repoID int64, branch, agent, reviewType, worktreePath string, limit int,
-) ([]ReviewJob, error) {
-	if repoID == 0 || branch == "" || agent == "" {
-		return nil, nil
-	}
-	if reviewType == "" {
-		reviewType = "default"
-	}
-	query := `
-		SELECT j.id, j.git_ref, j.session_id, COALESCE(c.sha, '')
-		FROM review_jobs j
-		LEFT JOIN commits c ON c.id = j.commit_id
-		WHERE j.repo_id = ?
-		  AND j.branch = ?
-		  AND j.agent = ?
-		  AND j.status = 'done'
-		  AND COALESCE(NULLIF(j.job_type, ''), 'review') IN ('review', 'range', 'dirty')
-		  AND COALESCE(j.panel_role, '') = ''
-		  AND j.session_id IS NOT NULL
-		  AND j.session_id <> ''
-		  AND COALESCE(NULLIF(j.review_type, ''), 'default') = ?
-		  AND COALESCE(j.worktree_path, '') = ?
-		ORDER BY ` + sqliteNormalizedTimestampExpr("COALESCE(j.finished_at, j.updated_at, j.enqueued_at)") + ` DESC, j.id DESC`
-	baseArgs := []any{repoID, branch, agent, reviewType, worktreePath}
-	if limit <= 0 {
-		jobs, _, err := db.scanReusableSessionCandidates(query, baseArgs, 0)
-		return jobs, err
-	}
-
-	batchSize := max(limit*2, 20)
-
-	var jobs []ReviewJob
-	for offset := 0; len(jobs) < limit; offset += batchSize {
-		batchQuery := query + "\n\t\tLIMIT ? OFFSET ?"
-		batchArgs := append(append([]any{}, baseArgs...), batchSize, offset)
-		batch, scanned, err := db.scanReusableSessionCandidates(batchQuery, batchArgs, limit-len(jobs))
-		if err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, batch...)
-		if scanned < batchSize {
-			break
-		}
-	}
-	return jobs, nil
-}
-
-// FindReusableSessionCandidate returns the newest reusable session candidate.
-func (db *DB) FindReusableSessionCandidate(
-	repoID int64, branch, agent, reviewType, worktreePath string,
-) (*ReviewJob, error) {
-	jobs, err := db.FindReusableSessionCandidates(repoID, branch, agent, reviewType, worktreePath, 1)
-	if err != nil {
-		return nil, err
-	}
-	if len(jobs) == 0 {
-		return nil, nil
-	}
-	return &jobs[0], nil
+	return candidates, rows.Err()
 }
 
 // ReusableSessionQuery is the fully resolved compatibility key for a new
@@ -211,7 +200,8 @@ type ReusableSessionQuery struct {
 	PanelName             string
 	PanelMemberName       string
 	PanelMemberConfigJSON string
-	SourceMachineID       string
+	SourceMachineID       uuid.UUID
+	SessionCLI            string // when set, only sessions created by this CLI
 	CIPRNumber            int
 	Experiment            *ExperimentAssignmentInput
 	Limit                 int
@@ -220,14 +210,14 @@ type ReusableSessionQuery struct {
 // FindCompatibleReusableSessionCandidates returns successful prior reviews
 // whose resolved execution plan and experiment attribution match q.
 func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([]ReviewJob, error) {
-	if q.RepoID == 0 || q.Branch == "" || q.Agent == "" || q.SourceMachineID == "" {
+	if q.RepoID == 0 || q.Branch == "" || q.Agent == "" || q.SourceMachineID == uuid.Nil() {
 		return nil, nil
 	}
 	if q.ReviewType == "" {
 		q.ReviewType = "default"
 	}
 	query := `
-		SELECT j.id, j.uuid, j.git_ref, j.session_id, COALESCE(c.sha, '')
+		SELECT j.id, j.uuid, j.git_ref, j.session_id, COALESCE(j.session_cli, ''), COALESCE(c.sha, '')
 		FROM review_jobs j
 		LEFT JOIN commits c ON c.id = j.commit_id
 		LEFT JOIN experiment_assignments a ON (
@@ -250,6 +240,7 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		  AND COALESCE(NULLIF(j.job_type, ''), 'review') IN ('review', 'range', 'dirty')
 		  AND j.session_id IS NOT NULL
 		  AND j.session_id <> ''
+		  AND j.session_isolated = 0
 		  AND EXISTS (SELECT 1 FROM reviews rv WHERE rv.job_id = j.id)`
 	args := []any{
 		q.RepoID, q.Branch, q.Source, q.Agent, q.Model, q.Provider,
@@ -264,6 +255,10 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		  AND COALESCE(j.panel_member_name, '') = ?
 		  AND COALESCE(j.panel_member_config_json, '') = ?`
 		args = append(args, q.PanelName, q.PanelMemberName, q.PanelMemberConfigJSON)
+	}
+	if q.SessionCLI != "" {
+		query += ` AND COALESCE(j.session_cli, '') = ?`
+		args = append(args, q.SessionCLI)
 	}
 	if q.CIPRNumber > 0 {
 		query += `
@@ -300,7 +295,7 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		var job ReviewJob
 		var sessionID string
 		var commitSHA string
-		if err := rows.Scan(&job.ID, &job.UUID, &job.GitRef, &sessionID, &commitSHA); err != nil {
+		if err := rows.Scan(&job.ID, &job.UUID, &job.GitRef, &sessionID, &job.SessionCLI, &commitSHA); err != nil {
 			return nil, err
 		}
 		target := reusableSessionCandidateTarget(job.GitRef, commitSHA)
@@ -312,40 +307,6 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		jobs = append(jobs, job)
 	}
 	return jobs, rows.Err()
-}
-
-func (db *DB) scanReusableSessionCandidates(query string, args []any, remaining int) ([]ReviewJob, int, error) {
-	rows, err := db.Query(query, args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-
-	var jobs []ReviewJob
-	scanned := 0
-	for rows.Next() {
-		scanned++
-		var job ReviewJob
-		var sessionID string
-		var commitSHA string
-		if err := rows.Scan(&job.ID, &job.GitRef, &sessionID, &commitSHA); err != nil {
-			return nil, 0, err
-		}
-		target := reusableSessionCandidateTarget(job.GitRef, commitSHA)
-		if target == "" {
-			continue
-		}
-		job.SessionID = sessionID
-		job.ReusableSessionTarget = target
-		jobs = append(jobs, job)
-		if remaining > 0 && len(jobs) >= remaining {
-			break
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-	return jobs, scanned, nil
 }
 
 func reusableSessionCandidateTarget(gitRef, commitSHA string) string {
@@ -369,10 +330,10 @@ func (db *DB) MarkReviewClosed(reviewID int64, closed bool) error {
 	if closed {
 		val = 1
 	}
-	now := time.Now().Format(time.RFC3339)
+	now := preciseTimestampAt(time.Now())
 	machineID, _ := db.GetMachineID()
 
-	result, err := db.Exec(`UPDATE reviews SET closed = ?, updated_by_machine_id = ?, updated_at = ? WHERE id = ?`, val, machineID, now, reviewID)
+	result, err := db.Exec(`UPDATE reviews SET closed = ?, updated_by_machine_id = ?, updated_at = ?, synced_at = NULL WHERE id = ?`, val, machineID, now, reviewID)
 	if err != nil {
 		return err
 	}
@@ -388,25 +349,63 @@ func (db *DB) MarkReviewClosed(reviewID int64, closed bool) error {
 
 // MarkReviewClosedByJobID marks a review as closed (or reopened) by job ID
 func (db *DB) MarkReviewClosedByJobID(jobID int64, closed bool) error {
-	val := 0
-	if closed {
-		val = 1
-	}
-	now := time.Now().Format(time.RFC3339)
-	machineID, _ := db.GetMachineID()
+	return db.markReviewClosedByJobID(jobID, nil, closed)
+}
 
-	result, err := db.Exec(`UPDATE reviews SET closed = ?, updated_by_machine_id = ?, updated_at = ? WHERE job_id = ?`, val, machineID, now, jobID)
-	if err != nil {
-		return err
-	}
-	rows, err := result.RowsAffected()
+// MarkReviewClosedByJobIDIfReviewUUID changes the review state only while the
+// job still has the review UUID captured when the operation was requested.
+func (db *DB) MarkReviewClosedByJobIDIfReviewUUID(jobID int64, expectedUUID uuid.UUID, closed bool) error {
+	return db.markReviewClosedByJobID(jobID, &expectedUUID, closed)
+}
+
+func (db *DB) markReviewClosedByJobID(jobID int64, expectedUUID *uuid.UUID, closed bool) error {
+	now := preciseTimestampAt(time.Now())
+	machineID, _ := db.GetMachineID()
+	// This pre-context API has no caller context yet.
+	rows, err := updateReviewClosed(context.Background(), db, jobID, expectedUUID, closed, machineID, now)
 	if err != nil {
 		return err
 	}
 	if rows == 0 {
-		return sql.ErrNoRows
+		if expectedUUID == nil {
+			return sql.ErrNoRows
+		}
+		return db.reviewChangedOrMissing(jobID)
 	}
 	return nil
+}
+
+// updateReviewClosed shares the closure update with compact's completion transaction.
+func updateReviewClosed(ctx context.Context, ex execer, jobID int64, expectedUUID *uuid.UUID, closed bool, machineID uuid.UUID, now string) (int64, error) {
+	val := 0
+	if closed {
+		val = 1
+	}
+	query := `UPDATE reviews SET closed = ?, updated_by_machine_id = ?, updated_at = ?, synced_at = NULL WHERE job_id = ?`
+	args := []any{val, machineID, now, jobID}
+	if expectedUUID != nil {
+		query += ` AND uuid = ?`
+		args = append(args, *expectedUUID)
+	}
+	result, err := ex.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+// reviewChangedOrMissing explains why a review-version-guarded write matched
+// no row: the job has no review (sql.ErrNoRows) or a newer review version
+// replaced the expected one (ErrReviewChanged).
+func (db *DB) reviewChangedOrMissing(jobID int64) error {
+	var exists bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM reviews WHERE job_id = ?)`, jobID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return sql.ErrNoRows
+	}
+	return ErrReviewChanged
 }
 
 // GetJobsWithReviewsByIDs fetches jobs and their reviews in batch for the given job IDs.
@@ -431,16 +430,13 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 	// contains the integer IDs, which are passed to the DB driver for parameterization.
 	// This prevents user-controlled input from being part of the SQL query string itself.
 	jobQuery := fmt.Sprintf(`
-		SELECT j.id, COALESCE(j.uuid, ''), j.repo_id, j.commit_id, j.git_ref, j.branch, j.ci_base_branch, j.session_id, j.resume_source_job_uuid, j.agent, j.reasoning, j.status, j.enqueued_at,
-		       j.started_at, j.finished_at, j.worker_id, j.error, COALESCE(j.agentic, 0),
-		       r.root_path, r.name, c.subject, j.model, j.job_type, j.review_type, COALESCE(j.min_severity, ''),
-		       COALESCE(j.backup_agent, ''), COALESCE(j.backup_model, ''),
-		       COALESCE(j.panel_run_uuid, ''), COALESCE(j.panel_role, ''), COALESCE(j.panel_name, ''), COALESCE(j.panel_member_name, ''), j.panel_member_index, COALESCE(j.panel_member_config_json, ''), COALESCE(j.claim_blocked, 0)
+		SELECT %s
 		FROM review_jobs j
 		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id
+		LEFT JOIN job_content jc ON jc.job_id = j.id
 		WHERE j.id IN (%s)
-	`, inClause)
+	`, jobSelectColumns(jobTextNone), inClause)
 
 	rows, err := db.Query(jobQuery, args...)
 	if err != nil {
@@ -452,12 +448,7 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 	for rows.Next() {
 		var j ReviewJob
 		var fields reviewJobScanFields
-
-		if err := rows.Scan(&j.ID, &j.UUID, &j.RepoID, &fields.CommitID, &j.GitRef, &fields.Branch, &fields.CIBaseBranch, &fields.SessionID, &fields.ResumeSourceUUID, &j.Agent, &j.Reasoning, &j.Status, &fields.EnqueuedAt,
-			&fields.StartedAt, &fields.FinishedAt, &fields.WorkerID, &fields.Error, &fields.Agentic,
-			&j.RepoPath, &j.RepoName, &fields.CommitSubject, &fields.Model, &fields.JobType, &fields.ReviewType, &fields.MinSeverity,
-			&fields.BackupAgent, &fields.BackupModel,
-			&fields.PanelRunUUID, &fields.PanelRole, &fields.PanelName, &fields.PanelMemberName, &fields.PanelMemberIndex, &fields.PanelMemberConfig, &fields.ClaimBlocked); err != nil {
+		if err := rows.Scan(jobScanDestinations(&j, &fields)...); err != nil {
 			return nil, fmt.Errorf("scan job: %w", err)
 		}
 		applyReviewJobScan(&j, fields)
@@ -509,18 +500,6 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 	return result, nil
 }
 
-// GetReviewByID finds a review by its ID
-func (db *DB) GetReviewByID(reviewID int64) (*Review, error) {
-	r, err := scanReview(db.QueryRow(`
-		SELECT `+reviewSelectColumns+`
-		FROM reviews rv WHERE rv.id = ?
-	`, reviewID))
-	if err != nil {
-		return nil, err
-	}
-	return &r, nil
-}
-
 const (
 	ResponseSourceLocal         = "local"
 	ResponseSourceRemoteBrowser = "browser_remote"
@@ -556,13 +535,13 @@ func (db *DB) AddComment(commitID int64, responder, response string) (*Response,
 // AddCommentWithSource adds a legacy commit comment with explicit provenance.
 func (db *DB) AddCommentWithSource(commitID int64, responder, response, source string) (*Response, error) {
 	source = normalizeResponseSource(source)
-	uuid := GenerateUUID()
+	responseUUID := uuid.New()
 	machineID, _ := db.GetMachineID()
 	now := time.Now()
 	nowStr := now.Format(time.RFC3339)
 
 	result, err := db.Exec(`INSERT INTO responses (commit_id, responder, response, source, uuid, source_machine_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		commitID, responder, response, source, uuid, machineID, nowStr)
+		commitID, responder, response, source, responseUUID, machineID, nowStr)
 	if err != nil {
 		return nil, err
 	}
@@ -575,8 +554,8 @@ func (db *DB) AddCommentWithSource(commitID int64, responder, response, source s
 		Response:        response,
 		Source:          source,
 		CreatedAt:       now,
-		UUID:            uuid,
-		SourceMachineID: machineID,
+		UUID:            &responseUUID,
+		SourceMachineID: &machineID,
 	}, nil
 }
 
@@ -589,26 +568,53 @@ func (db *DB) AddCommentToJob(jobID int64, responder, response string) (*Respons
 
 // AddCommentToJobWithSource adds a job comment with explicit provenance.
 func (db *DB) AddCommentToJobWithSource(jobID int64, responder, response, source string) (*Response, error) {
-	source = normalizeResponseSource(source)
-	// Verify job exists first to return proper 404 instead of FK violation or orphaned row
-	var exists int
-	err := db.QueryRow(`SELECT 1 FROM review_jobs WHERE id = ?`, jobID).Scan(&exists)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, sql.ErrNoRows // Job not found
-		}
-		return nil, err
-	}
+	return db.addCommentToJob(jobID, nil, responder, response, source)
+}
 
-	uuid := GenerateUUID()
+// AddCommentToJobWithSourceIfReviewUUID atomically adds a comment only while
+// the review row still has the UUID captured for the rebuttal.
+func (db *DB) AddCommentToJobWithSourceIfReviewUUID(
+	jobID int64, expectedUUID uuid.UUID, responder, response, source string,
+) (*Response, error) {
+	return db.addCommentToJob(jobID, &expectedUUID, responder, response, source)
+}
+
+// addCommentToJob inserts the comment only when its target exists: the job,
+// or, when expectedUUID is set, that exact review version of the job. Checking
+// in the INSERT returns a proper not-found error instead of an FK violation or
+// orphaned row.
+func (db *DB) addCommentToJob(
+	jobID int64, expectedUUID *uuid.UUID, responder, response, source string,
+) (*Response, error) {
+	source = normalizeResponseSource(source)
+	responseUUID := uuid.New()
 	machineID, _ := db.GetMachineID()
 	now := time.Now()
 	nowStr := now.Format(time.RFC3339)
 
-	result, err := db.Exec(`INSERT INTO responses (job_id, responder, response, source, uuid, source_machine_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		jobID, responder, response, source, uuid, machineID, nowStr)
+	target := `SELECT 1 FROM review_jobs WHERE id = ?`
+	args := []any{jobID, responder, response, source, responseUUID, machineID, nowStr, jobID}
+	if expectedUUID != nil {
+		target = `SELECT 1 FROM reviews WHERE job_id = ? AND uuid = ?`
+		args = append(args, *expectedUUID)
+	}
+	result, err := db.Exec(`
+		INSERT INTO responses (job_id, responder, response, source, uuid, source_machine_id, created_at)
+		SELECT ?, ?, ?, ?, ?, ?, ?
+		WHERE EXISTS (`+target+`)
+	`, args...)
 	if err != nil {
 		return nil, err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if rows == 0 {
+		if expectedUUID == nil {
+			return nil, sql.ErrNoRows
+		}
+		return nil, db.reviewChangedOrMissing(jobID)
 	}
 
 	id, _ := result.LastInsertId()
@@ -619,15 +625,15 @@ func (db *DB) AddCommentToJobWithSource(jobID int64, responder, response, source
 		Response:        response,
 		Source:          source,
 		CreatedAt:       now,
-		UUID:            uuid,
-		SourceMachineID: machineID,
+		UUID:            &responseUUID,
+		SourceMachineID: &machineID,
 	}, nil
 }
 
 // GetCommentsForCommit returns all comments for a commit
 func (db *DB) GetCommentsForCommit(commitID int64) ([]Response, error) {
 	rows, err := db.Query(`
-		SELECT id, commit_id, job_id, responder, response, source, created_at
+		SELECT id, commit_id, job_id, responder, response, source, created_at, uuid
 		FROM responses
 		WHERE commit_id = ?
 		ORDER BY created_at ASC
@@ -642,7 +648,8 @@ func (db *DB) GetCommentsForCommit(commitID int64) ([]Response, error) {
 		var r Response
 		var createdAt string
 		var commitIDNull, jobIDNull sql.NullInt64
-		if err := rows.Scan(&r.ID, &commitIDNull, &jobIDNull, &r.Responder, &r.Response, &r.Source, &createdAt); err != nil {
+		var responseUUID sql.Null[uuid.UUID]
+		if err := rows.Scan(&r.ID, &commitIDNull, &jobIDNull, &r.Responder, &r.Response, &r.Source, &createdAt, &responseUUID); err != nil {
 			return nil, err
 		}
 		if commitIDNull.Valid {
@@ -650,6 +657,9 @@ func (db *DB) GetCommentsForCommit(commitID int64) ([]Response, error) {
 		}
 		if jobIDNull.Valid {
 			r.JobID = &jobIDNull.Int64
+		}
+		if responseUUID.Valid {
+			r.UUID = &responseUUID.V
 		}
 		r.CreatedAt = parseSQLiteTime(createdAt)
 		responses = append(responses, r)
@@ -661,7 +671,7 @@ func (db *DB) GetCommentsForCommit(commitID int64) ([]Response, error) {
 // GetCommentsForJob returns all comments linked to a job
 func (db *DB) GetCommentsForJob(jobID int64) ([]Response, error) {
 	rows, err := db.Query(`
-		SELECT id, commit_id, job_id, responder, response, source, created_at
+		SELECT id, commit_id, job_id, responder, response, source, created_at, uuid
 		FROM responses
 		WHERE job_id = ?
 		ORDER BY created_at ASC
@@ -676,7 +686,8 @@ func (db *DB) GetCommentsForJob(jobID int64) ([]Response, error) {
 		var r Response
 		var createdAt string
 		var commitIDNull, jobIDNull sql.NullInt64
-		if err := rows.Scan(&r.ID, &commitIDNull, &jobIDNull, &r.Responder, &r.Response, &r.Source, &createdAt); err != nil {
+		var responseUUID sql.Null[uuid.UUID]
+		if err := rows.Scan(&r.ID, &commitIDNull, &jobIDNull, &r.Responder, &r.Response, &r.Source, &createdAt, &responseUUID); err != nil {
 			return nil, err
 		}
 		if commitIDNull.Valid {
@@ -684,6 +695,9 @@ func (db *DB) GetCommentsForJob(jobID int64) ([]Response, error) {
 		}
 		if jobIDNull.Valid {
 			r.JobID = &jobIDNull.Int64
+		}
+		if responseUUID.Valid {
+			r.UUID = &responseUUID.V
 		}
 		r.CreatedAt = parseSQLiteTime(createdAt)
 		responses = append(responses, r)
@@ -747,4 +761,48 @@ func MergeResponses(primary, extra []Response) []Response {
 		return primary[i].CreatedAt.Before(primary[j].CreatedAt)
 	})
 	return primary
+}
+
+// KataPublicationState records local-only Kata finding publication facts for a
+// review. It is never synced: other machines find published issues via Kata
+// issue metadata keyed by the synced review UUID.
+type KataPublicationState struct {
+	Policy   string
+	IssueUID string
+}
+
+// GetReviewKataPublicationByUUID returns the local Kata publication state for
+// jobID only if the current review row still carries reviewUUID.
+func (db *DB) GetReviewKataPublicationByUUID(ctx context.Context, jobID int64, reviewUUID uuid.UUID) (KataPublicationState, error) {
+	var policy, issueUID sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT kata_policy, kata_issue_uid FROM reviews WHERE job_id = ? AND uuid = ?`, jobID, reviewUUID.String()).Scan(&policy, &issueUID)
+	if err != nil {
+		return KataPublicationState{}, err
+	}
+	return KataPublicationState{Policy: policy.String, IssueUID: issueUID.String}, nil
+}
+
+// SetReviewKataPublication updates the local Kata publication columns for
+// jobID and reviewUUID, preserving any existing non-empty value when the
+// argument is empty. Matching reviewUUID prevents a concurrent rerun from
+// pinning an older review's Kata issue onto the replacement review row.
+func (db *DB) SetReviewKataPublication(ctx context.Context, jobID int64, reviewUUID uuid.UUID, policy, issueUID string) error {
+	res, err := db.ExecContext(ctx, `
+		UPDATE reviews
+		SET kata_policy = CASE WHEN ? != '' THEN ? ELSE kata_policy END,
+		    kata_issue_uid = CASE WHEN ? != '' THEN ? ELSE kata_issue_uid END
+		WHERE job_id = ? AND uuid = ?`,
+		policy, policy, issueUID, issueUID, jobID, reviewUUID.String(),
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }

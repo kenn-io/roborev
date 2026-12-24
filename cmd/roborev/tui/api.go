@@ -2,8 +2,9 @@ package tui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -18,7 +19,7 @@ import (
 // Callers can detect it with errors.Is(err, errNotFound).
 var errNotFound = errors.New("not found")
 
-// readErrorBody reads a JSON error response body and returns the "error" field,
+// readErrorBody reads a JSON error response body and returns the "error" or "detail" field,
 // falling back to the raw body text or HTTP status.
 func readErrorBody(body io.Reader, status string) string {
 	data, err := io.ReadAll(io.LimitReader(body, 1024))
@@ -26,10 +27,13 @@ func readErrorBody(body io.Reader, status string) string {
 		return status
 	}
 	var errResp struct {
-		Error string `json:"error"`
+		Error  string `json:"error"`
+		Detail string `json:"detail"`
 	}
-	if json.Unmarshal(data, &errResp) == nil && errResp.Error != "" {
-		return errResp.Error
+	if json.Unmarshal(data, &errResp) == nil {
+		if msg := cmp.Or(errResp.Error, errResp.Detail); msg != "" {
+			return msg
+		}
 	}
 	if s := strings.TrimSpace(string(data)); s != "" {
 		return s
@@ -51,19 +55,14 @@ func newDaemonAPI(
 	return client
 }
 
-func readErrorBytes(body []byte, status string) string {
-	return readErrorBody(bytes.NewReader(body), status)
-}
-
-func apiStatus(statusCode int) string {
-	return fmt.Sprintf("%d %s", statusCode, http.StatusText(statusCode))
-}
-
-func apiStatusError(statusCode int, status string, body []byte) error {
+// apiStatusError builds the error for a failed daemon API response. A 404
+// wraps errNotFound.
+func apiStatusError(statusCode int, body []byte) error {
+	msg := readErrorBody(bytes.NewReader(body), fmt.Sprintf("%d %s", statusCode, http.StatusText(statusCode)))
 	if statusCode == http.StatusNotFound {
-		return fmt.Errorf("%w: %s", errNotFound, readErrorBytes(body, status))
+		return fmt.Errorf("%w: %s", errNotFound, msg)
 	}
-	return fmt.Errorf("%s", readErrorBytes(body, status))
+	return errors.New(msg)
 }
 
 func decodeAPIBody(body []byte, out any) error {

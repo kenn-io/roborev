@@ -155,9 +155,14 @@ func rootPathsMatch(a, b []string) bool {
 	return true
 }
 
+func (m model) sharedCheckout(paths []string) bool {
+	return !m.lockedRepoFilter && len(paths) == 1 && paths[0] == m.cwdRepoRoot
+}
+
 // repoMatchesFilter checks if a repo path matches the active filter.
 func (m model) repoMatchesFilter(repoPath string) bool {
-	return slices.Contains(m.activeRepoFilter, repoPath)
+	// The daemon already scoped the queue; a synced job retains its original path.
+	return m.sharedCheckout(m.activeRepoFilter) || slices.Contains(m.activeRepoFilter, repoPath)
 }
 
 func (m model) displayNameForRootPaths(rootPaths []string) string {
@@ -225,8 +230,7 @@ func (m model) repoRootTracked(rootPath string) bool {
 }
 
 func (m *model) reconcileAutoRepoFilter() bool {
-	if !m.autoRepoFilter || len(m.activeRepoFilter) != 1 ||
-		m.cwdRepoRoot == "" || m.activeRepoFilter[0] != m.cwdRepoRoot {
+	if !m.autoRepoFilter || m.cwdRepoRoot == "" || !m.sharedCheckout(m.activeRepoFilter) {
 		return false
 	}
 	if m.repoRootTracked(m.cwdRepoRoot) {
@@ -238,7 +242,7 @@ func (m *model) reconcileAutoRepoFilter() bool {
 		rootPaths = m.repoIdentities[m.cwdRepoIdentity]
 	}
 	if len(rootPaths) == 0 {
-		displayName := config.GetDisplayName(m.cwdRepoRoot)
+		displayName := config.GetDisplayName(m.cwdRepoRoot, m.globalCfg)
 		if displayName == "" {
 			displayName = filepath.Base(m.cwdRepoRoot)
 		}
@@ -312,7 +316,7 @@ func (m model) isJobVisible(job storage.ReviewJob) bool {
 		return false
 	}
 	if m.hideClosed {
-		// Hide closed reviews, failed jobs, and canceled jobs
+		// Hide closed reviews and failed, canceled, and skipped jobs
 		// Check pendingClosed first for optimistic updates (avoids flash on filter)
 		if pending, ok := m.pendingClosed[job.ID]; ok {
 			if pending.newState {
@@ -321,7 +325,8 @@ func (m model) isJobVisible(job storage.ReviewJob) bool {
 		} else if job.Closed != nil && *job.Closed {
 			return false
 		}
-		if job.Status == storage.JobStatusFailed || job.Status == storage.JobStatusCanceled {
+		if job.Status == storage.JobStatusFailed || job.Status == storage.JobStatusCanceled ||
+			job.Status == storage.JobStatusSkipped {
 			return false
 		}
 	}
@@ -330,6 +335,9 @@ func (m model) isJobVisible(job storage.ReviewJob) bool {
 
 // branchMatchesFilter checks if a job's branch matches the active branch filter
 func (m model) branchMatchesFilter(job storage.ReviewJob) bool {
+	if m.activeBranchFilter == branchNone {
+		return job.Branch == "" || job.Branch == branchNone
+	}
 	branch := m.getBranchForJob(job)
 	// The detached placeholder is display-only; for filter identity those
 	// jobs group under (none), matching how the server-side branch list

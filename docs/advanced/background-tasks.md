@@ -14,8 +14,8 @@ description: Run fix jobs in isolated worktrees and manage patches from the TUI
     This feature provides an advanced workflow for running fix jobs and applying
     patches directly from the TUI. Most users should address review findings by
     copying the review (`y`) and pasting it into their coding agent session, or by
-    using [`/roborev-fix`](/guides/agent-skills/) or
-    [`roborev fix`](/commands/#fixing-reviews).
+    using [`/roborev-fix`](/docs/guides/agent-skills/) or
+    [`roborev fix`](/docs/commands/#fixing-reviews).
 
 ## Fix Jobs
 
@@ -65,12 +65,15 @@ your working tree. The parent review is automatically closed when the patch is
 applied.
 
 If the patch conflicts with the current state of your working tree (e.g. because
-new commits landed after the review), roborev offers to re-run the fix against
-current HEAD. Press `R` to trigger a rebase: the agent receives the original
-patch as context and produces a new patch targeting the current code.
+new commits landed after the review), `A` starts a new fix job by itself,
+against the current tip of the review's branch. The agent receives the original
+patch as context and produces a new patch targeting the current code. When that
+job finishes, press `A` on it to apply the new patch. Pressing `R` as well
+starts a second agent run.
 
 ## See Also
 
-- [Agent Skills](/guides/agent-skills/): Fix findings from your agent session
-- [Auto-Fix with Refine](/guides/auto-fixing/): Automated fix loop
-- [Terminal UI](/integrations/tui/): TUI overview and keyboard shortcuts
+- [Agent Skills](/docs/guides/agent-skills/): Fix findings from your agent
+    session
+- [Auto-Fix with Refine](/docs/guides/auto-fixing/): Automated fix loop
+- [Terminal UI](/docs/integrations/tui/): TUI overview and keyboard shortcuts

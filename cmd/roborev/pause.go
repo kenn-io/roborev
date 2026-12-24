@@ -1,26 +1,18 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
-	"net/http"
-	"time"
 
 	"github.com/spf13/cobra"
-
-	"go.kenn.io/roborev/internal/storage"
 )
-
-type queuePauseResponse struct {
-	QueuePaused bool `json:"queue_paused"`
-}
 
 func pauseCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "pause",
 		Short: "Pause queue processing",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return setQueuePaused(true)
+			return setQueuePaused(cmd.Context(), true)
 		},
 	}
 }
@@ -30,18 +22,18 @@ func unpauseCmd() *cobra.Command {
 		Use:   "unpause",
 		Short: "Resume queue processing",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return setQueuePaused(false)
+			return setQueuePaused(cmd.Context(), false)
 		},
 	}
 }
 
-func setQueuePaused(paused bool) error {
+func setQueuePaused(ctx context.Context, paused bool) error {
 	// For a local daemon, carry the desired pause state into daemon startup so a
 	// cold-started or restarted daemon comes up with the flag already applied,
-	// before its workers can claim jobs. startDaemon persists it in the safe
-	// window after any previous daemon has stopped, so the CLI never migrates a
-	// live database. A healthy, current-version daemon is left running and picks
-	// up the state from the POST below instead.
+	// before its workers can claim jobs. startDaemon passes it to the new
+	// daemon, which persists it before workers start. Service recovery sends a
+	// pause to the old daemon before draining it. A healthy, current-version
+	// daemon is left running and picks up the state from the POST below instead.
 	if serverAddr == "" {
 		pendingStartPause = &paused
 		defer func() { pendingStartPause = nil }()
@@ -51,25 +43,14 @@ func setQueuePaused(paused bool) error {
 	}
 
 	ep := getDaemonEndpoint()
-	addr := ep.BaseURL()
-	path := "/api/queue/unpause"
+	api := ep.APIClient(0)
+	update := api.UnpauseQueue
 	if paused {
-		path = "/api/queue/pause"
+		update = api.PauseQueue
 	}
-
-	resp, err := ep.HTTPClient(2*time.Second).Post(addr+path, "application/json", nil)
+	result, err := update(ctx)
 	if err != nil {
-		return fmt.Errorf("update queue pause state: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("update queue pause state: daemon returned %s", resp.Status)
-	}
-
-	var result queuePauseResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return fmt.Errorf("parse queue pause response: %w", err)
+		return daemonRequestError("update queue pause state", err)
 	}
 
 	if result.QueuePaused {
@@ -80,23 +61,6 @@ func setQueuePaused(paused bool) error {
 	return nil
 }
 
-// pendingStartPause carries the queue-pause state that startDaemon must persist
-// to the local database immediately before launching a daemon. It lets a
-// cold-started or restarted daemon come up with the pause flag already applied
-// without the CLI opening the database while an older daemon still owns it.
+// pendingStartPause carries queue-pause intent into the daemon run arguments.
+// Only the new daemon persists the flag, before workers can claim jobs.
 var pendingStartPause *bool
-
-// writeLocalQueuePaused persists the queue-pause flag to the default local
-// database. The caller must ensure no daemon currently owns the database (for
-// example, immediately before startDaemon launches a new one).
-func writeLocalQueuePaused(paused bool) error {
-	db, err := storage.Open(storage.DefaultDBPath())
-	if err != nil {
-		return fmt.Errorf("open local daemon database: %w", err)
-	}
-	defer db.Close()
-	if err := db.SetQueuePaused(paused); err != nil {
-		return fmt.Errorf("persist local queue pause state: %w", err)
-	}
-	return nil
-}

@@ -8,6 +8,100 @@ import (
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 )
 
+type FindingKataCoverageState string
+
+const (
+	Available   FindingKataCoverageState = "available"
+	Partial     FindingKataCoverageState = "partial"
+	Unavailable FindingKataCoverageState = "unavailable"
+)
+
+// Validate checks if the FindingKataCoverageState value is valid
+func (f FindingKataCoverageState) Validate() error {
+	switch f {
+	case Available, Partial, Unavailable:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FindingKataCoverageState value, got: %v", f))
+	}
+}
+
+type FindingOutcomeCountsRateState string
+
+const (
+	BelowMinimum                             FindingOutcomeCountsRateState = "below_minimum"
+	FindingOutcomeCountsRateStateAvailable   FindingOutcomeCountsRateState = "available"
+	FindingOutcomeCountsRateStateUnavailable FindingOutcomeCountsRateState = "unavailable"
+)
+
+// Validate checks if the FindingOutcomeCountsRateState value is valid
+func (f FindingOutcomeCountsRateState) Validate() error {
+	switch f {
+	case BelowMinimum, FindingOutcomeCountsRateStateAvailable, FindingOutcomeCountsRateStateUnavailable:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FindingOutcomeCountsRateState value, got: %v", f))
+	}
+}
+
+type FindingStatsGroupBy string
+
+const (
+	Agent      FindingStatsGroupBy = "agent"
+	Arm        FindingStatsGroupBy = "arm"
+	Member     FindingStatsGroupBy = "member"
+	Model      FindingStatsGroupBy = "model"
+	ReviewType FindingStatsGroupBy = "review-type"
+	Severity   FindingStatsGroupBy = "severity"
+)
+
+// Validate checks if the FindingStatsGroupBy value is valid
+func (f FindingStatsGroupBy) Validate() error {
+	switch f {
+	case Agent, Arm, Member, Model, ReviewType, Severity:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FindingStatsGroupBy value, got: %v", f))
+	}
+}
+
+type FindingStatsRowRateState string
+
+const (
+	FindingStatsRowRateStateAvailable    FindingStatsRowRateState = "available"
+	FindingStatsRowRateStateBelowMinimum FindingStatsRowRateState = "below_minimum"
+	FindingStatsRowRateStateUnavailable  FindingStatsRowRateState = "unavailable"
+)
+
+// Validate checks if the FindingStatsRowRateState value is valid
+func (f FindingStatsRowRateState) Validate() error {
+	switch f {
+	case FindingStatsRowRateStateAvailable, FindingStatsRowRateStateBelowMinimum, FindingStatsRowRateStateUnavailable:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FindingStatsRowRateState value, got: %v", f))
+	}
+}
+
+// SearchHealthCredential Embedding credential availability; ok means a key resolved, not provider acceptance
+type SearchHealthCredential string
+
+const (
+	Missing  SearchHealthCredential = "missing"
+	Ok       SearchHealthCredential = "ok"
+	Rejected SearchHealthCredential = "rejected"
+)
+
+// Validate checks if the SearchHealthCredential value is valid
+func (s SearchHealthCredential) Validate() error {
+	switch s {
+	case Missing, Ok, Rejected:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SearchHealthCredential value, got: %v", s))
+	}
+}
+
 type UpdateDrainRequestBodyPolicy string
 
 const (
@@ -44,7 +138,7 @@ func (w WebSessionStatusAuthentication) Validate() error {
 	}
 }
 
-// GetCostQueryBranchEmpty Only jobs with empty/unset branch
+// GetCostQueryBranchEmpty Only jobs with empty/unset branch or the "(none)" placeholder stored when no branch was found
 type GetCostQueryBranchEmpty string
 
 const (
@@ -62,7 +156,7 @@ func (g GetCostQueryBranchEmpty) Validate() error {
 	}
 }
 
-// ListJobsQueryBranchEmpty Only jobs with empty or unset branch
+// ListJobsQueryBranchEmpty Only jobs with empty/unset branch or the "(none)" placeholder stored when no branch was found
 type ListJobsQueryBranchEmpty string
 
 const (
@@ -138,6 +232,63 @@ func (l ListJobsQueryHideClassifyJobs) Validate() error {
 	}
 }
 
+// ListJobsQueryIncludePanelMembers Include individual panel member jobs alongside panel synthesis jobs
+type ListJobsQueryIncludePanelMembers string
+
+const (
+	ListJobsQueryIncludePanelMembersEmpty ListJobsQueryIncludePanelMembers = ""
+	ListJobsQueryIncludePanelMembersFalse ListJobsQueryIncludePanelMembers = "false"
+	ListJobsQueryIncludePanelMembersTrue  ListJobsQueryIncludePanelMembers = "true"
+)
+
+// Validate checks if the ListJobsQueryIncludePanelMembers value is valid
+func (l ListJobsQueryIncludePanelMembers) Validate() error {
+	switch l {
+	case ListJobsQueryIncludePanelMembersEmpty, ListJobsQueryIncludePanelMembersFalse, ListJobsQueryIncludePanelMembersTrue:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ListJobsQueryIncludePanelMembers value, got: %v", l))
+	}
+}
+
+// ListJobsQueryIncludeTotals Include total jobs and distinct repository counts in stats
+type ListJobsQueryIncludeTotals string
+
+const (
+	ListJobsQueryIncludeTotalsEmpty ListJobsQueryIncludeTotals = ""
+	ListJobsQueryIncludeTotalsFalse ListJobsQueryIncludeTotals = "false"
+	ListJobsQueryIncludeTotalsTrue  ListJobsQueryIncludeTotals = "true"
+)
+
+// Validate checks if the ListJobsQueryIncludeTotals value is valid
+func (l ListJobsQueryIncludeTotals) Validate() error {
+	switch l {
+	case ListJobsQueryIncludeTotalsEmpty, ListJobsQueryIncludeTotalsFalse, ListJobsQueryIncludeTotalsTrue:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ListJobsQueryIncludeTotals value, got: %v", l))
+	}
+}
+
+// ListJobsQueryOmitStats Skip the queue counts (stats and filtered_stats) for callers that only read jobs
+type ListJobsQueryOmitStats string
+
+const (
+	ListJobsQueryOmitStatsEmpty ListJobsQueryOmitStats = ""
+	ListJobsQueryOmitStatsFalse ListJobsQueryOmitStats = "false"
+	ListJobsQueryOmitStatsTrue  ListJobsQueryOmitStats = "true"
+)
+
+// Validate checks if the ListJobsQueryOmitStats value is valid
+func (l ListJobsQueryOmitStats) Validate() error {
+	switch l {
+	case ListJobsQueryOmitStatsEmpty, ListJobsQueryOmitStatsFalse, ListJobsQueryOmitStatsTrue:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ListJobsQueryOmitStats value, got: %v", l))
+	}
+}
+
 // ListJobsQueryOmitPrompt Omit prompt and diff content from returned jobs (metadata-only listing; queued/running jobs keep their prompt)
 type ListJobsQueryOmitPrompt string
 
@@ -157,6 +308,122 @@ func (l ListJobsQueryOmitPrompt) Validate() error {
 	}
 }
 
+// ListJobsQueryIncludeFindings Include nullable finding severity counts for eligible completed reviews
+type ListJobsQueryIncludeFindings string
+
+const (
+	ListJobsQueryIncludeFindingsEmpty ListJobsQueryIncludeFindings = ""
+	ListJobsQueryIncludeFindingsFalse ListJobsQueryIncludeFindings = "false"
+	ListJobsQueryIncludeFindingsTrue  ListJobsQueryIncludeFindings = "true"
+)
+
+// Validate checks if the ListJobsQueryIncludeFindings value is valid
+func (l ListJobsQueryIncludeFindings) Validate() error {
+	switch l {
+	case ListJobsQueryIncludeFindingsEmpty, ListJobsQueryIncludeFindingsFalse, ListJobsQueryIncludeFindingsTrue:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ListJobsQueryIncludeFindings value, got: %v", l))
+	}
+}
+
+// SearchReviewsQueryMode Search mode: auto, lexical, hybrid, or semantic
+type SearchReviewsQueryMode string
+
+const (
+	Auto     SearchReviewsQueryMode = "auto"
+	Hybrid   SearchReviewsQueryMode = "hybrid"
+	Lexical  SearchReviewsQueryMode = "lexical"
+	Semantic SearchReviewsQueryMode = "semantic"
+)
+
+// Validate checks if the SearchReviewsQueryMode value is valid
+func (s SearchReviewsQueryMode) Validate() error {
+	switch s {
+	case Auto, Hybrid, Lexical, Semantic:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SearchReviewsQueryMode value, got: %v", s))
+	}
+}
+
+// SearchReviewsQueryVerdict Review verdict: pass or fail
+type SearchReviewsQueryVerdict string
+
+const (
+	Fail SearchReviewsQueryVerdict = "fail"
+	Pass SearchReviewsQueryVerdict = "pass"
+)
+
+// Validate checks if the SearchReviewsQueryVerdict value is valid
+func (s SearchReviewsQueryVerdict) Validate() error {
+	switch s {
+	case Fail, Pass:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SearchReviewsQueryVerdict value, got: %v", s))
+	}
+}
+
+// SearchReviewsQueryState Review state: all, open, or closed
+type SearchReviewsQueryState string
+
+const (
+	All    SearchReviewsQueryState = "all"
+	Closed SearchReviewsQueryState = "closed"
+	Open   SearchReviewsQueryState = "open"
+)
+
+// Validate checks if the SearchReviewsQueryState value is valid
+func (s SearchReviewsQueryState) Validate() error {
+	switch s {
+	case All, Closed, Open:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SearchReviewsQueryState value, got: %v", s))
+	}
+}
+
+// GetSummaryQueryFindings Include finding outcomes
+type GetSummaryQueryFindings string
+
+const (
+	GetSummaryQueryFindingsFalse GetSummaryQueryFindings = "false"
+	GetSummaryQueryFindingsTrue  GetSummaryQueryFindings = "true"
+)
+
+// Validate checks if the GetSummaryQueryFindings value is valid
+func (g GetSummaryQueryFindings) Validate() error {
+	switch g {
+	case GetSummaryQueryFindingsFalse, GetSummaryQueryFindingsTrue:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid GetSummaryQueryFindings value, got: %v", g))
+	}
+}
+
+// GetSummaryQueryBy Finding grouping
+type GetSummaryQueryBy string
+
+const (
+	GetSummaryQueryByAgent      GetSummaryQueryBy = "agent"
+	GetSummaryQueryByArm        GetSummaryQueryBy = "arm"
+	GetSummaryQueryByMember     GetSummaryQueryBy = "member"
+	GetSummaryQueryByModel      GetSummaryQueryBy = "model"
+	GetSummaryQueryByReviewType GetSummaryQueryBy = "review-type"
+	GetSummaryQueryBySeverity   GetSummaryQueryBy = "severity"
+)
+
+// Validate checks if the GetSummaryQueryBy value is valid
+func (g GetSummaryQueryBy) Validate() error {
+	switch g {
+	case GetSummaryQueryByAgent, GetSummaryQueryByArm, GetSummaryQueryByMember, GetSummaryQueryByModel, GetSummaryQueryByReviewType, GetSummaryQueryBySeverity:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid GetSummaryQueryBy value, got: %v", g))
+	}
+}
+
 // GetSummaryQueryAll Include per-repo breakdown
 type GetSummaryQueryAll string
 
@@ -172,5 +439,25 @@ func (g GetSummaryQueryAll) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid GetSummaryQueryAll value, got: %v", g))
+	}
+}
+
+// GetWebAnalyticsQuerySplit Add one time series per agent, model, project, or source
+type GetWebAnalyticsQuerySplit string
+
+const (
+	GetWebAnalyticsQuerySplitAgent GetWebAnalyticsQuerySplit = "agent"
+	GetWebAnalyticsQuerySplitModel GetWebAnalyticsQuerySplit = "model"
+	Project                        GetWebAnalyticsQuerySplit = "project"
+	Source                         GetWebAnalyticsQuerySplit = "source"
+)
+
+// Validate checks if the GetWebAnalyticsQuerySplit value is valid
+func (g GetWebAnalyticsQuerySplit) Validate() error {
+	switch g {
+	case GetWebAnalyticsQuerySplitAgent, GetWebAnalyticsQuerySplitModel, Project, Source:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid GetWebAnalyticsQuerySplit value, got: %v", g))
 	}
 }

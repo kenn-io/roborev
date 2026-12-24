@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -33,7 +34,7 @@ func postUpdateDrain(
 	t.Helper()
 	data, err := json.Marshal(body)
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(data))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewReader(data))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, req)
@@ -104,7 +105,7 @@ func TestInterruptPreparationLinearizesWithRetryTransition(t *testing.T) {
 	go func() {
 		defer close(transitionDone)
 		server.workerPool.failOrRetryAgentContext(
-			context.Background(), "worker-update", job, "test", "provider error",
+			t.Context(), "worker-update", job, "test", "provider error",
 		)
 	}()
 	require.True(t, waitForUpdateSignal(checked, time.Second))
@@ -119,6 +120,7 @@ func TestInterruptPreparationLinearizesWithRetryTransition(t *testing.T) {
 		)
 		prepared <- prepareResult{status: status, err: prepareErr}
 	}()
+	// Wall-clock wait: attemptTransitionsMu contention.
 	assert.Never(t, func() bool {
 		return len(prepared) != 0
 	}, 20*time.Millisecond, time.Millisecond)
@@ -200,15 +202,16 @@ func TestReleaseClearsInterruptTargetsBeforeOpeningClaimGate(t *testing.T) {
 	const targetID int64 = 42
 	server.workerPool.InterruptJobsForUpdate([]int64{targetID})
 
-	conn, err := db.Conn(context.Background())
+	conn, err := db.Conn(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close()) })
-	_, err = conn.ExecContext(context.Background(), "BEGIN IMMEDIATE")
+	_, err = conn.ExecContext(t.Context(), "BEGIN IMMEDIATE")
 	require.NoError(t, err)
 	locked := true
 	t.Cleanup(func() {
 		if locked {
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+			// t.Context is already canceled when cleanups run.
+			_, _ = conn.ExecContext(context.WithoutCancel(t.Context()), "ROLLBACK")
 		}
 	})
 
@@ -217,14 +220,15 @@ func TestReleaseClearsInterruptTargetsBeforeOpeningClaimGate(t *testing.T) {
 		_, releaseErr := server.updateCoordinator.release(lease.LeaseToken)
 		releaseDone <- releaseErr
 	}()
+	// Wall-clock wait: SQLite write lock contention.
 	cleared := assert.Eventually(t, func() bool {
 		server.workerPool.runningJobsMu.Lock()
 		defer server.workerPool.runningJobsMu.Unlock()
 		_, targeted := server.workerPool.updateInterruptTargets[targetID]
 		return !targeted
-	}, 250*time.Millisecond, 10*time.Millisecond)
+	}, 5*time.Second, 10*time.Millisecond)
 
-	_, err = conn.ExecContext(context.Background(), "ROLLBACK")
+	_, err = conn.ExecContext(t.Context(), "ROLLBACK")
 	require.NoError(t, err)
 	locked = false
 	require.NoError(t, <-releaseDone)
@@ -232,39 +236,40 @@ func TestReleaseClearsInterruptTargetsBeforeOpeningClaimGate(t *testing.T) {
 }
 
 func TestWaitUpdateDrainExpiresAndReopensClaims(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	prepareUpdateDrain(t, server, "owner-expiry", "wait")
+	synctest.Test(t, func(t *testing.T) {
+		server, db, _ := newTestServer(t)
+		prepareUpdateDrain(t, server, "owner-expiry", "wait")
 
-	server.shutdownDrainMu.Lock()
-	lease := server.updateDrain
-	lease.expiresAt = time.Now().Add(-time.Second)
-	server.updateCoordinator.armExpiryLocked(lease, time.Millisecond)
-	server.shutdownDrainMu.Unlock()
-
-	require.Eventually(t, func() bool {
+		time.Sleep(updateLeaseDuration)
+		synctest.Wait()
 		draining, err := db.IsShutdownDraining()
-		return err == nil && !draining
-	}, time.Second, 10*time.Millisecond)
+		require.NoError(t, err)
+		assert.False(t, draining)
+	})
 }
 
 func TestPrepareUpdateDrainTimerUsesAdvertisedExpiry(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	base := time.Now()
-	var calls int
-	server.updateCoordinator.now = func() time.Time {
-		calls++
-		if calls == 1 {
-			return base
+	synctest.Test(t, func(t *testing.T) {
+		server, db, _ := newTestServer(t)
+		base := time.Now()
+		var calls int
+		server.updateCoordinator.now = func() time.Time {
+			calls++
+			if calls == 1 {
+				return base
+			}
+			return base.Add(2 * updateLeaseDuration)
 		}
-		return base.Add(2 * updateLeaseDuration)
-	}
 
-	prepareUpdateDrain(t, server, "owner-expired-during-prepare", "wait")
+		prepareUpdateDrain(t, server, "owner-expired-during-prepare", "wait")
 
-	require.Eventually(t, func() bool {
+		// Advance the clock so the clamped zero-delay timer can fire.
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
 		draining, err := db.IsShutdownDraining()
-		return err == nil && !draining
-	}, time.Second, 10*time.Millisecond)
+		require.NoError(t, err)
+		assert.False(t, draining)
+	})
 }
 
 func TestInterruptDrainRetriesFailedAttemptRequeue(t *testing.T) {
@@ -274,7 +279,7 @@ func TestInterruptDrainRetriesFailedAttemptRequeue(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	lease := prepareUpdateDrain(t, server, "owner-requeue-retry", "interrupt")
-	_, err = db.Exec(fmt.Sprintf(`
+	_, err = db.ExecContext(t.Context(), fmt.Sprintf(`
 		CREATE TRIGGER fail_update_requeue
 		BEFORE UPDATE ON review_jobs
 		WHEN OLD.id = %d AND NEW.status = 'queued'
@@ -283,7 +288,7 @@ func TestInterruptDrainRetriesFailedAttemptRequeue(t *testing.T) {
 		END
 	`, job.ID))
 	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	assert.True(t, server.workerPool.handleUpdateInterruption(ctx, "worker-update", job))
@@ -291,7 +296,7 @@ func TestInterruptDrainRetriesFailedAttemptRequeue(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusRunning, stored.Status)
 
-	_, err = db.Exec(`DROP TRIGGER fail_update_requeue`)
+	_, err = db.ExecContext(t.Context(), `DROP TRIGGER fail_update_requeue`)
 	require.NoError(t, err)
 	released, err := server.updateCoordinator.release(lease.LeaseToken)
 	require.NoError(t, err)
@@ -303,12 +308,13 @@ func TestInterruptDrainRetriesFailedAttemptRequeue(t *testing.T) {
 }
 
 func TestFailedAbortRollbackRemainsVisibleUntilGateRecovers(t *testing.T) {
-	server, db, dir := newTestServer(t)
-	createTestJob(t, db, dir, "rollback-running", "test")
-	claimed, err := db.ClaimJob("worker-update")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	_, err = db.Exec(`
+	synctest.Test(t, func(t *testing.T) {
+		server, db, dir := newTestServer(t)
+		createTestJob(t, db, dir, "rollback-running", "test")
+		claimed, err := db.ClaimJob("worker-update")
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		_, err = db.ExecContext(t.Context(), `
 		CREATE TRIGGER fail_update_drain_release
 		BEFORE UPDATE ON daemon_state
 		WHEN NEW.key = 'shutdown_draining' AND NEW.value = 'false'
@@ -316,28 +322,30 @@ func TestFailedAbortRollbackRemainsVisibleUntilGateRecovers(t *testing.T) {
 			SELECT RAISE(FAIL, 'synthetic release failure');
 		END
 	`)
-	require.NoError(t, err)
+		require.NoError(t, err)
 
-	w := postUpdateDrain(t, server, "/api/update/prepare", map[string]string{
-		"owner_id": "owner-rollback",
-		"policy":   "abort",
+		w := postUpdateDrain(t, server, "/api/update/prepare", map[string]string{
+			"owner_id": "owner-rollback",
+			"policy":   "abort",
+		})
+
+		assert.Equal(t, http.StatusConflict, w.Code)
+		active, policy, expiresAt := server.updateDrainStatus()
+		assert.True(t, active)
+		assert.Equal(t, "abort", policy)
+		assert.False(t, expiresAt.After(time.Now()))
+		draining, err := db.IsShutdownDraining()
+		require.NoError(t, err)
+		assert.True(t, draining)
+
+		_, err = db.ExecContext(t.Context(), `DROP TRIGGER fail_update_drain_release`)
+		require.NoError(t, err)
+		time.Sleep(updateRecoveryRetryInterval)
+		synctest.Wait()
+		draining, err = db.IsShutdownDraining()
+		require.NoError(t, err)
+		assert.False(t, draining)
 	})
-
-	assert.Equal(t, http.StatusConflict, w.Code)
-	active, policy, expiresAt := server.updateDrainStatus()
-	assert.True(t, active)
-	assert.Equal(t, "abort", policy)
-	assert.False(t, expiresAt.After(time.Now()))
-	draining, err := db.IsShutdownDraining()
-	require.NoError(t, err)
-	assert.True(t, draining)
-
-	_, err = db.Exec(`DROP TRIGGER fail_update_drain_release`)
-	require.NoError(t, err)
-	require.Eventually(t, func() bool {
-		draining, drainErr := db.IsShutdownDraining()
-		return drainErr == nil && !draining
-	}, time.Second, 10*time.Millisecond)
 }
 
 func TestReleaseUpdateDrainCannotClearShutdownOwnership(t *testing.T) {
@@ -374,37 +382,49 @@ func TestInterruptDrainWaitsUntilEveryTargetUnwinds(t *testing.T) {
 		storage.JobStatusQueued,
 	} {
 		t.Run(string(terminal), func(t *testing.T) {
-			server, db, dir := newTestServer(t)
-			job := createTestJob(t, db, dir, "interrupt-"+string(terminal), "test")
-			claimed, err := db.ClaimJob("worker-update")
-			require.NoError(t, err)
-			require.Equal(t, job.ID, claimed.ID)
-			server.workerPool.activeWorkers.Store(1)
-			lease := prepareUpdateDrain(t, server, "owner-interrupt", "interrupt")
-
-			firstRelease := releaseUpdateDrain(t, server, lease.LeaseToken)
-			require.Equal(t, http.StatusOK, firstRelease.Code, firstRelease.Body.String())
-			assert.Contains(t, firstRelease.Body.String(), `"released":false`)
-			active, policy, expiresAt := server.updateDrainStatus()
-			assert.True(t, active)
-			assert.Equal(t, "interrupt", policy)
-			assert.False(t, expiresAt.After(time.Now()))
-
-			if terminal == storage.JobStatusQueued {
-				_, err = db.Exec(`
-					UPDATE review_jobs
-					SET status = 'queued', worker_id = NULL, started_at = NULL
-					WHERE id = ?
-				`, job.ID)
+			synctest.Test(t, func(t *testing.T) {
+				server, db, dir := newTestServer(t)
+				job := createTestJob(t, db, dir, "interrupt-"+string(terminal), "test")
+				claimed, err := db.ClaimJob("worker-update")
 				require.NoError(t, err)
-			} else {
-				setJobStatus(t, db, job.ID, terminal)
-			}
-			server.workerPool.activeWorkers.Store(0)
-			require.Eventually(t, func() bool {
-				draining, drainErr := db.IsShutdownDraining()
-				return drainErr == nil && !draining
-			}, time.Second, 10*time.Millisecond)
+				require.Equal(t, job.ID, claimed.ID)
+				server.workerPool.activeWorkers.Store(1)
+				lease := prepareUpdateDrain(t, server, "owner-interrupt", "interrupt")
+
+				firstRelease := releaseUpdateDrain(t, server, lease.LeaseToken)
+				require.Equal(t, http.StatusOK, firstRelease.Code, firstRelease.Body.String())
+				assert.Contains(t, firstRelease.Body.String(), `"released":false`)
+				active, policy, expiresAt := server.updateDrainStatus()
+				assert.True(t, active)
+				assert.Equal(t, "interrupt", policy)
+				assert.False(t, expiresAt.After(time.Now()))
+
+				if terminal == storage.JobStatusQueued {
+					_, err = db.ExecContext(t.Context(), `
+						UPDATE review_jobs
+						SET status = 'queued', worker_id = NULL, started_at = NULL
+						WHERE id = ?
+					`, job.ID)
+					require.NoError(t, err)
+				} else {
+					setJobStatus(t, db, job.ID, terminal)
+				}
+				// A terminal job still holds the drain until its worker unwinds.
+				time.Sleep(updateRecoveryRetryInterval)
+				synctest.Wait()
+				draining, err := db.IsShutdownDraining()
+				require.NoError(t, err)
+				assert.True(t, draining)
+
+				server.workerPool.activeWorkers.Store(0)
+				// Advance the retry timer without imposing a wall-clock deadline
+				// on the database write, which can be slow on Windows runners.
+				time.Sleep(updateRecoveryRetryInterval)
+				synctest.Wait()
+				draining, err = db.IsShutdownDraining()
+				require.NoError(t, err)
+				assert.False(t, draining)
+			})
 		})
 	}
 }
@@ -413,7 +433,7 @@ func TestStatusReportsUpdateDrain(t *testing.T) {
 	server, _, _ := newTestServer(t)
 	lease := prepareUpdateDrain(t, server, "owner-status", "wait")
 	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	server.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	var status storage.DaemonStatus

@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"bytes"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +15,57 @@ import (
 // simpleNormalizer matches the common pattern used in Writer tests.
 func simpleNormalizer(line string) *OutputLine {
 	return &OutputLine{Text: line, Type: "text"}
+}
+
+func BenchmarkOutputWriterLongLine(b *testing.B) {
+	chunk := bytes.Repeat([]byte("x"), 4096)
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{name: "256KiB", size: 256 << 10},
+		{name: "1MiB", size: 1 << 20},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(tc.size))
+			for b.Loop() {
+				ob := NewOutputBuffer(1024, 4096)
+				w := ob.Writer(1, simpleNormalizer)
+				for offset := 0; offset < tc.size; offset += len(chunk) {
+					_, _ = w.Write(chunk)
+				}
+			}
+		})
+	}
+}
+
+func TestOutputWriterChunking(t *testing.T) {
+	const input = "first\r\n\nsecond\r\nthird\ntrailing\r"
+	for chunkSize := 1; chunkSize <= len(input); chunkSize++ {
+		t.Run(fmt.Sprintf("chunk=%d", chunkSize), func(t *testing.T) {
+			ob := NewOutputBuffer(1024, 4096)
+			w := ob.Writer(1, simpleNormalizer)
+			for offset := 0; offset < len(input); offset += chunkSize {
+				chunk := []byte(input[offset:min(offset+chunkSize, len(input))])
+				n, err := w.Write(chunk)
+				require.NoError(t, err)
+				assert.Equal(t, len(chunk), n)
+			}
+			assertLines(t, ob.GetLines(1),
+				OutputLine{Text: "first", Type: "text"},
+				OutputLine{Text: "", Type: "text"},
+				OutputLine{Text: "second", Type: "text"},
+				OutputLine{Text: "third", Type: "text"})
+			w.Flush()
+			assertLines(t, ob.GetLines(1),
+				OutputLine{Text: "first", Type: "text"},
+				OutputLine{Text: "", Type: "text"},
+				OutputLine{Text: "second", Type: "text"},
+				OutputLine{Text: "third", Type: "text"},
+				OutputLine{Text: "trailing\r", Type: "text"})
+		})
+	}
 }
 
 // assertLines verifies the count and content of lines for a job.
@@ -201,17 +254,14 @@ func TestOutputBuffer_Subscribe(t *testing.T) {
 	require.Len(initial, 1)
 	assert.Equal("initial", initial[0].Text)
 
-	// Add more lines after subscription
-	go func() {
-		ob.Append(1, OutputLine{Text: "new", Type: "text"})
-	}()
-
+	ob.Append(1, OutputLine{Text: "new", Type: "text"})
+	var line OutputLine
 	select {
-	case line := <-ch:
-		assert.Equal("new", line.Text)
-	case <-time.After(100 * time.Millisecond):
-		require.Condition(func() bool { return false }, "timeout waiting for subscribed line")
+	case line = <-ch:
+	default:
+		require.FailNow("Append did not deliver the subscribed line")
 	}
+	assert.Equal("new", line.Text)
 }
 
 func TestOutputBuffer_SubscribeCancel(t *testing.T) {
@@ -223,17 +273,17 @@ func TestOutputBuffer_SubscribeCancel(t *testing.T) {
 	cancel()
 
 	// Channel should be closed
+	closed := false
 	select {
 	case _, ok := <-ch:
-		assert.False(ok, "expected channel to be closed")
+		closed = !ok
 	default:
-		// Channel closed, as expected
 	}
+	assert.True(closed, "expected channel to be closed after cancel")
 }
 
 func TestOutputBuffer_CloseJobClosesSubscribers(t *testing.T) {
 	assert := assert.New(t)
-	require := require.New(t)
 
 	ob := NewOutputBuffer(1024, 4096)
 
@@ -242,52 +292,12 @@ func TestOutputBuffer_CloseJobClosesSubscribers(t *testing.T) {
 
 	ob.CloseJob(1)
 
-	// Channel should be closed
 	select {
 	case _, ok := <-ch:
 		assert.False(ok, "expected channel to be closed after CloseJob")
-	case <-time.After(100 * time.Millisecond):
-		require.Condition(func() bool { return false }, "channel not closed after CloseJob")
+	default:
+		require.FailNow(t, "CloseJob did not close the subscriber channel")
 	}
-}
-
-func TestOutputWriter_Write(t *testing.T) {
-	ob := NewOutputBuffer(1024, 4096)
-	w := ob.Writer(1, simpleNormalizer)
-
-	// Write with newline
-	w.Write([]byte("hello\n"))
-	w.Write([]byte("world\n"))
-
-	assertLines(t, ob.GetLines(1), OutputLine{Text: "hello", Type: "text"}, OutputLine{Text: "world", Type: "text"})
-}
-
-func TestOutputWriter_WritePartialLines(t *testing.T) {
-	ob := NewOutputBuffer(1024, 4096)
-	w := ob.Writer(1, simpleNormalizer)
-
-	// Write partial line
-	w.Write([]byte("hel"))
-	w.Write([]byte("lo\nwor"))
-	w.Write([]byte("ld\n"))
-
-	assertLines(t, ob.GetLines(1), OutputLine{Text: "hello", Type: "text"}, OutputLine{Text: "world", Type: "text"})
-}
-
-func TestOutputWriter_Flush(t *testing.T) {
-	ob := NewOutputBuffer(1024, 4096)
-	w := ob.Writer(1, simpleNormalizer)
-
-	// Write without newline
-	w.Write([]byte("incomplete"))
-
-	// Should not appear yet
-	assertLines(t, ob.GetLines(1))
-
-	// Flush should process remaining
-	w.Flush()
-
-	assertLines(t, ob.GetLines(1), OutputLine{Text: "incomplete", Type: "text"})
 }
 
 func TestOutputWriter_NormalizeFilters(t *testing.T) {
@@ -310,90 +320,26 @@ func TestOutputWriter_NormalizeFilters(t *testing.T) {
 	require.Len(lines, 2, "expected 2 lines (empty filtered)")
 }
 
-func TestOutputWriter_LongLineWithoutNewline(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	// Per-job limit: 50 bytes
+func TestOutputWriterNormalizesCompleteLargeRecords(t *testing.T) {
 	ob := NewOutputBuffer(50, 1000)
-	w := ob.Writer(1, simpleNormalizer)
-
-	// Write a very long line without newline - should be force-flushed with truncation
-	longLine := strings.Repeat("x", 100)
-	w.Write([]byte(longLine))
-
-	lines := ob.GetLines(1)
-	// Should have at least one line from forced flush
-	require.NotEmpty(lines, "expected at least 1 line after forced flush")
-
-	// First line should be truncated to maxLine-3 + "..." = 50 bytes total
-	assert.Len(lines[0].Text, 50, "expected truncated line length")
-	assert.True(strings.HasSuffix(lines[0].Text, "..."), "expected line to end with ellipsis")
-}
-
-func TestOutputWriter_SmallMaxLine(t *testing.T) {
-	// Test that truncation works correctly with very small maxLine values
-	// where there's no room for "..." suffix
-	tests := []struct {
-		name        string
-		maxLine     int
-		input       string
-		expectLen   int
-		expectNoEll bool // true if no ellipsis expected
-	}{
-		{"maxLine=3", 3, "abcdefgh", 3, true},           // No room for ellipsis
-		{"maxLine=4", 4, "abcdefgh", 4, false},          // Just enough: 1 char + "..."
-		{"maxLine=5", 5, "abcdefgh", 5, false},          // 2 chars + "..."
-		{"maxLine=10", 10, "abcdefghijklmn", 10, false}, // 7 chars + "..."
+	_, updates, cancel := ob.Subscribe(1)
+	defer cancel()
+	content := strings.Repeat("x", 200)
+	var normalized string
+	w := ob.Writer(1, func(line string) *OutputLine {
+		normalized = line
+		return &OutputLine{Text: line, Type: "text"}
+	})
+	for range 4 {
+		_, err := w.Write([]byte(strings.Repeat("x", 50)))
+		require.NoError(t, err)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-
-			ob := NewOutputBuffer(tt.maxLine, 10000)
-			w := ob.Writer(1, simpleNormalizer)
-			w.Write([]byte(tt.input)) // No newline, triggers truncation
-
-			lines := ob.GetLines(1)
-			require.Len(lines, 1)
-
-			assert.Len(lines[0].Text, tt.expectLen)
-
-			hasEllipsis := strings.HasSuffix(lines[0].Text, "...")
-			if tt.expectNoEll {
-				assert.False(hasEllipsis, "expected no ellipsis for maxLine=%d", tt.maxLine)
-			} else {
-				assert.True(hasEllipsis, "expected ellipsis for maxLine=%d", tt.maxLine)
-			}
-		})
-	}
-}
-
-func TestOutputWriter_MultiWriteLongLineDiscard(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	// Test that after truncating a long line, subsequent writes for the
-	// same line are discarded until a newline is seen.
-	// Key invariant: repeated writes without newlines produce at most ONE truncated line
-	ob := NewOutputBuffer(100, 10000)
-	w := ob.Writer(1, simpleNormalizer)
-
-	// Write data exceeding maxLine (100 bytes) multiple times WITHOUT a newline
-	// This simulates a single very long line being written in chunks
-	for range 5 {
-		w.Write([]byte(strings.Repeat("x", 50))) // 5 * 50 = 250 bytes total
-	}
-
-	// Should only have 1 line (the truncated one), not 5 fragments
-	lines := ob.GetLines(1)
-	require.Len(lines, 1, "expected exactly 1 truncated line")
-	assert.
-
-		// Verify it's truncated
-		True(strings.HasSuffix(lines[0].Text, "..."), "expected truncated line to end with ellipsis")
+	assert.Empty(t, normalized)
+	_, err := w.Write([]byte("\n"))
+	require.NoError(t, err)
+	assert.Equal(t, content, normalized)
+	require.Len(t, updates, 1)
+	assert.Equal(t, content, (<-updates).Text)
 }
 
 func TestOutputBuffer_Concurrent(t *testing.T) {

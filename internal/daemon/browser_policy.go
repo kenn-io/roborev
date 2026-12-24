@@ -5,11 +5,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
 type BrowserPolicy struct {
 	authentication  string
+	matchOriginHost bool
 	publicHost      string
 	acceptedHosts   map[string]struct{}
 	acceptedOrigins map[string]struct{}
@@ -20,20 +22,28 @@ type BrowserPolicy struct {
 func NewBrowserPolicy(endpoint BrowserEndpoint, developmentOrigin string) (BrowserPolicy, error) {
 	policy := BrowserPolicy{
 		authentication:  endpoint.authentication,
+		matchOriginHost: len(endpoint.AllowedOrigins) != 0,
 		acceptedHosts:   make(map[string]struct{}),
 		acceptedOrigins: make(map[string]struct{}),
 		loopbackHosts:   make(map[string]struct{}),
 		loopbackOrigins: make(map[string]struct{}),
 	}
-	listenerHost, err := normalizeAuthority(endpoint.Address)
-	if err != nil {
-		return BrowserPolicy{}, fmt.Errorf("browser listener authority: %w", err)
+	if !endpoint.nonLoopback {
+		listenerHost, err := normalizeAuthority(endpoint.Address)
+		if err != nil {
+			return BrowserPolicy{}, fmt.Errorf("browser listener authority: %w", err)
+		}
+		policy.acceptedHosts[listenerHost] = struct{}{}
+		policy.loopbackHosts[listenerHost] = struct{}{}
 	}
-	policy.acceptedHosts[listenerHost] = struct{}{}
-	policy.loopbackHosts[listenerHost] = struct{}{}
 
-	if err := policy.addOrigin(endpoint.Origin, false); err != nil {
+	if err := policy.addOrigin(endpoint.Origin, !endpoint.nonLoopback); err != nil {
 		return BrowserPolicy{}, err
+	}
+	for _, origin := range endpoint.AllowedOrigins {
+		if err := policy.addOrigin(origin, false); err != nil {
+			return BrowserPolicy{}, err
+		}
 	}
 	parsedOrigin, err := url.Parse(endpoint.Origin)
 	if err != nil {
@@ -44,6 +54,9 @@ func NewBrowserPolicy(endpoint BrowserEndpoint, developmentOrigin string) (Brows
 		return BrowserPolicy{}, err
 	}
 	if developmentOrigin != "" {
+		if endpoint.nonLoopback {
+			return BrowserPolicy{}, fmt.Errorf("development origin requires a loopback listener")
+		}
 		parsed, err := url.Parse(developmentOrigin)
 		if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || !isLoopbackAuthority(parsed.Host) {
 			return BrowserPolicy{}, fmt.Errorf("development origin must be an exact loopback HTTP or HTTPS origin")
@@ -58,7 +71,7 @@ func NewBrowserPolicy(endpoint BrowserEndpoint, developmentOrigin string) (Brows
 	return policy, nil
 }
 
-func (p *BrowserPolicy) addOrigin(raw string, forceLoopback bool) error {
+func (p *BrowserPolicy) addOrigin(raw string, allowLocal bool) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return fmt.Errorf("invalid browser origin")
@@ -70,7 +83,7 @@ func (p *BrowserPolicy) addOrigin(raw string, forceLoopback bool) error {
 	}
 	p.acceptedOrigins[origin] = struct{}{}
 	p.acceptedHosts[host] = struct{}{}
-	if forceLoopback || isLoopbackAuthority(parsed.Host) {
+	if allowLocal && isLoopbackAuthority(parsed.Host) {
 		p.loopbackOrigins[origin] = struct{}{}
 		p.loopbackHosts[host] = struct{}{}
 	}
@@ -78,6 +91,9 @@ func (p *BrowserPolicy) addOrigin(raw string, forceLoopback bool) error {
 }
 
 func (p BrowserPolicy) ValidateHost(request *http.Request) error {
+	if p.matchOriginHost && (strings.ContainsAny(request.Host, "?#") || strings.HasSuffix(request.Host, ":")) {
+		return fmt.Errorf("invalid authority")
+	}
 	host, err := normalizeAuthority(request.Host)
 	if err != nil {
 		return err
@@ -96,11 +112,23 @@ func (p BrowserPolicy) ValidateOrigin(request *http.Request) error {
 	if _, found := p.acceptedOrigins[origin]; !found {
 		return fmt.Errorf("origin is not accepted")
 	}
+	if p.matchOriginHost {
+		_, authority, _ := strings.Cut(origin, "://")
+		if len(request.Header.Values("Origin")) != 1 ||
+			!strings.EqualFold(origin, request.Header.Get("Origin")) ||
+			!strings.EqualFold(authority, request.Host) {
+			return fmt.Errorf("origin must match host")
+		}
+	}
 	return nil
 }
 
 func (p BrowserPolicy) AllowsLocalSession(request *http.Request) bool {
-	if p.authentication != "local" || hasForwardingHeader(request.Header) {
+	return p.authentication == "local" && p.allowsLocalRequest(request)
+}
+
+func (p BrowserPolicy) allowsLocalRequest(request *http.Request) bool {
+	if hasForwardingHeader(request.Header) {
 		return false
 	}
 	host, err := normalizeAuthority(request.Host)
@@ -152,7 +180,7 @@ func normalizeAuthority(raw string) (string, error) {
 	}
 	port := parsed.Port()
 	if port != "" {
-		if _, err := net.LookupPort("tcp", port); err != nil {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 			return "", fmt.Errorf("invalid authority")
 		}
 		return strings.ToLower(net.JoinHostPort(hostname, port)), nil

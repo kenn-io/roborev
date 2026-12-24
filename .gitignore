@@ -1,5 +1,6 @@
 # Binaries (in root directory only)
 /roborev
+/custom-gcl
 *.exe
 /dist/
 bin/
@@ -9,7 +10,9 @@ bin/
 /web/coverage/
 /web/playwright-report/
 /web/test-results/
+/gotestsum/
 /packages/*/node_modules/
+/packages/*/test-results/
 /internal/web/.dist-staging-*/
 /internal/web/.dist-backup-*/
 /internal/web/dist/*
@@ -56,7 +59,6 @@ docs/assets/generated/
 .cache
 .gomodcache/
 .gopath/
-result
 tmp/
 REPORT.md
 .zed
@@ -84,3 +86,7 @@ docs/.env*.local
 # roborev snapshots
 /.roborev/
 .env*
+.kata.local.toml
+
+# Property test counterexamples and local engine state
+.hegel/

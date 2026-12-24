@@ -7,11 +7,11 @@ import (
 	"log"
 	"strings"
 	"sync"
-	"time"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/review/autotype"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -88,10 +88,11 @@ func getTestClassifierVerdict() (bool, string, bool) {
 func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, job *storage.ReviewJob) {
 	cfg := wp.cfgGetter.Config()
 
-	timeout := config.ResolveClassifierTimeout(job.RepoPath, cfg)
+	configPath := resolveEffectiveRepoPath(workerID, job)
+	timeout := config.ResolveClassifierTimeout(configPath, cfg)
 	classifyCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	maxBytes := config.ResolveClassifierMaxPromptSize(job.RepoPath, cfg)
+	maxBytes := config.ResolveClassifierMaxPromptSize(configPath, cfg)
 	jobLog := newJobLogWriter(job.ID)
 	closeJobLog := func() {
 		if jobLog == nil {
@@ -113,20 +114,29 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 	in := autotype.Input{
 		RepoPath:     job.RepoPath,
 		GitRef:       job.GitRef,
-		Diff:         resolveClassifyDiff(workerID, job),
-		Message:      classifierCommitMessage(job.RepoPath, job.GitRef, job.CommitSubject),
+		Diff:         resolveClassifyDiff(ctx, workerID, job),
+		Message:      classifierCommitMessage(ctx, job.RepoPath, job.GitRef, job.CommitSubject),
 		ChangedFiles: changedFilesForJob(job),
 	}
 
-	primary, err := config.ResolveClassifyAgent("", job.RepoPath, cfg)
-	if err != nil {
-		log.Printf("[%s] classifier config error for job %d: %v", workerID, job.ID, err)
-		closeJobLog()
-		wp.completeClassifyAsSkipContext(ctx, workerID, job, "classifier unavailable", err.Error())
-		return
+	storedAgent := strings.TrimSpace(job.Agent)
+	jobHasExplicitAgent := storedAgent != "" &&
+		storedAgent != storage.AutoDesignAgentSentinel
+	var primary string
+	var err error
+	if jobHasExplicitAgent {
+		primary = storedAgent
+	} else {
+		primary, err = config.ResolveClassifyAgent("", configPath, cfg)
+		if err != nil {
+			log.Printf("[%s] classifier config error for job %d: %v", workerID, job.ID, err)
+			closeJobLog()
+			wp.completeClassifyAsSkipContext(ctx, workerID, job, "classifier unavailable", err.Error())
+			return
+		}
 	}
-	defaultedPrimary := classifyAgentDefaulted(job.RepoPath, cfg)
-	backup, backupErr := config.ResolveBackupClassifyAgent(job.RepoPath, cfg)
+	defaultedPrimary := !jobHasExplicitAgent && classifyAgentDefaulted(configPath, cfg)
+	backup, backupErr := config.ResolveBackupClassifyAgent(configPath, cfg)
 	if backupErr != nil {
 		log.Printf("[%s] classifier backup agent invalid (%v); ignoring", workerID, backupErr)
 		backup = ""
@@ -152,12 +162,12 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 			resolvedName := agent.CanonicalName(selectedName)
 			switch {
 			case backup != "" && resolvedName == agent.CanonicalName(backup):
-				model = config.ResolveBackupClassifyModel(job.RepoPath, cfg)
+				model = config.ResolveBackupClassifyModel(configPath, cfg)
 			case resolvedName != agent.CanonicalName(primary):
 				model = ""
 			}
 		}
-		level := agent.ParseReasoningLevel(config.ResolveClassifyReasoning("", job.RepoPath, cfg))
+		level := agent.ParseReasoningLevel(config.ResolveClassifyReasoning("", configPath, cfg))
 		configured := ag.WithReasoning(level)
 		if model != "" {
 			configured = configured.WithModel(model)
@@ -166,7 +176,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		if !ok {
 			return false, "", selectedName, fmt.Errorf("classify_agent %q lost SchemaAgent capability after WithReasoning/WithModel", name)
 		}
-		classifier := newClassifierAdapter(sa, maxBytes, jobLog).withBeforeInvoke(func() {
+		classifier := newClassifierAdapter(sa, maxBytes, newPiInvocationLogWriter(sa.Name(), jobLog)).withBeforeInvoke(func() {
 			if err := wp.db.MarkClassifyAgentInvoked(
 				job.ID, workerID, selectedName, model, sa.CommandLine(),
 			); err != nil {
@@ -180,17 +190,21 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		return yes, reason, selectedName, err
 	}
 
-	primaryModel := config.ResolveClassifyModel("", job.RepoPath, cfg)
+	primaryModel := config.ResolveClassifyModel("", configPath, cfg)
+	if jobHasExplicitAgent {
+		primaryModel = strings.TrimSpace(job.Model)
+	}
 	yes, reason, selected, err := tryAgent(primary, primaryModel)
 	if err != nil && wp.handleUpdateInterruption(ctx, workerID, job) {
 		closeJobLog()
 		return
 	}
 	if err != nil &&
+		proctrack.FromContext(ctx).Breach() == nil &&
 		backup != "" &&
 		agent.CanonicalName(backup) != agent.CanonicalName(primary) &&
 		agent.CanonicalName(selected) != agent.CanonicalName(backup) {
-		backupModel := config.ResolveBackupClassifyModel(job.RepoPath, cfg)
+		backupModel := config.ResolveBackupClassifyModel(configPath, cfg)
 		log.Printf("[%s] classifier primary %q (model=%q) failed (%v); trying backup %q (model=%q)",
 			workerID, primary, primaryModel, err, backup, backupModel)
 		yes, reason, _, err = tryAgent(backup, backupModel)
@@ -214,16 +228,12 @@ func classifyAgentDefaulted(repoPath string, globalCfg *config.Config) bool {
 	return globalCfg == nil || globalCfg.ClassifyAgent == ""
 }
 
-// applyClassifyVerdict converts the classify row in place — a separate
+// applyClassifyVerdictContext converts the classify row in place — a separate
 // INSERT for the follow-up design/skipped row would conflict with the
 // auto-design partial unique index. On promote, the row's agent/model
 // must be rewritten from the auto-design sentinel to a real
 // design-workflow agent so the worker that picks the row up next can
 // actually run the review.
-func (wp *WorkerPool) applyClassifyVerdict(workerID string, job *storage.ReviewJob, yes bool, reason string) {
-	wp.applyClassifyVerdictContext(context.Background(), workerID, job, yes, reason)
-}
-
 func (wp *WorkerPool) applyClassifyVerdictContext(
 	_ context.Context, workerID string, job *storage.ReviewJob, yes bool, reason string,
 ) {
@@ -237,7 +247,7 @@ func (wp *WorkerPool) applyClassifyVerdictLocked(
 ) {
 	autoDesignMetrics.RecordClassifier(yes, false)
 	if yes {
-		designAgent, designModel := wp.resolveDesignFollowUp(job.RepoPath)
+		designAgent, designModel := wp.resolveDesignFollowUp(resolveEffectiveRepoPath(workerID, job))
 		if err := markJobLogForAppend(job.ID); err != nil {
 			log.Printf("[%s] Preserve classifier log for job %d: %v", workerID, job.ID, err)
 			discardJobLogAppendMarker(job.ID)
@@ -259,6 +269,7 @@ func (wp *WorkerPool) applyClassifyVerdictLocked(
 		wp.failClassifyOnDBErrorLocked(workerID, job, "mark classify as skipped", err)
 		return
 	}
+	wp.invalidateBudgetSpend()
 	wp.broadcastClassifyTerminal(job)
 }
 
@@ -274,7 +285,7 @@ func (wp *WorkerPool) resolveDesignFollowUp(repoPath string) (string, string) {
 	)
 }
 
-// completeClassifyAsSkip is the failure path: the classifier couldn't
+// completeClassifyAsSkipContext is the failure path: the classifier couldn't
 // produce a verdict, so we degrade to skip with a reason. Marks the
 // classify row 'skipped' (not 'failed') so CI batch accounting stays
 // accurate.
@@ -285,10 +296,6 @@ func (wp *WorkerPool) resolveDesignFollowUp(repoPath string) (string, string) {
 // failed even after the daemon log rotates. Pass "" for errorDetail
 // when the skip has no underlying error (setup-time config-missing
 // paths that don't actually raise an err).
-func (wp *WorkerPool) completeClassifyAsSkip(workerID string, job *storage.ReviewJob, reason, errorDetail string) {
-	wp.completeClassifyAsSkipContext(context.Background(), workerID, job, reason, errorDetail)
-}
-
 func (wp *WorkerPool) completeClassifyAsSkipContext(
 	_ context.Context, workerID string, job *storage.ReviewJob, reason, errorDetail string,
 ) {
@@ -306,6 +313,7 @@ func (wp *WorkerPool) completeClassifyAsSkipLocked(
 		wp.failClassifyOnDBErrorLocked(workerID, job, "mark classify as skipped (failure path)", err)
 		return
 	}
+	wp.invalidateBudgetSpend()
 	wp.broadcastClassifyTerminal(job)
 }
 
@@ -318,7 +326,7 @@ func (wp *WorkerPool) failClassifyOnDBErrorLocked(
 	workerID string, job *storage.ReviewJob, op string, dbErr error,
 ) {
 	errMsg := fmt.Sprintf("classify %s: %v", op, dbErr)
-	updated, fErr := wp.db.FailJob(job.ID, workerID, errMsg)
+	updated, fErr := wp.failJobAndInvalidateBudget(job.ID, workerID, errMsg)
 	if fErr != nil {
 		log.Printf("[%s] FailJob for stuck classify %d: %v", workerID, job.ID, fErr)
 		return
@@ -337,18 +345,9 @@ func (wp *WorkerPool) broadcastClassifyFailed(job *storage.ReviewJob, errMsg str
 	if wp.broadcaster == nil {
 		return
 	}
-	wp.broadcaster.Broadcast(Event{
-		Type:     "review.failed",
-		TS:       time.Now(),
-		JobID:    job.ID,
-		JobUUID:  job.UUID,
-		Repo:     job.RepoPath,
-		RepoName: job.RepoName,
-		SHA:      job.GitRef,
-		Branch:   job.HookBranch(),
-		Agent:    job.Agent,
-		Error:    errMsg,
-	})
+	event := eventForJob("review.failed", job, job.ID)
+	event.Error = errMsg
+	wp.broadcaster.Broadcast(event)
 }
 
 // broadcastClassifyTerminal emits a review.completed event after a
@@ -362,17 +361,7 @@ func (wp *WorkerPool) broadcastClassifyTerminal(job *storage.ReviewJob) {
 	if wp.broadcaster == nil {
 		return
 	}
-	wp.broadcaster.Broadcast(Event{
-		Type:     "review.completed",
-		TS:       time.Now(),
-		JobID:    job.ID,
-		JobUUID:  job.UUID,
-		Repo:     job.RepoPath,
-		RepoName: job.RepoName,
-		SHA:      job.GitRef,
-		Branch:   job.HookBranch(),
-		Agent:    job.Agent,
-	})
+	wp.broadcaster.Broadcast(eventForJob("review.completed", job, job.ID))
 }
 
 // resolveClassifyDiff returns the diff to feed to the classifier. When
@@ -383,7 +372,7 @@ func (wp *WorkerPool) broadcastClassifyTerminal(job *storage.ReviewJob) {
 // misleading "~0 line changes" stat. A git failure is logged and the
 // classifier proceeds with an empty diff so the worker can still
 // decide via subject/file-list heuristics.
-func resolveClassifyDiff(workerID string, job *storage.ReviewJob) string {
+func resolveClassifyDiff(ctx context.Context, workerID string, job *storage.ReviewJob) string {
 	diff := derefString(job.DiffContent)
 	if diff != "" {
 		return diff
@@ -391,7 +380,7 @@ func resolveClassifyDiff(workerID string, job *storage.ReviewJob) string {
 	if job.GitRef == "" || job.GitRef == "dirty" || job.RepoPath == "" {
 		return ""
 	}
-	fetched, err := gitpkg.GetDiff(job.RepoPath, job.GitRef)
+	fetched, err := gitpkg.GetDiffCtx(ctx, job.RepoPath, job.GitRef)
 	if err != nil {
 		log.Printf("[%s] classify job %d: git.GetDiff(%s) failed: %v",
 			workerID, job.ID, job.GitRef, err)
@@ -402,8 +391,8 @@ func resolveClassifyDiff(workerID string, job *storage.ReviewJob) string {
 
 // classifierCommitMessage returns "subject\n\nbody" for the classifier prompt.
 // Falls back to the provided subject if git is unreachable.
-func classifierCommitMessage(repoPath, ref, fallbackSubject string) string {
-	info, err := gitpkg.GetCommitInfo(repoPath, ref)
+func classifierCommitMessage(ctx context.Context, repoPath, ref, fallbackSubject string) string {
+	info, err := gitpkg.GetCommitInfoCtx(ctx, repoPath, ref)
 	if err != nil || info == nil {
 		return fallbackSubject
 	}

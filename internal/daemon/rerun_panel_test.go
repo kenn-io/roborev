@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,8 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -24,17 +23,17 @@ import (
 // findOtherPanelRunUUID returns the single panel_run_uuid present in the DB that
 // is not exclude, failing if there is not exactly one. Used to locate the new
 // run a rerun creates.
-func findOtherPanelRunUUID(t *testing.T, db *storage.DB, exclude string) string {
+func findOtherPanelRunUUID(t *testing.T, db *storage.DB, exclude uuid.UUID) uuid.UUID {
 	t.Helper()
-	rows, err := db.Query(
+	rows, err := db.QueryContext(t.Context(),
 		"SELECT DISTINCT panel_run_uuid FROM review_jobs WHERE panel_run_uuid != '' AND panel_run_uuid != ?",
 		exclude,
 	)
 	require.NoError(t, err)
 	defer rows.Close()
-	var uuids []string
+	var uuids []uuid.UUID
 	for rows.Next() {
-		var u string
+		var u uuid.UUID
 		require.NoError(t, rows.Scan(&u))
 		uuids = append(uuids, u)
 	}
@@ -47,12 +46,12 @@ func findOtherPanelRunUUID(t *testing.T, db *storage.DB, exclude string) string 
 // completed panel) before exercising rerun.
 func markJobStatus(t *testing.T, db *storage.DB, jobID int64, status storage.JobStatus) {
 	t.Helper()
-	_, err := db.Exec("UPDATE review_jobs SET status = ? WHERE id = ?", status, jobID)
+	_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET status = ? WHERE id = ?", status, jobID)
 	require.NoError(t, err)
 }
 
 func markPanelMembersStatus(
-	t *testing.T, db *storage.DB, runUUID string, status storage.JobStatus,
+	t *testing.T, db *storage.DB, runUUID uuid.UUID, status storage.JobStatus,
 ) {
 	t.Helper()
 	members, err := db.GetPanelMembers(runUUID)
@@ -65,12 +64,12 @@ func markPanelMembersStatus(
 // rerunAndLoadNewRun marks the source members and synthesis job done, reruns
 // the panel, locates the single new run, and returns its UUID and members.
 func rerunAndLoadNewRun(
-	t *testing.T, server *Server, db *storage.DB, oldUUID string, synthID int64,
-) (string, []storage.ReviewJob) {
+	t *testing.T, server *Server, db *storage.DB, oldUUID uuid.UUID, synthID int64,
+) (uuid.UUID, []storage.ReviewJob) {
 	t.Helper()
 	markPanelMembersStatus(t, db, oldUUID, storage.JobStatusDone)
 	markJobStatus(t, db, synthID, storage.JobStatusDone)
-	_, err := server.humaRerunJob(context.Background(), &RerunJobInput{
+	_, err := server.humaRerunJob(t.Context(), &RerunJobInput{
 		Body: RerunJobRequest{JobID: synthID},
 	})
 	require.NoError(t, err)
@@ -88,17 +87,35 @@ func TestRerunSynthesisRejectsNonTerminal(t *testing.T) {
 	runUUID, _, synth := enqueueServerPanelRun(t, db, 2)
 
 	// synth is queued + claim-blocked (members still pending), not terminal.
-	_, err := server.humaRerunJob(context.Background(), &RerunJobInput{
+	_, err := server.humaRerunJob(t.Context(), &RerunJobInput{
 		Body: RerunJobRequest{JobID: synth.ID},
 	})
 	require.Error(t, err, "rerunning a non-terminal synthesis must be rejected")
 
 	var count int
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(t.Context(),
 		"SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''",
 	).Scan(&count))
 	assert.Equal(t, 1, count, "rejected rerun must not create a second panel run")
 	assert.NotEmpty(t, runUUID)
+}
+
+func TestRerunPanelRejectsSelectedAgent(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	runUUID, _, synth := enqueueServerPanelRun(t, db, 2)
+	markPanelMembersStatus(t, db, runUUID, storage.JobStatusDone)
+	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
+
+	_, err := server.humaRerunJob(t.Context(), &RerunJobInput{
+		Body: RerunJobRequest{JobID: synth.ID, Agent: "test"},
+	})
+	require.ErrorContains(t, err, "panel synthesis jobs cannot change agents")
+
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		"SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''",
+	).Scan(&count))
+	assert.Equal(t, 1, count)
 }
 
 func TestRerunPanelRejectsMemberStillStopping(t *testing.T) {
@@ -108,19 +125,19 @@ func TestRerunPanelRejectsMemberStillStopping(t *testing.T) {
 	for _, member := range members {
 		markJobStatus(t, db, member.ID, storage.JobStatusCanceled)
 	}
-	_, err := db.Exec(
+	_, err := db.ExecContext(t.Context(),
 		"UPDATE review_jobs SET worker_id = ? WHERE id = ?",
 		"worker-still-stopping", members[0].ID,
 	)
 	require.NoError(t, err)
 
-	_, err = server.humaRerunJob(context.Background(), &RerunJobInput{
+	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{
 		Body: RerunJobRequest{JobID: synth.ID},
 	})
 	require.ErrorContains(t, err, "still stopping")
 
 	var count int
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(t.Context(),
 		"SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''",
 	).Scan(&count))
 	assert.Equal(t, 1, count, "rejected rerun must not create a replacement panel")
@@ -139,13 +156,13 @@ func TestRerunPanelRejectsActiveMembers(t *testing.T) {
 			markJobStatus(t, db, members[0].ID, status)
 			markJobStatus(t, db, members[1].ID, storage.JobStatusDone)
 
-			_, err := server.humaRerunJob(context.Background(), &RerunJobInput{
+			_, err := server.humaRerunJob(t.Context(), &RerunJobInput{
 				Body: RerunJobRequest{JobID: synth.ID},
 			})
 			require.ErrorContains(t, err, "panel member is not rerunnable")
 
 			var count int
-			require.NoError(t, db.QueryRow(
+			require.NoError(t, db.QueryRowContext(t.Context(),
 				"SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''",
 			).Scan(&count))
 			assert.Equal(t, 1, count, "rejected rerun must not create a replacement panel")
@@ -161,10 +178,10 @@ func TestRerunPanelAllowsCompletedClaimedMember(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	require.Equal(t, members[0].ID, claimed.ID)
-	require.NoError(t, db.CompleteJob(claimed.ID, "test", "prompt", "P"))
+	require.NoError(t, testutil.CompleteReviewFixture(db, claimed.ID, "test", "prompt", "P"))
 	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
 
-	_, err = server.humaRerunJob(context.Background(), &RerunJobInput{
+	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{
 		Body: RerunJobRequest{JobID: synth.ID},
 	})
 	require.NoError(t, err)
@@ -182,11 +199,12 @@ func TestRerunPanelRequestIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	subscriberID, events := server.broadcaster.Subscribe("")
 	defer server.broadcaster.Unsubscribe(subscriberID)
+	requestID := testUUID("panel-request-one")
 	input := &RerunJobInput{Body: RerunJobRequest{
-		JobID: synth.ID, RequestID: "panel-request-one",
+		JobID: synth.ID, RequestID: &requestID,
 	}}
 
-	first, err := server.humaRerunJob(context.Background(), input)
+	first, err := server.humaRerunJob(t.Context(), input)
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	event := <-events
@@ -196,15 +214,15 @@ func TestRerunPanelRequestIsIdempotent(t *testing.T) {
 	assert.Equal(t, source.RepoName, event.RepoName)
 	assert.Equal(t, source.GitRef, event.SHA)
 	markJobStatus(t, db, synth.ID, storage.JobStatusRunning)
-	second, err := server.humaRerunJob(context.Background(), input)
+	second, err := server.humaRerunJob(t.Context(), input)
 	require.NoError(t, err)
 	assert.Empty(t, events, "idempotent replay must not broadcast again")
 
 	assert.Equal(t, first.Body, second.Body)
 	assert.NotEqual(t, synth.ID, first.Body.JobID)
-	assert.Equal(t, "panel-request-one", first.Body.RequestID)
+	assert.Equal(t, requestID, first.Body.RequestID)
 	var runCount int
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(t.Context(),
 		"SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''",
 	).Scan(&runCount))
 	assert.Equal(t, 2, runCount, "the duplicate request must not create another panel")
@@ -221,11 +239,11 @@ func TestRerunPanelConcurrentRequestsShareSuccessor(t *testing.T) {
 	outputs := make(chan *RerunJobOutput, 2)
 	errors := make(chan error, 2)
 	var workers sync.WaitGroup
-	for _, requestID := range []string{"panel-request-one", "panel-request-two"} {
+	for _, requestID := range []uuid.UUID{testUUID("panel-request-one"), testUUID("panel-request-two")} {
 		workers.Go(func() {
 			<-start
-			output, err := server.humaRerunJob(context.Background(), &RerunJobInput{
-				Body: RerunJobRequest{JobID: synth.ID, RequestID: requestID},
+			output, err := server.humaRerunJob(t.Context(), &RerunJobInput{
+				Body: RerunJobRequest{JobID: synth.ID, RequestID: &requestID},
 			})
 			outputs <- output
 			errors <- err
@@ -249,7 +267,7 @@ func TestRerunPanelConcurrentRequestsShareSuccessor(t *testing.T) {
 	assert.Equal(t, results[0].Body.RunUUID, results[1].Body.RunUUID)
 
 	var runCount int
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(t.Context(),
 		"SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''",
 	).Scan(&runCount))
 	assert.Equal(t, 2, runCount, "concurrent requests must create one successor panel")
@@ -261,26 +279,27 @@ func TestRerunPanelCoalescedRequestRemainsIdempotent(t *testing.T) {
 	markPanelMembersStatus(t, db, originalRunUUID, storage.JobStatusDone)
 	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
 
-	first, err := server.humaRerunJob(context.Background(), &RerunJobInput{
-		Body: RerunJobRequest{JobID: synth.ID, RequestID: "panel-request-one"},
+	first, err := server.humaRerunJob(t.Context(), &RerunJobInput{
+		Body: RerunJobRequest{JobID: synth.ID, RequestID: testUUIDPtr("panel-request-one")},
 	})
 	require.NoError(t, err)
 	coalescedInput := &RerunJobInput{Body: RerunJobRequest{
-		JobID: synth.ID, RequestID: "panel-request-two",
+		JobID: synth.ID, RequestID: testUUIDPtr("panel-request-two"),
 	}}
-	coalesced, err := server.humaRerunJob(context.Background(), coalescedInput)
+	coalesced, err := server.humaRerunJob(t.Context(), coalescedInput)
 	require.NoError(t, err)
 	require.Equal(t, first.Body.JobID, coalesced.Body.JobID)
 	require.Equal(t, first.Body.RunUUID, coalesced.Body.RunUUID)
 
-	markPanelMembersStatus(t, db, first.Body.RunUUID, storage.JobStatusDone)
+	require.NotNil(t, first.Body.RunUUID)
+	markPanelMembersStatus(t, db, *first.Body.RunUUID, storage.JobStatusDone)
 	markJobStatus(t, db, first.Body.JobID, storage.JobStatusDone)
-	replayed, err := server.humaRerunJob(context.Background(), coalescedInput)
+	replayed, err := server.humaRerunJob(t.Context(), coalescedInput)
 	require.NoError(t, err)
 	assert.Equal(t, coalesced.Body, replayed.Body)
 
 	var runCount int
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(t.Context(),
 		"SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''",
 	).Scan(&runCount))
 	assert.Equal(t, 2, runCount, "retrying a coalesced request must not create another panel")
@@ -293,26 +312,27 @@ func TestRerunPanelCompletedSuccessorAllowsFreshRequest(t *testing.T) {
 	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
 
 	firstInput := &RerunJobInput{Body: RerunJobRequest{
-		JobID: synth.ID, RequestID: "panel-request-one",
+		JobID: synth.ID, RequestID: testUUIDPtr("panel-request-one"),
 	}}
-	first, err := server.humaRerunJob(context.Background(), firstInput)
+	first, err := server.humaRerunJob(t.Context(), firstInput)
 	require.NoError(t, err)
-	markPanelMembersStatus(t, db, first.Body.RunUUID, storage.JobStatusDone)
+	require.NotNil(t, first.Body.RunUUID)
+	markPanelMembersStatus(t, db, *first.Body.RunUUID, storage.JobStatusDone)
 	markJobStatus(t, db, first.Body.JobID, storage.JobStatusDone)
 
-	second, err := server.humaRerunJob(context.Background(), &RerunJobInput{
-		Body: RerunJobRequest{JobID: synth.ID, RequestID: "panel-request-two"},
+	second, err := server.humaRerunJob(t.Context(), &RerunJobInput{
+		Body: RerunJobRequest{JobID: synth.ID, RequestID: testUUIDPtr("panel-request-two")},
 	})
 	require.NoError(t, err)
 	assert.NotEqual(t, first.Body.JobID, second.Body.JobID)
 	assert.NotEqual(t, first.Body.RunUUID, second.Body.RunUUID)
 
-	replayedFirst, err := server.humaRerunJob(context.Background(), firstInput)
+	replayedFirst, err := server.humaRerunJob(t.Context(), firstInput)
 	require.NoError(t, err)
 	assert.Equal(t, first.Body, replayedFirst.Body)
 
 	var runCount int
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(t.Context(),
 		"SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''",
 	).Scan(&runCount))
 	assert.Equal(t, 3, runCount, "a completed successor must not block a later rerun")
@@ -323,7 +343,7 @@ func TestRerunPanelMemberRejectsDirectRerun(t *testing.T) {
 	runUUID, members, _ := enqueueServerPanelRun(t, db, 2)
 	markJobStatus(t, db, members[0].ID, storage.JobStatusDone)
 
-	_, err := server.humaRerunJob(context.Background(), &RerunJobInput{
+	_, err := server.humaRerunJob(t.Context(), &RerunJobInput{
 		Body: RerunJobRequest{JobID: members[0].ID},
 	})
 	require.Error(t, err, "panel members must not rerun independently")
@@ -333,7 +353,7 @@ func TestRerunPanelMemberRejectsDirectRerun(t *testing.T) {
 	assert.Equal(t, storage.JobStatusDone, got.Status, "member status should be unchanged")
 
 	var count int
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(t.Context(),
 		"SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''",
 	).Scan(&count))
 	assert.Equal(t, 1, count, "direct member rerun must not create a new panel run")
@@ -350,37 +370,27 @@ func TestRerunPanelRejectsStaleWorktrees(t *testing.T) {
 			require.NoError(t, err)
 
 			stalePath := filepath.Join(tempDir, "removed-worktree")
-			runUUID := uuid.NewString()
-			member := storage.EnqueueOpts{
-				RepoID: repo.ID, GitRef: "HEAD", Agent: "test",
-				PanelRunUUID: runUUID, PanelRole: storage.PanelRoleMember,
-				PanelName: "panel", PanelMemberName: "member",
-			}
-			synthesis := storage.EnqueueOpts{
-				RepoID: repo.ID, GitRef: "HEAD", Agent: "test",
-				PanelRunUUID: runUUID, PanelRole: storage.PanelRoleSynthesis,
-				PanelName: "panel",
-			}
+			members, synthesis := panelRunOpts(storage.EnqueueOpts{
+				RepoID: repo.ID, GitRef: "HEAD", Agent: "test", PanelName: "panel",
+			}, 1)
 			if target == "member" {
-				member.WorktreePath = stalePath
+				members[0].WorktreePath = stalePath
 			} else {
 				synthesis.WorktreePath = stalePath
 			}
-			createdMembers, synthJob, err := db.EnqueuePanelRun(
-				[]storage.EnqueueOpts{member}, synthesis,
-			)
+			createdMembers, synthJob, err := db.EnqueuePanelRun(members, synthesis)
 			require.NoError(t, err)
 			require.Len(t, createdMembers, 1)
 			markJobStatus(t, db, createdMembers[0].ID, storage.JobStatusDone)
 			markJobStatus(t, db, synthJob.ID, storage.JobStatusDone)
 
-			_, err = server.humaRerunJob(context.Background(), &RerunJobInput{
+			_, err = server.humaRerunJob(t.Context(), &RerunJobInput{
 				Body: RerunJobRequest{JobID: synthJob.ID},
 			})
 			require.ErrorContains(t, err, "worktree path is stale or invalid")
 
 			var runCount int
-			require.NoError(t, db.QueryRow(
+			require.NoError(t, db.QueryRowContext(t.Context(),
 				"SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''",
 			).Scan(&runCount))
 			assert.Equal(t, 1, runCount, "rejected rerun must not create a new panel")
@@ -399,7 +409,7 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 	// Distinct resolved fields per member so the clone assertions below would
 	// fail if panelRerunMemberOpts dropped any of agent/model/provider/
 	// reasoning/review_type/config.
-	oldUUID := uuid.NewString()
+	oldUUID := uuid.New()
 	const subjectHash = "panel-subject-hash"
 	mkMember := func(name string, idx int, agent, model, provider, reasoning, reviewType string) storage.EnqueueOpts {
 		return storage.EnqueueOpts{
@@ -413,7 +423,7 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 			Reasoning:             reasoning,
 			ReviewType:            reviewType,
 			JobType:               storage.JobTypeReview,
-			PanelRunUUID:          oldUUID,
+			PanelRunUUID:          &oldUUID,
 			PanelRole:             storage.PanelRoleMember,
 			PanelName:             "panel",
 			PanelMemberName:       name,
@@ -429,15 +439,17 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 	srcMembers[0].BackupModel = "backup-model-a"
 	srcSynth := storage.EnqueueOpts{
 		RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123",
-		Branch: "feature/panel", Agent: "synth-agent", PanelRunUUID: oldUUID,
+		Branch: "feature/panel", Agent: "synth-agent", PanelRunUUID: &oldUUID,
 		PanelRole: storage.PanelRoleSynthesis, PanelName: "panel",
-		JobType: storage.JobTypeSynthesis,
+		JobType: storage.JobTypeSynthesis, CheckLogLabel: "experiment/run",
 	}
+	plan, err := experimentPlanForPanel(srcMembers, srcSynth)
+	require.NoError(t, err)
 	assignment, err := storageAssignmentForExperiment(&config.ExperimentAssignment{
 		ID: "panel-v1", DefinitionHash: "definition-hash",
 		DefinitionJSON: `{"ratio":1}`, Arm: config.ExperimentArmExperimental,
 		SubjectHash: subjectHash,
-	}, experimentPlanForPanel(srcMembers, srcSynth))
+	}, plan)
 	require.NoError(t, err)
 	srcSynth.Experiment = assignment
 	_, oldSynth, err := db.EnqueuePanelRun(srcMembers, srcSynth)
@@ -446,7 +458,7 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 	oldMembersBeforeFailover, err := db.GetPanelMembers(oldUUID)
 	require.NoError(t, err)
 	require.Len(t, oldMembersBeforeFailover, len(srcMembers))
-	_, err = db.Exec(`UPDATE review_jobs SET status = 'running', worker_id = ? WHERE id = ?`,
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', worker_id = ? WHERE id = ?`,
 		"panel-failover-worker", oldMembersBeforeFailover[0].ID)
 	require.NoError(t, err)
 	failedOver, err := db.FailoverJob(
@@ -493,6 +505,7 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 	assert.True(newSynth.IsSynthesisJob())
 	assert.True(newSynth.ClaimBlocked, "new synthesis re-blocked until members finish")
 	assert.Equal(oldSynthAfter.Branch, newSynth.Branch)
+	assert.Equal("experiment/run", newSynth.CheckLogLabel)
 	assert.Equal(oldSynthAfter.Experiments, newSynth.Experiments)
 }
 
@@ -526,7 +539,7 @@ func TestRerunCIPanelPreservesExactCheckoutSource(t *testing.T) {
 
 	oldPanel, err := db.GetCIPanelBySynthesisJobID(oldSynth.ID)
 	require.NoError(t, err)
-	_, err = db.Exec("UPDATE review_jobs SET source = NULL WHERE panel_run_uuid = ?", oldPanel.PanelRunUUID)
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET source = NULL WHERE panel_run_uuid = ?", oldPanel.PanelRunUUID)
 	require.NoError(t, err)
 
 	newUUID, newMembers := rerunAndLoadNewRun(t, server, db, oldPanel.PanelRunUUID, oldSynth.ID)
@@ -552,31 +565,14 @@ func TestRerunPanelPreservesStoredPrompt(t *testing.T) {
 	// fans the prompt out onto each member. The worker hard-fails a stored-prompt
 	// job whose prompt is empty, so the rerun must carry the prompt across.
 	const prompt = "Custom task: analyze the migration plan."
-	runUUID := uuid.NewString()
-	mkMember := func(name string, idx int) storage.EnqueueOpts {
-		return storage.EnqueueOpts{
-			RepoID:           repo.ID,
-			GitRef:           "task",
-			JobType:          storage.JobTypeTask,
-			Prompt:           prompt,
-			Agent:            "test",
-			PanelRunUUID:     runUUID,
-			PanelRole:        storage.PanelRoleMember,
-			PanelName:        "p",
-			PanelMemberName:  name,
-			PanelMemberIndex: idx,
-		}
-	}
-	members := []storage.EnqueueOpts{mkMember("m0", 0), mkMember("m1", 1)}
-	synth := storage.EnqueueOpts{
+	members, synth := panelRunOpts(storage.EnqueueOpts{
 		RepoID: repo.ID, GitRef: "task", JobType: storage.JobTypeTask,
-		Prompt: prompt, Agent: "test", PanelRunUUID: runUUID,
-		PanelRole: storage.PanelRoleSynthesis, PanelName: "p",
-	}
+		Prompt: prompt, Agent: "test", PanelName: "p",
+	}, 2)
 	_, synthJob, err := db.EnqueuePanelRun(members, synth)
 	require.NoError(t, err)
 
-	_, newMembers := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+	_, newMembers := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 	require.Len(t, newMembers, 2)
 	for _, m := range newMembers {
 		assert.Equal(prompt, m.Prompt, "stored prompt copied to rerun member")
@@ -591,23 +587,15 @@ func TestRerunPanelClearsPrebuiltReviewPrompt(t *testing.T) {
 	require.NoError(t, err)
 
 	const prompt = "prebuilt CI prompt with PR context"
-	runUUID := uuid.NewString()
-	members := []storage.EnqueueOpts{
-		{
-			RepoID: repo.ID, GitRef: "base..head", JobType: storage.JobTypeRange,
-			Prompt: prompt, PromptPrebuilt: true, Agent: "test",
-			PanelRunUUID: runUUID, PanelRole: storage.PanelRoleMember,
-			PanelName: "ci", PanelMemberName: "bug", PanelMemberIndex: 0,
-		},
-	}
-	synth := storage.EnqueueOpts{
-		RepoID: repo.ID, GitRef: "base..head", Agent: "test",
-		PanelRunUUID: runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "ci",
-	}
+	members, synth := panelRunOpts(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "base..head", Agent: "test", PanelName: "ci",
+	}, 1)
+	members[0].JobType = storage.JobTypeRange
+	members[0].Prompt, members[0].PromptPrebuilt = prompt, true
 	_, synthJob, err := db.EnqueuePanelRun(members, synth)
 	require.NoError(t, err)
 
-	_, newMembers := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+	_, newMembers := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 	require.Len(t, newMembers, 1)
 	assert.Empty(newMembers[0].Prompt, "review prompt should be rebuilt on rerun")
 	assert.False(newMembers[0].PromptPrebuilt, "prebuilt prompt flag should be cleared")
@@ -619,24 +607,15 @@ func TestRerunPanelPreservesSynthesisBackup(t *testing.T) {
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
 
-	runUUID := uuid.NewString()
-	members := []storage.EnqueueOpts{
-		{
-			RepoID: repo.ID, GitRef: "abc123", Agent: "test",
-			PanelRunUUID: runUUID, PanelRole: storage.PanelRoleMember,
-			PanelName: "p", PanelMemberName: "m0", PanelMemberIndex: 0,
-		},
-	}
-	synth := storage.EnqueueOpts{
-		RepoID: repo.ID, GitRef: "abc123", Agent: "primary",
-		BackupAgent: "backup", BackupModel: "backup-model",
-		PanelMemberConfigJSON: `{"acp":{"primary":{"command":"frozen-primary"}}}`,
-		PanelRunUUID:          runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "p",
-	}
+	members, synth := panelRunOpts(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "abc123", Agent: "test", PanelName: "p",
+	}, 1)
+	synth.Agent, synth.BackupAgent, synth.BackupModel = "primary", "backup", "backup-model"
+	synth.PanelMemberConfigJSON = `{"acp":{"primary":{"command":"frozen-primary"}}}`
 	_, synthJob, err := db.EnqueuePanelRun(members, synth)
 	require.NoError(t, err)
 
-	newUUID, _ := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+	newUUID, _ := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 	newSynth, err := db.GetSynthesisJob(newUUID)
 	require.NoError(t, err)
 	assert.Equal("backup", newSynth.BackupAgent)
@@ -667,19 +646,20 @@ func TestRerunCIPanelPreservesSynthesisACPSnapshot(t *testing.T) {
 	}})
 	require.NoError(t, err)
 
-	runUUID := uuid.NewString()
+	runUUID := uuid.New()
 	members := []storage.EnqueueOpts{{
 		RepoID: repo.ID, GitRef: "base..head", Agent: "test",
-		PanelRunUUID: runUUID, PanelRole: storage.PanelRoleMember,
+		PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember,
 		PanelName: "ci", PanelMemberName: "m0",
 	}}
 	synth := storage.EnqueueOpts{
 		RepoID: repo.ID, GitRef: "base..head", Agent: "acp.goose",
 		Source: storage.JobSourceCI, PanelMemberConfigJSON: string(snapshot),
-		PanelRunUUID: runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "ci",
+		PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "ci",
 	}
-	_, synthJob, err := db.EnqueuePanelRun(members, synth)
+	_, _, synthJob, err := db.CreateCIPanelRun("acme/api", 7, "head", members, synth)
 	require.NoError(t, err)
+	runUUID = *synthJob.PanelRunUUID
 
 	newUUID, _ := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
 	newSynth, err := db.GetSynthesisJob(newUUID)
@@ -687,7 +667,7 @@ func TestRerunCIPanelPreservesSynthesisACPSnapshot(t *testing.T) {
 	assert.JSONEq(t, string(snapshot), newSynth.PanelMemberConfigJSON)
 
 	pool := NewWorkerPool(db, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
-	configured, agentName, err := pool.configureSynthesisAgent(testWorkerID, newSynth)
+	configured, agentName, err := pool.configureSynthesisAgentContext(t.Context(), testWorkerID, newSynth)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.goose", agentName)
 	configuredACP, ok := configured.(*agent.ACPAgent)
@@ -707,25 +687,15 @@ func TestRerunPanelPreservesOutputPrefix(t *testing.T) {
 
 	const memberPrefix = "Member context header\n\n"
 	const synthPrefix = "Synthesis context header\n\n"
-	runUUID := uuid.NewString()
-	mkMember := func(name string, idx int) storage.EnqueueOpts {
-		return storage.EnqueueOpts{
-			RepoID: repo.ID, GitRef: "task", JobType: storage.JobTypeTask,
-			Prompt: "p", OutputPrefix: memberPrefix, Agent: "test",
-			PanelRunUUID: runUUID, PanelRole: storage.PanelRoleMember,
-			PanelName: "p", PanelMemberName: name, PanelMemberIndex: idx,
-		}
-	}
-	members := []storage.EnqueueOpts{mkMember("m0", 0), mkMember("m1", 1)}
-	synth := storage.EnqueueOpts{
+	members, synth := panelRunOpts(storage.EnqueueOpts{
 		RepoID: repo.ID, GitRef: "task", JobType: storage.JobTypeTask,
-		Prompt: "p", OutputPrefix: synthPrefix, Agent: "test",
-		PanelRunUUID: runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "p",
-	}
+		Prompt: "p", OutputPrefix: memberPrefix, Agent: "test", PanelName: "p",
+	}, 2)
+	synth.OutputPrefix = synthPrefix
 	_, synthJob, err := db.EnqueuePanelRun(members, synth)
 	require.NoError(t, err)
 
-	newUUID, newMembers := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+	newUUID, newMembers := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 	require.Len(t, newMembers, 2)
 	for _, m := range newMembers {
 		assert.Equal(memberPrefix, m.OutputPrefix, "member output_prefix copied to rerun")
@@ -743,25 +713,14 @@ func TestRerunPanelPreservesTarget(t *testing.T) {
 		require.NoError(t, err)
 
 		const diff = "diff --git a/x b/x\n+dirty change\n"
-		runUUID := uuid.NewString()
-		mkMember := func(name string, idx int) storage.EnqueueOpts {
-			return storage.EnqueueOpts{
-				RepoID: repo.ID, GitRef: "dirty", JobType: storage.JobTypeDirty,
-				DiffContent: diff, Agent: "test", PanelRunUUID: runUUID,
-				PanelRole: storage.PanelRoleMember, PanelName: "p",
-				PanelMemberName: name, PanelMemberIndex: idx,
-			}
-		}
-		members := []storage.EnqueueOpts{mkMember("m0", 0), mkMember("m1", 1)}
-		synth := storage.EnqueueOpts{
+		members, synth := panelRunOpts(storage.EnqueueOpts{
 			RepoID: repo.ID, GitRef: "dirty", JobType: storage.JobTypeDirty,
-			DiffContent: diff, Agent: "test", PanelRunUUID: runUUID,
-			PanelRole: storage.PanelRoleSynthesis, PanelName: "p",
-		}
+			DiffContent: diff, Agent: "test", PanelName: "p",
+		}, 2)
 		_, synthJob, err := db.EnqueuePanelRun(members, synth)
 		require.NoError(t, err)
 
-		newUUID, newMembers := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+		newUUID, newMembers := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 		require.Len(t, newMembers, 2)
 		for _, m := range newMembers {
 			gotDiff, err := db.GetJobDiffContent(m.ID)
@@ -785,25 +744,14 @@ func TestRerunPanelPreservesTarget(t *testing.T) {
 		require.NoError(t, err)
 
 		const patchID = "patch-abc"
-		runUUID := uuid.NewString()
-		mkMember := func(name string, idx int) storage.EnqueueOpts {
-			return storage.EnqueueOpts{
-				RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123",
-				PatchID: patchID, JobType: storage.JobTypeReview, Agent: "test",
-				PanelRunUUID: runUUID, PanelRole: storage.PanelRoleMember,
-				PanelName: "p", PanelMemberName: name, PanelMemberIndex: idx,
-			}
-		}
-		members := []storage.EnqueueOpts{mkMember("m0", 0), mkMember("m1", 1)}
-		synth := storage.EnqueueOpts{
-			RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", PatchID: patchID,
-			Agent: "test", PanelRunUUID: runUUID, PanelRole: storage.PanelRoleSynthesis,
-			PanelName: "p",
-		}
+		members, synth := panelRunOpts(storage.EnqueueOpts{
+			RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123",
+			PatchID: patchID, JobType: storage.JobTypeReview, Agent: "test", PanelName: "p",
+		}, 2)
 		_, synthJob, err := db.EnqueuePanelRun(members, synth)
 		require.NoError(t, err)
 
-		_, newMembers := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+		_, newMembers := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 		require.Len(t, newMembers, 2)
 		for _, m := range newMembers {
 			assert.Equal(commit.ID, m.CommitIDValue(), "commit id copied to rerun member")
@@ -814,4 +762,19 @@ func TestRerunPanelPreservesTarget(t *testing.T) {
 			assert.Empty(gotDiff, "single-commit members carry no diff")
 		}
 	})
+}
+
+// TestRerunPanelPreservesNonVotingMember verifies a rerun clones a non-voting
+// member as non-voting: an advisory trial must never become a voter because the
+// panel was run again.
+func TestRerunPanelPreservesNonVotingMember(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	oldRunUUID, members, synth := enqueueServerPanelRun(t, db, 2)
+	_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET non_voting = 1 WHERE id = ?", members[1].ID)
+	require.NoError(t, err)
+
+	_, newMembers := rerunAndLoadNewRun(t, server, db, oldRunUUID, synth.ID)
+	require.Len(t, newMembers, 2)
+	assert.False(t, newMembers[0].NonVoting)
+	assert.True(t, newMembers[1].NonVoting, "rerun must keep the member non-voting")
 }

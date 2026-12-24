@@ -28,16 +28,8 @@ func TestClassifyCommandLine(t *testing.T) {
 				cmdLine string
 				want    processIdentity
 			}{
-				{
-					name:    "empty string returns unknown",
-					cmdLine: "",
-					want:    processUnknown,
-				},
-				{
-					name:    "whitespace only returns unknown",
-					cmdLine: "   \t\n  ",
-					want:    processUnknown,
-				},
+				{name: "empty string returns unknown", cmdLine: "", want: processUnknown},
+				{name: "whitespace only returns unknown", cmdLine: "   \t\n  ", want: processUnknown},
 				{
 					name:    "roborev daemon run returns isRoborev",
 					cmdLine: testRoborevExe + ` daemon run`,
@@ -138,21 +130,9 @@ func TestParseWmicOutput(t *testing.T) {
 		wmicOutput string
 		want       string
 	}{
-		{
-			name:       "header only",
-			wmicOutput: "CommandLine\r\n",
-			want:       "",
-		},
-		{
-			name:       "header with trailing whitespace",
-			wmicOutput: "CommandLine  \r\n  \r\n",
-			want:       "",
-		},
-		{
-			name:       "header with UTF-16LE BOM (after NUL removal)",
-			wmicOutput: "\xff\xfeCommandLine\r\n",
-			want:       "",
-		},
+		{name: "header only", wmicOutput: "CommandLine\r\n", want: ""},
+		{name: "header with trailing whitespace", wmicOutput: "CommandLine  \r\n  \r\n", want: ""},
+		{name: "header with UTF-16LE BOM (after NUL removal)", wmicOutput: "\xff\xfeCommandLine\r\n", want: ""},
 		{
 			name:       "header with actual data",
 			wmicOutput: "CommandLine\r\nroborev.exe daemon run --port 7373\r\n",
@@ -175,61 +155,21 @@ func TestNormalizeCommandLine(t *testing.T) {
 		input string
 		want  string
 	}{
-		{
-			name:  "simple string unchanged",
-			input: "roborev daemon run",
-			want:  "roborev daemon run",
-		},
-		{
-			name:  "strips leading/trailing whitespace",
-			input: "  roborev daemon run  \n",
-			want:  "roborev daemon run",
-		},
-		{
-			name:  "strips NUL bytes",
-			input: "r\x00o\x00b\x00o\x00r\x00e\x00v\x00",
-			want:  "roborev",
-		},
-		{
-			name:  "strips UTF-8 BOM",
-			input: "\xef\xbb\xbfroborev daemon",
-			want:  "roborev daemon",
-		},
+		{name: "simple string unchanged", input: "roborev daemon run", want: "roborev daemon run"},
+		{name: "strips leading/trailing whitespace", input: "  roborev daemon run  \n", want: "roborev daemon run"},
+		{name: "strips NUL bytes", input: "r\x00o\x00b\x00o\x00r\x00e\x00v\x00", want: "roborev"},
+		{name: "strips UTF-8 BOM", input: "\xef\xbb\xbfroborev daemon", want: "roborev daemon"},
 		{
 			name:  "handles UTF-16LE style with NULs",
 			input: "r\x00o\x00b\x00o\x00r\x00e\x00v\x00 \x00d\x00a\x00e\x00m\x00o\x00n\x00",
 			want:  "roborev daemon",
 		},
-		{
-			name:  "empty string stays empty",
-			input: "",
-			want:  "",
-		},
-		{
-			name:  "only whitespace becomes empty",
-			input: "   \t\n  ",
-			want:  "",
-		},
-		{
-			name:  "only NULs becomes empty",
-			input: "\x00\x00\x00",
-			want:  "",
-		},
-		{
-			name:  "BOM with whitespace becomes empty",
-			input: "\xef\xbb\xbf   ",
-			want:  "",
-		},
-		{
-			name:  "strips UTF-16LE BOM after NUL removal",
-			input: "\xff\xferoborev daemon",
-			want:  "roborev daemon",
-		},
-		{
-			name:  "strips UTF-16BE BOM",
-			input: "\xfe\xffroborev daemon",
-			want:  "roborev daemon",
-		},
+		{name: "empty string stays empty", input: "", want: ""},
+		{name: "only whitespace becomes empty", input: "   \t\n  ", want: ""},
+		{name: "only NULs becomes empty", input: "\x00\x00\x00", want: ""},
+		{name: "BOM with whitespace becomes empty", input: "\xef\xbb\xbf   ", want: ""},
+		{name: "strips UTF-16LE BOM after NUL removal", input: "\xff\xferoborev daemon", want: "roborev daemon"},
+		{name: "strips UTF-16BE BOM", input: "\xfe\xffroborev daemon", want: "roborev daemon"},
 		{
 			name:  "handles real UTF-16LE with BOM",
 			input: "\xff\x00\xfe\x00r\x00o\x00b\x00o\x00r\x00e\x00v\x00",
@@ -261,7 +201,7 @@ func TestProcessExistsUsesWin32APIWithoutSpawning(t *testing.T) {
 
 func TestProcessExistsDetectsExitedProcess(t *testing.T) {
 	// Spawn a short-lived hidden process and wait for it to exit.
-	cmd := HiddenCommand("cmd.exe", "/c", "exit 0")
+	cmd := HiddenCommand(t.Context(), "cmd.exe", "/c", "exit 0")
 	require.NoError(t, cmd.Start())
 	pid := cmd.Process.Pid
 	require.NoError(t, cmd.Wait())

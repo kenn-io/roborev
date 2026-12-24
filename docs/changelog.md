@@ -5,6 +5,2127 @@ description: Release history for roborev
 
 All notable changes to roborev, grouped by minor release.
 
+## Unreleased
+
+**Upgrade notes**
+
+- `ROBOREV_AUTH_KEY` is now an active daemon authentication source alongside
+    `auth_key_file` and `ROBOREV_AUTH_KEY_FILE`. Unset `ROBOREV_AUTH_KEY` if you
+    export it only for `curl` and do not intend to enable daemon authentication,
+    and do not set both `ROBOREV_AUTH_KEY` and `ROBOREV_AUTH_KEY_FILE` when no
+    config key is set. Older releases ignore `auth_key_file`, so restore an
+    inline `auth_key` before rolling back. On macOS and Linux, root-owned daemon
+    auth key files must also deny group and other access. See
+    [Daemon authentication](/docs/configuration/#daemon-authentication).
+- Installing or updating bundled skills (`roborev agent skills install`,
+    `roborev agent skills update`, `roborev agent setup`,
+    `roborev agent hook install`, and `roborev update`) now keeps installed
+    skills that differ from the release, and hook setup now preserves hooks
+    managed by another tool by default. Pass `--replace` to
+    `roborev agent skills install` or `update` to overwrite kept skills, or to
+    `roborev agent hook install --agent <profile>` (one explicit Kit profile,
+    not Grok or ZCode) or `roborev agent setup` to take over foreign hooks after
+    stopping the other manager. See
+    [Agent Skills](/docs/guides/agent-skills/#updating-skills) and
+    [Hook registration flags](/docs/commands/#hook-registration-flags).
+- `roborev export reviews`, `export ci-metrics`, and `export ci-costs` now exit
+    `1` when given an explicit empty `--cursor` (such as from an empty
+    checkpoint file) instead of exporting the full history; omit `--cursor`
+    until a checkpoint exists. `roborev export reviews` also now exports
+    `commit_sha` for single-commit panel reviews instead of `null`; run one full
+    export without `--cursor` or `--updated-since` after upgrading to backfill
+    previously exported rows. See
+    [Exporting Reviews](/docs/commands/#exporting-reviews).
+- A trailing slash in `exclude_patterns` (such as `build/`) now matches
+    directories only instead of also excluding files with the same name (such as
+    `bin/build`). Because Git treats a submodule as a single entry, exclude a
+    submodule with its literal path from the repository root (`vendor/dep/`) or
+    a parent directory (`vendor/`), not a bare directory name. See
+    [Exclude Patterns](/docs/configuration/#exclude-patterns).
+
+**New features**
+
+- Multiple local clones sharing a repository identity (`.roborev-id`, or
+    equivalent `origin` HTTPS, `ssh://`, or `git@host:owner/repo.git` URLs) now
+    share committed review history across local `job list`, `job show`,
+    `job wait`, `refine`, prompt history, Agent Hook, and
+    `job search --repo <identity|name>` (pass `--repo <path>` to narrow to one
+    checkout; uncommitted reviews stay checkout-local). In the browser UI,
+    **Settings > Repositories** groups checkouts by repository identity, adds a
+    search filter, and applies **Pause reviews** and **Remove** across all
+    checkouts sharing that origin, including future clones (rolling back to an
+    older daemon can re-enable automatic reviews). See
+    [Multiple Clones](/docs/guides/repository-management/#multiple-clones) and
+    [Repositories](/docs/web-ui/#repositories).
+- Load the daemon shared key from `auth_key_file`, `ROBOREV_AUTH_KEY`, or
+    `ROBOREV_AUTH_KEY_FILE` (environment variables are stripped from agent
+    processes and hooks run by agents). Serve the browser UI on a non-loopback
+    `web.listen` address behind a reverse proxy in another container by setting
+    exact HTTP or HTTPS origins in `web.allowed_origins` with a browser token or
+    daemon auth key (incompatible with `web.auth_mode = "proxy"`; every session
+    on a non-loopback listener gets remote permissions, even from loopback; use
+    plain HTTP only on a trusted network). See
+    [Daemon authentication](/docs/configuration/#daemon-authentication) and
+    [Proxy in Another Container](/docs/web-ui/#proxy-in-another-container).
+- Inspect coding-agent hook registrations and readiness with
+    `roborev agent hook check` (exits nonzero unless every hook is `ok` or
+    `registered`) and remove only roborev's hook registrations with
+    `roborev agent hook uninstall --agent <profile|all>` (supports `--dry-run`;
+    preserves unrelated hooks, MCP settings, skills, and trust). See
+    [Check and remove registrations](/docs/agent-hook/#check-and-remove-registrations).
+- Run foreground Codex fixes across turns until goal completion with
+    `roborev fix --goal` (requires Codex CLI with App Server Goal support;
+    incompatible with `--list` and `--plan-only`), and start fixes in an
+    existing agent session with `roborev fix --resume-session <id>` (pass
+    `--agent` if it differs from your configured fix agent; stops with an error
+    if the session cannot resume; incompatible with `--list` and `--plan-only`).
+    See [Fixing Reviews](/docs/commands/#fixing-reviews).
+- Record a comment and close the review in one command with
+    `roborev job comment <job-id> "<message>" --close` without requiring
+    `--rebuttal` (requires a numeric job ID; aborts without commenting or
+    closing if a rerun replaces the review while editing). See
+    [Commenting on Reviews](/docs/commands/#commenting-on-reviews).
+- In the browser UI, **Settings > Agents** now provides a **Default model**
+    picker for Reviews, Fixes, Analysis, and the backup agent (using the
+    installed Codex client catalog when available, plus configured models and
+    completed jobs, while still accepting custom model IDs). In a local browser
+    session, when Codex or Claude Code is signed out and the other is installed
+    and usable (with no per-level review agent override pinning the signed-out
+    agent), the Reviews setup step and sign-in-failed default or exhaustive
+    commit, range, and dirty reviews offer a one-click switch to the other
+    agent. See [Settings](/docs/web-ui/#settings) and
+    [Review agent not signed in](/docs/guides/troubleshooting/#review-agent-not-signed-in).
+- CI poller panel members that report `unable_to_review` on a file-delivered
+    prompt now split the diff by file across two members (recursively if needed)
+    and synthesize all parts into one PR comment instead of retrying the same
+    prompt (single-file failures fall back to the backup agent, then fail as
+    `too large`; local reviews and `roborev ci review` do not split). Configure
+    wildcard repository discovery refresh with `[ci] repo_refresh_interval`
+    (default `5m`, down from `1h`, minimum `30s`), revalidating unchanged lists
+    with conditional `If-None-Match` (`304 Not Modified`) requests. See
+    [Pull requests too large to read](/docs/integrations/github/#pull-requests-too-large-to-read)
+    and
+    [Wildcard Repository Patterns](/docs/integrations/github/#wildcard-repository-patterns).
+- MCP `roborev_get_review` now returns `review_state` (`pending`, `not_queued`,
+    `failed`, `canceled`, or `skipped`) instead of a `not_found` error when a
+    review is still running or ended without output (an unknown `job_id` still
+    returns `not_found`). See [MCP Server](/docs/integrations/mcp/#tools).
+
+**Bug fixes**
+
+- `roborev update` and generated GitHub Actions workflows now download release
+    archives and `SHA256SUMS` directly from `kenn-io/roborev` instead of relying
+    on GitHub redirects from `roborev-dev/roborev`.
+- Semantic search indexing no longer stalls behind a review whose chunks exceed
+    the 30-second pass deadline: a pass that finishes no reviews retries that
+    single review alone without the 30-second pass limit (each embedding request
+    still honors `timeout_seconds`), allowing replacement generations to
+    activate. See [Review History Search](/docs/search/).
+- Signed-out Claude Code (excluding `<model>@<base_url>` proxy routes) and
+    Gemini (`agy`) agents are now detected before review during setup, in
+    `roborev doctor` (including panel members and synthesis agents), and in the
+    browser UI footer (**Sign-in needed**). See
+    [Review agent not signed in](/docs/guides/troubleshooting/#review-agent-not-signed-in).
+- On Windows, the daemon now discovers Git, review agents, and hook tools added
+    to user or system `PATH` after startup without restarting. See
+    [Start with roborev doctor](/docs/guides/troubleshooting/#start-with-roborev-doctor).
+
+## 0.79.0
+
+<small>2026-12-14</small>
+
+Publish review findings as individual Kata comments and reply to them, run omp
+reviews with custom review types and checked JSON output, and let a coding agent
+act on the first failed review in the same turn.
+
+**Upgrade notes**
+
+- Back up the database before upgrading: SQLite migration 27 cannot be opened by
+    releases 0.72.0 through 0.78.x (and older releases skip the schema check).
+    Stop the daemon (`roborev daemon stop`) and back up `~/.roborev` (or
+    `$ROBOREV_DATA_DIR`) plus any custom `--db` path. See
+    [Upgrading to 0.79.0](/docs/installation/#upgrading-to-0790).
+- omp reviews, rebuttals, classification, and `roborev refine` reviews now
+    require omp 19.5.1 or later (planning and other read-only runs still require
+    19.2.0 or later).
+- Tighten permissions on secret files before upgrading: roborev now refuses
+    user-owned secret files readable by other users or inside
+    group/world-writable parent directories (`chmod 600` on macOS and Linux;
+    protected ACL with `icacls` on Windows), requires owner-only request-signing
+    `secret_file`, and no longer falls back to personal GitHub tokens when a
+    GitHub App key fails to load. See
+    [Secret Files](/docs/configuration/#secret-files) and
+    [Request Signing](/docs/advanced/request-signing/).
+- Claude Code and Codex MCP setup (`roborev mcp install`,
+    `roborev agent setup --mcp`, `roborev agent hook install --mcp`) now refuses
+    to overwrite an existing `roborev` entry whose launch settings differ or
+    that carries `_managedBy`; save custom settings, remove the entry, and rerun
+    setup. See
+    [Install for coding agents](/docs/integrations/mcp/#install-for-coding-agents).
+- Source builds now require Go 1.27.5 or later (picking up Go 1.27.5 and
+    `golang.org/x/net` v0.64.0 security fixes, including
+    [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and
+    [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052)).
+
+**New features**
+
+- Publish per-finding Kata comments and typed replies (`findings = "comments"`
+    or `"summary"` on `kata` hooks), inspect and reply with
+    `roborev kata show`/`create`/`comment` (including `--refute --reason`),
+    count refute reasons in `roborev report summary --findings` and `insights`,
+    and feed replies into later fixes and reviews. See
+    [Individual finding comments and typed replies](/docs/integrations/kata/#individual-finding-comments-and-typed-replies)
+    and [Kata Finding Discussions](/docs/commands/#kata-finding-discussions).
+- omp now supports [custom review types](/docs/advanced/custom-review-types/),
+    `classify_agent`, schema-checked JSON output, and agent hook, skills, and
+    MCP setup (`roborev agent hook install --agent omp`). See
+    [omp](/docs/agents/#omp) and [omp hook](/docs/agent-hook/#omp).
+- Act on the first failed review in the same coding-agent turn with
+    `[agent_hook] act_on_first_failed_review = true` in `.roborev.toml`
+    (reinstall hooks to raise the Stop timeout), and attach a repository DOT
+    review flow to reminders with `[agent_hook] review_flow`. See
+    [Acting on the first failed review](/docs/agent-hook/#acting-on-the-first-failed-review)
+    and [Repository review flow](/docs/agent-hook/#repository-review-flow).
+- Let launchd or systemd own the daemon with `daemon_managed = true` in
+    `~/.roborev/config.toml` (or `ROBOREV_NO_AUTOSTART=1`) and an optional
+    `daemon_service_unit` naming a launchd label or systemd user unit. When no
+    daemon is running, CLI commands start that unit and wait up to 10 seconds
+    instead of spawning a detached daemon with the caller's environment, Git
+    hooks check once without waiting, and `roborev update` skips the daemon
+    restart. See [Managed daemon mode](/docs/configuration/#managed-daemon-mode).
+- Approve newly installed Codex hooks during consented setup with
+    `roborev agent setup --agent codex --codex-executable <path> --approve-new-codex-hooks`.
+    See [Setup flags](/docs/commands/#setup-flags).
+- Set `[tui] layout` to `split` or `stacked` in `~/.roborev/config.toml` to
+    choose the default `roborev tui` layout. See
+    [Split-Screen Review](/docs/integrations/tui/#split-screen-review).
+- **Settings > Repositories** in the browser UI now warns when an unpaused
+    repository's post-commit hook is missing until `roborev init` restores it.
+    See [Repositories](/docs/web-ui/#repositories).
+
+**Improvements**
+
+- `roborev job show` now explains why a job has no review (queued or running
+    with a `job wait` hint, canceled, failed with its reason, or not found),
+    reports skipped reviews and their skip reasons by job ID, commit, or `HEAD`
+    (and exposes `skip_reason` in MCP `roborev_list_jobs` and
+    `roborev_get_review`), and tells you to close a panel's combined synthesis
+    review instead of a member (adding `panel` to `job show --json` for members
+    and `synthesis_job_id` to MCP `roborev_get_review`). See
+    [Viewing Reviews](/docs/commands/#viewing-reviews) and
+    [MCP Server](/docs/integrations/mcp/#tools).
+- `roborev job list --status` now rejects unknown statuses (including
+    comma-separated lists) with exit code `4` and a list of valid statuses
+    instead of printing `[]`, exits `2` on repeated `--status` or positional
+    arguments, and `GET /api/jobs` returns HTTP `400` for an unknown `status`.
+    See [Viewing Reviews](/docs/commands/#viewing-reviews).
+- Rebuttals on an omp session that cannot resume in the current checkout or
+    default session store are refused with HTTP `400` before saving the comment
+    or queuing a job, and `roborev fix --resume` warns and starts a fresh omp
+    session. See [omp](/docs/agents/#omp).
+- `roborev agent check` now checks Codex, Claude Code, Pi, omp, Grok, and Gemini
+    on `agy` through the JSON Schema mode their reviews use, so installs with
+    broken structured output fail the check. See
+    [Checking Agents](/docs/commands/#checking-agents).
+- Pressing `y` in `roborev tui` on Linux without `xclip`, `xsel`, or
+    `wl-clipboard` now copies reviews through the terminal clipboard (OSC52),
+    and the Tasks-off hint now points to the switch in the queue's `o` options
+    menu. See [Copying Reviews](/docs/integrations/tui/#copying-reviews).
+- In the browser UI, Settings moved to a top-right gear, job status filters live
+    under **Filter**, unposted review comments persist across jobs, tabs, and
+    reloads, the Prompt tab shows the full agent command in a copy box, and
+    failed loads offer **Try again** and **Copy details** without clearing rows.
+    See [Browser UI](/docs/web-ui/).
+- Concurrent Kata rubric archiving reuses one rubric reference per resolved
+    Docbank version when using Kata CLI v0.24.0 or later (requires Kata daemon
+    API 0.47.0 or later). See
+    [Archiving custom rubrics](/docs/integrations/kata/#archiving-custom-rubrics).
+- Event streams now merge waiting `review.updated` events into one slot so an
+    open review stays on screen while token costs backfill; merged updates can
+    arrive out of order with lifecycle events. See
+    [Event Types](/docs/advanced/streaming/#event-types).
+
+**Bug fixes**
+
+- On Linux, `roborev daemon restart`, `roborev update`, and automatic recovery
+    now restart systemd-owned daemons through their unit and treat daemons
+    running under other user services (such as terminal servers or agent
+    harnesses) as unmanaged.
+- Local review panels now fail instead of passing and auto-closing when a
+    required member fails, is canceled, or times out (set `allow_failure = true`
+    on optional members). See
+    [Subagent Review Panels](/docs/advanced/subagent-review-panels/).
+- Fixed review execution failures across agents: Windows global npm Claude Code
+    installs now invoke `claude.exe` directly instead of truncating JSON schemas
+    through `claude.cmd`, read-only Antigravity reviews over `agy` and ACP now
+    return a verdict, and ACP reviews no longer fail to parse after agent
+    commentary or tool calls.
+- Signed-out review agents now fail immediately (or fall back to the backup
+    agent) with the login command instead of retrying raw exit errors, appear as
+    `sign-in needed` in `roborev doctor` and Settings (and in
+    `roborev daemon status` when no backup can take over), and rerun with the
+    current agent once switched. See
+    [Troubleshooting](/docs/guides/troubleshooting/#review-agent-not-signed-in).
+- The daemon now discovers review agents installed after startup (including
+    standard Windows tool folders), and browser **Check again** refreshes `PATH`
+    from your login shell (or Windows user `PATH`) so newly installed agents
+    work without restarting the daemon. See
+    [Troubleshooting](/docs/guides/troubleshooting/#start-with-roborev-doctor).
+- Reviews now show only roborev's pass or fail verdict without a conflicting
+    "Agent assessment" line (keeping the agent's verdict when it could not
+    review the change), and `roborev init` prints "Not reviewing yet" pointing
+    to `roborev doctor` when no review agent can run.
+- On Windows, the daemon now runs with its data directory as its working
+    directory so linked git worktrees can be deleted while it runs, and elevated
+    post-commit hooks can now find a daemon started from an administrator
+    terminal.
+
+**Acknowledgements**
+
+Thanks to everyone who contributed to this release:
+
+- [Alexander Haeggman](https://github.com/Dangerboi) added omp
+    schema-constrained reviews, classification, agent hook, skills, MCP setup,
+    and session-resume checks, checked structured agents in schema mode, and
+    fixed Linux systemd daemon restarts and recovery in
+    [roborev#1939](https://github.com/kenn-io/roborev/pull/1939),
+    [roborev#1967](https://github.com/kenn-io/roborev/pull/1967),
+    [roborev#1968](https://github.com/kenn-io/roborev/pull/1968),
+    [roborev#1969](https://github.com/kenn-io/roborev/pull/1969),
+    [roborev#1970](https://github.com/kenn-io/roborev/pull/1970),
+    [roborev#1971](https://github.com/kenn-io/roborev/pull/1971),
+    [roborev#1973](https://github.com/kenn-io/roborev/pull/1973),
+    [roborev#2013](https://github.com/kenn-io/roborev/pull/2013), and
+    [roborev#2015](https://github.com/kenn-io/roborev/pull/2015).
+- [Chris Truter](https://github.com/crisptrutski) added the `[tui] layout`
+    startup layout setting in
+    [roborev#1979](https://github.com/kenn-io/roborev/pull/1979).
+- [DROdio](https://github.com/drodio) added opt-in managed daemon mode for
+    launchd and systemd in
+    [roborev#2028](https://github.com/kenn-io/roborev/pull/2028).
+- [Marius van Niekerk](https://github.com/mariusvniekerk) fixed local panel
+    required-member failures, `roborev job list` status validation,
+    `roborev job show` diagnostics, skipped-review reporting, and panel-member
+    closing hints, and defined the multi-arch release container image in
+    [roborev#1980](https://github.com/kenn-io/roborev/pull/1980),
+    [roborev#1982](https://github.com/kenn-io/roborev/pull/1982),
+    [roborev#2001](https://github.com/kenn-io/roborev/pull/2001),
+    [roborev#2060](https://github.com/kenn-io/roborev/pull/2060),
+    [roborev#2061](https://github.com/kenn-io/roborev/pull/2061),
+    [roborev#2063](https://github.com/kenn-io/roborev/pull/2063),
+    [roborev#2064](https://github.com/kenn-io/roborev/pull/2064),
+    [roborev#2065](https://github.com/kenn-io/roborev/pull/2065), and
+    [roborev#2073](https://github.com/kenn-io/roborev/pull/2073).
+- [Phillip Cloud](https://github.com/cpcloud) added progress logging for failed
+    GitHub reads in
+    [roborev#1994](https://github.com/kenn-io/roborev/pull/1994).
+- [Rod Boev](https://github.com/rodboev) added
+    `[agent_hook] act_on_first_failed_review`, consented Codex hook approval,
+    secret-file permission checks, signed-out agent detection and recovery,
+    post-startup agent discovery, Windows npm Claude Code and Antigravity/ACP
+    review fixes, TUI OSC52 copying, stream coalescing, and browser UI setup and
+    navigation improvements across
+    [roborev#1955](https://github.com/kenn-io/roborev/pull/1955),
+    [roborev#1964](https://github.com/kenn-io/roborev/pull/1964),
+    [roborev#1981](https://github.com/kenn-io/roborev/pull/1981),
+    [roborev#1991](https://github.com/kenn-io/roborev/pull/1991),
+    [roborev#1992](https://github.com/kenn-io/roborev/pull/1992),
+    [roborev#2005](https://github.com/kenn-io/roborev/pull/2005),
+    [roborev#2006](https://github.com/kenn-io/roborev/pull/2006),
+    [roborev#2007](https://github.com/kenn-io/roborev/pull/2007),
+    [roborev#2016](https://github.com/kenn-io/roborev/pull/2016),
+    [roborev#2017](https://github.com/kenn-io/roborev/pull/2017),
+    [roborev#2022](https://github.com/kenn-io/roborev/pull/2022),
+    [roborev#2025](https://github.com/kenn-io/roborev/pull/2025),
+    [roborev#2027](https://github.com/kenn-io/roborev/pull/2027),
+    [roborev#2033](https://github.com/kenn-io/roborev/pull/2033),
+    [roborev#2034](https://github.com/kenn-io/roborev/pull/2034),
+    [roborev#2035](https://github.com/kenn-io/roborev/pull/2035), and
+    [roborev#2041](https://github.com/kenn-io/roborev/pull/2041).
+- [Rusty Shackleford](https://github.com/salmonumbrella) added atomic Kata
+    rubric attachment reuse, preserved `_managedBy` MCP entries, added build
+    quality evaluation, and clarified quiet-mode Git hook docs in
+    [roborev#1678](https://github.com/kenn-io/roborev/pull/1678),
+    [roborev#1787](https://github.com/kenn-io/roborev/pull/1787),
+    [roborev#2051](https://github.com/kenn-io/roborev/pull/2051), and
+    [roborev#2052](https://github.com/kenn-io/roborev/pull/2052).
+- [Wes McKinney](https://github.com/wesm) added Kata per-finding comments, typed
+    replies, prompt feedback, and refute-reason reporting, repository DOT review
+    flows, Windows daemon working-directory fixes, idle status-poll
+    optimizations, and the Go 1.27.5 update in
+    [roborev#1952](https://github.com/kenn-io/roborev/pull/1952),
+    [roborev#1976](https://github.com/kenn-io/roborev/pull/1976),
+    [roborev#1977](https://github.com/kenn-io/roborev/pull/1977),
+    [roborev#1978](https://github.com/kenn-io/roborev/pull/1978),
+    [roborev#2004](https://github.com/kenn-io/roborev/pull/2004), and
+    [roborev#2030](https://github.com/kenn-io/roborev/pull/2030).
+
+## 0.78.0
+
+<small>2026-12-08</small>
+
+Configure roborev from the browser in the new **Settings** workspace, review
+with omp (oh-my-pi), connect review hooks and goal reviews straight to a Kata
+server, and compare experiment arms with `roborev report experiment`.
+
+**Upgrade notes**
+
+- Back up the database before upgrading. This release adds five SQLite
+    migrations (schema versions 22 through 26). Releases 0.72.0 through 0.77.x
+    refuse to open the upgraded database, and releases before 0.72.0 do not
+    check the schema version and may try to use it. Stop the daemon with
+    `roborev daemon stop` and back up its data directory (`~/.roborev` or
+    `$ROBOREV_DATA_DIR`) plus any custom `--db` path first; to roll back,
+    restore that backup before running an older release.
+- Upgrade every machine that shares a PostgreSQL mirror before restarting any of
+    them. This release advances the mirror schema from version 25 to 27 (adding
+    repository identity sources and custom rubric digests), which older releases
+    refuse. Stop every daemon using the mirror, back up each local data
+    directory and the mirror, upgrade every machine (using `--no-restart` with
+    `roborev update`), and then start each daemon again.
+- Update saved prompts and MCP tool allowlists from 0.76.0 or 0.77.0 that name
+    `roborev.skills` to `roborev_skills`. No alias remains. See
+    [Read bundled skills](/docs/integrations/mcp/#read-bundled-skills).
+- When using `--server`, `repo show` requires a daemon from this release or
+    later. `repo list` also requires one when repositories are present.
+
+**New features**
+
+- Configure roborev from the browser in the new **Settings** workspace at
+    `/settings`: set default agents, models, reasoning levels, backup agents,
+    review instructions, skip patterns, severity thresholds, concurrency and
+    timeout limits, soft daily spend routing, prompt and log retention, and
+    tracked repositories (add, pause, or remove). Only local sessions on the
+    daemon host can save; remote sessions are read-only. An empty **Reviews**
+    page now walks new users through missing agent or repository setup, offers a
+    **Review latest commit** action for local users, and shows **No review
+    agent** when no manual review agent can run. See
+    [Browser UI](/docs/web-ui/#settings).
+- Review with [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi), a fork of
+    Pi, using `--agent omp`. Reviews and planning allow only omp's `read`,
+    `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review
+    untrusted checkouts. omp resumes sessions for branch session reuse,
+    `roborev fix`, and rebuttals. See [omp](/docs/agents/#omp).
+- Include linked coding-agent sessions and, with AgentsView v0.48.0 or later,
+    prompt excerpts in local commit and range reviews with global
+    `[session_context] mode = "on"`. Repositories can opt out with
+    `mode = "off"` but cannot opt in, and reviewers treat session text as
+    untrusted intent context. See
+    [Agent session context](/docs/configuration/#agent-session-context).
+- Connect review hooks, Kata task context, and goal reviews directly to Kata's
+    API with roborev's own credential via global `[integrations.kata]` (HTTPS,
+    loopback HTTP, or Unix socket), without requiring the `kata` CLI on `PATH`.
+    `roborev doctor` reports the connection state, target hook project, and
+    server version. Rubric archiving still uses the `kata` CLI. See
+    [Explicit API connection](/docs/integrations/kata/#explicit-api-connection).
+- Record SHA-256 digests of rendered custom review rubrics
+    (`Rubric: <type>@<digest>` in `roborev job show`, `rubric_sha256` in job
+    JSON, review events, webhooks, and MCP job listings, and `{rubric_sha256}`
+    in shell hooks). Opt in globally with `[kata_rubrics] mode = "current"` to
+    archive rendered rubrics onto referenced Kata issues, and verify setup with
+    `roborev doctor`. See
+    [Rubric identity](/docs/advanced/custom-review-types/#rubric-identity) and
+    [Archiving custom rubrics](/docs/integrations/kata/#archiving-custom-rubrics).
+- Set up an optional Kata swarm with `/roborev-kata-swarm`
+    (`$roborev-kata-swarm` in Codex) to confirm or refute review findings with
+    independent evidence. See
+    [Confirm or refute findings with a swarm](/docs/integrations/kata/#confirm-or-refute-findings-with-a-swarm).
+- Inspect confirmed and refuted finding outcomes, label coverage, and retained
+    spend with `roborev report summary --findings`, grouped by `severity`,
+    `review-type`, `agent`, `model`, `arm`, or `member` (voting panel-member
+    citations, agreements, solo findings, and member spend).
+    `roborev report insights` now pairs failing reviews with full-window finding
+    outcomes, validated rebuttals, prior-suggestion comparison, and at most one
+    evidence-backed guideline recommendation. See
+    [Finding outcomes](/docs/commands/#finding-outcomes) and
+    [Insights](/docs/commands/#insights).
+- Compare enrolled experiment arms with `roborev report experiment <id>`,
+    reporting subject-weighted permutation tests and bootstrap intervals across
+    cost, duration, reliability, verdicts, and findings. Declare an optional
+    immutable `[experiments.<id>.success]` bar (metric, direction, minimum
+    effect, and guards) before enrollment. See
+    [Experiment Reports](/docs/commands/#experiment-reports).
+- Account for every original finding in `roborev job compact` with explicit
+    decisions (`valid`, `fixed`, `false positive`, `duplicate`, or `unresolved`)
+    and checked file/line/quote evidence for dismissals, preserving full
+    original finding text in `check`. Completed accountable compact reviews
+    reject reruns so findings handed over from closed sources cannot be erased.
+    See [Consolidating Reviews](/docs/commands/#consolidating-reviews).
+- Resize the TUI split-screen queue pane by dragging the vertical divider while
+    the queue pane has focus. The width persists in `[tui] split_list_width`
+    (`0` restores automatic sizing). See
+    [Split-Screen Review](/docs/integrations/tui/#split-screen-review).
+- Pin the synthesis model per invocation in `roborev ci review` with
+    `--synthesis-model`, overriding project and `[ci] synthesis_model` settings.
+    See [CI Review](/docs/commands/#ci-review).
+
+**Improvements**
+
+- Starting roborev as a systemd user service stops a manually started daemon
+    using the same data directory, after its running reviews finish.
+- Agent Hook reminders use the same triage diagram for Stop, commit,
+    failed-review, and injected reminders. Custom instructions still replace the
+    built-in flow, and saved copies of shipped defaults follow its current
+    version. When the user paused or asked to see findings first, the flow ends
+    waiting for their decision instead of returning to other work.
+- A review that hits `job_timeout_minutes` now moves immediately to its
+    configured backup agent instead of retrying the timed-out primary, giving
+    the backup its own full timeout. See
+    [Backup Agents](/docs/configuration/#backup-agents).
+- `test-value` reviews flag default-suite performance benchmarks and
+    production-scale fixtures at medium severity (with carve-outs for hang
+    checks, virtual time, and non-injectable limits), while default code reviews
+    prefer small injected boundary sizes. See
+    [Review Types](/docs/guides/reviewing-code/#review-types).
+- Browser UI dark mode uses shared dark theme colors and respects host-supplied
+    workspace themes, including Quiet dark. See
+    [Browser UI](/docs/web-ui/#open-the-application).
+- Historical review restoration when upgrading from pre-0.68 databases now
+    batches archived rows per page, reducing first-start restore time by 3.3x to
+    4.5x on large histories.
+
+**Bug fixes**
+
+- Post-commit hooks no longer block `git commit` to wait for running reviews
+    when a newer `roborev` binary is installed at the same path; the hook leaves
+    the busy daemon running, queues the commit with it, and tells you to run
+    `roborev daemon restart`.
+- `roborev job wait`, `review --wait`, `review --type goal --wait`, and `refine`
+    keep waiting through transient status-check failures and daemon restarts on
+    the same address for up to 10 minutes instead of exiting on one failed poll.
+    `refine --all-branches` stops and restores the original branch when a wait
+    gives up. See [Waiting for Reviews](/docs/commands/#waiting-for-reviews).
+- Unpriced reviews stay in the daemon's token-cost reconciliation scan for 7
+    days instead of stopping after two empty lookups, and the daemon emits a
+    stream-only `review.updated` event so late review costs refresh in the
+    browser table without reloading. See
+    [AgentsView](/docs/configuration/#agentsview) and
+    [Event Types](/docs/advanced/streaming/#event-types).
+- `roborev repo list` and `roborev repo show` now count completed reviews once
+    (matching `roborev export reviews`, one per panel) instead of counting
+    queued, failed, and member jobs. See
+    [Repository Management](/docs/guides/repository-management/).
+- Switching a repository's `origin` between SSH and HTTPS for the same host and
+    path keeps Agent Hook reminders active, and PostgreSQL sync matches
+    teammates' reviews across SSH and HTTPS checkouts of the same repository.
+    See
+    [Changing a Repository's Remote](/docs/guides/repository-management/#changing-a-repositorys-remote)
+    and
+    [Multiple Clones](/docs/guides/repository-management/#multiple-clones).
+- `roborev export reviews`, `ci-metrics`, and `ci-costs` now exit `3` (HTTP
+    `410 Gone`) when a cursor names a rerun or removed review, panel, or job so
+    collectors can discard the cursor and backfill. See
+    [Exporting Reviews](/docs/commands/#exporting-reviews).
+- Renamed the MCP bundled-guides tool from `roborev.skills` to `roborev_skills`
+    so MCP clients that reject dots in tool names can list and read guides. See
+    [Read bundled skills](/docs/integrations/mcp/#read-bundled-skills).
+- Review event hooks now read from an unbounded ordered queue so review bursts
+    no longer drop hook events, and shell hooks are bounded to 5 seconds during
+    daemon shutdown so a hung hook cannot block shutdown or the final sync push.
+    See [Review Hooks](/docs/guides/hooks/).
+- Failed scheduled analysis jobs wait until the next scheduled interval before
+    retrying instead of re-enqueueing on every check, while untried files run
+    first. See [Scheduled analysis](/docs/configuration/#scheduled-analysis).
+- The goal-review watcher retries a failed goal review of an unchanged spec
+    after 2 and 4 minutes (up to 3 watcher jobs total) instead of skipping it
+    until the daemon restarts. See
+    [Superpowers and Kata](/docs/integrations/goal-review/).
+- CI poller `git fetch` calls now time out after 5 minutes so one stalled
+    repository cannot halt polling of other repositories; default-branch commit
+    status updates retry missing tokens, 403, and 404 for up to 72 hours so
+    restoring GitHub access publishes pending results; and PR review comments
+    refused with HTTP 422 (outside rate-limit or spam errors) stop retrying,
+    mark the run `abandoned`, and set an error commit status. See
+    [GitHub Integration](/docs/integrations/github/).
+- PostgreSQL sync sanitizes invalid UTF-8 and NUL bytes in commit authors and
+    subjects before writes, retries comment batches individually after a
+    rollback so valid comments still sync, keeps pulling after duplicate
+    automatic design reviews across machines, shows why sync cannot connect in
+    `roborev sync status` without exposing credentials, prints `Sync incomplete`
+    in `roborev sync now` when the 500-item push limit leaves more work waiting,
+    and fails `roborev sync now` when the daemon stream ends without a
+    completion record or after a non-data upload refusal. See
+    [PostgreSQL Sync](/docs/advanced/postgres-sync/).
+- `roborev doctor` reports `info` with the most recent skip reason when the
+    post-commit hook log has skips but no queued reviews in the last 7 days,
+    instead of reporting that every review was queued. See
+    [Diagnosing Setup](/docs/commands/#diagnosing-setup).
+
+## 0.77.0
+
+<small>2026-12-01</small>
+
+Local reviews and pull request comments fold nits and unlikely findings by
+default, Gemini reviews on `agy` support custom review types, and prebuilt
+wheels are now published on [PyPI](https://pypi.org/project/roborev/).
+
+**Upgrade notes**
+
+- Back up the database before upgrading. This release adds one SQLite migration
+    (schema version 21). Releases 0.72.0 through 0.76.x refuse to open the
+    upgraded database, and releases before 0.72.0 do not check the schema
+    version and may try to use it. Stop the daemon with `roborev daemon stop`
+    and back up its data directory (`~/.roborev` or `$ROBOREV_DATA_DIR`) plus
+    any custom `--db` path first; to roll back, restore that backup before
+    running an older release.
+- Upgrade `agy` to 1.1.8 or later if you run Gemini reviews through Antigravity
+    (1.1.10 or later when configuring a model). Every review type on `agy` now
+    uses `--json-schema`, so older `agy` versions fail with an upgrade message.
+    See
+    [Gemini: Antigravity vs Legacy CLI](/docs/agents/#gemini-antigravity-vs-legacy-cli).
+- Run one full review export after upgrading synced machines. Exports now omit
+    `source_machine_id` for synced reviews whose origin is unknown instead of
+    crediting them to the exporting machine. Rows stamped with the local ID by
+    older releases keep that ID. See
+    [Upgrading to 0.77.0](/docs/installation/#upgrading-to-0770).
+
+**New features**
+
+- Prebuilt release binaries are now available on
+    [PyPI](https://pypi.org/project/roborev/) for macOS, Linux, and Windows via
+    `uv tool install roborev` or `pip install roborev`. See
+    [Python (PyPI)](/docs/installation/#python-pypi).
+- Synthesized pull request comments fold findings marked `nit` or `unlikely`
+    into a collapsible section. High, Critical, and security findings stay
+    inline. Review documents advance to version 4 with `nit` and `unlikely`
+    fields, while export schema 2 keeps document version 3. See
+    [Comment display policy](/docs/integrations/github/#comment-display-policy).
+- `roborev job show`, `review --wait`, `job wait`, and the TUI fold nits and
+    unlikely findings into a hidden count. Expand them with `--all` in the CLI
+    or `e` in the TUI. Unmarked Low findings stay visible, High, Critical, and
+    security findings stay inline, and stored reviews keep every finding.
+    `review --local` and `--from-skill` keep full output. See
+    [Viewing Reviews](/docs/commands/#viewing-reviews) and
+    [Review View](/docs/integrations/tui/#review-view).
+- The TUI review view and split pane show when a review was queued, when it
+    finished, and how long it took. A running job shows `Started:` instead of
+    `Finished:`. See
+    [Review Screen Layout](/docs/integrations/tui/#review-screen-layout).
+- Run custom review types on Gemini through `agy`. The Gemini agent passes
+    `--model` (`agy` 1.1.10 or later) and `--json-schema` (`agy` 1.1.8 or
+    later). `roborev config validate` rejects a custom type when any assigned
+    agent cannot run it, including panel members, `[ci.reviews]` entries,
+    backups, and experiment overrides. See
+    [Custom Review Types](/docs/advanced/custom-review-types/#structured-results-and-compatible-agents).
+- Pin the review export format with `--schema-version` (or the optional
+    `schema_version` HTTP parameter), which defaults to `2`. Version 2 keeps
+    structured review documents at v3 and legacy Markdown at v0. The CLI checks
+    the pinned version across pages. See
+    [Exporting Reviews](/docs/commands/#exporting-reviews).
+- Retained Codex runs record the project label assigned when they started, so
+    AgentsView keeps them under that label after scan folders change. roborev
+    rejects labels with leading or trailing whitespace.
+
+**Improvements**
+
+- First sync to PostgreSQL batches repository and commit lookups. Pushing
+    100,000 reviews with distinct commits across 2 repos took 205 s instead of
+    507 s through a proxy adding 1 ms one-way delay. See
+    [PostgreSQL Sync](/docs/advanced/postgres-sync/).
+- The review prompt asks agents to rate nits as Low, keeping more nits out of CI
+    comments.
+- roborev sets `CLAUDE_CODE_ENTRYPOINT=roborev` on Claude Code runs, replacing
+    any inherited value, so transcript viewers such as AgentsView can identify
+    roborev reviews.
+- Scrollable areas in the web UI use overlay scrollbars that take no layout
+    width, removing the blank right-edge gutter while keeping wheel, trackpad,
+    touch, and keyboard scrolling. See [Browser UI](/docs/web-ui/).
+
+**Bug fixes**
+
+- On a new machine, first sync keeps running after a pass hits its five-minute
+    limit instead of waiting for the next hourly pass. After three timed-out
+    passes with no progress, sync returns to its configured schedule.
+- Scheduled analysis loads when `max_files` is omitted and defaults to 20 files
+    per run. Runs skip binary files and files over `max_prompt_size`, and
+    skipped files do not count toward `max_files`. Failed analyses and enqueues
+    lost to a restart retry at the next check. See
+    [Scheduled analysis](/docs/configuration/#scheduled-analysis).
+- A silently dropped HTTP/2 connection to GitHub no longer stalls CI polling or
+    GitHub App token refreshes for about 14 minutes. roborev closes the dead
+    connection within 20 seconds, and a token exchange redials once after a lost
+    connection without retrying timeouts.
+- When `api_key` is unset, roborev reads a non-empty removed
+    `search.embeddings.api_key_env` setting as `api_key = { env = "NAME" }` and
+    records a deprecation notice instead of calling the embedding provider
+    without credentials. When the value is empty or invalid,
+    `roborev daemon status` reports the missing credential and explains the
+    replacement, and the daemon logs deprecation warnings and unknown global
+    config keys at startup. See
+    [Embedding credentials](/docs/search/#embedding-credentials).
+- Exports omit `source_machine_id` for synced reviews whose origin is unknown
+    instead of crediting them to the exporting machine.
+- The CI checker asks for a regression test showing a security control's safe
+    behavior when verifying security findings, avoiding prompt refusals during
+    security checks.
+
+**Dependency updates**
+
+- Update `go.kenn.io/kit` to `v0.60.0` and Mermaid in the web UI to `12.2.0`.
+
+**Acknowledgements**
+
+Thanks to everyone who contributed to this release:
+
+- [Rod Boev](https://github.com/rodboev) added finding folding for PR comments
+    and local reviews, Codex label recording, faster PostgreSQL initial sync,
+    scheduled analysis bounds, and CI security-check fixes in
+    [roborev#1856](https://github.com/kenn-io/roborev/pull/1856),
+    [roborev#1858](https://github.com/kenn-io/roborev/pull/1858),
+    [roborev#1865](https://github.com/kenn-io/roborev/pull/1865),
+    [roborev#1871](https://github.com/kenn-io/roborev/pull/1871),
+    [roborev#1873](https://github.com/kenn-io/roborev/pull/1873),
+    [roborev#1852](https://github.com/kenn-io/roborev/pull/1852), and
+    [roborev#1851](https://github.com/kenn-io/roborev/pull/1851).
+- [Phillip Cloud](https://github.com/cpcloud) added custom review types on
+    Gemini via `agy`, Claude Code entrypoint tagging, and overlay scrollbars in
+    the web UI in [roborev#1847](https://github.com/kenn-io/roborev/pull/1847),
+    [roborev#1862](https://github.com/kenn-io/roborev/pull/1862), and
+    [roborev#1870](https://github.com/kenn-io/roborev/pull/1870).
+- [Marius van Niekerk](https://github.com/mariusvniekerk) added `schema_version`
+    negotiation for review exports in
+    [roborev#1849](https://github.com/kenn-io/roborev/pull/1849).
+- [Wes McKinney](https://github.com/wesm) added HTTP/2 dead-connection eviction
+    and bounded token-exchange retries for GitHub calls in
+    [roborev#1853](https://github.com/kenn-io/roborev/pull/1853) and
+    [roborev#1861](https://github.com/kenn-io/roborev/pull/1861).
+- [AnomalRoil](https://github.com/AnomalRoil) added queued, finished, and
+    elapsed timestamps to TUI review details in
+    [roborev#1864](https://github.com/kenn-io/roborev/pull/1864).
+- [Aloneangel20](https://github.com/aloneangel45) handled deprecated
+    `search.embeddings.api_key_env` configs and added startup logging for
+    deprecations and unknown global keys in
+    [roborev#1868](https://github.com/kenn-io/roborev/pull/1868).
+
+## 0.76.0
+
+<small>2026-11-22</small>
+
+Exported reviews now include their source and exporting machine. You can review
+commits on the default branch, set up agent hooks with one command, and run
+review panels through the daemon API. The CI poller can check findings before
+posting them.
+
+**Upgrade notes**
+
+- Back up the database before you upgrade. This release adds six SQLite
+    migrations (schema versions 15 through 20). Releases 0.72.0 through 0.75.x
+    refuse to open the upgraded database, and releases before 0.72.0 do not
+    check the schema version and may try to use it. Before the upgrade, stop the
+    daemon with `roborev daemon stop` and back up its data directory
+    (`~/.roborev` or `$ROBOREV_DATA_DIR`) plus any custom `--db` path. To roll
+    back, restore that backup before running an older version.
+- Upgrade every machine that shares a PostgreSQL mirror before restarting any of
+    them. This release advances the mirror schema from version 24 to 25, which
+    older releases refuse. If a CI host on the mirror runs the findings checker,
+    older releases also stop pulling reviews and comments at the first checked
+    review. To roll back, stop every daemon that uses the mirror, restore the
+    local and mirror backups made before the upgrade, then start the older
+    release. Restoring the mirror backup discards writes made to the mirror
+    after that backup. See
+    [Upgrading to 0.76.0](/docs/installation/#upgrading-to-0760) for the stop,
+    update, start, and rollback steps.
+- Merge gates and scripts that read review verdicts must handle `skipped`. A
+    review with nothing to review, such as an empty commit or a commit whose
+    changed files are all excluded, now ends as `skipped` with no verdict
+    instead of passing. See
+    [Exclude Patterns](/docs/configuration/#exclude-patterns).
+- CI reviews with Codex or Pi fail when the installed CLI cannot skip project
+    configuration. roborev checks for the flag, not a version. Run
+    `codex exec --ignore-user-config --help` and `pi --help`, and upgrade the
+    CLI if the first exits with an error or the second does not list
+    `--no-approve`.
+- Regenerate GitHub Actions workflows with `roborev init gh-action --force` so
+    they find the latest release without calling the GitHub API. Existing
+    workflows keep the API call, which shared runners can push past GitHub's
+    limit of 60 unauthenticated requests per hour.
+- Source builds need Go 1.27.4 or newer, which fixes
+    [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859).
+
+**New features**
+
+- Keep analysis findings current with scheduled analysis. With
+    `[schedule] enabled = true`, an interval, analysis types, and `max_files` in
+    global or repository config, the daemon analyzes up to `max_files` tracked
+    files per run, starting with files that have no previous attempt. A waiting
+    review can cancel a running scheduled job when all workers are busy. See
+    [Scheduled analysis](/docs/configuration/#scheduled-analysis).
+- The browser review list shows each completed review's finding counts, as in
+    `2/1/0` for critical and high, medium, and low, and can sort by them. Its
+    search box matches the start of a ref, any part of a branch name, and CI
+    reviews of a pull request number such as `123`, `#123`, or `PR 123`. See
+    [Reviews Workspace](/docs/web-ui/#reviews-workspace).
+- Limit the memory of a review's agent processes with `agent_memory_max_mb`.
+    When their resident memory, added together, exceeds the limit, the daemon
+    stops them and fails the job without retry. The limit is off by default,
+    works on Linux and macOS, and is checked every 2 seconds, so a job can
+    overshoot between checks. See
+    [Global Options](/docs/configuration/#global-options).
+- Browser tabs distinguish the review list, open reviews, and Analytics.
+- Review commits that land on the default branch. With global
+    `[ci] review_default_branch = true`, the CI poller reviews each new
+    first-parent commit on each polled repo's default branch, with the same
+    panel and `.roborev.toml` as pull request reviews, and posts the result as
+    the `roborev/default-branch` commit status. Turning it on does not review
+    past commits, and a failed review is not retried automatically. See
+    [Review commits on the default branch](/docs/integrations/github/#review-commits-on-the-default-branch).
+- Kata hooks file one issue per review panel, from its synthesis review; panel
+    members no longer file their own. A review of a landed commit reuses its
+    issue across reruns. New issue titles name the reviewed commit and its
+    subject instead of a job ID, and existing issues are not duplicated. Add
+    `sources = ["ci_branch"]` to a hook to file issues only for landed commits.
+    Reviews you start yourself have no source and never match a `sources` list.
+    Review events and webhook payloads now include `source` and `panel_role`.
+    See
+    [Filing Findings as Kata Issues](/docs/integrations/kata/#filing-findings-as-kata-issues).
+- Connect agent hooks and skills with `roborev agent setup`, optionally register
+    MCP, and see hook trust and readiness in setup, quickstart, and doctor. If
+    Codex asks you to review hooks, run `/hooks` in Codex, then
+    `roborev agent setup --check`. See [Agent Hook](/docs/agent-hook/).
+- Find the command for a task with `roborev cli search "<task>"`, for example
+    `roborev cli search "review uncommitted changes"`. It works without a
+    daemon. See [Find a command](/docs/commands/#find-a-command).
+- Restart a busy daemon without waiting for long reviews with
+    `roborev daemon restart --running=interrupt`. Running jobs go back in the
+    queue without using a retry and start over after the restart. A daemon from
+    an older release rejects the flag, so restart it once without it.
+- Show committed images and other binary files to built-in reviews with
+    `[review] binary_evidence = true` in global or repository config. It applies
+    to reviews of commits and ranges, not uncommitted changes. See
+    [Binary Evidence](/docs/configuration/#binary-evidence).
+- Hide low-confidence findings from synthesized pull request comments with
+    `[ci] comment_min_confidence`, for example `0.8`. The stored review keeps
+    every finding, and findings without a score stay visible. See
+    [Comment display policy](/docs/integrations/github/#comment-display-policy).
+- Gemini and Antigravity reviews support
+    [session reuse](/docs/guides/reviewing-code/#session-reuse). Gemini needs
+    0.20.0 or later and Antigravity 1.1.8 or later; older Antigravity versions
+    also print plain text instead of streamed JSON. A failed resume starts a new
+    conversation.
+- MCP clients can list and read roborev's bundled guides and skills with the
+    `roborev.skills` tool, without installing the skills locally. See
+    [MCP](/docs/integrations/mcp/).
+- Run review panels through the daemon API. `POST /api/panel/enqueue` takes a
+    prompt and settings for each reviewer. `hold_synthesis: true` with
+    `POST /api/panel/synthesize` lets you read member reviews before combining
+    them. `GET /api/job/invocations` returns each agent call's output, error,
+    and usage, including retries, backup agents, and synthesis. An optional
+    `request_id` lets you resend a submission whose response was lost without
+    starting a second paid review. The generated Go and TypeScript clients
+    include these operations. See
+    [Manual Panel Synthesis](/docs/automation/manual-panel-synthesis/) and
+    [Supplied Review Prompts](/docs/automation/supplied-review-prompts/).
+- Read the CI checker's results as data. A checked review's document has a
+    `check` member that says whether checking completed or failed and, for each
+    finding, whether it was kept or dropped, with the checker's evidence and
+    reason. Dropped findings keep their full text. See the
+    [review document format](/docs/commands/#exporting-reviews). Older releases
+    reject these documents: a machine on an older release that shares a
+    PostgreSQL mirror with a checking CI host stops pulling reviews and comments
+    at the first checked review, and Go programs that decode documents with an
+    older `pkg/structuredreview` fail on them. Upgrade those programs before or
+    with the CI host; see the upgrade notes for shared mirrors.
+
+**Improvements**
+
+- Include the source and exporting machine IDs in review exports.
+- `roborev status` reports the `cost` component as unhealthy when the daemon has
+    no usage source, and the daemon logs a warning at startup. Install
+    `agentsview` or set `[agentsview] url` or `[cost] endpoint` to get complete
+    cost totals.
+- Claude Code reviews record input, cache, and output tokens and the CLI's cost
+    from the job log, without a usage provider. Run
+    `roborev storage backfill-tokens` to fill in older jobs.
+- The daemon stops asking for usage of sessions that have none, such as Codex
+    reviews that end within a second. One daemon could send thousands of these
+    requests a day. With AgentsView 0.47.0 or later, usage lookups run in
+    batches, so pricing a backlog of 21 jobs starts AgentsView twice instead of
+    21 times.
+- `roborev job show` on an open failed review ends with a hint that shows how to
+    comment on and close it. `--json` returns the hint in a `hints` array.
+- Receive failed-review reminders only for commits the session gains during
+    `git commit`, `git cherry-pick`, or `git revert`, including amends and
+    batched reviews containing them. Find older reviews and reviews moved by a
+    rebase in the TUI or `/roborev-fix`. ZCode's prompt-only events leave
+    automatic reminders silent.
+- Sync runs while historical maintenance proceeds, and reconnecting machines
+    keep the original reviews on the PostgreSQL mirror. Maintenance resumes
+    immediately after making progress.
+- The web UI retries brief connection failures while it loads jobs, reviews,
+    branches, and analytics. The review drawer and branch picker show a failed
+    load with a Retry button instead of an empty result. Search, analytics, and
+    error messages use plainer wording; JSON fields and reason strings are
+    unchanged.
+- MCP tools declare whether they are read-only, destructive, or idempotent, and
+    whether they reach outside services, so MCP clients can set permissions
+    without guessing. Review search counts as reaching outside services, because
+    semantic and hybrid modes send the query to the embedding provider.
+- Pi job logs no longer repeat unchanged usage data on every message delta, so
+    they take less disk space.
+- Droid reviews use the configured model, such as `model`, `review_model`,
+    `backup_model`, or `--model`, by passing it to `droid exec -m`. Set
+    `droid_cmd` to run a different Droid executable. When Droid's error output
+    says the subscription allowance for the period is used up, the job goes to
+    the backup agent without retries and Droid cools down.
+
+**Bug fixes**
+
+- TUI text wrapping no longer splits emoji across lines.
+- Usage telemetry is off unless you have opted in or set `TELEMETRY_ENABLED=1`.
+- Stop CI reviews from running hooks, MCP servers, and plugins that a pull
+    request adds to the reviewed checkout. Claude Code, Codex, Gemini, Pi,
+    Cursor, Grok, Copilot, and Kilo now skip project agent configuration in
+    `roborev ci review` and daemon CI reviews. Codex and Pi fail the review when
+    the installed CLI cannot skip it. See
+    [Agent configuration in the pull request](/docs/integrations/github/#agent-configuration-in-the-pull-request)
+    for the agents that cannot.
+- A review with nothing to review ends as `skipped` with a reason and no
+    verdict, instead of passing. No agent runs. `--wait` prints
+    `Skipped: <reason>` and exits 0, and the CI poller posts a `success` status
+    that reads "Review skipped: nothing to review". In a shallow clone,
+    `roborev review <start> <end>` fails when the parent of `<start>` was not
+    fetched, instead of reviewing the whole tree.
+- Run the agent you pick with `--agent` on its own default model when you do not
+    also pass `--model`. A workflow model such as `review_model` or `fix_model`
+    set for a different agent is no longer passed to it, so
+    `roborev review --agent claude-code` no longer fails every retry on a Codex
+    model. This covers `roborev compact` and panel members that set only
+    `agent`; ACP agents already worked this way.
+- Review repositories with private submodules when `isolate_reviews` is on. The
+    daemon's isolated checkout now clones submodules with your normal Git
+    configuration, so credential helpers and `url.insteadOf` rewrites apply, as
+    they already did for refine. Before, these reviews failed during checkout
+    setup with `could not read Username` while terminal prompts were disabled.
+    See
+    [Isolated Review Checkouts](/docs/configuration/#isolated-review-checkouts).
+- Keep reviewing commits when the daemon is too busy to answer the post-commit
+    hook. A commit the hook cannot queue stays pending, and the next commit or
+    push reviews it; a quiet-period batch that cannot be queued is retried. Idle
+    workers no longer take the database write lock to find an empty queue, so
+    enqueues wait less, and a daemon on a busy host no longer exits during
+    startup because its first readiness check was slow.
+- A CI wildcard such as `jane/*` for a personal account finds the account's
+    private repositories when the poller authenticates as a GitHub App. Before,
+    only public ones were reviewed. Forks count toward `max_repos` (100 by
+    default), so an installation on all of an account's repositories can now
+    reach it.
+- `roborev refine` and fix patches applied from the TUI work when global Git
+    config sets `core.autocrlf = true`. Before, the patch failed to apply to a
+    CRLF working tree unless the repository set it locally.
+- `roborev show 12345` shows job 12345 when `12345` also resolves as a Git ref
+    with no review.
+- roborev waits up to five seconds for the Cursor CLI's version check, so a slow
+    Cursor CLI is no longer treated as missing. An uncached check can take
+    longer than the post-commit hook's default 3-second timeout on Linux and
+    macOS; raise `hook_timeout_seconds` if hooks time out.
+- The generated Go client's `Validate` accepts review findings whose `location`
+    is `null`, as the API documents.
+
+**Acknowledgements**
+
+Thanks to everyone who contributed to this release:
+
+- [Marius van Niekerk](https://github.com/mariusvniekerk) added search by
+    branch, ref, and pull request, and improved read-only Codex reviews and CI
+    handling in [roborev#1835](https://github.com/kenn-io/roborev/pull/1835),
+    [roborev#1838](https://github.com/kenn-io/roborev/pull/1838),
+    [roborev#1804](https://github.com/kenn-io/roborev/pull/1804), and
+    [roborev#1805](https://github.com/kenn-io/roborev/pull/1805).
+- [Wes McKinney](https://github.com/wesm) added default-branch reviews, issue
+    filing for landed commits, supplied review panels, and process limits in
+    [roborev#1779](https://github.com/kenn-io/roborev/pull/1779),
+    [roborev#1780](https://github.com/kenn-io/roborev/pull/1780),
+    [roborev#1750](https://github.com/kenn-io/roborev/pull/1750), and
+    [roborev#1823](https://github.com/kenn-io/roborev/pull/1823).
+- [Rusty Shackleford](https://github.com/salmonumbrella) added command
+    discovery, committed binary evidence, confidence filtering for CI comments,
+    and bundled guide access in
+    [roborev#1649](https://github.com/kenn-io/roborev/pull/1649),
+    [roborev#1756](https://github.com/kenn-io/roborev/pull/1756),
+    [roborev#1752](https://github.com/kenn-io/roborev/pull/1752), and
+    [roborev#1701](https://github.com/kenn-io/roborev/pull/1701).
+- [Kevin Ushey](https://github.com/kevinushey) fixed private submodule checkouts
+    and agent model selection in
+    [roborev#1819](https://github.com/kenn-io/roborev/pull/1819) and
+    [roborev#1817](https://github.com/kenn-io/roborev/pull/1817).
+- [Phillip Cloud](https://github.com/cpcloud) added the seven-day package
+    release wait in
+    [roborev#1820](https://github.com/kenn-io/roborev/pull/1820).
+- [Alex Zylman](https://github.com/azylman) added session reuse for Gemini and
+    Antigravity in [roborev#1758](https://github.com/kenn-io/roborev/pull/1758).
+- [Christophe Dervieux](https://github.com/cderv) improved the refine skill in
+    [roborev#1785](https://github.com/kenn-io/roborev/pull/1785).
+- [akinolur](https://github.com/akinolur) fixed Zed ACP links and added link
+    checks in [roborev#1797](https://github.com/kenn-io/roborev/pull/1797) and
+    [roborev#1798](https://github.com/kenn-io/roborev/pull/1798).
+- [Andy Yu](https://github.com/yu2971512385-ui) fixed TUI glyph wrapping in
+    [roborev#1725](https://github.com/kenn-io/roborev/pull/1725).
+
+## 0.75.0
+
+<small>2026-11-09</small>
+
+Reviews check whether a change does what it says, `--type exhaustive` reports
+every problem a reviewer can support, and the CI poller can check findings
+before posting them. CLI commands moved into groups and exit codes changed, so
+check scripts that call roborev before updating.
+
+**New features**
+
+- Reviews now check whether a change does what its commit messages and pull
+    request description say it should. Findings also carry a kind, topic,
+    confidence, and file and line location, and roborev ranks them by severity,
+    panel agreement, and confidence. Rendered reviews look the same as before.
+    Exported reviews use schema version 3, so export clients generated for
+    schema version 2 or lower need to be regenerated.
+- `roborev review --type exhaustive` asks the reviewer to report every problem
+    it can support, including small concrete ones. It works with CI
+    `review_types` and panel members too. In our tests it found about 50% more
+    real issues at the same accuracy, but reviews take longer and cost more, so
+    it is opt-in. The name `exhaustive` is now reserved, and a custom review
+    type with that name no longer loads.
+- Review panels accept `synthesis_instructions`. When set, the synthesis agent
+    can read the repository with read-only tools, for example to check each
+    finding against the code or label which findings are safe to fix. Commit and
+    range reviews run synthesis against a checkout of the reviewed commit, and
+    reruns keep the instructions the run was queued with.
+- The CI poller can check findings before posting them. With
+    `[ci] check = true`, roborev-ci tests each synthesized finding in a
+    sandboxed copy of the pull request and posts only the findings that hold up.
+    On a held-out set, precision rose from 56% to 82% and every real finding was
+    kept. Findings that suggest removing a test are posted only when the checker
+    shows another test catches the same changes. The checker can install npm,
+    Bun, and PyPI packages and use installed mise toolchains for Node, Bun,
+    OpenTofu, and Terraform. It needs Linux on amd64, a pinned nono build,
+    Codex, and a few host tools, all listed in the GitHub integration docs. If the
+    checker fails, roborev posts the original review unchanged.
+- With `[ci] rewrite = true` set alongside `check`, the checker rewrites kept
+    findings in plain words and names where each fix goes.
+- New `[ci]` settings control which pull requests the poller reviews:
+    - `skip_drafts = true` skips draft pull requests until they are marked ready.
+    - `allowed_authors` and `allowed_author_associations` limit reviews to trusted
+        authors, which keeps outside contributors' prompt text away from review
+        agents.
+    - `allow_codeowners = true` also trusts anyone the base branch's `CODEOWNERS`
+        file names.
+    - `include_branches` and `exclude_branches` filter pull requests by head
+        branch name, for example to skip `dependabot/*`.
+- `[ci] comment_max_findings` caps how many findings a pull request comment
+    shows and links to the full review. `comment_when_clean = false` skips the
+    comment when a review finds nothing.
+- `roborev init gh-action` now generates workflows that skip draft pull requests
+    and cancel older runs for the same pull request. Pass `--include-drafts` to
+    keep reviewing drafts, and regenerate an existing workflow with `--force` to
+    pick up the change.
+- Automatic reviews can batch commits machine-wide. `post_commit_batch_size` now
+    works in the global config, and the new `post_commit_quiet_period` setting
+    queues one review after the branch has gone quiet for that long. Repository
+    settings still override the global ones.
+- `roborev refine` keeps earlier fix attempts in the next round, with or without
+    `--plan`, and records why a round made no changes. It also applies your
+    `fix_guidelines` while making fixes, and its summaries list declined
+    findings with evidence and the commands the agent actually ran.
+- `roborev refine` warns when three fix rounds in a row keep touching the same
+    files or fail to reduce High and Medium findings. `--stop-on-stall` stops
+    the loop at that point.
+- `roborev refine --skip-trivial-rereview` skips the wait for a re-review when a
+    fix commit only changes docs or tests. The branch review still covers those
+    commits.
+- Related CLI commands are grouped under `job`, `agent`, `hook`, `report`,
+    `storage`, and `signing`, and queue controls live under `daemon pause` and
+    `daemon resume`. Root help lists 27 commands, down from 47. The old
+    spellings still work for at least one release and print a migration notice.
+    See the [command mapping](/docs/commands/#command-groups-and-migration).
+- CLI help explains the review workflow, output modes, environment variables,
+    and exit codes. Errors include a hint, and commands with `--json` write a
+    JSON error object to stderr. Usage mistakes now exit with code 2 and invalid
+    values with code 4, so scripts that check exit codes may need updating.
+    Runtime failures and FAIL verdicts keep exit code 1, and export cursor
+    resets keep exit code 3. `ls` aliases `list`, and `resolve` aliases `close`.
+- The daemon API accepts a `review_prompt` with a commit or range and runs it as
+    a normal review in a detached checkout. Callers can also send
+    `review_settings` to choose file exclusions, tool restrictions, binary
+    attachments, and backup agents without the repository's `.roborev.toml`
+    changing them. Retries, reruns, and synced copies keep the prompt and
+    settings.
+- roborev can read usage from an authenticated AgentsView server. Set
+    `[agentsview] url` and an optional `token_file` in the global config, or use
+    `AGENTSVIEW_SERVER_TOKEN`. Subagent spend is included, and `roborev doctor`
+    checks the connection.
+- `roborev summary` shows CI run health, including panel outcomes, retirement
+    reasons, runs and cost per pull request, and turnaround. `roborev doctor`
+    warns when one pull request started more than 10 CI runs within an hour.
+- Changing `max_workers` in `config.toml` resizes the running daemon's worker
+    pool without a restart. Running reviews finish before extra workers retire.
+- Exported panel reviews mark advisory members with `non_voting`.
+
+**Improvements**
+
+- Agent Hook reminders now ask agents to triage findings: fix them, decline
+    them, mark them invalid, or ask you. The `roborev-fix` skill works the same
+    way, and the reminder puts your latest instruction first. Design reviews no
+    longer count toward the failed-review threshold, and a design review of a
+    change with no design document passes.
+- Fix agents get clearer findings. Each finding describes what triggers the
+    problem, the wrong result, the expected behavior, and the cases a fix must
+    keep working.
+- Low severity now means a real problem with minor impact or a named
+    code-quality fix. Ideas with no concrete problem go in the review summary
+    instead.
+- `roborev insights` reads each panel's combined review, with its comments and
+    closed state, and no longer counts member reviews separately.
+- The web Reviews page loads older jobs as you scroll, and sorting a column
+    sorts the whole job list on the daemon, so a cost sort no longer misses
+    expensive jobs you haven't scrolled to yet.
+- New users see how to get their first review in an empty queue in both the web
+    UI and the TUI.
+- `roborev job list` explains where matching jobs are when the current directory
+    or branch hides them. `fix` and `compact` give similar hints outside a
+    repository.
+- An empty multi-word `roborev search --lexical` explains that every word must
+    match. JSON and MCP output include the same hint.
+- `roborev list --json` and `status --json` no longer include stored prompts for
+    finished jobs, which cut 50 jobs from 448 KB to 37 KB.
+    `roborev job show --prompt` prints the prompt, including for failed and
+    canceled jobs.
+- The post-commit hook tells the committer when a commit was not queued for
+    review and points to `roborev doctor`. Existing hooks update when the daemon
+    next starts.
+- On macOS and Linux the daemon adds common tool directories, such as mise and
+    asdf shims, Nix profiles, Homebrew, and `~/.local/bin`, to its `PATH`, so it
+    finds agents even when a service manager starts it. If a configured agent
+    still can't run, `roborev status` and `roborev doctor` report it.
+- On macOS, `roborev daemon restart`, `roborev update`, and automatic recovery
+    restart a LaunchAgent-managed daemon through launchd, so you end up with one
+    daemon.
+- The MCP server reports roborev's website and icon, and the web UI has a
+    favicon.
+- macOS users can install roborev with `brew install roborev` from Homebrew
+    core.
+- PostgreSQL sync is much faster on large histories:
+    - The first push of 20,000 reviews takes about 3 s, down from 100 s.
+    - A new machine's first pull takes 35% less time.
+    - `roborev sync status` takes 0.05 s at 1M jobs, down from 6 s.
+    - `roborev sync now` shows progress at once while a background push runs.
+    - Status commands stay responsive when the PostgreSQL connection stalls.
+    - Teams with 100,000 central reviews can connect again without hitting the
+        connect timeout.
+- Writes during a sync pull, such as enqueueing a review, commenting, or closing
+    a review, no longer stall for seconds or fail with "database is locked".
+- Large local databases are faster across the board. On 100,000-job databases:
+    - Branch-filtered and closed-review queue pages return in milliseconds.
+    - `roborev export` of 94,000 reviews takes 8 s, down from 90 s.
+    - `summary` and `doctor` time windows use indexes.
+    - The TUI cost header refreshes in 24 ms.
+    - `insights --since` queues in milliseconds.
+    - Daemon startup no longer rereads every review.
+    - The Agent Hook's failed-review lookup stays near 1.5 ms.
+- Several schema migrations build new indexes once on the first daemon start
+    after upgrading. At 1M jobs this can take up to about 30 seconds.
+- Review search stays fast as history grows. A search that matches nothing takes
+    a few milliseconds, common-word searches run about 5x faster, the idle
+    background sweep no longer re-renders every review, and sync no longer
+    forces a full search rescan.
+- The CI poller uses far less GitHub API quota. It revalidates pull request
+    lists with ETags and stops rereading `CODEOWNERS` for heads it already
+    reviewed. It also publishes each skip once per commit, posts "Review
+    deferred" once, and backs off failed repository lookups.
+- After a GitHub secondary rate limit, roborev pauses every client on that token
+    for as long as GitHub asks, or one minute if GitHub doesn't say. During the
+    pause, errors read `rate limit cooldown`.
+- Range reviews build their prompt in milliseconds in repositories with
+    thousands of past range reviews.
+- Agents that print very long lines no longer stall the daemon.
+- The daemon's memory use no longer grows with core count. A 256-core machine
+    saves about 300 MB.
+- Status stays fast with many worktrees or deleted repositories registered.
+- The Agent Hook drops sessions idle for 30 days from its state file, which
+    keeps each tool call fast.
+- The web UI's DOMPurify dependency is updated to 3.4.17, which fixes three
+    security advisories.
+
+**Bug fixes**
+
+- `job_timeout_minutes` now counts wall-clock time, so a review that spans a
+    laptop sleep times out on schedule.
+- `roborev analyze` runs with read-only agent permissions. `--fix` still edits
+    in a separate step.
+- Agents that roborev launches for reviews, synthesis, and fixes no longer
+    trigger the Agent Hook.
+- A launchd or systemd daemon that briefly stops answering HTTP keeps running.
+    Commands no longer drain and restart it, and `roborev status --json` reports
+    it as running.
+- `roborev daemon restart` and post-upgrade restarts finish in containers
+    without an init process.
+- Pi reviews report the provider's real error message. Amazon Bedrock's
+    rejection of image input for text-only models moves the job to the backup
+    agent without retrying.
+- Linked worktrees of a bare repository that keeps `core.bare` in
+    `config.worktree` work again.
+- With the TUI's "(none)" branch filter active, the queue stays responsive,
+    scrolling loads more jobs, and the listed jobs match the picker's count.
+- Scrolling TUI release notes is no longer slow.
+- Ctrl-C now stops `roborev refine` while it waits for a review.
+- When a newly started daemon exits during startup, commands report the failure
+    at once, with the startup log and a diagnostic command, instead of waiting
+    for the readiness timeout.
+- `roborev ui` prints the URL before it opens the browser, so you can open it
+    yourself if the browser doesn't appear.
+- On Windows, the daemon no longer flashes console windows during background
+    work.
+- Web UI content no longer jumps sideways when a scrollbar appears on the
+    Analytics page, the job table, the repository picker, release notes, or the
+    login page.
+
+______________________________________________________________________
+
+## 0.74.0
+
+<small>2026-10-27</small>
+
+Set up a custom review by talking it through with your agent, review documents
+and the PDFs committed with them, and limit a review type to read-only tools
+plus the MCP tools you grant. Before updating, check the
+[0.74.0 upgrade steps](/docs/installation/#upgrading-to-0740) for the Claude
+Code requirement.
+
+**New features**
+
+- Set up a specialized review by conversation with `/roborev-setup-review`
+    (`$roborev-setup-review` in Codex). Your agent asks what reviewers should
+    catch, proposes the review types, rubrics, and panel, and writes nothing
+    until you approve. It can also set up binary evidence and MCP tool grants.
+    See
+    [Set up a custom review](/docs/guides/agent-skills/#set-up-a-custom-review).
+- Limit a custom review type to read-only tools plus the exact MCP tools it
+    names, with `[review.types.<name>.tools]`. Only global config defines the
+    MCP servers and the tools reviews may request, through `review_mcp_config`
+    and `review_mcp_allowed_tools`. Strict policies require Claude Code. See
+    [Strict Review Tool Policies](/docs/configuration/#strict-review-tool-policies).
+- Strict Claude Code reviews run in a fresh, locked-down session that loads only
+    `Read`, `Glob`, `Grep`, and the granted MCP tools, ignores user and project
+    Claude settings, and fails if Claude reports any other tool or server. See
+    [Strict Claude Code Reviews](/docs/agents/#strict-claude-code-reviews).
+- Show reviewers committed PDFs, images, and other binary files with
+    `binary_evidence = true` on a custom review type. Reviews of commits and
+    ranges get a saved copy of each changed binary file. See
+    [Binary evidence](/docs/advanced/custom-review-types/#binary-evidence).
+- Review documents as well as code. Panels with a custom review type describe
+    the work as reviewed material, label each finding with its rubric, and do
+    not treat a reviewer with a different rubric as disagreeing. See the
+    [document review example](/docs/advanced/custom-review-types/#document-review-example).
+
+**Improvements**
+
+- Reviews, reruns, and fixes start as soon as they are queued, instead of up to
+    two seconds later.
+- Sync [Agent Hook](/docs/agent-hook/) configs across machines with
+    `--binary roborev` or `--binary roborev.exe`. Installation still checks
+    PATH, but keeps the bare name in hooks and the optional MCP stdio server
+    entry.
+
+**Bug fixes**
+
+- Read-only Claude reviews and panel synthesis no longer get write, shell, web,
+    subagent, or MCP tools or skills, even when Claude settings bypass
+    permissions. Reviews fail if the Claude CLI lacks `--tools`; upgrade Claude
+    to continue.
+- `roborev daemon stop` and SIGTERM stop the daemon promptly while the TUI or
+    another client holds the event stream open. Before, the daemon waited 35
+    seconds and exited with an error, which made systemd units with
+    `Restart=on-failure` restart it.
+- `review_context_count` in a repo's `.roborev.toml` now overrides the global
+    value, and `0` gives that repo's reviews no earlier reviews as context.
+    Before, every review used the global value.
+- Reviews no longer fail when a git text converter fails on a file, as Git for
+    Windows does by default for some PDF and Word files. The diff shows the file
+    as binary instead.
+- Rebasing a conflicting fix patch from the TUI Tasks view now builds the new
+    patch on the tip of the review's branch. Before, a rebase for a
+    single-commit review reused the reviewed commit, so the new patch conflicted
+    again and each rebase repeated the same failure.
+- The daemon keeps starting jobs when an agentsview token usage lookup hangs.
+    The lookup returns at its timeout even when a process agentsview started is
+    still running, and jobs no longer wait for it before they start. A job that
+    cannot start fails or retries at its job timeout instead of staying
+    `running` until it is canceled by hand.
+- On Windows, a timed-out agentsview lookup also terminates processes it
+    started, including grandchildren launched through Scoop shims. Successful
+    lookups can still start the agentsview server.
+- Codex reviews work when the Codex login is stored in the OS keyring and
+    `ignore_review_user_config = true`. roborev forwards
+    `cli_auth_credentials_store` and the other login settings from the Codex
+    user config. A missing Codex login now fails without retries and the error
+    explains how to fix it. See
+    [Codex login storage](/docs/configuration/#codex-login-storage).
+
+Thanks to everyone who contributed to this release:
+
+- [Jarek Potiuk](https://github.com/potiuk) fixed Codex reviews when the Codex
+    login is stored in the OS keyring in
+    [#1459](https://github.com/kenn-io/roborev/pull/1459).
+- [Marius van Niekerk](https://github.com/mariusvniekerk) added strict review
+    tool policies and MCP grants in
+    [#1461](https://github.com/kenn-io/roborev/pull/1461),
+    [#1462](https://github.com/kenn-io/roborev/pull/1462), and
+    [#1463](https://github.com/kenn-io/roborev/pull/1463), binary evidence in
+    [#1465](https://github.com/kenn-io/roborev/pull/1465), and document review
+    panels in [#1460](https://github.com/kenn-io/roborev/pull/1460); kept the
+    daemon starting jobs when a token usage lookup hangs in
+    [#1478](https://github.com/kenn-io/roborev/pull/1478); and fixed daemon
+    shutdown, per-repo `review_context_count`, failing text converters, and fix
+    patch rebases.
+- [Rod Boev](https://github.com/rodboev) started queued jobs immediately in
+    [#1456](https://github.com/kenn-io/roborev/pull/1456), kept daemon and TUI
+    runtime records correct inside sandboxes in
+    [#1435](https://github.com/kenn-io/roborev/pull/1435) and
+    [#1454](https://github.com/kenn-io/roborev/pull/1454), and made polling and
+    retry tests faster.
+- [Rusty Shackleford](https://github.com/salmonumbrella) added the
+    `/roborev-setup-review` skill in
+    [#1416](https://github.com/kenn-io/roborev/pull/1416), kept Claude reviewers
+    read-only when permissions are bypassed in
+    [#1406](https://github.com/kenn-io/roborev/pull/1406), and made Agent Hook
+    configs portable across machines in
+    [#1481](https://github.com/kenn-io/roborev/pull/1481).
+- [Wes McKinney](https://github.com/wesm) added package builds that turn off
+    self-update in [#1458](https://github.com/kenn-io/roborev/pull/1458),
+    documented the 0.73.0 release, and made TUI branch rendering tests reliable.
+
+______________________________________________________________________
+
+## 0.73.0
+
+<small>2026-10-23</small>
+
+Find tests that protect no behavior the repository owns, run reviews with Muse
+Code, and configure embedding text for search models such as EmbeddingGemma 2.
+Before updating, check the
+[0.73.0 upgrade steps](/docs/installation/#upgrading-to-0730) for the newly
+reserved `test-value` review type and source-build requirements.
+
+**New features**
+
+- Find tests that protect no behavior the repository owns with
+    `roborev review --type test-value`. This opt-in review recommends removing
+    low-value tests and never asks for more tests. Findings default to medium
+    severity. Rename or remove any custom `[review.types.test-value]` definition
+    before upgrading, because `test-value` is now reserved. See
+    [Review Types](/docs/guides/reviewing-code/#review-types).
+- Run reviews, planning, fix, and refine with Muse Code 1.4.10 or later. Put
+    `muse` on your PATH or set `muse_cmd`. For pay-as-you-go use, set
+    `model = "muse-spark-1.3"`. See [Muse Code](/docs/agents/#muse-code) for
+    setup and limitations.
+- Configure separate prefixes and suffixes for indexed text and search queries
+    under `[search.embeddings]`, including those required by EmbeddingGemma 2.
+    See the
+    [EmbeddingGemma 2 recipe](/docs/search/#configure-embeddinggemma-2-text-embeddings).
+
+**Improvements**
+
+- Review diagrams preserve pan and zoom when you resize the browser's review
+    pane. See the [Reviews workspace](/docs/web-ui/#reviews-workspace).
+- Submit browser searches immediately by pressing Enter, without waiting for the
+    preview delay.
+- Anonymous telemetry records review reads, fixes, closes, the first readable
+    review, searches with no results, displayed errors, and PostgreSQL sync
+    outages. Reports omit search queries and error text. Repository and review
+    totals use ranges instead of exact counts. See
+    [telemetry](/docs/configuration/#telemetry) for event details and opt-outs.
+
+**Bug fixes**
+
+- Anonymous telemetry respects `DO_NOT_TRACK=1` and stays off in CI and
+    non-release builds. Clients stop sending reports after the daemon says
+    telemetry is disabled, and the browser excludes that time from session
+    length.
+- Client commands retain their settings when an unrelated daemon configuration
+    section is invalid and report the bad section in a warning. Daemon startup
+    and configuration validation still reject invalid settings.
+- Ordinary commands replace outdated daemons through supported systemd user
+    services after active reviews finish. Pausing before replacement preserves
+    queued reviews, and unsupported setups receive a manual restart command. See
+    [service configuration](/docs/configuration/#persistent-daemon).
+- Reviews detect Claude Code, Codex, and Copilot upgrades without requiring a
+    daemon restart. This prevents stale capability information from breaking
+    Copilot's structured review output.
+- CLI commands, MCP processes, and the terminal interface limit telemetry exit
+    waits to 50 ms when the daemon stalls.
+- New builds include the certificate distrust fix for
+    [CVE-2026-111943](https://pkg.go.dev/vuln/GO-2026-6809). Building from
+    source requires Go 1.27.3 or later. DOMPurify, Vite, Vitest, Orval, and
+    affected transitive JavaScript dependencies also receive upstream security
+    fixes.
+
+**Acknowledgements**
+
+Thanks to everyone who contributed to this release:
+
+- [Marius van Niekerk](https://github.com/mariusvniekerk) added the `test-value`
+    review type in [#1398](https://github.com/kenn-io/roborev/pull/1398),
+    refreshed agent capabilities after CLI upgrades in
+    [#1396](https://github.com/kenn-io/roborev/pull/1396), and updated build
+    tools and CI checks.
+- [Rod Boev](https://github.com/rodboev) added Muse Code support in
+    [#1382](https://github.com/kenn-io/roborev/pull/1382), improved telemetry
+    and its opt-outs, recovered managed daemons through systemd, preserved
+    diagram pan and zoom, and improved search submission and CI reliability.
+- [Rusty Shackleford](https://github.com/salmonumbrella) added embedding text
+    prefixes and suffixes in
+    [#1346](https://github.com/kenn-io/roborev/pull/1346), preserved client
+    settings when daemon configuration is invalid in
+    [#1386](https://github.com/kenn-io/roborev/pull/1386), and isolated
+    telemetry test settings.
+- [Wes McKinney](https://github.com/wesm) updated Go and browser security
+    dependencies in [#1433](https://github.com/kenn-io/roborev/pull/1433),
+    restored lint checks, moved CI to GitHub-hosted runners, and documented
+    release upgrades.
+
+______________________________________________________________________
+
+## 0.72.0
+
+<small>2026-10-16</small>
+
+Ask reviewers to reassess findings, plan fixes before editing, and check that
+specifications and implementation plans agree. Large review histories also load
+faster. Before updating, read the
+[0.72.0 upgrade steps](/docs/installation/#upgrading-to-0720): the first start
+converts stored data, needs extra disk space, and does not support downgrading.
+Upgrade all machines sharing a PostgreSQL mirror together.
+
+**New features**
+
+- Ask the original reviewer to reassess a finding with
+    `comment --rebuttal --finding` or the same options on `respond`. Codex,
+    Claude Code, Pi, and Grok return a confirmed, refuted, or superseded
+    assessment. Add `--close` to close the whole review after recording the
+    assessment, even if the reviewer confirms the finding. See
+    [re-evaluating a finding](/docs/guides/responding-to-reviews/#re-evaluating-a-finding).
+- Plan fixes before implementation with `roborev fix --plan` or
+    `roborev refine --plan`. Use `--plan-only` to print and store plans without
+    editing code. Background fixes also offer a **Plan first** toggle in the
+    TUI. See [fix options](/docs/commands/#fixing-reviews) and
+    [the refine workflow](/docs/guides/auto-fixing/).
+- Review specifications, linked plans, and open Kata tasks with
+    `roborev review --type goal`. The new `roborev-superpowers` skill connects
+    these reviews with implementation and verification. An optional watcher
+    requests reviews when the documents or tasks change. Goal reviews require a
+    configured Pi reviewer or Claude Code with an Anthropic API key or proxy
+    model. See
+    [engineering with Superpowers and Kata](/docs/integrations/goal-review/).
+- Read remote review history over HTTPS with repository-scoped signing keys. The
+    `list`, `show --job`, `wait`, and `stream` commands support this optional
+    read-only listener. See
+    [remote history access](/docs/advanced/request-signing/).
+- Require client certificates for TCP daemon connections with `[daemon_tls]`.
+    `roborev doctor` identifies certificate files that fail to load. See
+    [transport security](/docs/configuration/#transport-security).
+- Receive failed-review reminders in ZCode through `roborev agent-hook install`.
+    The installer detects ZCode and delivers reminders at session start and
+    prompt submission. See [ZCode reminders](/docs/agent-hook/#zcode).
+- Anonymous telemetry now records daily screen use, session duration, and agent
+    activity through MCP tools, hooks, and commands marked `--from-skill`. Agent
+    activity counts separately from human app opens. Existing telemetry opt-outs
+    apply. See [telemetry](/docs/configuration/#telemetry).
+
+**Improvements**
+
+- Load the [review queue](/docs/web-ui/#reviews-workspace) and expand
+    multi-reviewer panels faster, especially with a large review history. Queue
+    totals remain exact.
+- Load [Analytics](/docs/web-ui/#analytics) faster and use less memory. In one
+    measured history with a warm cache, the default 30-day view dropped from
+    about 530 ms to 46 ms. Results depend on the history and machine; see the
+    [measurement details](https://github.com/kenn-io/roborev/pull/1339).
+- Inspect the recorded reasoning level in the web review drawer. Local owner
+    sessions also show the agent command with a copy button. See
+    [review details](/docs/web-ui/#reviews-workspace).
+- Give reviewers the declared Go version for each module affected by Go source
+    or `go.mod` changes. Each version includes its manifest path.
+- Store prompts, saved dirty-review diffs, and fix patches once in compressed
+    form. The first startup converts existing data; follow the
+    [upgrade steps](/docs/installation/#upgrading-to-0720) first. See
+    [stored prompts and retention](/docs/configuration/#stored-prompts-and-retention).
+- Remove old prompts and job logs automatically with `prompt_retention_days` and
+    `job_log_retention_days`. Both default to keeping everything. Prompt cleanup
+    waits for upload when sync is enabled, and active job logs remain available.
+    See [retention settings](/docs/configuration/#stored-prompts-and-retention).
+- Track numbered database migrations and apply each one only once. The daemon
+    refuses to start on a database written by a newer schema version. This check
+    does not make older releases safe to run against converted data.
+- Recover exhausted CI agent failures with a fresh bounded retry budget when the
+    daemon starts. Health reports distinguish automatic recovery from failures
+    that need intervention and stay unhealthy until delivery succeeds. See
+    [CI health](/docs/advanced/streaming/#ci-health).
+- Retry transient GitHub reads before reporting a CI failure. Persistent
+    failures retain the failed operation and diagnostic details, and daemon
+    output is saved in rotating log files. See
+    [CI retries and recovery](/docs/integrations/github/#safe-ci-retries).
+- Reduce repeated cost lookups for jobs that remain unpriced. The delay doubles
+    after each unsuccessful lookup, reducing repeated process launches for
+    unresolved sessions.
+
+**Bug fixes**
+
+- Keep completed Codex reviews after a stream reconnect succeeds, instead of
+    discarding them and running the review again. Failed reviews show the final
+    failure reason.
+- Switch to the configured backup immediately when Codex access is denied.
+    Usage-limit messages with curly apostrophes also trigger quota cooldown and
+    failover, and dated reset times are recognized.
+- Start a fresh review session when another running review already uses the
+    session selected for reuse. Sequential reviews still reuse sessions.
+- Record structured reviews when a reviewer such as Kiro writes narration before
+    its final JSON answer.
+- Recognize clean verdicts preceded by bracketed timestamps instead of marking
+    them failed.
+- Read back reviews whose summaries contain roborev's own Findings heading or an
+    assessment line.
+- Reject ambiguous repository names and list the matching checkout paths.
+    Repeated names show paths in the web filter, and renaming affects only the
+    selected checkout. Use a stored checkout path to select one explicitly. See
+    [repository management](/docs/guides/repository-management/).
+- Exclude failed and canceled jobs from `roborev list --open` and the web UI's
+    open filter. These jobs have no completed review to resolve.
+- Discover the daemon through the selected data directory instead of accepting
+    another account's process on the default port. Commands no longer send
+    `auth_key` to guessed addresses.
+- Review the current fork PR commit reported by GitHub after a force-push, even
+    when GitHub's pull ref remains stale. A fetch failure for one PR no longer
+    blocks reviews of other PRs.
+- Publish explicit CI panel reruns to their original PR and commit. Failed
+    final-status deliveries retry after daemon restarts without reposting review
+    comments.
+- Keep failed-review hooks responsive on detached HEAD, even with many open
+    reviews.
+- Replace agent configuration files on Windows when running programs permit file
+    replacement, avoiding the previous "Access is denied" error during
+    agent-hook and MCP installation.
+- Include subprocess diagnostic messages in Git and agent errors instead of
+    reporting only an exit status.
+- Keep isolated review sessions out of later session reuse, and build their
+    prompts from the prepared checkout even if the caller's checkout disappears.
+- Mark jobs failed when the daemon cannot save their result or failed status,
+    instead of leaving them stuck "running" and holding up panel summaries. The
+    next 60-second sweep records "daemon did not save the job's outcome".
+
+**Acknowledgements**
+
+Thanks to everyone who contributed to this release:
+
+- [Ben Gimpert](https://github.com/someben) fixed verdict parsing for reviews
+    with bracketed timestamps in
+    [#1349](https://github.com/kenn-io/roborev/pull/1349).
+- [Dmitriy Shvadskiy](https://github.com/dshvadskiy) recovered structured
+    reviews after agent narration in
+    [#1358](https://github.com/kenn-io/roborev/pull/1358).
+- [Marius van Niekerk](https://github.com/mariusvniekerk) added mutual TLS and
+    corrected daemon discovery in
+    [#1325](https://github.com/kenn-io/roborev/pull/1325), preserved recovered
+    Codex reviews, prevented concurrent session reuse, reduced repeated cost
+    lookups, and maintained the docs and screenshots.
+- [Phillip Cloud](https://github.com/cpcloud) sped up Analytics in
+    [#1339](https://github.com/kenn-io/roborev/pull/1339) and
+    [#1344](https://github.com/kenn-io/roborev/pull/1344), fixed fork PR head
+    selection and Windows configuration replacement, improved detached-HEAD
+    hooks and subprocess errors, and updated dependencies.
+- [Rod Boev](https://github.com/rodboev) added screen, session, and agent
+    activity telemetry in [#1335](https://github.com/kenn-io/roborev/pull/1335),
+    [#1336](https://github.com/kenn-io/roborev/pull/1336), and
+    [#1337](https://github.com/kenn-io/roborev/pull/1337). Rod also improved
+    Codex failure handling, recovered stuck jobs, and maintained CI and lint
+    checks.
+- [Rusty Shackleford](https://github.com/salmonumbrella) added fix planning in
+    [#1293](https://github.com/kenn-io/roborev/pull/1293), goal reviews in
+    [#1294](https://github.com/kenn-io/roborev/pull/1294), remote history in
+    [#1307](https://github.com/kenn-io/roborev/pull/1307), and finding
+    reassessment in [#1372](https://github.com/kenn-io/roborev/pull/1372). Rusty
+    also fixed isolated reviews, daemon discovery, and ambiguous repository
+    names.
+- [sean0407](https://github.com/sean0407) excluded failed and canceled jobs from
+    open-review filters in
+    [#1365](https://github.com/kenn-io/roborev/pull/1365).
+- [strawberry-little-bear](https://github.com/strawberry-little-bear) fixed
+    reading back summaries containing roborev's own markers in
+    [#1374](https://github.com/kenn-io/roborev/pull/1374).
+- [subaru-ye](https://github.com/subaru-ye) added ZCode reminders in
+    [#1368](https://github.com/kenn-io/roborev/pull/1368) and declared Go
+    versions in review prompts in
+    [#1332](https://github.com/kenn-io/roborev/pull/1332).
+- [Wes McKinney](https://github.com/wesm) added compressed prompt storage and
+    retention in [#1357](https://github.com/kenn-io/roborev/pull/1357) and
+    numbered migrations in
+    [#1359](https://github.com/kenn-io/roborev/pull/1359). Wes also improved
+    queue and panel loading, review details, CI recovery and delivery, quota
+    detection, and reproducible web assets.
+
+[All changes since 0.71.0](https://github.com/kenn-io/roborev/compare/v0.71.0...v0.72.0).
+
+## 0.71.0
+
+<small>2026-10-03</small>
+
+Diagnose setup problems with `roborev doctor`, route jobs against a daily spend
+budget, and protect the daemon with a shared key. Before updating, check the
+[0.71.0 upgrade steps](/docs/installation/#upgrading-to-0710) for the TUI
+release-notes shortcut and the removed `roborev log --db` flag.
+
+**New features**
+
+- `roborev doctor` diagnoses setup problems and suggests fixes. It checks config
+    files (including misspelled keys roborev ignores and `.roborev.toml` on the
+    default branch), the daemon, agents, recent failed reviews and post-commit
+    queueing failures, git hooks, and review guidelines for the current
+    repository. It compares the agents your shell can run with the agents the
+    daemon can run, so a daemon started with a different `PATH` is easy to spot.
+    When security reviews are enabled and the repository has no review
+    guidelines or threat model, doctor reports a failure. `--json` prints the
+    report for scripts and agents. See
+    [Diagnosing Setup](/docs/commands/#diagnosing-setup).
+- Route daemon jobs to cheaper agents as recorded daily spend rises. Enable
+    `[budget]` in the global config and set a daily limit and an estimated cost
+    per job for each candidate agent. Routing is off by default. The limit is
+    soft, so reviews keep running after spend reaches it. See
+    [budget-aware agent routing](/docs/configuration/#budget-aware-agent-routing).
+- Require a shared key for daemon API access with the global `auth_key` setting.
+    Generate it with `openssl rand -hex 32`, add it to the global config, and
+    restart the daemon. CLI commands, hooks, and the TUI send the key
+    automatically. The web UI asks for it at login unless a separate browser
+    token is configured. TCP connections still use plaintext HTTP. See
+    [daemon authentication](/docs/configuration/#daemon-authentication).
+- Set `isolate_reviews = true` globally or per repository to run commit and
+    range reviews in temporary daemon-owned checkouts. You can then remove a
+    linked worktree while its review is running. Agents see committed files
+    only, and queued jobs and retries still need the registered repository path.
+    See
+    [isolated review checkouts](/docs/configuration/#isolated-review-checkouts).
+- Set `synthesis_reasoning` on a review panel to choose the reasoning level for
+    its synthesis step without changing `fix_reasoning`. This includes named
+    panels used in CI. See
+    [panel configuration](/docs/advanced/subagent-review-panels/#panels).
+
+**Improvements**
+
+- Navigate the TUI with `u`/`d` to page up/down, `g`/`G` to jump to the
+    top/bottom, and `Ctrl-P`/`Ctrl-N` to move up/down. The release-notes
+    shortcut moves from `u` to uppercase `U`. In the log view, `g` stops
+    following output and `G` resumes it. See
+    [TUI keyboard commands](/docs/integrations/tui/#keyboard-commands).
+- Daemons that sync through PostgreSQL now share review-search vectors. A daemon
+    imports vectors another machine already computed for the same review text
+    instead of sending that text to its embedding provider again. There is no
+    setting. See
+    [shared vectors](/docs/search/#shared-vectors-across-synced-machines).
+- CLI commands, including `roborev log` and `roborev legacy-reviews`, read and
+    change the database only through the daemon. Commands start the local daemon
+    when needed. An explicit `--server` selects a daemon you manage; if it is
+    unavailable, the command returns an error instead of starting a local
+    daemon. You no longer stop the daemon before converting or importing legacy
+    reviews. See [Global Flags](/docs/commands/#global-flags).
+- Anonymous telemetry now records opens of the web UI, the TUI, and CLI commands
+    that work through the daemon. The daemon sends at most one `app_opened`
+    event per surface (`web`, `tui`, or `cli`) per UTC day. Git hooks, agent
+    hooks, MCP, and commands run by the bundled agent skills are not counted.
+    Events also carry the install's age in hours when it is known.
+    `ROBOREV_TELEMETRY_ENABLED=0` turns all telemetry off. See
+    [Telemetry](/docs/configuration/#telemetry).
+
+**Bug fixes**
+
+- Codex structured reviews accept a valid final JSON answer when Codex writes a
+    short note before it. These reviews no longer retry three times and fall
+    back to the backup agent.
+- Native Windows Codex reviews select the `elevated` sandbox when
+    `ignore_review_user_config = true`. Codex no longer rejects every shell
+    command as `blocked by policy`. An explicit `[agent.codex.config.windows]`
+    setting takes precedence. See
+    [Windows sandbox](/docs/configuration/#windows-sandbox).
+- On Windows, paths through NTFS directory junctions work for ACP agent file
+    access and snapshot validation. ACP writes through a junction that leads
+    outside the repository are rejected, as is a junction used as `snapshot_dir`
+    inside the repository.
+- Semantic search works with embedding servers that reject a zero `dimensions`
+    field when no dimensions are configured. An embedding configuration error,
+    such as an unknown model, leaves reviews pending instead of skipping them.
+    Reviews whose text is too long or refused by content policy are still
+    skipped.
+- CI health stays unhealthy until a failed review produces usable output and
+    posts it. Queueing another attempt no longer reports recovery, failures
+    survive restarts, and a skip label clears a failure only after the skipped
+    status is published. See [CI health](/docs/advanced/streaming/#ci-health).
+- CI health no longer stays unhealthy forever when a review target turns out to
+    be an ordinary GitHub issue. Cleanup removes the stale review records after
+    GitHub confirms the number is not a pull request.
+- Reviews from linked worktrees show the repository name instead of the checkout
+    folder name. Startup corrects existing names that match a checkout folder,
+    including removed checkouts. Other custom names stay unchanged.
+
+**Acknowledgements**
+
+Thanks to everyone who contributed to this release:
+
+- [Marius van Niekerk](https://github.com/mariusvniekerk) added `roborev doctor`
+    in [#1274](https://github.com/kenn-io/roborev/pull/1274), shared search
+    vectors in [#1285](https://github.com/kenn-io/roborev/pull/1285), and
+    daemon-owned database access with repository names in
+    [#1282](https://github.com/kenn-io/roborev/pull/1282), and fixed embedding
+    error handling in [#1279](https://github.com/kenn-io/roborev/pull/1279).
+- [Phillip Cloud](https://github.com/cpcloud) added panel `synthesis_reasoning`
+    in [#1305](https://github.com/kenn-io/roborev/pull/1305).
+- [Rod Boev](https://github.com/rodboev) added web, TUI, and CLI open reporting
+    in [#1299](https://github.com/kenn-io/roborev/pull/1299),
+    [#1300](https://github.com/kenn-io/roborev/pull/1300), and
+    [#1302](https://github.com/kenn-io/roborev/pull/1302), tagged telemetry with
+    install age in [#1283](https://github.com/kenn-io/roborev/pull/1283), and
+    fixed Codex structured reviews in
+    [#1287](https://github.com/kenn-io/roborev/pull/1287).
+- [Rusty Shackleford](https://github.com/salmonumbrella) added budget routing in
+    [#1289](https://github.com/kenn-io/roborev/pull/1289), daemon authentication
+    in [#1290](https://github.com/kenn-io/roborev/pull/1290), and TUI navigation
+    shortcuts in [#1288](https://github.com/kenn-io/roborev/pull/1288). The
+    shared vector cache builds on their design in
+    [#1236](https://github.com/kenn-io/roborev/pull/1236).
+- [Steve Francia](https://github.com/spf13) fixed Windows directory junctions in
+    [#1286](https://github.com/kenn-io/roborev/pull/1286).
+- [Wes McKinney](https://github.com/wesm) added isolated review checkouts in
+    [#1297](https://github.com/kenn-io/roborev/pull/1297), fixed the Windows
+    Codex sandbox in [#1291](https://github.com/kenn-io/roborev/pull/1291), and
+    improved CI health in [#1292](https://github.com/kenn-io/roborev/pull/1292)
+    and [#1277](https://github.com/kenn-io/roborev/pull/1277).
+
+## 0.70.0
+
+<small>2026-09-30</small>
+
+Compare review performance across agents and models, use light mode in the
+browser, and search large review histories with less CPU use. Before updating,
+check the [0.70.0 upgrade steps](/docs/installation/#upgrading-to-0700) for TUI
+filters, search credentials, and Agent Hook reminders.
+
+**New features**
+
+- Compare web analytics by agent, model, project, or source with **Break down
+    by**. Choose p50, p90, or p99 for latency, and hide or highlight individual
+    chart series. See [Analytics](/docs/web-ui/#analytics).
+- Use light mode in the web UI. It follows your system setting by default, and
+    the header toggle remembers your preference. See
+    [Browser UI](/docs/web-ui/).
+- Set up roborev with your coding agent using the
+    [agent-assisted setup guide](/docs/agent-setup/). The guide covers hooks,
+    skills, and review guidelines, and tells the agent to ask before each
+    change.
+
+**Improvements**
+
+- Open the TUI directly to the current repository and branch, including in
+    linked worktrees. Press `Esc` to clear the filters. The settings are now
+    `filter_repo` and `filter_branch` under `[tui]`; the old `auto_filter_repo`
+    and `auto_filter_branch` keys no longer apply. Set either new key to `false`
+    to disable that filter. See
+    [TUI filtering](/docs/integrations/tui/#filtering).
+- Agent Hook reminders now require project review guidance. Add
+    `review_guidelines` in `.roborev.toml` on the default branch, or use
+    `REVIEW.md` when that setting is unset. Global guidelines alone do not
+    enable reminders. See
+    [the guidance requirement](/docs/agent-hook/#review-guidelines-are-required).
+- Configure semantic search, which finds reviews by meaning, with a key string,
+    an environment variable, or a private key file. Under `[search.embeddings]`,
+    replace `api_key_env = "NAME"` with `api_key = { env = "NAME" }`. Local
+    servers can receive requests without authentication when no key is
+    configured. Existing embeddings are kept. See
+    [search credentials](/docs/search/#embedding-credentials).
+- Search uses less CPU on large review histories. Review events update only
+    affected reviews, and embedding backfill avoids repeated scans of unchanged
+    history. See [search freshness](/docs/search/#freshness-and-backfill).
+- Review instructions require evidence for findings, check dependency behavior
+    against pinned versions, and match severity to plausible triggers. They also
+    tell reviewers to respect prior developer responses unless a code change
+    invalidates them.
+- See more reviews at once in the web table. Each row shows the model beside the
+    agent, and the commit cell includes the repository, branch, ref, and
+    subject. See [Reviews Workspace](/docs/web-ui/#reviews-workspace).
+- Read GitHub review comments with less repetition. Reviewers appear once in the
+    footer, and each finding separates the problem from its suggested fix.
+- Follow slow daemon starts without opening the logs yourself. Start and restart
+    allow up to two minutes for readiness and report progress every 15 seconds,
+    including the startup log path and latest message. See
+    [daemon startup](/docs/configuration/#persistent-daemon).
+
+**Bug fixes**
+
+- Sort any column in the web review table without loading the entire history.
+    Sorting applies to loaded rows; a note identifies when older jobs remain
+    unloaded.
+- Analytics charts show gaps when failure-rate or latency data is missing
+    instead of plotting zero. The unfinished final period is faded or dashed.
+- Reviews of fix commits receive instructions to suppress resolved findings and
+    avoid asking users to undo fixes made for earlier feedback. Reviewers must
+    still report problems that remain or were introduced by a fix.
+- Reviews and keyword search continue when configured embedding credentials are
+    missing. Status and health explain missing or rejected credentials.
+- Deleted reviews no longer appear in search results or affect their scores.
+    Reruns refresh the search index immediately.
+- CI reviews find older pull requests in repositories with more than 100 open
+    PRs. Wildcard discovery skips repositories that explicitly disable pull
+    requests.
+- CI reviews continue after a branch such as `feature` is replaced by nested
+    branches such as `feature/login`. Retries honor skip labels, and cleanup
+    retries unfinished work for closed or superseded reviews.
+- CI polling and recovery failures mark application health as unhealthy while
+    unaffected reviews continue. Recorded retry failures remain visible after
+    restart until recovery or removal.
+- Health checks respect each active review's configured deadline, including
+    repository and panel overrides. Reviews allowed to run longer than 30
+    minutes are no longer flagged as stuck at that point.
+- `roborev list` and `roborev show` can display reviews whose stored prompts
+    contain invalid UTF-8 text. Responses replace malformed bytes without
+    changing the stored text.
+- PostgreSQL sync accepts review text containing invalid UTF-8 or NUL bytes.
+    Existing pending reviews retry automatically.
+- `review --branch` uses the detected default branch when a PR-head or
+    feature-branch upstream is missing locally. Explicit base settings still
+    take precedence; missing trunk upstreams still produce an error. See
+    [branch reviews](/docs/guides/reviewing-code/#feature-branches).
+- Linked worktrees use their own branch's tracked hooks when `core.hooksPath`
+    names a relative directory tracked in Git. See
+    [hook maintenance](/docs/guides/repository-management/#git-hook-maintenance).
+- Claude Code weekly-limit errors trigger quota handling. Reviews move to a
+    configured backup instead of retrying the same agent during cooldown.
+
+**Acknowledgements**
+
+Thanks to everyone who contributed to this release:
+
+- [Chris K Wensel](https://github.com/cwensel) reduced search CPU use and sped
+    up comment lookups in [#1261](https://github.com/kenn-io/roborev/pull/1261)
+    and [#1262](https://github.com/kenn-io/roborev/pull/1262).
+- [Marius van Niekerk](https://github.com/mariusvniekerk) improved review
+    instructions, setup, TUI filters, search configuration, GitHub comments,
+    worktree hooks, and text handling. See
+    [#1037](https://github.com/kenn-io/roborev/pull/1037),
+    [#1246](https://github.com/kenn-io/roborev/pull/1246), and
+    [#1267](https://github.com/kenn-io/roborev/pull/1267).
+- [Oliver Mannion](https://github.com/tekumara) fixed branch reviews with
+    missing upstream refs in
+    [#1269](https://github.com/kenn-io/roborev/pull/1269).
+- [Rod Boev](https://github.com/rodboev) fixed Claude Code weekly-limit handling
+    in [#1252](https://github.com/kenn-io/roborev/pull/1252) and improved test
+    isolation, parallel tests, and Windows lint coverage.
+- [Rusty Shackleford](https://github.com/salmonumbrella) kept reviews running
+    without search credentials in
+    [#1264](https://github.com/kenn-io/roborev/pull/1264) and fixed PostgreSQL
+    text sync in [#1234](https://github.com/kenn-io/roborev/pull/1234).
+- [subaru-ye](https://github.com/subaru-ye) added instructions to suppress
+    resolved findings in [#1271](https://github.com/kenn-io/roborev/pull/1271).
+- [Wes McKinney](https://github.com/wesm) added the web UI improvements in
+    [#1270](https://github.com/kenn-io/roborev/pull/1270), reduced search work
+    in [#1276](https://github.com/kenn-io/roborev/pull/1276), and improved CI
+    recovery, health checks, and daemon startup diagnostics.
+
+## 0.69.0
+
+<small>2026-09-24</small>
+
+**New features**
+
+- `roborev list` shows each review's verdict in a `Verdict` column: `P` for
+    pass, `F` for fail, and `-` when no verdict is recorded. See
+    [Viewing Reviews](/docs/commands/#viewing-reviews).
+- The browser reviews table has a Closed column that shows whether each review
+    is open or closed, with `--` when no closed state is available. See
+    [Reviews Workspace](/docs/web-ui/#reviews-workspace).
+
+**Bug fixes**
+
+- The review, design-review, lookahead-review, and refine skills accept valid
+    Git refs instead of stopping with `fatal: Needed a single revision`. The fix
+    covers the branch variants and the Claude, Codex, Droid, and Grok skills.
+- Claude Code reviews and design classification work through
+    Anthropic-compatible proxies configured with `model@base_url` that omit
+    optional tool-call metadata.
+- Grok reviews no longer fail on machines where Grok's default sandbox cannot
+    start, such as with OrbStack. roborev retries once with Grok's `workspace`
+    sandbox, and `[agent.grok] sandbox` lets you choose the profile. See
+    [Grok sandbox profile](/docs/agents/#sandbox-profile).
+- The daemon keeps processing jobs after an interrupted SQLite transaction
+    instead of stalling until restart. This also prevents related
+    `roborev status` hangs and post-commit enqueue timeouts.
+
+Thanks to [Rod Boev](https://github.com/rodboev) for list verdicts in
+[#1228](https://github.com/kenn-io/roborev/pull/1228) and the browser Closed
+column in [#1227](https://github.com/kenn-io/roborev/pull/1227), and to
+[Shun Kakinoki](https://github.com/shunkakinoki) for the SQLite transaction fix
+in [#1237](https://github.com/kenn-io/roborev/pull/1237). Thanks to
+[Marius van Niekerk](https://github.com/mariusvniekerk) for the Grok sandbox fix
+in [#1231](https://github.com/kenn-io/roborev/pull/1231), the proxy
+compatibility fix in [#1239](https://github.com/kenn-io/roborev/pull/1239), and
+the skill ref fix in [#1240](https://github.com/kenn-io/roborev/pull/1240).
+
+## 0.68.2
+
+<small>2026-09-22</small>
+
+Migration runs automatically when you start this version. You can upgrade
+directly from 0.67.0 or 0.68.0 to 0.68.2 without installing intermediate
+versions. If the 0.68.1 migration already completed, there are no reviews left
+to migrate. No manual conversion is required to use historical reviews.
+
+**Bug fixes**
+
+- Historical review migration now processes 100 reviews per batch, reducing
+    startup memory use when upgrading from 0.68.0. Completed review updates
+    survive an interrupted upgrade, and startup logs show migration progress.
+    This fixes the migration memory problem in 0.68.1 while preserving review
+    content, IDs, and open/closed state. See
+    [migration troubleshooting](/docs/guides/troubleshooting/#high-memory-use-during-historical-review-migration).
+- An index speeds up archived panel-source lookup during migration. SQLite job
+    table copying also uses batches; the table replacement remains atomic.
+
+To optionally convert remaining legacy text into structured findings, follow the
+[canonical agent migration guide](https://github.com/kenn-io/roborev/pull/1219#agent-migration-guide).
+
+Thanks to [Marius van Niekerk](https://github.com/mariusvniekerk) for the
+migration batching fix in [#1224](https://github.com/kenn-io/roborev/pull/1224).
+
+## 0.68.1
+
+<small>2026-09-22</small>
+
+This release restores review history affected by the 0.68.0 JSON migration. For
+records that still need conversion, follow the
+[canonical agent migration guide](https://github.com/kenn-io/roborev/pull/1219#agent-migration-guide).
+Start with
+[troubleshooting missing or unstructured reviews](/docs/guides/troubleshooting/#missing-or-unstructured-reviews-after-upgrade).
+
+**New features**
+
+- Search completed review history by keyword, repository, branch, time, verdict,
+    and open/closed state with `roborev search`. Optional semantic and hybrid
+    search use an OpenAI-compatible embedding provider; lexical search works
+    without one. See [Review History Search](/docs/search/).
+
+**Improvements**
+
+- Historical reviews return automatically on upgrade, including reviews archived
+    by 0.68.0. Recognized Markdown becomes structured findings; other text stays
+    readable as a labeled legacy JSON document with its recorded verdict and
+    open/closed state. No AI calls are needed. Agents can optionally convert the
+    remaining text through the existing `legacy-reviews export/import` workflow
+    or the new local `POST /api/review/migrate` endpoint. Imports reject invalid
+    documents and never replace an already structured review. See
+    [legacy migration](guides/reviewing-code.md#review-storage-and-legacy-migration)
+    and the
+    [agent conversion procedure](https://github.com/kenn-io/roborev/pull/1219#agent-migration-guide).
+
+- `roborev export reviews` reports whether each review is closed. Every
+    top-level review has a `closed` boolean and an `updated_at` timestamp, and
+    review export documents now use `schema_version: 2`. The new
+    `--updated-since` flag returns reviews that changed after a given time, so
+    consumers can pick up reviews closed or reopened after they were first
+    exported. See [Exporting Reviews](/docs/commands/#exporting-reviews).
+
+- `roborev export reviews` exports each review as data. In the `content`
+    profile, every review and subagent has a `document` field with the stored
+    JSON review document: the summary, verdict, and findings. `document` is the
+    canonical form, and `content` is still the Markdown rendering of it. Other
+    Go modules can import `go.kenn.io/roborev/pkg/structuredreview` to decode
+    and render a document. See
+    [Exporting Reviews](/docs/commands/#exporting-reviews).
+
+- Filter recorded analyses by type and file with `roborev list --analysis-type`
+    and `--file`. See [Viewing Reviews](/docs/commands/#viewing-reviews).
+
+**Bug fixes**
+
+- Legacy review text remains available in search and comments instead of
+    appearing empty or as "No issues found." Exports include legacy reviews with
+    an unknown verdict, and generated Go clients preserve the required JSON null
+    value when serializing those documents.
+- SQLite job IDs are no longer reused after deletion. Removing a repository with
+    its jobs also removes their archived reviews.
+- Agent Hook continuation reminders retain the original review IDs, including
+    across daemon restarts. Newly queued reviews do not expand an active fix
+    session. Bundled skills explain how to update the selected binary, daemon,
+    hook registration, and installed skills. See
+    [Agent Hook](/docs/agent-hook/).
+
+**Acknowledgements**
+
+- Thanks to [salmonumbrella](https://github.com/salmonumbrella) for review
+    history search, [Rod Boev](https://github.com/rodboev) for analysis metadata
+    and filters, and [Wes McKinney](https://github.com/wesm) for release checks
+    and documentation improvements.
+
+## 0.68.0
+
+<small>2026-09-20</small>
+
+Before updating, check the
+[0.68.0 upgrade instructions](/docs/installation/#upgrading-to-0680).
+
+**New features**
+
+- Define custom review types in `.roborev.toml` or global configuration, with
+    reusable templates, included files, and agent, model, or reasoning settings.
+    Custom types support Codex, Claude Code, Pi, and Grok. See
+    [Custom Review Types](/docs/advanced/custom-review-types/).
+- Connect coding agents through the optional Model Context Protocol server with
+    `roborev mcp serve` or the daemon's HTTP endpoint. MCP tools read reviews
+    and record comments, closures, snoozes, and completed hook fix sessions.
+    Review creation stays on the CLI. See [MCP Server](/docs/integrations/mcp/).
+- Configure MCP with `roborev mcp install`, or select it for skills and Agent
+    Hooks with `--mcp`. Installation supports Claude Code, Codex, Factory Droid,
+    Grok Build, Copilot, Cursor, Gemini, Hermes, and Qwen. CLI mode remains the
+    default. See
+    [MCP installation](/docs/integrations/mcp/#install-for-coding-agents).
+- Trial a reviewer without affecting the result by setting `non_voting = true`
+    on a panel member. Panels combine multiple reviewers into one review.
+    Non-voting reviews remain available to read, but do not affect or delay the
+    combined verdict, PR comment, or CI status. See
+    [Subagent Review Panels](/docs/advanced/subagent-review-panels/#subagents).
+- Choose review models and reasoning effort per project from global
+    configuration, matched by Git remote. Separate settings control the combined
+    panel review, and optional overrides replace settings pinned to panel
+    members. See
+    [Project Defaults by Git Remote](/docs/configuration/#project-defaults-by-git-remote).
+- Skip automatic post-commit reviews for branch families with
+    `excluded_branch_patterns` in `.roborev.toml`, such as `worktree-agent-*`.
+    See [Excluded Branches](/docs/configuration/#excluded-branches).
+- Rerun a completed or failed ordinary job with another agent by pressing `R` in
+    the terminal interface. The rerun uses that agent's defaults and replaces
+    the previous review. Lowercase `r` keeps the existing rerun behavior. See
+    [Terminal queue](/docs/integrations/tui/#queue-view).
+- See reviewed and excluded file counts for committed and range reviews in
+    `roborev show`, terminal review details, and the review API. See
+    [Viewing Reviews](/docs/commands/#viewing-reviews).
+- Read recent release notes before updating. Press `u` in the terminal interface
+    or open them from the web application header.
+- List jobs across every branch in the current repository with
+    `roborev list --all-branches`.
+- Copy review Markdown with the new copy button in the web review view. See
+    [Browser review workspace](/docs/web-ui/#reviews-workspace).
+
+**Improvements**
+
+- Reviews retain findings below `review_min_severity` or `--min-severity`. The
+    threshold determines pass or fail without removing lower-severity findings
+    from the stored review. Passing reviews do not trigger fixes. They close
+    automatically when `auto_close_passing_reviews` is enabled. GitHub comments
+    show only findings at or above the threshold. See
+    [Severity Filtering](/docs/guides/reviewing-code/#severity-filtering).
+- Codex, Claude Code, Pi, and Grok return structured findings for all review
+    types. Combined panel reviews identify which reviewers reported each
+    finding. Pi reviews now require the `pi-json-schema` extension. See
+    [Pi Structured Output](/docs/agents/#pi-structured-output).
+- Review history stores and syncs validated JSON, with Markdown generated for
+    display and export. During upgrade, reviews that cannot be converted
+    faithfully move to an archive and disappear from normal review views. Use
+    `roborev legacy-reviews export` and `import` to convert and restore them.
+    See
+    [Legacy review migration](/docs/guides/reviewing-code/#review-storage-and-legacy-migration).
+- Compare reviews directly in the queue. Both interfaces show review types,
+    while the terminal queue also shows recorded reasoning effort and finding
+    severity counts.
+- Large reviews retain complete prompts, findings, discussion, and diagnostics
+    without the former fixed cutoffs. Prompts above the inline budget move to a
+    file the reviewer reads. Model context limits, configured policies, and
+    provider comment limits still apply. See
+    [Large Diffs](/docs/guides/reviewing-code/#large-diffs).
+- Follow-up branch reviews receive earlier reviews and responses as optional
+    context when the branch keeps the same base.
+- CI queues load faster with large review histories, and upgrades from before
+    0.67.0 avoid repeated history scans during daemon startup. The web
+    application also begins loading reviews sooner.
+- CLI JSON and MCP job listings and review results include `web_url` when the
+    daemon has an active browser listener. See
+    [Review links](/docs/integrations/mcp/#review-links).
+- Codex and Droid review sessions carry a `roborev` label in their session
+    metadata or logs. Older Codex versions keep their existing invocation.
+- AgentsView usage lookup prefers archived usage, including subagents, without
+    synchronizing source transcripts when supported. Older versions retain token
+    reporting through fallback commands.
+- CI review processes no longer inherit publishing credentials or Git credential
+    helpers. Regenerate existing CI configurations to adopt the changes. Copilot
+    requires a separate `COPILOT_GITHUB_TOKEN` with Copilot Requests permission.
+    See
+    [Generated CI workflows](/docs/integrations/github/#how-the-generated-workflow-works).
+- Obsolete Agent Hook registrations now require manual removal before
+    reinstalling. If an outdated hook reports an error, remove its command from
+    the agent configuration and run `roborev agent-hook install`. See
+    [Agent Hook runtime](/docs/agent-hook/#runtime-model).
+- Roborev no longer provides Nix flake packaging.
+- Fix agents check Git history when asked to restore or revert behavior,
+    preserving established names and migration definitions when compatible with
+    current requirements. See
+    [Responding to Reviews](/docs/guides/responding-to-reviews/#auto-fix-with-roborev-fix).
+
+**Bug fixes**
+
+- Reviews that report an unreadable diff no longer count as reviews that found
+    problems. They fail over to a configured backup or finish with a
+    `no-verdict` error. Panels with no usable reviewer output finish as errors
+    without posting PR comments.
+- CI reviewers and combined panel reviews use their configured backup agent and
+    model when the primary reaches a quota, session limit, or cooldown.
+- Git hook repair reads registered repositories without running migrations, so
+    it can proceed while the daemon holds a database write lock.
+- GitHub Enterprise Server authentication uses the configured Enterprise API for
+    GitHub App token exchange and repository operations. Set `ci.github_api_url`
+    to `https://HOST/api/v3` and restart the daemon.
+- Automatic Git hook maintenance leaves working-tree and external hooks
+    unchanged, including hooks reached through symlinks. Update these hooks
+    explicitly with `roborev init`, `roborev install-hook`, or
+    `roborev install-hook repair`. See
+    [Git hook maintenance](/docs/guides/repository-management/#git-hook-maintenance).
+- Agent Hook fix reminders assign one active fix session per worktree,
+    preventing concurrent reminders from directing multiple sessions to edit it.
+    Reminders also warn when the active fix skill is missing or outdated.
+- `roborev refine` initializes private HTTPS submodules with your configured Git
+    credentials.
+- Claude Code hooks preserve Windows paths when Git Bash launches
+    Scoop-installed roborev binaries.
+- Non-agentic Pi reviews use read-only tools, plus the structured-output tool
+    when needed. Agentic jobs and runs with `allow_unsafe_agents = true` retain
+    Pi's default tools.
+- Antigravity review tools use the exact review worktree as their workspace.
+- Bundled Codex skills follow `AGENTS.md`. Branch-review skills fetch missing
+    remote branches before retrying validation.
+- Live logs show Agent Client Protocol tool calls and streamed plain text before
+    a newline arrives. Empty logs display "Waiting for output...".
+- Automatic colors use Windows Terminal's reported background when available.
+    Explicit light and dark modes remain available if detection fails.
+- Diffs containing invalid UTF-8 no longer prevent agents from reading review
+    prompts. Repository files remain unchanged.
+- Failed reviews in the web application show the recorded failure reason instead
+    of a generic empty-output message.
+
+**Acknowledgements**
+
+- Thanks to [Marius van Niekerk](https://github.com/mariusvniekerk) for custom
+    review types, MCP workflows, non-voting panel members, structured review
+    storage, severity handling, CI fixes, and Agent Hook improvements.
+- Thanks to [Rod Boev](https://github.com/rodboev) for alternate-agent reruns,
+    file coverage, queue details, branch exclusion patterns, prior branch-review
+    context, private submodule initialization, and more reliable tests.
+- Thanks to [Wes McKinney](https://github.com/wesm) for project-specific model
+    and reasoning settings, faster CI queues and upgrades, Git hook maintenance
+    fixes, browser error messages, and the rebuilt documentation site.
+- Thanks to [Shun Kakinoki](https://github.com/shunkakinoki) for archived
+    AgentsView usage lookup and Antigravity worktree selection.
+- Thanks to [Phillip Cloud](https://github.com/cpcloud) for streaming
+    running-job output into the terminal log view.
+- Thanks to [Novica Nakov](https://github.com/novica) for automatic Windows
+    Terminal background detection.
+- Thanks to [skundalkar](https://github.com/skundalkar) for preserving
+    historical names and migration definitions in restoration fixes.
+- Thanks to [subaru-ye](https://github.com/subaru-ye) for keeping automatic hook
+    maintenance from changing working-tree and external hooks.
+
+[Full release changes](https://github.com/kenn-io/roborev/compare/v0.67.0...v0.68.0).
+
+______________________________________________________________________
+
 ## 0.67.0
 
 <small>2026-08-26</small>
@@ -16,18 +2137,18 @@ All notable changes to roborev, grouped by minor release.
     experimental group across daemon-backed and CI poller reviews. Explicit
     request settings still win, and `roborev config validate` checks an
     experiment without starting a review. See
-    [Review Configuration Experiments](/configuration/#review-configuration-experiments).
+    [Review Configuration Experiments](/docs/configuration/#review-configuration-experiments).
 - Maintainers can skip automated reviews for pull requests that do not need one,
     such as drafts or generated updates. Add their labels to `[ci].skip_labels`;
     removing a label makes the current commit eligible again. GitHub App
     installations report the decision as a `skipped` check, while personal
     authentication skips the review without creating a check. See
-    [GitHub Integration](/integrations/github/#setup-with-github-app-recommended).
+    [GitHub Integration](/docs/integrations/github/#setup-with-github-app-recommended).
 - Repositories with many small commits can now get one useful review instead of
     a stream of repetitive ones. Set `post_commit_batch_size` to review several
     commits together. Roborev tracks pending batches per branch across linked
     worktrees and tries to review any partial batch before a push. See
-    [Post-Commit Reviews](/automation/post-commit-reviews/#batch-small-commits).
+    [Post-Commit Reviews](/docs/automation/post-commit-reviews/#batch-small-commits).
 
 **Improvements**
 
@@ -51,7 +2172,7 @@ All notable changes to roborev, grouped by minor release.
     inspection commands they need.
 - You can select and copy text with the mouse from the split-screen TUI review
     pane again. Queue clicks and scrolling continue to work as before. See
-    [Split-Screen Review](/integrations/tui/#split-screen-review).
+    [Split-Screen Review](/docs/integrations/tui/#split-screen-review).
 - Agent Hook no longer repeats the same fix reminder throughout an agent
     session. It remembers which reviews it already delivered while still
     surfacing genuinely new review work.
@@ -78,47 +2199,48 @@ ______________________________________________________________________
     login proxy instead of giving each user a Roborev token. Set
     `web.auth_mode = "proxy"`; the daemon validates the forwarded request before
     creating a restricted remote session. Local and token authentication still
-    work as before. See [Proxy Authentication](/web-ui/#proxy-authentication).
+    work as before. See
+    [Proxy Authentication](/docs/web-ui/#proxy-authentication).
 - The browser application can now live at a path such as `/roborev` on a shared
     domain. Set `web.base_path`, and Roborev applies it consistently to pages,
     assets, deep links, API calls, live events, and session cookies. This solves
     routing under a path prefix; it does not isolate Roborev from other apps on
     the same origin. See
-    [Private Network Access](/web-ui/#private-network-access).
+    [Private Network Access](/docs/web-ui/#private-network-access).
 - You can now give every fix agent the same standing instructions about which
     review suggestions to verify, apply, or intentionally reject. Set
     `fix_guidelines` in `~/.roborev/config.toml` to cover Agent Hook and
     foreground `roborev fix` sessions. Leaving it empty preserves the previous
-    behavior. See [Fix Guidelines](/configuration/#fix-guidelines).
+    behavior. See [Fix Guidelines](/docs/configuration/#fix-guidelines).
 - Agent Hook now shares the regular Roborev daemon, so there is only one
     background service to start, inspect, and reset. Existing counters are
     preserved. Before upgrading from a release that still runs the old helper
     daemon, stop it with that release's `roborev agent-hook daemon stop`
-    command. See
-    [Upgrading existing hooks](/agent-hook/#upgrading-existing-hooks).
+    command. See [Runtime Model](/docs/agent-hook/#runtime-model).
 
 **Improvements**
 
 - Updating Roborev no longer means blindly interrupting active review work.
     `roborev update` lets you wait, requeue interrupted attempts, or abort. New
     jobs stay queued until the replacement daemon is ready and running the new
-    version. See [Update](/commands/#update).
+    version. See [Update](/docs/commands/#update).
 - Recent reviews are less likely to remain permanently unpriced when usage data
     arrives late. The daemon retries new misses and revisits eligible jobs from
     the previous week, even across restarts. Use `roborev backfill-tokens` for
     older history. See
-    [Cost Usage Endpoint](/configuration/#cost-usage-endpoint).
+    [Cost Usage Endpoint](/docs/configuration/#cost-usage-endpoint).
 - Browser startup failures now tell you whether the UI was disabled in
     configuration or left out of the build. The same explanation appears in
     status, restart, UI, and version commands. Release checks also verify that
     published archives contain the production web application. See
-    [Open the Application](/web-ui/#open-the-application).
+    [Open the Application](/docs/web-ui/#open-the-application).
 - Security reviews now spend less attention on known low-value warning classes.
     They compare changed code with the repository's established secure pattern
     and favor a smaller set of findings that developers can act on.
 - Building Roborev from source now requires Go 1.27 across development, CI,
     release, screenshot, Nix, and CodeQL workflows. Published binaries remain
-    self-contained. See [Build from Source](/installation/#build-from-source).
+    self-contained. See
+    [Build from Source](/docs/installation/#build-from-source).
 - Source builds now use refreshed Go dependencies, including `grpc-go` 1.82.1,
     which is outside the range affected by `GHSA-hrxh-6v49-42gf`.
 
@@ -161,26 +2283,27 @@ ______________________________________________________________________
     analytics view shows volume, outcomes, failures, latency, agent attempts,
     estimated cost, and pricing coverage. Local access starts automatically;
     remote HTTPS deployments use a browser session without exposing the private
-    CLI listener. See [Browser UI](/web-ui/).
+    CLI listener. See [Browser UI](/docs/web-ui/).
 - Wide terminals now show the review queue and the selected review side by side,
     so you can triage without repeatedly opening and closing detail views. The
     layout activates at 140 columns by 36 rows, updates while jobs run, and can
     be toggled with `L`. Smaller terminals keep the existing stacked view. See
-    [Split-Screen Review](/integrations/tui/#split-screen-review).
+    [Split-Screen Review](/docs/integrations/tui/#split-screen-review).
 - You can now ask supported agents for an exact reasoning effort: `low`,
     `medium`, `high`, `xhigh`, or `max`. Roborev forwards the value unchanged,
     while the existing `fast`, `standard`, `thorough`, and `maximum` presets
-    remain compatible. See [Reasoning Levels](/configuration/#reasoning-levels).
+    remain compatible. See
+    [Reasoning Levels](/docs/configuration/#reasoning-levels).
 - Pi users can now supply global launch arguments through
     `[agent.pi] launch_args`. This makes extension-provided model services
     available to isolated classifier jobs without weakening Roborev's agent
     discovery isolation. See
-    [Pi Classifier Options](/configuration/#pi-classifier-options).
+    [Pi Classifier Options](/docs/configuration/#pi-classifier-options).
 - Teams can now export the cost of each CI attempt, including retries that a
     final panel summary cannot show. `roborev export ci-costs` supports stable
     cursors, refresh windows, correct missing-versus-zero prices, and backfill
     for older data so accounting pipelines can update incrementally. See
-    [Exporting CI Costs](/commands/#exporting-ci-costs).
+    [Exporting CI Costs](/docs/commands/#exporting-ci-costs).
 
 **Improvements**
 
@@ -191,21 +2314,21 @@ ______________________________________________________________________
 - Active Agent Hook snoozes are now visible instead of silently suppressing
     reminders. `roborev status` shows the affected repository, worktree, branch,
     and expiry; an exactly filtered TUI view shows a matching badge. See
-    [Snoozing Reminders](/agent-hook/#snoozing-reminders).
+    [Snoozing Reminders](/docs/agent-hook/#snoozing-reminders).
 - Restarting the daemon no longer cuts off active reviews after a fixed timeout.
     Roborev stops taking new work, waits for reviews, hooks, and final sync to
     finish, and tells you what it is waiting for.
 - Branch reviews launched from a linked worktree now review that worktree, even
     when shared or stale Git configuration points at a sibling checkout. See
-    [Git Worktrees](/guides/repository-management/#git-worktrees).
+    [Git Worktrees](/docs/guides/repository-management/#git-worktrees).
 - Agent Hook now uses one consistent workflow across Claude Code, Codex, Copilot
     CLI, Cursor, Factory Droid, Gemini CLI, Hermes, and Qwen, while preserving
     Roborev's Grok integration. Existing Codex, Claude, and Droid registrations
-    upgrade in place. See [Agent Hook](/agent-hook/).
+    upgrade in place. See [Agent Hook](/docs/agent-hook/).
 - Homebrew updates now come directly from official Roborev releases. The tap
     owns its formula updates, removing a duplicate publishing path and its
     cross-repository credential. See
-    [Homebrew installation](/installation/#homebrew-macos-linux).
+    [Homebrew installation](/docs/installation/#homebrew-macos).
 - Building Roborev from source now requires Go 1.26.6. Go, JavaScript,
     documentation, and GitHub Actions dependencies were also refreshed,
     including fixes for known Go toolchain and `go-git` vulnerabilities.
@@ -223,10 +2346,11 @@ ______________________________________________________________________
 - Sandboxed clients no longer start a competing daemon just because they cannot
     access the usual loopback address or socket. Roborev preserves the
     permission error and can use the daemon's private Unix-socket fallback. See
-    [Daemon & Hooks](/commands/#daemon-hooks).
+    [Daemon & Hooks](/docs/commands/#daemon-hooks).
 - New agent sessions now briefly retry delayed usage indexing before falling
     back to job-log token counts. This reduces missing cost estimates without
-    making reviews wait indefinitely. See [Token Usage](/commands/#token-usage).
+    making reviews wait indefinitely. See
+    [Token Usage](/docs/commands/#token-usage).
 - The Codex `maximum` preset now reaches the actual `max` tier for explicit
     GPT-5.6 `sol`, `terra`, and `luna` models. Older, default, and unknown
     models keep the compatible `xhigh` mapping, and an explicit `xhigh` remains
@@ -258,32 +2382,34 @@ ______________________________________________________________________
     finds the merge request's change range and creates or updates its review
     note. It supports GitLab.com, self-managed hosts, and explicit project,
     host, and merge request selection. See
-    [GitLab Integration](/integrations/gitlab/).
+    [GitLab Integration](/docs/integrations/gitlab/).
 - Reviews and fix workflows can now use [Grok Build](https://x.ai/cli) as a
     first-class agent. Select `--agent grok` or `grok-build` for streamed
     reviews, resumed sessions, structured classification, agentic jobs, bundled
     skills, and Agent Hook. Reviews remain read-only; agentic work still
-    requires the unsafe-agent opt-in. See [Grok Build](/agents/#grok-build).
+    requires the unsafe-agent opt-in. See
+    [Grok Build](/docs/agents/#grok-build).
 - You can now configure several named Agent Client Protocol (ACP) agents at
     once, each with its own command, model, backup, CI work, and synthesis
     settings. Repository configuration replaces only the global agent with the
     same name. Move existing `[acp]` plus `name = "foo"` configuration to
     `[acp.foo]`; this is a breaking configuration change. The guide includes a
     complete Goose setup using ChatGPT Codex subscription authentication. See
-    [Agent Client Protocol (ACP)](/advanced/acp/).
+    [Agent Client Protocol (ACP)](/docs/advanced/acp/).
 - You can temporarily silence Agent Hook reminders without stopping reviews.
     `roborev snooze` affects only the current repository, linked worktree, and
     branch. The bundled Claude Code, Codex, and Factory Droid skills offer the
-    same control. See [Snoozing Reminders](/agent-hook/#snoozing-reminders).
+    same control. See
+    [Snoozing Reminders](/docs/agent-hook/#snoozing-reminders).
 - Bundled skills can now be installed where your agent actually looks for them,
     even when Roborev does not know that location. Use
     `roborev skills install --path <directory>` for agents such as Pi. See
-    [Agent Skills](/guides/agent-skills/).
+    [Agent Skills](/docs/guides/agent-skills/).
 - PostgreSQL sync credentials no longer have to appear directly in Roborev's
     configuration. A `${file:/absolute/path}` reference in `postgres_url` reads
     the password from a file, including when the daemon does not inherit your
     shell environment. See
-    [Credential Expansion](/advanced/postgres-sync/#credential-expansion).
+    [Credential Expansion](/docs/advanced/postgres-sync/#credential-expansion).
 
 **Improvements**
 
@@ -294,13 +2420,14 @@ ______________________________________________________________________
     instead of repeating them in configuration. Explicit `review_guidelines`
     still take precedence. Commit and range reviews read `REVIEW.md` from the
     default branch so a change cannot rewrite the policy used to review itself.
-    See [Review Guidelines](/configuration/#review-guidelines).
+    See [Review Guidelines](/docs/configuration/#review-guidelines).
 - `roborev check-agents` now tests the same configured wrapper or binary that
     review jobs will use, making a successful check meaningful for custom agent
     commands.
 - Several post-commit hooks firing at once no longer queue duplicate automatic
     reviews of the same target. Explicit review commands still always create
-    fresh work. See [Post-Commit Reviews](/automation/post-commit-reviews/).
+    fresh work. See
+    [Post-Commit Reviews](/docs/automation/post-commit-reviews/).
 - CI panels that explicitly conclude there are no problems now report a passing
     verdict. Structured findings with failing severity still take precedence.
 - Large job lists now use much less response data and temporary memory because
@@ -324,7 +2451,7 @@ ______________________________________________________________________
     `cost_usd` field.
 - An empty Antigravity run now triggers retry or backup-agent handling instead
     of appearing as a successful review with no useful content. See
-    [Gemini: Antigravity vs Legacy CLI](/agents/#gemini-antigravity-vs-legacy-cli).
+    [Gemini: Antigravity vs Legacy CLI](/docs/agents/#gemini-antigravity-vs-legacy-cli).
 
 **Acknowledgements**
 
@@ -363,23 +2490,23 @@ ______________________________________________________________________
     turning CI reviews off completely. Configure `[ci.quiet_hours]` with a start
     time, end time, timezone, and per-pull-request `throttle_interval`. This
     extra limit applies by default even to authors who bypass the normal CI
-    throttle. See [Quiet Hours](/integrations/github/#quiet-hours).
+    throttle. See [Quiet Hours](/docs/integrations/github/#quiet-hours).
 - Selected authors can bypass only the quiet-hours limit through
     `[ci.quiet_hours].bypass_users`. Add an author to
     `[ci].throttle_bypass_users` as well if they should bypass both limits. See
-    [Quiet Hours Options](/integrations/github/#quiet-hours-options).
+    [Quiet Hours Options](/docs/integrations/github/#quiet-hours-options).
 - Automation can now tell whether `roborev run` launched work or skipped it
     without parsing terminal prose. Add `--json` to receive a stable receipt
     with the job identifiers, Git reference, and status, or a structured reason
     for a policy skip. See
-    [Custom Tasks & Agentic Mode](/advanced/custom-tasks/).
+    [Custom Tasks & Agentic Mode](/docs/advanced/custom-tasks/).
 
 **Improvements**
 
 - Pasting a log, transcript, quotation, or old finding that mentions a Roborev
     skill no longer starts that workflow by accident. The bundled `roborev-fix`
     skills act only on a current request or a direct Agent Hook instruction. See
-    [Agent Skills](/guides/agent-skills/#usage).
+    [Agent Skills](/docs/guides/agent-skills/#usage).
 
 **Bug fixes**
 
@@ -388,7 +2515,7 @@ ______________________________________________________________________
     grouping, fix and refine discovery, and hook matching work as they do in a
     normal checkout. Ambiguous commits remain branchless, and inferred branches
     still honor `excluded_branches`. See
-    [Detached HEAD Worktrees](/guides/repository-management/#detached-head-worktrees).
+    [Detached HEAD Worktrees](/docs/guides/repository-management/#detached-head-worktrees).
 
 **Acknowledgements**
 
@@ -409,19 +2536,21 @@ ______________________________________________________________________
     when a panel finishes. `roborev export ci-metrics` includes member and
     synthesis timing, resumable cursors, database-reset detection, and optional
     backfill for older pre-panel history. See
-    [Exporting CI Metrics](/commands/#exporting-ci-metrics).
+    [Exporting CI Metrics](/docs/commands/#exporting-ci-metrics).
 - Scripts can now read the installed tool name and build version without parsing
     human output. Use `roborev version --json` for a stable machine-readable
-    response. See [Version JSON Contract](/commands/#version-json-contract).
+    response. See
+    [Version JSON Contract](/docs/commands/#version-json-contract).
 
 **Improvements**
 
 - Long agent commands are now readable in the TUI Prompt view because they wrap
     by default. The Log view stays compact. Press `i` in either view to change
-    that view independently. See [Prompt View](/integrations/tui/#prompt-view).
+    that view independently. See
+    [Prompt View](/docs/integrations/tui/#prompt-view).
 - Agent Hook can still start the Codex `roborev-fix` loop it explicitly asks
     for, while every other bundled Codex skill requires a user's direct
-    invocation. See [Agent Skills](/guides/agent-skills/#usage).
+    invocation. See [Agent Skills](/docs/guides/agent-skills/#usage).
 - Nix users get the same supported outputs with one fewer transitive flake
     input; Roborev no longer depends on `flake-utils`.
 
@@ -430,7 +2559,7 @@ ______________________________________________________________________
 - An ACP backup agent no longer fails because it inherited a model meant for a
     different agent. Roborev ignores the mismatched model and keeps the ACP
     agent's own `[acp].model`. See
-    [Backup Agents](/configuration/#backup-agents).
+    [Backup Agents](/docs/configuration/#backup-agents).
 
 **Acknowledgements**
 
@@ -454,7 +2583,7 @@ ______________________________________________________________________
 
 - You can now stop one queued or running job from the command line with
     `roborev cancel <job_id>`. Jobs that already finished cannot be canceled.
-    See [Canceling a Job](/commands/#canceling-a-job).
+    See [Canceling a Job](/docs/commands/#canceling-a-job).
 
 **Improvements**
 
@@ -462,16 +2591,16 @@ ______________________________________________________________________
     a request resembles one. You must select the skill directly through the
     agent's supported skill, command, or menu interface; ordinary review and fix
     requests stay in the agent's native workflow. See
-    [Agent Skills](/guides/agent-skills/#usage).
+    [Agent Skills](/docs/guides/agent-skills/#usage).
 - Custom Claude Code and Codex configuration directories now work across skill
     installation, status checks, updates, and Agent Hook installation. Roborev
     honors `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, with the usual home-directory
     locations as fallbacks. See
-    [Agent Skills](/guides/agent-skills/#how-it-works).
+    [Agent Skills](/docs/guides/agent-skills/#how-it-works).
 - The ACP guide now shows how to choose Gemini models through an Antigravity SDK
     bridge, including thinking-level suffixes, daemon environment setup, and
     agent and model troubleshooting. See
-    [Model-Selectable Gemini via a Bridge](/advanced/acp/#example-model-selectable-gemini-via-a-bridge).
+    [Model-Selectable Gemini via a Bridge](/docs/advanced/acp/#example-model-selectable-gemini-via-a-bridge).
 
 **Bug fixes**
 
@@ -532,7 +2661,8 @@ ______________________________________________________________________
 - Data pipelines can now fetch only reviews completed since their previous
     export. `roborev export reviews` returns a stable database identifier and an
     opaque next cursor; pass that cursor back with `--cursor` to resume without
-    rereading old rows. See [Exporting Reviews](/commands/#exporting-reviews).
+    rereading old rows. See
+    [Exporting Reviews](/docs/commands/#exporting-reviews).
 
 **Improvements**
 
@@ -544,7 +2674,7 @@ ______________________________________________________________________
     confuse later fix workflows.
 - The refine guide now directs users to Agent Hook when they want an active
     Codex or Claude Code session to pick up review fixes automatically. See
-    [Auto-Fix with Refine](/guides/auto-fixing/).
+    [Auto-Fix with Refine](/docs/guides/auto-fixing/).
 
 **Bug fixes**
 
@@ -576,24 +2706,25 @@ ______________________________________________________________________
     or archival. `roborev export reviews` offers content or metadata profiles
     and filters for date, repository, project, closed state, and count. Panel
     results appear once, with their completed member reviews nested below. See
-    [Exporting Reviews](/commands/#exporting-reviews).
+    [Exporting Reviews](/docs/commands/#exporting-reviews).
 - Time-series projects can now ask for a review dedicated to accidental use of
     future data. Run `roborev review --type lookahead` to check for look-ahead
     bias, future-data leakage, incorrect point-in-time joins, temporal split
     mistakes, and related defects. See
-    [Review Types](/guides/reviewing-code/#review-types).
+    [Review Types](/docs/guides/reviewing-code/#review-types).
 - Factory Droid users can now use Agent Hook and Roborev's bundled review, fix,
     refine, response, design-review, and lookahead skills, including branch
     variants. Install the user-scoped hook with
-    `roborev agent-hook install --agent droid`. See [Agent Hook](/agent-hook/).
+    `roborev agent-hook install --agent droid`. See
+    [Agent Hook](/docs/agent-hook/).
 - Each analysis workflow can now choose the agent, model, and reasoning effort
     best suited to it. Configure `[analyze.<type>]` so refactoring and other
     analyses do not have to share the general review defaults. See
-    [Workflow-Specific Agent and Model](/configuration/#workflow-specific-agent-and-model).
+    [Workflow-Specific Agent and Model](/docs/configuration/#workflow-specific-agent-and-model).
 - CI review failures can now alert a Discord channel. Set
     `[ci] discord_webhook_url` to enable best-effort notifications; Roborev
     masks the sensitive URL in configuration output. See
-    [CI Options Reference](/integrations/github/#ci-options-reference).
+    [CI Options Reference](/docs/integrations/github/#ci-options-reference).
 
 **Improvements**
 
@@ -637,7 +2768,7 @@ ______________________________________________________________________
 - Codex jobs now support explicit `-c` config passthrough overrides through
     `[agent.codex.config]`, so teams can opt into custom Codex providers without
     loading the full user config. See
-    [Custom Codex Config](/configuration/#custom-codex-config-model-providers).
+    [Custom Codex Config](/docs/configuration/#custom-codex-config-model-providers).
 
 **Improvements**
 
@@ -676,7 +2807,7 @@ ______________________________________________________________________
 - `roborev fix` now includes completed `analyze` jobs when discovering open
     findings, so queued analysis results can be fixed without passing each job
     ID explicitly. See
-    [Applying Fixes from Analysis](/guides/assisted-refactoring/#applying-fixes-from-analysis).
+    [Applying Fixes from Analysis](/docs/guides/assisted-refactoring/#applying-fixes-from-analysis).
 
 **Improvements**
 
@@ -684,7 +2815,7 @@ ______________________________________________________________________
     instead of pushing directly to the protected tap branch.
 - Workflow-configured reviews, fixes, panels, CI members, and synthesis now use
     only the preferred agent or an explicitly configured backup. See
-    [Backup Agents](/configuration/#backup-agents).
+    [Backup Agents](/docs/configuration/#backup-agents).
 - `roborev analyze` agent invocation is more stable across local setups,
     including Gemini/Antigravity selection, capability probes from deleted
     worktrees, and Codex stored-prompt jobs.
@@ -708,11 +2839,11 @@ ______________________________________________________________________
     for `roborev refine` commits, background fix commits applied from the TUI,
     and prompt instructions for foreground `roborev fix` and
     `roborev analyze --fix` commits. See
-    [Fix Commit Metadata](/configuration/#fix-commit-metadata).
+    [Fix Commit Metadata](/docs/configuration/#fix-commit-metadata).
 - Tolerated panel member failures. Mark a panel subagent with
     `allow_failure = true` when that reviewer is useful but flaky, so a
     transient failure or cancellation does not fail an otherwise usable panel
-    result. See [Subagents](/advanced/subagent-review-panels/#subagents).
+    result. See [Subagents](/docs/advanced/subagent-review-panels/#subagents).
 
 **Improvements**
 
@@ -736,17 +2867,17 @@ ______________________________________________________________________
 - Repository-hosted documentation. The roborev.io docs now live in this
     repository, with guides, command reference, integration docs,
     troubleshooting, and a local Zensical build/check workflow. See
-    [Docs Maintainer Guide](/development/#documentation).
+    [Docs Maintainer Guide](/docs/development/#documentation).
 - Global review guidelines. Set `review_guidelines` in `~/.roborev/config.toml`
     to apply shared reviewer instructions across repositories. Repo-level
     `review_guidelines` are appended after the global text by default; set
     `review_guidelines_supersede_global = true` in `.roborev.toml` when a repo
     should replace the global guidance. See
-    [Review Guidelines](/configuration/#review-guidelines).
+    [Review Guidelines](/docs/configuration/#review-guidelines).
 - Hook-only auto-design routing. `[auto_design_review] hook_enabled = true` runs
     the design-review router for post-commit hook reviews without also enabling
     it for manual reviews or CI. See
-    [Auto Design Review](/configuration/#auto-design-review).
+    [Auto Design Review](/docs/configuration/#auto-design-review).
 
 **Improvements**
 
@@ -806,28 +2937,28 @@ ______________________________________________________________________
     Kata project, either from the Kata issues referenced in reviewed commit
     messages or from the open Kata backlog. Review hooks can also file failed
     reviews and review findings back into Kata. See
-    [Kata Integration](/configuration/#kata-integration) and
-    [Built-in: Kata Integration](/guides/hooks/#built-in-kata-integration).
+    [Kata Integration](/docs/configuration/#kata-integration) and
+    [Built-in: Kata Integration](/docs/guides/hooks/#built-in-kata-integration).
 - Branch filtering for review hooks. Add `branches = ["main", "release/*"]` to a
     `[[hooks]]` entry to run it only for matching branches. Local reviews match
     the job branch; CI PR reviews match the PR base branch so protected-branch
     workflows can target `main` or release branches. See
-    [Branch Filtering](/guides/hooks/#branch-filtering).
+    [Branch Filtering](/docs/guides/hooks/#branch-filtering).
 - Queue pause and resume controls. `roborev pause`, `roborev unpause`, and the
     TUI `P` shortcut pause queue processing without canceling running jobs.
     Queued jobs remain queued until the queue is resumed. See
-    [Queue Pause](/integrations/tui/#queue-pause).
+    [Queue Pause](/docs/integrations/tui/#queue-pause).
 - Aggregate review cost tracking. `roborev cost` shows approximate all-time or
     scoped agent spend, and `roborev summary` now includes windowed cost
-    coverage. See [Aggregate Cost](/commands/#aggregate-cost).
+    coverage. See [Aggregate Cost](/docs/commands/#aggregate-cost).
 - Public daemon Go client. External integrations can import
     `go.kenn.io/roborev/pkg/client` for a typed client generated from the daemon
     OpenAPI contract, with raw helpers for streaming/log endpoints. See
-    [Public Go Client](/advanced/streaming/#public-go-client).
+    [Public Go Client](/docs/advanced/streaming/#public-go-client).
 - Binary overrides for agent hooks. `roborev agent-hook install --binary <path>`
     bakes a stable roborev shim or explicit binary path into Codex and Claude
     Code hook configs, mirroring the git-hook `roborev init --binary` workflow.
-    See [Agent Hook installation](/agent-hook/#install).
+    See [Agent Hook installation](/docs/agent-hook/#install).
 
 **Improvements**
 
@@ -840,7 +2971,7 @@ ______________________________________________________________________
     failures instead of posting degraded raw member output.
 - Pi classifier setup guidance now explicitly points users at the JSON schema
     extension install step. See
-    [Pi Structured Output](/agents/#pi-structured-output).
+    [Pi Structured Output](/docs/agents/#pi-structured-output).
 
 **Bug fixes**
 
@@ -890,55 +3021,55 @@ ______________________________________________________________________
 - Agent hook integration. The new `roborev agent-hook` command plugs into Codex
     and Claude Code harness hooks and prompts the agent to run `$roborev-fix`
     once review work piles up, so reviews get fixed inside the agent session.
-    See [Agent Hook](/agent-hook/).
+    See [Agent Hook](/docs/agent-hook/).
 - Subagent review panels for CI and manual daemon reviews. A panel fans one
     review target out to named reviewer specs, then produces one synthesis
     parent review that is the actionable row for `show`, `list`, `wait`, fix
     workflows, and the TUI. CI now uses the same panel system; existing
     `agents`, `review_types`, and `[ci.reviews]` configs become an implicit
     panel when `[ci] panel` is not set. See
-    [Subagent Review Panels](/advanced/subagent-review-panels/) and
-    [Named CI Panels](/integrations/github/#named-ci-panels).
+    [Subagent Review Panels](/docs/advanced/subagent-review-panels/) and
+    [Named CI Panels](/docs/integrations/github/#named-ci-panels).
 - Safer CI review retries. The CI poller now tracks retry state per PR HEAD,
     defers transient provider outages without posting misleading comments,
     retries genuine member failures up to a bounded cap, and rechecks PR open
     state, HEAD SHA, and repo identity before retrying or posting. See
-    [Safe CI Retries](/integrations/github/#safe-ci-retries).
+    [Safe CI Retries](/docs/integrations/github/#safe-ci-retries).
 - Anonymous daemon telemetry. roborev sends limited anonymous daemon lifecycle
     telemetry on startup and once every 24 hours while running, with repo and
     review counts plus high-level feature flags. It does not send repo names,
     paths, remotes, prompts, review output, provider tokens, usernames, or IP
     geolocation. Disable with `ROBOREV_TELEMETRY_ENABLED=0` or
-    `TELEMETRY_ENABLED=0`. See [Telemetry](/configuration/#telemetry).
+    `TELEMETRY_ENABLED=0`. See [Telemetry](/docs/configuration/#telemetry).
 - DEB and RPM release artifacts. Linux releases now include `.deb` and `.rpm`
     packages for `amd64` and `arm64`, including user-level systemd units. See
-    [Linux Packages](/installation/#linux-packages-deb-and-rpm).
+    [Linux Packages](/docs/installation/#linux-packages-deb-and-rpm).
 
 **Improvements**
 
 - TUI review and queue panel refinements, plus a new `i` toggle in log and
     prompt views that expands or collapses the full command line used for a job.
-    See [Terminal UI](/integrations/tui/#log-view).
+    See [Terminal UI](/docs/integrations/tui/#log-view).
 - `compact` now requires the consolidated review to repeat each remaining
     finding with actionable detail (severity, file/line, description). Outputs
     that report findings only as counts or summaries are rejected instead of
     stored, so a compacted review cannot claim findings it never lists. Clean
     verifications are unaffected. See
-    [Consolidating Reviews](/commands/#consolidating-reviews).
+    [Consolidating Reviews](/docs/commands/#consolidating-reviews).
 - Cost lookup can be routed through a configurable HTTP usage endpoint instead
     of the local `agentsview` CLI. See
-    [Cost Usage Endpoint](/configuration/#cost-usage-endpoint).
+    [Cost Usage Endpoint](/docs/configuration/#cost-usage-endpoint).
 - Update discovery now uses GitHub's HTML redirect endpoint for latest release
     checks, avoiding GitHub API rate limits.
 - Raised the default CI `batch_timeout` from 3 minutes to 15 minutes. Set
     `batch_timeout = "0"` to disable. See
-    [CI Options Reference](/integrations/github/#ci-options-reference).
+    [CI Options Reference](/docs/integrations/github/#ci-options-reference).
 - Improved dependency metadata filtering to reduce false-positive findings.
 - Default review prompts now put `No issues found.` on its own line for cleaner
     pass output.
 - Improved classifier support, including Pi schema-based classifier output
     through the configured JSON schema extension. See
-    [Pi Classifier Options](/configuration/#pi-classifier-options).
+    [Pi Classifier Options](/docs/configuration/#pi-classifier-options).
 
 **Bug fixes**
 
@@ -949,7 +3080,7 @@ ______________________________________________________________________
 - Fixed Claude classifier structured output parsing.
 - Fixed hook binary resolution for managed installs.
 - Fixed the OpenCode install source. See
-    [Supported Agents](/agents/#supported-agents).
+    [Supported Agents](/docs/agents/#supported-agents).
 - Fixed Copilot streaming behavior when the agent supports disabling streaming.
 - Grounded reviewer version checks in the project toolchain.
 
@@ -983,7 +3114,7 @@ ______________________________________________________________________
     `agentsview session usage <id> --format json` with `cost_usd`/`has_cost`
     fields); on older versions the column stays blank and token counts are
     unaffected. Run `roborev backfill-tokens` to refresh existing jobs once
-    agentsview is upgraded. See [Token Usage](/commands/#token-usage).
+    agentsview is upgraded. See [Token Usage](/docs/commands/#token-usage).
 - Agent plugin manifests for Claude Code and Codex. The repository now ships
     `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json`, and
     `.codex-plugin/plugin.json` pointing at the same Claude and Codex skill
@@ -997,7 +3128,7 @@ ______________________________________________________________________
     writes a local `.git/info/exclude` fallback for repos whose ignore setup is
     stale. `snapshot_dir` must be a relative path under the repo root and may
     not be inside `.git`. See
-    [Prompt Size Budget](/configuration/#prompt-size-budget).
+    [Prompt Size Budget](/docs/configuration/#prompt-size-budget).
 
 **Improvements**
 
@@ -1009,7 +3140,7 @@ ______________________________________________________________________
     does not yet accept a `--model` flag, so model overrides automatically
     reroute to `gemini` if it is installed; when only `agy` is available, an
     explicit `--model` returns a clear error instead of being silently ignored.
-    See [Supported Agents](/agents/#supported-agents).
+    See [Supported Agents](/docs/agents/#supported-agents).
 - Design review prompt gains an "Internal contradictions" check as the new
     top-priority item. This flags places where two parts of a spec, PRD, or task
     list conflict even when each part is individually clear, so downstream
@@ -1075,7 +3206,7 @@ ______________________________________________________________________
     file/secret handling, cryptography, and dependency risks. Jobs are tagged
     `review_type = security` so `security_agent` and `security_model` config
     (and the per-reasoning-level variants) apply automatically. See
-    [Code Analysis](/commands/#code-analysis).
+    [Code Analysis](/docs/commands/#code-analysis).
 - `roborev status --json` emits structured daemon and queue status, including
     the active daemon endpoint as `network`, `address`, and `port` fields so
     scripts and integrations can discover the listening transport without
@@ -1098,13 +3229,13 @@ ______________________________________________________________________
     reflect the current state. Pressing `l` on a hidden classifier or skipped
     row shows the classifier verdict and `skip_reason` above the streamed log.
     The daemon status endpoint's skipped/triggered counters are unchanged. See
-    [Auto Design Review](/configuration/#auto-design-review).
+    [Auto Design Review](/docs/configuration/#auto-design-review).
 - Codex review jobs default to `skills.include_instructions=false` and
     `--ignore-user-config`, so review prompts run without skill instructions or
     user-level Codex config. Two global toggles under `[agent.codex]` control
     this (`disable_review_skills`, `ignore_review_user_config`); both default to
     `true`. Fix jobs are not affected. See
-    [Codex Review Options](/configuration/#codex-review-options).
+    [Codex Review Options](/docs/configuration/#codex-review-options).
 
 **Bug fixes**
 
@@ -1136,7 +3267,7 @@ ______________________________________________________________________
     sits between the default one-fix-per-prompt mode and `--batch` (everything
     in one prompt): you get coordinated multi-finding fixes per call without
     exceeding the prompt budget. Mutually exclusive with `--batch` and `--list`.
-    See [Fixing Reviews](/commands/#fixing-reviews).
+    See [Fixing Reviews](/docs/commands/#fixing-reviews).
 - `--resume` flag on `roborev fix` to reuse the agent's session ID across calls
     within a single fix run, so chained fixes build on prior context instead of
     starting fresh each call. Defaults to off.
@@ -1237,7 +3368,7 @@ ______________________________________________________________________
     `classify_reasoning`, `classify_backup_agent`, and `classify_backup_model`.
     The classifier requires a `SchemaAgent`-capable backend (Claude Code,
     Codex); other agents are rejected at config-resolve time. See
-    [Auto Design Review](/configuration/#auto-design-review).
+    [Auto Design Review](/docs/configuration/#auto-design-review).
 
 **Improvements**
 
@@ -1260,7 +3391,7 @@ ______________________________________________________________________
 - New `roborev repo move <name-or-path> <new-path>` subcommand updates a tracked
     repository's stored root path after a directory rename or move on disk, so
     existing jobs and reviews stay attached to the same repo entry. See
-    [Repository Management](/guides/repository-management/#moving-or-renaming-a-repository).
+    [Repository Management](/docs/guides/repository-management/#moving-or-renaming-a-repository).
 
 **Bug fixes**
 
@@ -1311,7 +3442,7 @@ ______________________________________________________________________
     (Opus/Sonnet/Haiku/subagent) to the specified model and points the agent at
     the given endpoint, making it possible to use local models for reviews and
     fixes. See
-    [Routing Claude Code to a proxy](/agents/#routing-claude-code-to-a-proxy).
+    [Routing Claude Code to a proxy](/docs/agents/#routing-claude-code-to-a-proxy).
 
 **Improvements**
 
@@ -1367,14 +3498,14 @@ ______________________________________________________________________
     cancel, rerun, close). Internal endpoints used by the CLI, TUI, and daemon
     subsystems (enqueue, streaming, sync, fix orchestration) are not part of the
     OpenAPI surface. See
-    [Streaming & Daemon API](/advanced/streaming/#daemon-api).
+    [Streaming & Daemon API](/docs/advanced/streaming/#daemon-api).
 - Cascading `review_min_severity` setting and `--min-severity` flag on
     `roborev review` to filter review findings by severity. The setting cascades
     from CLI flag to per-repo `.roborev.toml` to global `config.toml`, matching
     the existing pattern for `fix_min_severity` and `refine_min_severity`.
     Global defaults for all three (`review_min_severity`, `fix_min_severity`,
     `refine_min_severity`) are now supported in global config. See
-    [Configuration](/configuration/#per-repository-options).
+    [Configuration](/docs/configuration/#per-repository-options).
 
 **Improvements**
 
@@ -1402,7 +3533,7 @@ ______________________________________________________________________
     option bypasses `bwrap` sandboxing on systems where it is unavailable.
     Read-only sandboxed reviews fall back to inline diff snapshots when `.git/`
     is inaccessible to the agent. See
-    [Configuration](/configuration/#global-options).
+    [Configuration](/docs/configuration/#global-options).
 - Codex review jobs now store and display the actual command line used, fixing
     incorrect command reporting in the TUI.
 - CI repo matching resolves ambiguous repositories (multiple repos sharing the
@@ -1433,16 +3564,16 @@ ______________________________________________________________________
 - `auto_close_passing_reviews` config option to automatically close reviews that
     pass with no findings. When enabled, pass reviews are closed immediately
     instead of staying open in the queue. See
-    [Configuration](/configuration/#auto-close-passing-reviews).
+    [Configuration](/docs/configuration/#auto-close-passing-reviews).
 - Bundled `roborev-refine` skills for Claude Code and Codex to run iterative
     review-fix-review loops from within an agent session. The skill performs the
     full refine workflow inline (review, fix, commit, re-review) rather than
     shelling out to the CLI. See
-    [Agent Skills](/guides/agent-skills/#refine-a-branch).
+    [Agent Skills](/docs/guides/agent-skills/#refine-a-branch).
 - Bundled systemd service and socket unit files for Linux daemon deployments.
     The service uses `Type=notify` for readiness signaling. Socket activation is
     supported for on-demand daemon startup. See
-    [Persistent Daemon](/configuration/#persistent-daemon).
+    [Persistent Daemon](/docs/configuration/#persistent-daemon).
 
 **Improvements**
 
@@ -1455,7 +3586,7 @@ ______________________________________________________________________
 - The daemon socket path prefers `$XDG_RUNTIME_DIR/roborev/daemon.sock` when the
     variable is set and points to an existing absolute directory. Falls back to
     the platform temp directory otherwise. See
-    [Configuration](/configuration/#unix-domain-socket).
+    [Configuration](/docs/configuration/#unix-domain-socket).
 
 **Bug fixes**
 
@@ -1467,7 +3598,7 @@ ______________________________________________________________________
     prevent indefinite hangs when some jobs in a multi-agent batch get stuck.
     When the timeout expires, available results are posted and remaining jobs
     are canceled. See
-    [CI Options Reference](/integrations/github/#ci-options-reference).
+    [CI Options Reference](/docs/integrations/github/#ci-options-reference).
 
 **Acknowledgements**
 
@@ -1497,15 +3628,15 @@ ______________________________________________________________________
     patterns, hotspot areas, noise candidates, and guideline gaps. Outputs
     actionable suggestions for improving `review_guidelines` in `.roborev.toml`.
     Runs as a daemon-backed job, queued and tracked like reviews. See
-    [Commands](/commands/#insights).
+    [Commands](/docs/commands/#insights).
 - Unix domain socket support for CLI-to-daemon communication on Unix systems.
     Set `server_addr = "unix://"` in `~/.roborev/config.toml` to listen on
     `/tmp/roborev-{UID}/daemon.sock` instead of TCP loopback. Socket permissions
     (`0600`) enforce per-user access control. See
-    [Configuration](/configuration/#unix-domain-socket).
+    [Configuration](/docs/configuration/#unix-domain-socket).
 - `ROBOREV_COLOR_MODE` environment variable to force `auto`, `dark`, `light`, or
     `none` color output across all TUI screens and CLI rendering. See
-    [Configuration](/configuration/#color-mode).
+    [Configuration](/docs/configuration/#color-mode).
 
 **Improvements**
 
@@ -1601,13 +3732,13 @@ ______________________________________________________________________
     per-agent effectiveness, review duration percentiles, fix resolution rates,
     and per-repo breakdowns. Scopes to the current repo by default; use `--all`
     for cross-repo summary. Supports `--since`, `--branch`, `--repo`, and
-    `--json` flags. See [Commands](/commands/#review-statistics).
+    `--json` flags. See [Commands](/docs/commands/#review-statistics).
 - TUI control socket for programmatic interaction with running TUI instances.
     External tools can query state and trigger mutations (filter, select, close,
     cancel, rerun, quit) over a Unix domain socket using a newline-delimited
     JSON protocol. Runtime metadata is written to `~/.roborev/tui.{PID}.json`
     for discoverability. See
-    [TUI Control Socket](/integrations/tui/#control-socket).
+    [TUI Control Socket](/docs/integrations/tui/#control-socket).
 - `--no-quit` flag on `roborev tui` suppresses keyboard quit (`q`) in queue and
     tasks views, allowing external controllers to manage the TUI lifecycle. The
     `quit` control command still works regardless.
@@ -1626,10 +3757,10 @@ ______________________________________________________________________
     Cargo.lock, uv.lock, and others) are excluded from review diffs by default.
     Add custom patterns via `exclude_patterns` in global or per-repo config.
     Security reviews skip repo-level exclude patterns to prevent suppression of
-    sensitive files. See [Configuration](/configuration/#exclude-patterns).
+    sensitive files. See [Configuration](/docs/configuration/#exclude-patterns).
 - `maximum` reasoning level (aliases: `max`, `xhigh`) maps to Codex's xhigh
     reasoning effort. For agents without an xhigh equivalent, it maps to
-    thorough. See [Reasoning Levels](/configuration/#reasoning-levels).
+    thorough. See [Reasoning Levels](/docs/configuration/#reasoning-levels).
 - Session ID column in the TUI queue view.
 - Column checkboxes in the TUI options menu respond to mouse clicks.
 - Long comment text word-wraps in the TUI review pane.
@@ -1669,7 +3800,7 @@ ______________________________________________________________________
     (`claude_code_cmd`, `codex_cmd`, `cursor_cmd`, `pi_cmd`). Previously, custom
     agent commands were ignored during availability detection, so an agent could
     appear unavailable even when the configured binary was in PATH. See
-    [Agent Command Overrides](/configuration/#agent-command-overrides).
+    [Agent Command Overrides](/docs/configuration/#agent-command-overrides).
 - The TUI review screen now displays the branch name stored with the review
     instead of resolving it dynamically via `git name-rev`. In worktree setups
     where the same SHA is reachable from multiple refs, the old behavior could
@@ -1691,7 +3822,7 @@ ______________________________________________________________________
 - Add JSONL post-commit hook logging to `~/.roborev/post-commit.log` so that
     silent hook failures leave an audit trail with timestamps, repo paths, and
     failure reasons. See
-    [Troubleshooting](/guides/troubleshooting/#post-commit-hook-log).
+    [Troubleshooting](/docs/guides/troubleshooting/#post-commit-hook-log).
 
 **Acknowledgements**
 
@@ -1715,7 +3846,7 @@ ______________________________________________________________________
 - Experimental: `reuse_review_session` config option (global and per repo) to
     resume prior agent sessions on the same branch, reducing token usage and
     review latency on active branches. See
-    [Session Reuse](/guides/reviewing-code/#session-reuse).
+    [Session Reuse](/docs/guides/reviewing-code/#session-reuse).
 
 **Improvements**
 

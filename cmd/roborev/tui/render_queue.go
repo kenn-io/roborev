@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"image/color"
 	"maps"
@@ -14,6 +15,8 @@ import (
 	"charm.land/lipgloss/v2/table"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
+	"go.kenn.io/kit/tui/helplayout"
+	"go.kenn.io/kit/tui/helprender"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -95,57 +98,87 @@ func decorateRefCell(ref string, r queueRow, color bool) string {
 
 // withExpandHint returns the help rows with a "space — expand" entry appended
 // to the last row. Used only when the selected row is a panel parent.
-func withExpandHint(rows [][]helpItem) [][]helpItem {
+func withExpandHint(rows [][]helplayout.HelpItem) [][]helplayout.HelpItem {
 	if len(rows) == 0 {
-		return [][]helpItem{{{"space", "expand"}}}
+		return [][]helplayout.HelpItem{{{Key: "space", Description: "expand"}}}
 	}
-	out := make([][]helpItem, len(rows))
+	out := make([][]helplayout.HelpItem, len(rows))
 	copy(out, rows)
 	last := len(out) - 1
-	out[last] = append(append([]helpItem(nil), out[last]...), helpItem{"space", "expand"})
+	out[last] = append(append([]helplayout.HelpItem(nil), out[last]...), helplayout.HelpItem{Key: "space", Description: "expand"})
 	return out
 }
 
-func (m model) queueHelpRows() [][]helpItem {
-	row1 := []helpItem{
-		{"x", "cancel"},
-		{"r", "rerun"},
-		{"l", "log"},
-		{"p", "prompt"},
-		{"c", "comment"},
-		{"y", "copy"},
-		{"m", "commit"},
+func (m model) queueHelpRows() [][]helplayout.HelpItem {
+	row1 := []helplayout.HelpItem{
+		{Key: "x", Description: "cancel"},
+		{Key: "r", Description: "rerun"},
+		{Key: "R", Description: "rerun new agent"},
+		{Key: "l", Description: "log"},
+		{Key: "p", Description: "prompt"},
+		{Key: "c", Description: "comment"},
+		{Key: "y", Description: "copy"},
+		{Key: "m", Description: "commit"},
 	}
 	if m.tasksWorkflowEnabled() {
-		row1 = append(row1, helpItem{"F", "fix"})
+		row1 = append(row1, helplayout.HelpItem{Key: "F", Description: "fix"})
 	}
-	row1 = append(row1, helpItem{"o", "options"})
-	row2 := []helpItem{
-		{"↑/↓", "nav"}, {"↵", "review"}, {"a", "close"},
+	row1 = append(row1, helplayout.HelpItem{Key: "o", Description: "options"})
+	row2 := []helplayout.HelpItem{
+		{Key: "↑/↓", Description: "nav"}, {Key: "↵", Description: "review"}, {Key: "a", Description: "close"},
 	}
 	if !m.lockedRepoFilter || !m.lockedBranchFilter {
-		row2 = append(row2, helpItem{"f", "filter"})
+		row2 = append(row2, helplayout.HelpItem{Key: "f", Description: "filter"})
 	}
-	row2 = append(row2, helpItem{"h", "hide"})
+	row2 = append(row2, helplayout.HelpItem{Key: "h", Description: "hide"})
 	if m.shouldShowClassifyJobs() {
-		row2 = append(row2, helpItem{"s", "hide classify"})
+		row2 = append(row2, helplayout.HelpItem{Key: "s", Description: "hide classify"})
 	} else {
-		row2 = append(row2, helpItem{"s", "show classify"})
+		row2 = append(row2, helplayout.HelpItem{Key: "s", Description: "show classify"})
 	}
-	row2 = append(row2, helpItem{"D", "focus"})
+	row2 = append(row2, helplayout.HelpItem{Key: "D", Description: "focus"})
 	pauseLabel := "pause"
 	if m.status.QueuePaused {
 		pauseLabel = "resume"
 	}
-	row2 = append(row2, helpItem{"P", pauseLabel})
+	row2 = append(row2, helplayout.HelpItem{Key: "P", Description: pauseLabel})
 	if m.tasksWorkflowEnabled() {
-		row2 = append(row2, helpItem{"T", "tasks"})
+		row2 = append(row2, helplayout.HelpItem{Key: "T", Description: "tasks"})
 	}
-	row2 = append(row2, helpItem{"?", "help"})
+	row2 = append(row2, helplayout.HelpItem{Key: "?", Description: "help"})
 	if !m.noQuit {
-		row2 = append(row2, helpItem{"q", "quit"})
+		row2 = append(row2, helplayout.HelpItem{Key: "q", Description: "quit"})
 	}
-	return [][]helpItem{row1, row2}
+	return [][]helplayout.HelpItem{row1, row2}
+}
+
+func (m model) renderRerunAgentView() string {
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "%s\x1b[K\n\x1b[K\n",
+		titleStyle.Render(fmt.Sprintf("Rerun job #%d with agent", m.rerunAgentJobID)))
+	visibleRows := max(m.height-5, 0)
+	start := 0
+	if m.rerunAgentSelected >= visibleRows && visibleRows > 0 {
+		start = m.rerunAgentSelected - visibleRows + 1
+	}
+	end := min(start+visibleRows, len(m.rerunAgentOptions))
+	for i := start; i < end; i++ {
+		line := "  " + sanitizeForDisplay(m.rerunAgentOptions[i])
+		if i == m.rerunAgentSelected {
+			line = selectedStyle.Render("> " + sanitizeForDisplay(m.rerunAgentOptions[i]))
+		}
+		b.WriteString(line)
+		b.WriteString("\x1b[K\n")
+	}
+	for i := end - start; i < visibleRows; i++ {
+		b.WriteString("\x1b[K\n")
+	}
+	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows([][]helplayout.HelpItem{{
+		{Key: "Up/Down", Description: "navigate"}, {Key: "Enter", Description: "rerun"}, {Key: "Esc", Description: "cancel"},
+	}}, m.width), helpTableStyles))
+	b.WriteString("\x1b[K\x1b[J")
+	return b.String()
 }
 
 // selectedRowHasChildren reports whether the currently selected visible row is
@@ -163,11 +196,11 @@ func (m model) queueHelpLines() int {
 	if m.selectedRowHasChildren() {
 		rows = withExpandHint(rows)
 	}
-	return len(reflowHelpRows(rows, m.width))
+	return len(convertAndReflowHelpRows(rows, m.width))
 }
 
 // queueCompact returns true when chrome should be hidden
-// (status line, table header, scroll indicator, flash, help footer).
+// (status line, table header, scroll indicator, help footer).
 // Triggered automatically for short terminals or manually via distraction-free mode.
 func (m model) queueCompact() bool {
 	return m.height < 15 || m.distractionFree
@@ -185,8 +218,7 @@ func (m model) queueVisibleRows() int {
 }
 
 func (m model) canPaginate() bool {
-	return m.hasMore && !m.loadingMore && !m.loadingJobs &&
-		m.activeBranchFilter != branchNone
+	return m.hasMore && !m.loadingMore && !m.loadingJobs
 }
 
 // visibleSelectedRowIndex returns the index of selectedJobID within the
@@ -205,25 +237,6 @@ func visibleSelectedRowIndex(rows []queueRow, selectedJobID int64) int {
 	return -1
 }
 
-func (m model) getVisibleSelectedIdx() int {
-	if m.selectedIdx < 0 {
-		return -1
-	}
-	if len(m.activeRepoFilter) == 0 && m.activeBranchFilter == "" && !m.hideClosed {
-		return m.selectedIdx
-	}
-	count := 0
-	for i, job := range m.jobs {
-		if m.isJobVisible(job) {
-			if i == m.selectedIdx {
-				return count
-			}
-			count++
-		}
-	}
-	return -1
-}
-
 // Queue table column indices.
 const (
 	colSel               = iota // "> " selection indicator
@@ -232,6 +245,7 @@ const (
 	colBranch                   // Branch name
 	colRepo                     // Repository display name
 	colAgent                    // Agent name
+	colReviewType               // Review type (default, design, security, or custom)
 	colQueued                   // Enqueue timestamp
 	colElapsed                  // Elapsed time
 	colStatus                   // Job status
@@ -241,6 +255,8 @@ const (
 	colRequestedModel           // Explicitly requested model
 	colRequestedProvider        // Explicitly requested provider
 	colCost                     // Cost estimate (USD)
+	colReasoning                // Recorded reasoning effort
+	colFindings                 // Finding severity counts
 	colCount                    // total number of columns
 )
 
@@ -417,20 +433,22 @@ func fitTitleLeft(app, filters, hideClosed string, width int) string {
 	return xansi.Truncate(app+filters, width, "…")
 }
 
-// renderQueueTitle builds line 1 of the queue header. The app name and active
-// filter chips take the prominent left space; the client version is reference
-// info, right-aligned and dimmed, and is the first thing dropped when the line
-// is tight (then the hiding-closed flag, then filter text truncates). On a
-// daemon/client version mismatch the daemon version is shown in red inside the
-// parentheses ("roborev (<client>, Daemon: <daemon>)") in place of the
-// right-aligned version, so the warning is prominent and self-explanatory. A
-// paused queue adds a yellow [PAUSED] marker to the app name.
-func (m model) renderQueueTitle() string {
-	width := m.width
-	if width <= 0 {
-		width = 100
+// rightAlignVersion appends the dimmed client version to left, right-aligned
+// to width, when there is room for it with at least two spaces of separation.
+// Otherwise it returns left unchanged.
+func rightAlignVersion(left string, width int) string {
+	right := statusStyle.Render(version.Version)
+	if gap := width - xansi.StringWidth(left) - xansi.StringWidth(right); gap >= 2 {
+		return left + strings.Repeat(" ", gap) + right
 	}
+	return left
+}
 
+// titleApp builds the app name that leads the title row. On a daemon/client
+// version mismatch the daemon version is shown in red inside the parentheses
+// ("roborev (<client>, Daemon: <daemon>)"). A paused or snoozed queue adds a
+// yellow marker.
+func (m model) titleApp() string {
 	var app string
 	if m.versionMismatch {
 		daemonVersion := m.daemonVersion
@@ -454,7 +472,21 @@ func (m model) renderQueueTitle() string {
 			snooze.SnoozedUntil.Local().Format("Jan 02 15:04") + "]"
 		app += " " + warningFlashStyle.Render(label)
 	}
+	return app
+}
 
+// renderQueueTitle builds line 1 of the queue header. The app name and active
+// filter chips take the prominent left space; the client version is reference
+// info, right-aligned and dimmed, and is the first thing dropped when the line
+// is tight (then the hiding-closed flag, then filter text truncates). A version
+// mismatch warning replaces the right-aligned version.
+func (m model) renderQueueTitle() string {
+	width := m.width
+	if width <= 0 {
+		width = 100
+	}
+
+	app := m.titleApp()
 	filters := m.titleFilters()
 	hideClosed := ""
 	if m.hideClosed {
@@ -463,54 +495,67 @@ func (m model) renderQueueTitle() string {
 
 	// Matching: right-align the dimmed version when there is room for it (with
 	// at least two spaces of separation); otherwise it drops out entirely.
-	if !m.versionMismatch {
-		right := statusStyle.Render(version.Version)
-		full := app + filters + hideClosed
-		if gap := width - xansi.StringWidth(full) - xansi.StringWidth(right); gap >= 2 {
-			return full + strings.Repeat(" ", gap) + right
+	if full := app + filters + hideClosed; !m.versionMismatch {
+		if aligned := rightAlignVersion(full, width); aligned != full {
+			return aligned
 		}
 	}
 	return fitTitleLeft(app, filters, hideClosed, width)
+}
+
+// compactFlashTitle keeps the app name, its state markers, and the filters
+// beside a flash when all fit in width, and otherwise gives the whole row to the
+// flash. A flash wider than the row loses its end, so it still says what
+// happened. The client version stays right-aligned when there is room.
+func (m model) compactFlashTitle(flash string, width int) string {
+	if line := m.titleApp() + m.titleFilters() + "  " + flash; xansi.StringWidth(line) <= width {
+		flash = line
+	}
+	return rightAlignVersion(xansi.Truncate(flash, width, "…"), width)
+}
+
+// firstReviewLines wraps the empty-queue message for a scope that has never
+// been reviewed to width: a bold title, a dimmed explanation, and after a
+// blank line the command, indented in the title's accent color. When the
+// message is taller than height, the blank line, then the explanation, then
+// the title drop so the command stays visible.
+func firstReviewLines(width, height int) []string {
+	wrap := func(style lipgloss.Style, text string) []string {
+		var lines []string
+		for line := range strings.SplitSeq(xansi.Wrap(text, width, ""), "\n") {
+			lines = append(lines, style.Render(line))
+		}
+		return lines
+	}
+	title := wrap(lipgloss.NewStyle().Bold(true), "No reviews yet")
+	explain := wrap(statusStyle, "Your next commit starts a review. To review the current commit now, run:")
+	command := wrap(lipgloss.NewStyle().Foreground(titleStyle.GetForeground()), "  roborev review")
+	for _, lines := range [][]string{
+		slices.Concat(title, explain, []string{""}, command),
+		slices.Concat(title, explain, command),
+		slices.Concat(title, command),
+	} {
+		if len(lines) <= height {
+			return lines
+		}
+	}
+	return command[:min(len(command), max(height, 1))]
 }
 
 func (m model) renderQueueView() string {
 	var b strings.Builder
 	compact := m.queueCompact()
 
-	b.WriteString(m.renderQueueTitle())
+	// Compact mode hides the status row, so a flash shares the title row.
+	if flash := m.renderFlash(viewQueue); compact && flash != "" {
+		b.WriteString(m.compactFlashTitle(flash, cmp.Or(m.width, 100)))
+	} else {
+		b.WriteString(m.renderQueueTitle())
+	}
 	b.WriteString("\x1b[K\n") // Clear to end of line
 
 	if !compact {
-		// Status line - use server-side aggregate counts for paginated views
-		// (including multi-repo display names, scoped via an IN clause). Only
-		// the "(none)" branch sentinel still loads all jobs to count locally.
-		var done, closed, open int
-		if m.activeBranchFilter == branchNone {
-			// Client-side filtered views load all jobs, so count locally
-			for _, job := range m.jobs {
-				if len(m.activeRepoFilter) > 0 && !m.repoMatchesFilter(job.RepoPath) {
-					continue
-				}
-				if m.activeBranchFilter == branchNone && job.Branch != "" {
-					continue
-				}
-				if job.Status == storage.JobStatusDone {
-					done++
-					if job.Closed != nil {
-						if *job.Closed {
-							closed++
-						} else {
-							open++
-						}
-					}
-				}
-			}
-		} else {
-			done = m.jobStats.Done
-			closed = m.jobStats.Closed
-			open = m.jobStats.Open
-		}
-		b.WriteString(m.renderQueueStatusLine(done, closed, open))
+		b.WriteString(m.renderQueueStatusLine(m.jobStats.Done, m.jobStats.Closed, m.jobStats.Open))
 		b.WriteString("\x1b[K\n") // Clear status line
 
 		// Update notification on line 3 (above the table)
@@ -519,7 +564,7 @@ func (m model) renderQueueView() string {
 			if m.updateIsDevBuild {
 				updateMsg = fmt.Sprintf("Dev build - latest release: %s - run 'roborev update --force'", m.updateAvailable)
 			} else {
-				updateMsg = fmt.Sprintf("Update available: %s - run 'roborev update'", m.updateAvailable)
+				updateMsg = fmt.Sprintf("Update available: %s - press U for notes or run 'roborev update'", m.updateAvailable)
 			}
 			b.WriteString(updateStyle.Render(updateMsg))
 		}
@@ -545,23 +590,28 @@ func (m model) renderQueueView() string {
 	end := 0
 
 	if len(rows) == 0 {
-		if m.loadingJobs || m.loadingMore {
-			b.WriteString("Loading...")
-			b.WriteString("\x1b[K\n")
-		} else if len(m.activeRepoFilter) > 0 || m.hideClosed {
-			b.WriteString("No jobs matching filters")
-			b.WriteString("\x1b[K\n")
-		} else {
-			b.WriteString("No jobs in queue")
-			b.WriteString("\x1b[K\n")
-		}
-		// Pad empty queue to fill visibleRows (minus 1 for the message we just wrote)
+		// Pad empty queue to fill visibleRows (minus the message lines)
 		// Also need header lines (2) to match non-empty case (skip in compact)
-		linesWritten := 1
 		padTarget := visibleRows
 		if !compact {
 			padTarget += 2 // +2 for header lines we skipped
 		}
+		var msg []string
+		switch {
+		case m.loadingJobs || m.loadingMore:
+			msg = []string{"Loading..."}
+		case m.showFirstReview():
+			msg = firstReviewLines(m.width, padTarget)
+		case len(m.activeRepoFilter) > 0 || m.hideClosed:
+			msg = []string{"No jobs matching filters"}
+		default:
+			msg = []string{"No jobs in queue"}
+		}
+		for _, line := range msg {
+			b.WriteString(line)
+			b.WriteString("\x1b[K\n")
+		}
+		linesWritten := len(msg)
 		for linesWritten < padTarget {
 			b.WriteString("\x1b[K\n")
 			linesWritten++
@@ -570,11 +620,14 @@ func (m model) renderQueueView() string {
 		// Determine which jobs to show, keeping selected item visible.
 		start, end = queueWindowStart(len(rows), visibleSelectedIdx, visibleRows)
 
-		// Determine visible columns (respects hidden columns)
+		// Determine visible columns (respects hidden columns).
 		visCols := m.visibleColumns()
 
 		// Compute per-column max content widths, using cache when data hasn't changed.
 		contentWidth := m.queueContentWidths(rows, visCols, hasAnyPanel, treeColor)
+		// At narrower widths, drop lower-priority columns before the identifying
+		// Ref, Branch, and Repo columns are reduced to unusable fragments.
+		visCols = m.queuePaneColumns(m.width, contentWidth)
 
 		tableLines := m.renderQueueTable(rows, m.width, visibleRows, visCols, contentWidth)
 		for _, line := range tableLines {
@@ -597,7 +650,7 @@ func (m model) renderQueueView() string {
 		if len(rows) > visibleRows || m.hasMore || m.loadingMore {
 			if m.loadingMore {
 				scrollInfo = fmt.Sprintf("[showing %d-%d of %d] Loading more...", start+1, end, len(rows))
-			} else if m.hasMore && m.activeBranchFilter != branchNone {
+			} else if m.hasMore {
 				scrollInfo = fmt.Sprintf("[showing %d-%d of %d+] scroll down to load more", start+1, end, len(rows))
 			} else if len(rows) > visibleRows {
 				scrollInfo = fmt.Sprintf("[showing %d-%d of %d]", start+1, end, len(rows))
@@ -624,7 +677,7 @@ func (m model) renderQueueView() string {
 		if selectedHasChildren {
 			helpRows = withExpandHint(helpRows)
 		}
-		b.WriteString(renderHelpTable(helpRows, m.width))
+		b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows(helpRows, m.width), helpTableStyles))
 	}
 
 	output := b.String()
@@ -645,8 +698,12 @@ func (m model) renderQueueView() string {
 // the full m.visibleColumns() set as visCols (never a pane-narrowed subset)
 // so the cached map stays a superset that any pane-specific column subset
 // can safely index into.
+func queueColumnHeaders() [colCount]string {
+	return [colCount]string{"", "JobID", "Ref", "Branch", "Repo", "Agent", "Review Type", "Queued", "Elapsed", "Status", "P/F", "Closed", "Session", "Req Model", "Req Provider", "Cost", "Reasoning", "H/M/L"}
+}
+
 func (m model) queueContentWidths(rows []queueRow, visCols []int, hasAnyPanel, treeColor bool) map[int]int {
-	allHeaders := [colCount]string{"", "JobID", "Ref", "Branch", "Repo", "Agent", "Queued", "Elapsed", "Status", "P/F", "Closed", "Session", "Req Model", "Req Provider", "Cost"}
+	allHeaders := queueColumnHeaders()
 	var contentWidth map[int]int
 	if m.queueColCache.gen == m.queueColGen {
 		contentWidth = m.queueColCache.contentWidths
@@ -677,27 +734,14 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	compact := m.queueCompact()
 	hasAnyPanel := anyPanelRow(rows)
 	treeColor := queueColorEnabled()
-	allHeaders := [colCount]string{"", "JobID", "Ref", "Branch", "Repo", "Agent", "Queued", "Elapsed", "Status", "P/F", "Closed", "Session", "Req Model", "Req Provider", "Cost"}
+	allHeaders := queueColumnHeaders()
 
 	visibleSelectedIdx := visibleSelectedRowIndex(rows, m.selectedJobID)
 	start, end := queueWindowStart(len(rows), visibleSelectedIdx, visibleRows)
 
 	// Compute column widths: fixed columns get their natural size,
 	// flexible columns (Ref, Branch, Repo) absorb excess space.
-	bordersOn := m.colBordersOn
-	borderColor := adaptiveColor("248", "242")
-
-	// Spacing per column: non-first, non-sel columns get 1 char of spacing
-	// (either PaddingRight or border ▕ + PaddingLeft = 2 chars)
-	spacing := func(tableCol int, logCol int) int {
-		if logCol == colSel || tableCol == 0 {
-			return 0
-		}
-		if bordersOn {
-			return 2 // ▕ + PaddingLeft(1)
-		}
-		return 1 // PaddingRight(1)
-	}
+	tbl := columnTable{visCols: visCols, selCol: colSel, elapsedCol: colElapsed, bordersOn: m.colBordersOn}
 
 	// Fixed-width columns: exact sizes (content + padding, not counting inter-column spacing)
 	fixedWidth := map[int]int{
@@ -709,10 +753,13 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 		colPF:                3,                                                    // "P/F" header = 3
 		colHandled:           max(contentWidth[colHandled], 6),                     // "Closed" header = 6
 		colAgent:             min(max(contentWidth[colAgent], 5), 12),              // "Agent" header = 5, cap at 12
+		colReviewType:        min(max(contentWidth[colReviewType], 11), 20),        // "Review Type" header = 11, cap at 20
 		colSessionID:         min(max(contentWidth[colSessionID], 7), 12),          // "Session" header = 7, cap at 12
 		colRequestedModel:    min(max(contentWidth[colRequestedModel], 9), 24),     // "Req Model" header = 9
 		colRequestedProvider: min(max(contentWidth[colRequestedProvider], 12), 24), // "Req Provider" header = 12
-		colCost:              max(contentWidth[colCost], 4),                        // "Cost" header = 4
+		colReasoning:         min(max(contentWidth[colReasoning], 9), 16),
+		colCost:              max(contentWidth[colCost], 4),     // "Cost" header = 4
+		colFindings:          max(contentWidth[colFindings], 5), // "H/M/L" header = 5
 	}
 
 	// Flexible columns absorb excess space
@@ -721,7 +768,7 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	// Compute total fixed consumption
 	totalFixed := 0
 	for ti, c := range visCols {
-		sp := spacing(ti, c)
+		sp := tbl.spacing(ti, c)
 		if fw, ok := fixedWidth[c]; ok {
 			totalFixed += fw + sp
 		} else {
@@ -730,13 +777,6 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	}
 
 	remaining := width - totalFixed
-	// Distribute remaining space among flex columns.
-	// colWidths stores content-only width; StyleFunc adds spacing via
-	// s.Width(w + spacing(col, logicalCol)) so the total column width
-	// on screen = content width + inter-column spacing.
-	colWidths := make(map[int]int, len(visCols))
-	maps.Copy(colWidths, fixedWidth)
-
 	// Build visible-only flex list once. A flex column only absorbs excess
 	// space when it's both user-visible (not in hiddenColumns) and actually
 	// present in visCols — callers such as renderQueuePaneBody may pass a
@@ -754,6 +794,43 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 			visFlex = append(visFlex, c)
 		}
 	}
+
+	// In the split view a long skip reason shrinks toward splitStatusWidth,
+	// by no more than the flex columns are short of their contents.
+	if m.keepsVerdictColumns() && slices.Contains(visCols, colStatus) {
+		short := -remaining
+		for _, c := range visFlex {
+			short += contentWidth[c]
+		}
+		if give := min(short, fixedWidth[colStatus]-splitStatusWidth); give > 0 {
+			fixedWidth[colStatus] -= give
+			remaining += give
+		}
+	}
+	// Where the verdict columns are forced to stay, long skip reasons and
+	// reviewer names give up width before Ref truncates the commit hash.
+	keepsVerdict := m.keepsVerdictColumns() &&
+		(slices.Contains(visCols, colStatus) || slices.Contains(visCols, colPF))
+	if keepsVerdict {
+		const treeAndHash = 3 + 7 // disclosure slot and short SHA
+		short := min(contentWidth[colRef], treeAndHash) - remaining
+		for _, limit := range []struct{ col, width int }{
+			{colStatus, 8},     // "Canceled": only skip reasons are longer
+			{colReviewType, 6}, // enough to tell reviewers apart
+		} {
+			give := min(short, fixedWidth[limit.col]-limit.width)
+			if give > 0 && slices.Contains(visCols, limit.col) {
+				fixedWidth[limit.col] -= give
+				remaining += give
+				short -= give
+			}
+		}
+	}
+	// Distribute remaining space among flex columns.
+	// colWidths stores content-only width; cellStyle adds the
+	// inter-column spacing on top.
+	colWidths := make(map[int]int, len(visCols))
+	maps.Copy(colWidths, fixedWidth)
 
 	if len(visFlex) > 0 && remaining > 0 {
 		// Two-phase distribution: first guarantee each flex
@@ -841,10 +918,8 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	}
 
 	// Compute the selected row index within the visible window
-	selectedWindowIdx := visibleSelectedIdx - start
-
-	// Find the last visible table column index (for padding logic)
-	lastVisCol := len(visCols) - 1
+	tbl.widths = colWidths
+	tbl.selectedRow = visibleSelectedIdx - start
 
 	// Group banding: a panel parent and its members share one zebra band so
 	// the nesting reads as a group. Only computed (and applied) when the page
@@ -854,63 +929,10 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 		bands = groupBanding(rows)
 	}
 
-	t := table.New().
-		BorderTop(false).
-		BorderBottom(false).
-		BorderLeft(false).
-		BorderRight(false).
-		BorderColumn(false).
-		BorderRow(false).
-		BorderHeader(!compact).
-		Border(lipgloss.Border{
-			Top:    "─",
-			Bottom: "─",
-			Middle: "─",
-		}).
-		Width(width).
-		Wrap(false).
+	t := newColumnTable(width, !compact).
 		StyleFunc(func(row, col int) lipgloss.Style {
-			s := lipgloss.NewStyle()
-
-			// Map table col index to logical column
-			logicalCol := colSel
-			if col >= 0 && col < len(visCols) {
-				logicalCol = visCols[col]
-			}
-
-			// Inter-column spacing: non-sel, non-first columns get border or padding
-			if logicalCol != colSel && col > 0 {
-				if bordersOn {
-					s = s.Border(lipgloss.Border{Left: "▕"}, false, false, false, true).
-						BorderForeground(borderColor).PaddingLeft(1)
-				} else if col < lastVisCol {
-					s = s.PaddingRight(1)
-				}
-			}
-
-			// Set explicit width for all columns (includes spacing)
-			w := colWidths[logicalCol]
-			if w > 0 {
-				s = s.Width(w + spacing(col, logicalCol))
-			}
-
-			// Right-align elapsed column
-			if logicalCol == colElapsed {
-				s = s.Align(lipgloss.Right)
-			}
-
-			// Header row styling
-			if row == table.HeaderRow {
-				return s.Foreground(adaptiveColor("242", "246"))
-			}
-
-			// Selection highlighting — uniform background, no per-cell coloring
-			if row == selectedWindowIdx {
-				bg := adaptiveColor("153", "24")
-				s = s.Background(bg)
-				if bordersOn {
-					s = s.BorderBackground(bg)
-				}
+			s, logicalCol, final := tbl.cellStyle(row, col)
+			if final {
 				return s
 			}
 
@@ -920,7 +942,7 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 			if absIdx := start + row; bands != nil && absIdx < len(bands) && bands[absIdx] {
 				bg := adaptiveColor("254", "236") // subtle zebra band
 				s = s.Background(bg)
-				if bordersOn {
+				if tbl.bordersOn {
 					s = s.BorderBackground(bg)
 				}
 			}
@@ -944,6 +966,10 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 						} else {
 							s = s.Foreground(queuedStyle.GetForeground())
 						}
+					}
+				case colFindings:
+					if c := findingCountsColor(job.FindingCounts); c != nil {
+						s = s.Foreground(c)
 					}
 				}
 			}
@@ -975,8 +1001,8 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 }
 
 // jobCells returns plain text cell values for a job row.
-// Order: ref, branch, repo, agent, queued, elapsed, status, pf, handled,
-// session, requested model, requested provider, cost.
+// Order: ref, branch, repo, agent, review type, queued, elapsed, status, pf,
+// handled, session, requested model, requested provider, cost, findings.
 func (m model) jobCells(job storage.ReviewJob) []string {
 	ref := shortJobRef(job)
 	if !config.IsDefaultReviewType(job.ReviewType) {
@@ -986,13 +1012,19 @@ func (m model) jobCells(job storage.ReviewJob) []string {
 	branch := m.getBranchForJob(job)
 
 	repo := m.getDisplayName(job.RepoPath, job.RepoName)
-	if m.status.MachineID != "" && job.SourceMachineID != "" && job.SourceMachineID != m.status.MachineID {
+	if m.status.MachineID != nil && job.SourceMachineID != nil && *job.SourceMachineID != *m.status.MachineID {
 		repo += " [R]"
 	}
 
 	agentName := job.Agent
 	if agentName == "claude-code" {
 		agentName = "claude"
+	}
+	reviewType := displayReviewType(job.ReviewType, job.PanelRole)
+	if job.PanelRole == storage.PanelRoleMember {
+		if name := panelMemberLabel(job); name != "" {
+			reviewType = name
+		}
 	}
 
 	enqueued := job.EnqueuedAt.Local().Format("Jan 02 15:04")
@@ -1024,8 +1056,57 @@ func (m model) jobCells(job storage.ReviewJob) []string {
 	requestedProvider := stripControlChars(job.RequestedProvider)
 
 	cost := m.jobCostCell(job)
+	findings := findingCountsCell(job.FindingCounts)
 
-	return []string{ref, branch, repo, agentName, enqueued, elapsed, status, verdict, handled, sessionID, requestedModel, requestedProvider, cost}
+	return []string{ref, branch, repo, agentName, reviewType, enqueued, elapsed, status, verdict, handled, sessionID, requestedModel, requestedProvider, cost, displayReasoning(job.Reasoning), findings}
+}
+
+func findingCountsCell(counts *storage.FindingCounts) string {
+	if counts == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%d/%d/%d", counts.Critical+counts.High, counts.Medium, counts.Low)
+}
+
+func findingCountsColor(counts *storage.FindingCounts) color.Color {
+	if counts == nil || counts.Critical+counts.High+counts.Medium+counts.Low == 0 {
+		return nil
+	}
+	switch {
+	case counts.Critical > 0 || counts.High > 0:
+		return failStyle.GetForeground()
+	case counts.Medium > 0:
+		return failedStyle.GetForeground()
+	default:
+		return queuedStyle.GetForeground()
+	}
+}
+
+// panelMemberLabel is the sanitized reviewer name for a panel member row, with
+// a "(non-voting)" tag when the member was excluded from synthesis. It returns
+// "" when the job has no member name.
+func panelMemberLabel(job storage.ReviewJob) string {
+	name := stripControlChars(job.PanelMemberName)
+	if name == "" {
+		return ""
+	}
+	if job.NonVoting {
+		name += " (non-voting)"
+	}
+	return name
+}
+
+// displayReviewType returns the canonical label shown in the TUI. Synthesis
+// rows identify the panel, while legacy aliases and older ordinary jobs with
+// no stored value are standard reviews.
+func displayReviewType(reviewType, panelRole string) string {
+	if panelRole == storage.PanelRoleSynthesis {
+		return "panel"
+	}
+	if config.IsDefaultReviewType(reviewType) {
+		return config.ReviewTypeDefault
+	}
+	return stripControlChars(reviewType)
 }
 
 func (m model) jobElapsedCell(job storage.ReviewJob) string {
@@ -1047,7 +1128,7 @@ func (m model) jobElapsedStart(job storage.ReviewJob) (time.Time, bool) {
 		hasStartedAt = true
 	}
 
-	if !job.IsSynthesisJob() || job.PanelRunUUID == "" {
+	if !job.IsSynthesisJob() || job.PanelRunUUID == nil {
 		return startedAt, hasStartedAt
 	}
 
@@ -1055,7 +1136,7 @@ func (m model) jobElapsedStart(job storage.ReviewJob) (time.Time, bool) {
 		startedAt = *job.PanelSummary.FirstStartedAt
 		hasStartedAt = true
 	}
-	for _, member := range m.panelMembers[job.PanelRunUUID] {
+	for _, member := range m.panelMembers[*job.PanelRunUUID] {
 		if member.StartedAt == nil {
 			continue
 		}
@@ -1078,14 +1159,14 @@ func (m model) jobCostCell(job storage.ReviewJob) string {
 		hasCost = true
 	}
 
-	if !job.IsSynthesisJob() || job.PanelRunUUID == "" {
+	if !job.IsSynthesisJob() || job.PanelRunUUID == nil {
 		if !hasCost {
 			return ""
 		}
 		return tokens.Usage{CostUSD: total, HasCost: true}.FormatCost()
 	}
 
-	members := m.panelMembers[job.PanelRunUUID]
+	members := m.panelMembers[*job.PanelRunUUID]
 	if len(members) == 0 {
 		if job.PanelSummary != nil &&
 			(job.PanelSummary.MembersCostComplete || job.PanelSummary.MembersWithCost > 0) {
@@ -1290,7 +1371,7 @@ func migrateColumnConfig(cfg *config.Config) bool {
 
 // toggleableColumns is the ordered list of columns the user can show/hide.
 // colSel and colJobID are always visible and not included here.
-var toggleableColumns = []int{colRef, colBranch, colRepo, colAgent, colQueued, colElapsed, colStatus, colPF, colHandled, colCost, colSessionID, colRequestedModel, colRequestedProvider}
+var toggleableColumns = []int{colRef, colBranch, colRepo, colAgent, colReasoning, colReviewType, colQueued, colElapsed, colStatus, colPF, colFindings, colHandled, colCost, colSessionID, colRequestedModel, colRequestedProvider}
 
 // columnNames maps column constants to display names.
 var columnNames = map[int]string{
@@ -1298,6 +1379,7 @@ var columnNames = map[int]string{
 	colBranch:            "Branch",
 	colRepo:              "Repo",
 	colAgent:             "Agent",
+	colReviewType:        "Review Type",
 	colStatus:            "Status",
 	colQueued:            "Queued",
 	colElapsed:           "Elapsed",
@@ -1307,6 +1389,8 @@ var columnNames = map[int]string{
 	colRequestedModel:    "Req Model",
 	colRequestedProvider: "Req Provider",
 	colCost:              "Cost",
+	colReasoning:         "Reasoning",
+	colFindings:          "Findings",
 }
 
 // columnConfigNames maps column constants to config file names (lowercase).
@@ -1315,6 +1399,7 @@ var columnConfigNames = map[int]string{
 	colBranch:            "branch",
 	colRepo:              "repo",
 	colAgent:             "agent",
+	colReviewType:        "review_type",
 	colStatus:            "status",
 	colQueued:            "queued",
 	colElapsed:           "elapsed",
@@ -1324,6 +1409,8 @@ var columnConfigNames = map[int]string{
 	colRequestedModel:    "requested_model",
 	colRequestedProvider: "requested_provider",
 	colCost:              "cost",
+	colReasoning:         "reasoning",
+	colFindings:          "findings",
 }
 
 // drainFlexOverflow reduces flex column widths to absorb overflow,
@@ -1472,6 +1559,10 @@ func (m model) visibleColumns() []int {
 	return cols
 }
 
+func (m model) usesDefaultColumnOrder() bool {
+	return slices.Equal(m.columnOrder, toggleableColumns)
+}
+
 // saveColumnOptions persists table preferences and advanced task workflow state.
 // Column order is only saved when it differs from the built-in default,
 // so future default changes take effect for users who haven't customized.
@@ -1481,7 +1572,7 @@ func (m model) saveColumnOptions() tea.Cmd {
 	mouseEnabled := m.mouseEnabled
 	tasksEnabled := m.tasksWorkflowEnabled()
 	var colOrd []string
-	if !slices.Equal(m.columnOrder, toggleableColumns) {
+	if !m.usesDefaultColumnOrder() {
 		colOrd = columnOrderToNames(m.columnOrder)
 	}
 	var taskColOrd []string
@@ -1507,26 +1598,76 @@ func (m model) saveColumnOptions() tea.Cmd {
 	}
 }
 
+// columnOptionsLayout describes where the Table Options menu draws its rows.
+type columnOptionsLayout struct {
+	top         int    // first option's row
+	separatorAt int    // option index preceded by a blank line, or -1
+	header      string // title and blank line, empty when compact
+	gap         string // blank line before the help row, empty when compact
+	help        string // rendered help row(s)
+	first       int    // first visible option index
+	count       int    // number of visible options
+}
+
+// compactColumnOptionsLayout drops the title and blank lines, then scrolls the
+// options so the selection and the help row stay on screen. The window is
+// derived from the selection alone: it centers on colOptionsIdx and clamps to
+// the list.
+func (m model) compactColumnOptionsLayout(lay columnOptionsLayout) columnOptionsLayout {
+	lay.top, lay.separatorAt, lay.header, lay.gap = 0, -1, "", ""
+	n := len(m.colOptionsList)
+	lay.count = max(1, min(n, m.height-strings.Count(lay.help, "\n")-1))
+	lay.first = max(0, min(m.colOptionsIdx-lay.count/2, n-lay.count))
+	return lay
+}
+
+// columnOptionsLayout returns the menu layout. The full layout has a title,
+// a blank line, the options with a blank before the borders toggle, a blank
+// line, and the help row. When that is taller than the terminal, the title and
+// all three blank lines are dropped, and if the options still don't fit they
+// scroll so the selection and the help row stay visible.
+func (m model) columnOptionsLayout() columnOptionsLayout {
+	helpRows := [][]helplayout.HelpItem{
+		{{Key: "↑/↓", Description: "navigate"}, {Key: "j/k", Description: "reorder"}, {Key: "space", Description: "toggle"}, {Key: "esc", Description: "close"}},
+	}
+	help := helprender.RenderHelpTable(convertAndReflowHelpRows(helpRows, m.width), helpTableStyles)
+	lay := columnOptionsLayout{top: 2, separatorAt: -1, help: help, gap: "\n", count: len(m.colOptionsList)}
+	lay.header = titleStyle.Render("Table Options") + "\n\n"
+	for i, opt := range m.colOptionsList {
+		if opt.id == colOptionBorders && i > 0 {
+			lay.separatorAt = i
+			break
+		}
+	}
+	height := lay.top + len(m.colOptionsList) + 1 + strings.Count(help, "\n") + 1
+	if lay.separatorAt >= 0 {
+		height++
+	}
+	if height > m.height {
+		lay = m.compactColumnOptionsLayout(lay)
+	}
+	return lay
+}
+
 // renderColumnOptionsView renders the column toggle modal.
 func (m model) renderColumnOptionsView() string {
 	var b strings.Builder
+	lay := m.columnOptionsLayout()
 
-	b.WriteString(titleStyle.Render("Table Options"))
-	b.WriteString("\n\n")
+	b.WriteString(lay.header)
 
-	for i, opt := range m.colOptionsList {
+	for j, opt := range m.colOptionsList[lay.first : lay.first+lay.count] {
 		check := "[ ]"
 		if opt.enabled {
 			check = "[x]"
 		}
 		prefix := "  "
 		line := fmt.Sprintf("%s %s", check, opt.name)
-		if i == m.colOptionsIdx {
+		if lay.first+j == m.colOptionsIdx {
 			prefix = "> "
 			line = selectedStyle.Render(line)
 		}
-		// Separator before settings/toggles
-		if opt.id == colOptionBorders && i > 0 {
+		if j == lay.separatorAt {
 			b.WriteString("\n")
 		}
 		b.WriteString(prefix)
@@ -1534,11 +1675,85 @@ func (m model) renderColumnOptionsView() string {
 		b.WriteString("\x1b[K\n")
 	}
 
-	b.WriteString("\n")
-	helpRows := [][]helpItem{
-		{{"↑/↓", "navigate"}, {"j/k", "reorder"}, {"space", "toggle"}, {"esc", "close"}},
-	}
-	b.WriteString(renderHelpTable(helpRows, m.width))
+	b.WriteString(lay.gap)
+	b.WriteString(lay.help)
 
 	return b.String()
+}
+
+// columnTable is the column layout the queue and tasks tables share.
+type columnTable struct {
+	visCols     []int       // logical column of each table column
+	widths      map[int]int // content width per logical column
+	selCol      int         // logical column of the selection marker
+	elapsedCol  int         // logical column right-aligned as elapsed time
+	bordersOn   bool        // separate columns with a border instead of padding
+	selectedRow int         // window row of the selection
+}
+
+// spacing is the inter-column spacing a column takes beyond its content:
+// none for the first and selection marker columns, otherwise the border and its
+// padding (2) or a padding column (1).
+func (c columnTable) spacing(tableCol, logicalCol int) int {
+	if logicalCol == c.selCol || tableCol == 0 {
+		return 0
+	}
+	if c.bordersOn {
+		return 2 // ▕ + PaddingLeft(1)
+	}
+	return 1 // PaddingRight(1)
+}
+
+// cellStyle returns the style both tables give a cell: spacing, width,
+// elapsed alignment, header color and selection background. final reports
+// that the style is complete (header or selected row) and gets no
+// per-table coloring.
+func (c columnTable) cellStyle(row, col int) (s lipgloss.Style, logicalCol int, final bool) {
+	s = lipgloss.NewStyle()
+	logicalCol = c.selCol
+	if col >= 0 && col < len(c.visCols) {
+		logicalCol = c.visCols[col]
+	}
+	if logicalCol != c.selCol && col > 0 {
+		if c.bordersOn {
+			s = s.Border(lipgloss.Border{Left: "▕"}, false, false, false, true).
+				BorderForeground(adaptiveColor("248", "242")).PaddingLeft(1)
+		} else if col < len(c.visCols)-1 {
+			s = s.PaddingRight(1)
+		}
+	}
+	if w := c.widths[logicalCol]; w > 0 {
+		s = s.Width(w + c.spacing(col, logicalCol))
+	}
+	if logicalCol == c.elapsedCol {
+		s = s.Align(lipgloss.Right)
+	}
+	if row == table.HeaderRow {
+		return s.Foreground(adaptiveColor("242", "246")).MaxHeight(1), logicalCol, true
+	}
+	if row == c.selectedRow {
+		bg := adaptiveColor("153", "24")
+		s = s.Background(bg)
+		if c.bordersOn {
+			s = s.BorderBackground(bg)
+		}
+		return s, logicalCol, true
+	}
+	return s, logicalCol, false
+}
+
+// newColumnTable returns a table with no outer or column borders, a rule
+// under the header when header is set, and no wrapping.
+func newColumnTable(width int, header bool) *table.Table {
+	return table.New().
+		BorderTop(false).
+		BorderBottom(false).
+		BorderLeft(false).
+		BorderRight(false).
+		BorderColumn(false).
+		BorderRow(false).
+		BorderHeader(header).
+		Border(lipgloss.Border{Top: "─", Bottom: "─", Middle: "─"}).
+		Width(width).
+		Wrap(false)
 }

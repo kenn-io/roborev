@@ -1,0 +1,39 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "docs/website/guide/index.html",
+          "docs/website/index.html"
+        ],
+        "createdAt": "2026-12-03T07:09:42.028Z",
+        "reason": "Codex triage: the lightbox image has no source only while its dialog is closed; site.js sets src before opening, and the links open the image directly without JavaScript"
+      },
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "docs/website/404.html",
+          "docs/website/guide/index.html",
+          "docs/website/index.html",
+          "docs/website/styles/site.css"
+        ],
+        "createdAt": "2026-12-03T07:09:42.049Z",
+        "reason": "Codex triage: commit a19babb65 records the product site choosing a self-hosted Inter face, with its OFL license in docs/website/fonts/licenses"
+      },
+      {
+        "rule": "gray-on-color",
+        "value": "*",
+        "files": [
+          "docs/website/index.html"
+        ],
+        "createdAt": "2026-12-03T07:33:36.113Z",
+        "reason": "Codex triage: #a3b5ac on #194433 measures 5.10:1, above WCAG AA for normal text; keep the intentional muted card hierarchy"
+      }
+    ]
+  }
+}

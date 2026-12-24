@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,7 +38,9 @@ review_type = "security"
 reasoning = "thorough"
 instructions = "Focus on authz."
 allow_failure = true
+non_voting = true
 timeout = "3m"
+fallbacks = [{agent = "pi", model = "b", provider = "other"}]
 
 [review.panels.quick]
 members = ["default"]
@@ -46,10 +49,15 @@ members = ["default"]
 members = ["default", "security"]
 synthesis_agent = "codex"
 synthesis_model = "gpt-5.5"
+synthesis_fallbacks = [{agent = "claude-code"}]
 `)
 	cfg, err := LoadGlobalFrom(path)
 	require.NoError(t, err)
 
+	members, synth, err := ResolveCIPanel("branch_final", nil, cfg)
+	require.NoError(t, err)
+	assert.Equal([]FallbackTarget{{Agent: "pi", Model: "b", Provider: "other"}}, members[1].Fallbacks)
+	assert.Equal([]FallbackTarget{{Agent: "claude-code"}}, synth.Fallbacks)
 	// Flat key still works.
 	assert.Equal("codex", cfg.ReviewAgent)
 	// Table parsed.
@@ -60,6 +68,7 @@ synthesis_model = "gpt-5.5"
 	assert.Equal("thorough", cfg.Review.Subagents["security"].Reasoning)
 	assert.Equal("Focus on authz.", cfg.Review.Subagents["security"].Instructions)
 	assert.True(cfg.Review.Subagents["security"].AllowFailure)
+	assert.True(cfg.Review.Subagents["security"].NonVoting)
 	assert.Equal("3m", cfg.Review.Subagents["security"].Timeout)
 	assert.Equal([]string{"default", "security"}, cfg.Review.Panels["branch_final"].Members)
 	assert.Equal("codex", cfg.Review.Panels["branch_final"].SynthesisAgent)
@@ -124,27 +133,6 @@ func TestReviewConfigValidateRejectsInvalidSubagentSemantics(t *testing.T) {
 	require.ErrorContains(t, err, "invalid reasoning")
 	require.ErrorContains(t, err, "invalid review_type")
 	require.ErrorContains(t, err, "invalid timeout")
-}
-
-func TestMergedReviewConfigEmptyRepoPathIgnoresCwd(t *testing.T) {
-	// A .roborev.toml in the process working directory must not leak into a
-	// global-only (empty repoPath) merge. Regression test: MergedReviewConfig
-	// previously called LoadRepoConfig(""), which stats ".roborev.toml" in CWD.
-	assert := assert.New(t)
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("[review]\n\n[review.panels.cwd_only]\nmembers = [\"x\"]\n"), 0o644))
-	t.Chdir(dir)
-
-	global := &Config{Review: ReviewConfig{
-		Panels: map[string]PanelSpec{"global_only": {Members: []string{"x"}}},
-	}}
-	merged := MergedReviewConfig("", global)
-
-	_, leaked := merged.Panels["cwd_only"]
-	assert.False(leaked, "empty repoPath must not read .roborev.toml from the CWD")
-	_, hasGlobal := merged.Panels["global_only"]
-	assert.True(hasGlobal, "global panels should be present")
 }
 
 func TestReviewConfigValidate(t *testing.T) {
@@ -235,7 +223,7 @@ func TestResolvePanel(t *testing.T) {
 		},
 	}
 
-	members, synth, err := ResolvePanel("branch_final", "", global)
+	members, synth, err := ResolveCIPanel("branch_final", nil, global)
 	require.NoError(t, err)
 	require.Len(t, members, 2)
 
@@ -267,18 +255,18 @@ func TestResolvePanel(t *testing.T) {
 	// Synthesis fallback to the fix workflow when the panel omits it.
 	global.FixAgent = "codex"
 	global.FixModel = "gpt-5.5-fix"
-	_, synth2, err := ResolvePanel("defaults_only", "", global)
+	_, synth2, err := ResolveCIPanel("defaults_only", nil, global)
 	require.NoError(t, err)
 	assert.Equal("codex", synth2.Agent)
 	assert.Equal("gpt-5.5-fix", synth2.Model)
 	assert.Equal("standard", synth2.Reasoning)
 
 	// Errors.
-	_, _, err = ResolvePanel("does_not_exist", "", global)
+	_, _, err = ResolveCIPanel("does_not_exist", nil, global)
 	require.ErrorContains(t, err, `panel "does_not_exist" is not defined`)
-	_, _, err = ResolvePanel("empty", "", global)
+	_, _, err = ResolveCIPanel("empty", nil, global)
 	require.ErrorContains(t, err, `panel "empty" has no members`)
-	_, _, err = ResolvePanel("typo", "", global)
+	_, _, err = ResolveCIPanel("typo", nil, global)
 	require.ErrorContains(t, err, `references undefined subagent "missing"`)
 }
 
@@ -290,7 +278,7 @@ func TestResolvePanelRejectsInvalidSubagentTimeout(t *testing.T) {
 		Panels: map[string]PanelSpec{"p": {Members: []string{"bad"}}},
 	}}
 
-	_, _, err := ResolvePanel("p", "", global)
+	_, _, err := ResolveCIPanel("p", nil, global)
 	require.ErrorContains(t, err, `subagent "bad": invalid timeout`)
 }
 
@@ -308,8 +296,6 @@ func TestResolvePanelExplicitAgentSkipsGenericModel(t *testing.T) {
 		DefaultModel: "generic-default",
 		Review: ReviewConfig{
 			Subagents: map[string]SubagentSpec{
-				// Explicit agent, omitted model, design review type. No
-				// design_model is configured, so ResolveWorkflowModel yields "".
 				"design": {Agent: "claude-code", ReviewType: "design"},
 			},
 			Panels: map[string]PanelSpec{
@@ -318,7 +304,7 @@ func TestResolvePanelExplicitAgentSkipsGenericModel(t *testing.T) {
 		},
 	}
 
-	members, _, err := ResolvePanel("p", "", global)
+	members, _, err := ResolveCIPanel("p", nil, global)
 	require.NoError(t, err)
 	require.Len(t, members, 1)
 
@@ -352,7 +338,7 @@ func TestResolvePanelExplicitSynthesisAgentSkipsGenericModel(t *testing.T) {
 		},
 	}
 
-	_, synth, err := ResolvePanel("p", "", global)
+	_, synth, err := ResolveCIPanel("p", nil, global)
 	require.NoError(t, err)
 
 	assert.Equal("claude-code", synth.Agent)
@@ -379,7 +365,7 @@ func TestResolvePanelNamedACPSynthesisUsesPairedModel(t *testing.T) {
 		},
 	}
 
-	_, synth, err := ResolvePanel("p", "", global)
+	_, synth, err := ResolveCIPanel("p", nil, global)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.goose", synth.Agent)
 	assert.Equal(t, "goose-model", synth.Model)
@@ -457,19 +443,7 @@ func TestResolveSynthesisBackupPassThrough(t *testing.T) {
 		}
 	}
 
-	// ResolvePanel: explicit backup fields pass through verbatim.
-	_, synth, err := ResolvePanel("with_backup", "", makeConfig())
-	require.NoError(t, err)
-	assert.Equal("claude-code", synth.BackupAgent)
-	assert.Equal("opus", synth.BackupModel)
-
-	// ResolvePanel: omitted backup fields yield empty backups (no fallback).
-	_, synthNone, err := ResolvePanel("no_backup", "", makeConfig())
-	require.NoError(t, err)
-	assert.Empty(synthNone.BackupAgent)
-	assert.Empty(synthNone.BackupModel)
-
-	// ResolveCIPanel: same pass-through from the passed repo config.
+	// Explicit backup fields pass through verbatim; omitted fields yield empty backups.
 	repoCfg := &RepoConfig{Review: makeConfig().Review}
 	_, ciSynth, err := ResolveCIPanel("with_backup", repoCfg, &Config{})
 	require.NoError(t, err)
@@ -480,6 +454,30 @@ func TestResolveSynthesisBackupPassThrough(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(ciSynthNone.BackupAgent)
 	assert.Empty(ciSynthNone.BackupModel)
+}
+
+func TestResolveCIPanelSynthesisInstructions(t *testing.T) {
+	subagents := map[string]SubagentSpec{"default": {ReviewType: "default"}}
+	global := &Config{Review: ReviewConfig{
+		Subagents: subagents,
+		Panels: map[string]PanelSpec{
+			"verify": {Members: []string{"default"}, SynthesisInstructions: "\n  Label each finding.\n"},
+			"shared": {Members: []string{"default"}, SynthesisInstructions: "Global instructions."},
+		},
+	}}
+	// A repo panel replaces the global panel of the same name as a whole,
+	// so omitting the key there drops the global instructions.
+	repoCfg := &RepoConfig{Review: ReviewConfig{
+		Panels: map[string]PanelSpec{"shared": {Members: []string{"default"}}},
+	}}
+
+	_, synth, err := ResolveCIPanel("verify", repoCfg, global)
+	require.NoError(t, err)
+	assert.Equal(t, "Label each finding.", synth.Instructions)
+
+	_, synth, err = ResolveCIPanel("shared", repoCfg, global)
+	require.NoError(t, err)
+	assert.Empty(t, synth.Instructions)
 }
 
 func TestResolveCIPanelUsesProvidedConfigNotWorkingTree(t *testing.T) {
@@ -645,6 +643,115 @@ func TestResolvePanelRejectsInvalidReviewType(t *testing.T) {
 		Subagents: map[string]SubagentSpec{"bad": {ReviewType: "bogus"}},
 		Panels:    map[string]PanelSpec{"p": {Members: []string{"bad"}}},
 	}}
-	_, _, err := ResolvePanel("p", "", global)
+	_, _, err := ResolveCIPanel("p", nil, global)
 	assert.ErrorContains(t, err, "invalid review_type")
+}
+
+func TestReviewConfigValidateRequiresVotingMember(t *testing.T) {
+	assert := assert.New(t)
+	rc := ReviewConfig{
+		Subagents: map[string]SubagentSpec{
+			"voter":    {Agent: "codex"},
+			"observer": {Agent: "gemini", NonVoting: true},
+		},
+		Panels: map[string]PanelSpec{
+			"mixed":     {Members: []string{"voter", "observer"}},
+			"observers": {Members: []string{"observer"}},
+			"typo":      {Members: []string{"observer", "missing"}},
+		},
+	}
+	err := rc.Validate()
+	require.Error(t, err)
+	msg := err.Error()
+	assert.Contains(msg, `panel "observers" has no voting members`)
+	assert.Contains(msg, `panel "typo" has no voting members`)
+	assert.NotContains(msg, `panel "mixed"`)
+}
+
+func TestResolvePanelNonVotingMember(t *testing.T) {
+	assert := assert.New(t)
+	global := &Config{
+		ReviewAgent: "codex",
+		Review: ReviewConfig{
+			Subagents: map[string]SubagentSpec{
+				"voter":    {Agent: "codex"},
+				"observer": {Agent: "gemini", NonVoting: true},
+			},
+			Panels: map[string]PanelSpec{
+				"trial":     {Members: []string{"voter", "observer"}},
+				"observers": {Members: []string{"observer"}},
+			},
+		},
+	}
+
+	members, _, err := ResolveCIPanel("trial", nil, global)
+	require.NoError(t, err)
+	require.Len(t, members, 2)
+	assert.False(members[0].NonVoting)
+	assert.True(members[1].NonVoting)
+
+	// The flag lives in the review_jobs.non_voting column, not the snapshot.
+	raw, err := json.Marshal(members[1])
+	require.NoError(t, err)
+	assert.NotContains(string(raw), "non_voting")
+
+	_, _, err = ResolveCIPanel("observers", nil, global)
+	require.ErrorContains(t, err, `panel "observers" has no voting members`)
+}
+
+func TestResolvePanelSynthesisReasoningPrecedence(t *testing.T) {
+	for _, tt := range []struct {
+		name, panelReasoning, projectReasoning, want string
+		repoPanel                                    bool
+	}{
+		{name: "fix reasoning when unset", want: "high"},
+		{name: "panel over fix reasoning", panelReasoning: "medium", want: "medium"},
+		{name: "repo panel over fix reasoning", panelReasoning: "medium", repoPanel: true, want: "medium"},
+		{name: "project over panel", panelReasoning: "medium", projectReasoning: "low", want: "low"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			review := ReviewConfig{
+				Subagents: map[string]SubagentSpec{"general": {Agent: "codex"}},
+				Panels: map[string]PanelSpec{"full": {
+					Members: []string{"general"}, SynthesisReasoning: tt.panelReasoning,
+				}},
+			}
+			globalCfg := &Config{
+				FixReasoning: "high",
+				project:      ProjectConfig{SynthesisReasoning: tt.projectReasoning},
+			}
+			repoCfg := &RepoConfig{FixReasoning: "high"}
+			if tt.repoPanel {
+				repoCfg.Review = review
+			} else {
+				globalCfg.Review = review
+			}
+
+			_, synth, err := ResolveCIPanel("full", repoCfg, globalCfg)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, synth.Reasoning)
+		})
+	}
+}
+
+func TestPanelSynthesisReasoningValidation(t *testing.T) {
+	review := ReviewConfig{
+		Subagents: map[string]SubagentSpec{"general": {Agent: "codex"}},
+		Panels: map[string]PanelSpec{"full": {
+			Members: []string{"general"}, SynthesisReasoning: "urgent",
+		}},
+	}
+
+	require.ErrorContains(t, review.Validate(), `panel "full" synthesis_reasoning`)
+	require.ErrorContains(t, (&Config{Review: review}).Validate(), `review.panels."full".synthesis_reasoning`)
+	require.ErrorContains(t, (&RepoConfig{Review: review}).Validate(), `review.panels."full".synthesis_reasoning`)
+}
+
+func TestPanelFallbackRequiresAgent(t *testing.T) {
+	invalid := []FallbackTarget{{Model: "b"}}
+	rc := ReviewConfig{Subagents: map[string]SubagentSpec{"bug": {Fallbacks: invalid}}, Panels: map[string]PanelSpec{"full": {Members: []string{"bug"}, SynthesisFallbacks: invalid}}}
+	err := rc.Validate()
+	require.ErrorContains(t, err, `subagent "bug" fallbacks`)
+	require.ErrorContains(t, err, `panel "full" synthesis_fallbacks`)
 }

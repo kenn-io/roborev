@@ -25,16 +25,24 @@ type ReviewTypeSpec struct {
 	Agent     string            `toml:"agent" comment:"Structured-output agent override for this review type."`
 	Model     string            `toml:"model" comment:"Model override for this review type."`
 	Reasoning string            `toml:"reasoning" comment:"Reasoning level for this review type."`
+	Tools     *ReviewToolPolicy `toml:"tools" comment:"Strict read-only tool policy and exact MCP tools for this review type."`
+	// BinaryEvidence gives reviewers the committed bytes of changed binary
+	// files, such as PDFs and images, that a text diff cannot show.
+	BinaryEvidence bool `toml:"binary_evidence" comment:"Save committed binary files changed by the review for the reviewer to read."`
 }
 
 func (s ReviewTypeSpec) Clone() ReviewTypeSpec {
 	cloned := s
 	cloned.Includes = maps.Clone(s.Includes)
+	cloned.Tools = s.Tools.Clone()
 	return cloned
 }
 
 func (s ReviewTypeSpec) validate(name string) error {
 	var errs []error
+	if _, err := CanonicalReviewToolPolicy(s.Tools); err != nil {
+		errs = append(errs, fmt.Errorf("review type %q: %w", name, err))
+	}
 	if strings.TrimSpace(s.Template) == "" {
 		errs = append(errs, fmt.Errorf("review type %q has no template", name))
 	}
@@ -84,7 +92,7 @@ func validateCustomReviewTypes(types map[string]ReviewTypeSpec) error {
 }
 
 func isReservedCustomReviewTypeName(name string) bool {
-	return IsBuiltInReviewType(name) || slices.Contains(
+	return name == ReviewTypeGoal || IsBuiltInReviewType(name) || slices.Contains(
 		[]string{"general", "review", "fix", "refine", "classify"}, name,
 	)
 }
@@ -92,8 +100,9 @@ func isReservedCustomReviewTypeName(name string) bool {
 // ResolvedReviewType identifies the effective custom definition. A repository
 // definition replaces the complete same-name global definition.
 type ResolvedReviewType struct {
-	Name string
-	Spec ReviewTypeSpec
+	Name        string
+	Spec        ReviewTypeSpec
+	RepoDefined bool
 }
 
 func ResolveCustomReviewTypeFromConfig(
@@ -104,7 +113,7 @@ func ResolveCustomReviewTypeFromConfig(
 	name = strings.TrimSpace(name)
 	if repoCfg != nil {
 		if spec, ok := repoCfg.Review.Types[name]; ok {
-			return ResolvedReviewType{Name: name, Spec: spec.Clone()}, true
+			return ResolvedReviewType{Name: name, Spec: spec.Clone(), RepoDefined: true}, true
 		}
 	}
 	if globalCfg != nil {

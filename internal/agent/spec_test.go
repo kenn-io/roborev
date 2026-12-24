@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 func TestAgentSpecsResolveAliasesAndCanonicalNames(t *testing.T) {
@@ -24,10 +25,47 @@ func TestAgentSpecsResolveAliasesAndCanonicalNames(t *testing.T) {
 	}
 }
 
+// If a new agent spec is added without deciding its stream format, its job
+// log renders as plain text and its usage is silently never read.
+func TestAgentSpecsHaveStreamFormatDecisions(t *testing.T) {
+	t.Parallel()
+
+	type decision struct {
+		format agentname.Format
+		usage  agentname.UsageSchema
+	}
+	decisions := map[string]decision{
+		"claude-code": {agentname.FormatClaude, agentname.UsageSchemaClaude},
+		"cursor":      {agentname.FormatClaude, agentname.UsageSchemaNone},
+		"gemini":      {agentname.FormatGemini, agentname.UsageSchemaNone},
+		"codex":       {agentname.FormatCodex, agentname.UsageSchemaCodex},
+		"opencode":    {agentname.FormatOpenCode, agentname.UsageSchemaNone},
+		"kilo":        {agentname.FormatOpenCode, agentname.UsageSchemaNone},
+		"pi":          {agentname.FormatPi, agentname.UsageSchemaPi},
+		"omp":         {agentname.FormatPi, agentname.UsageSchemaPi},
+		"grok":        {agentname.FormatGrok, agentname.UsageSchemaNone},
+		"copilot":     {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"kiro":        {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"droid":       {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"muse":        {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"acp":         {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"test":        {agentname.FormatLiteral, agentname.UsageSchemaNone},
+	}
+	for _, spec := range allAgentSpecs {
+		want, decided := decisions[spec.Name]
+		require.True(t, decided, "agent spec %s needs a stream format and usage schema decision", spec.Name)
+		assert.Equal(t, want.format != agentname.FormatLiteral, streamfmt.AgentUsesJSONL(spec.Name), spec.Name)
+		for _, name := range append([]string{spec.Name}, spec.Aliases...) {
+			assert.Equal(t, want.format, agentname.FormatOf(name), name)
+			assert.Equal(t, want.usage, agentname.UsageSchemaOf(name), name)
+		}
+	}
+}
+
 func TestAgentSpecsFallbackOrder(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, []string{"codex", "claude-code", "gemini", "copilot", "opencode", "cursor", "kiro", "kilo", "droid", "pi", "grok"}, fallbackAgentOrder)
+	assert.Equal(t, []string{"codex", "claude-code", "gemini", "copilot", "opencode", "cursor", "kiro", "kilo", "droid", "pi", "grok", "muse", "omp"}, fallbackAgentOrder)
 	assert.Equal(t, fallbackAgentOrder, installHintAgentNames())
 }
 
@@ -60,10 +98,28 @@ func TestAgentSpecsCommandOverrides(t *testing.T) {
 		PiCmd:         "custom-pi",
 		OpenCodeCmd:   "custom-opencode",
 		GrokCmd:       "custom-grok",
+		MuseCmd:       "custom-muse",
+		OmpCmd:        "custom-omp",
+		DroidCmd:      "custom-droid",
+	}
+	expectedOverrides := map[string]string{
+		"codex":       "custom-codex",
+		"claude-code": "custom-claude",
+		"gemini":      "custom-gemini",
+		"cursor":      "custom-cursor",
+		"pi":          "custom-pi",
+		"opencode":    "custom-opencode",
+		"grok":        "custom-grok",
+		"muse":        "custom-muse",
+		"omp":         "custom-omp",
+		"droid":       "custom-droid",
 	}
 
 	for _, spec := range allAgentSpecs {
 		t.Run(spec.Name, func(t *testing.T) {
+			if spec.CommandOverride != nil {
+				require.Contains(t, expectedOverrides, spec.Name, "command override needs an independent expected value")
+			}
 			agent, err := Get(spec.Name)
 			require.NoError(t, err)
 
@@ -76,7 +132,7 @@ func TestAgentSpecsCommandOverrides(t *testing.T) {
 
 			require.True(t, ok)
 			expectedCommand := spec.DefaultCommand
-			if override := commandOverrideForAgent(spec.Name, cfg); override != "" {
+			if override := expectedOverrides[spec.Name]; override != "" {
 				expectedCommand = override
 			}
 			assert.Equal(t, expectedCommand, commandAgent.CommandName())
@@ -127,6 +183,22 @@ func TestApplyAgentConfigOverridesCodexConfig(t *testing.T) {
 	assert.Empty(t, base.ConfigOverrides, "original agent must not be mutated")
 }
 
+func TestApplyAgentConfigOverridesGrokSandbox(t *testing.T) {
+	t.Parallel()
+
+	base := NewGrokAgent("grok")
+	overridden := applyAgentConfigOverrides(base, &config.Config{
+		Agent: config.AgentConfig{
+			Grok: config.GrokConfig{Sandbox: " workspace "},
+		},
+	})
+
+	grok, ok := overridden.(*GrokAgent)
+	require.True(t, ok)
+	assert.Equal(t, "workspace", grok.Sandbox)
+	assert.Empty(t, base.Sandbox, "original agent must not be mutated")
+}
+
 func TestApplyAgentConfigOverridesCodexNoConfigLeavesAgentUnchanged(t *testing.T) {
 	t.Parallel()
 
@@ -136,4 +208,11 @@ func TestApplyAgentConfigOverridesCodexNoConfigLeavesAgentUnchanged(t *testing.T
 	codex, ok := overridden.(*CodexAgent)
 	require.True(t, ok)
 	assert.Empty(t, codex.ConfigOverrides)
+}
+
+func TestCommandOverrideExpandsHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	assert.Equal(t, home+"/bin/pi", commandOverrideForAgent("pi", &config.Config{PiCmd: " ~/bin/pi "}))
 }

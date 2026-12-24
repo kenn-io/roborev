@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -16,10 +17,10 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/skills"
-	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/update"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -34,73 +35,6 @@ var (
 	installedSkillsForUpdateCommand = installedSkillsNeedUpdate
 	waitLegacyDaemonExitForCommand  = waitForLegacyDaemonExit
 )
-
-// waitForDaemonExit polls until the daemon with previousPID no longer
-// appears in runtime files and the process is gone, or the timeout expires.
-// Returns (exited, newPID) where
-// newPID > 0 means an external manager already restarted the daemon
-// with a different PID.
-func waitForDaemonExit(
-	previousPID int, timeout time.Duration,
-) (exited bool, newPID int) {
-	deadline := time.Now().Add(timeout)
-	for {
-		info, err := getAnyRunningDaemon()
-		if err != nil {
-			if previousPIDExited(previousPID) {
-				// A manager-restarted daemon may exist but not be
-				// health-responsive yet. Detect the replacement PID
-				// from runtime files to avoid duplicate manual starts.
-				if handoffPID := replacementRuntimePID(previousPID); handoffPID > 0 {
-					return true, handoffPID
-				}
-				return true, 0
-			}
-		} else if info.PID != previousPID {
-			// A new daemon PID can appear before the previous daemon has
-			// fully exited. Treat this as a successful handoff only after
-			// the previous PID disappears from runtime files.
-			if previousPIDExited(previousPID) {
-				return true, info.PID
-			}
-		}
-		if time.Now().After(deadline) {
-			return false, 0
-		}
-		time.Sleep(updateRestartPollInterval)
-	}
-}
-
-// waitForNewDaemonReady polls until any daemon becomes responsive or the
-// timeout expires.
-func waitForNewDaemonReady(timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		if _, err := getAnyRunningDaemon(); err == nil {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(updateRestartPollInterval)
-	}
-}
-
-// runtimePID returns the PID from the first daemon runtime file on
-// disk, or 0 if none exist. Used as a fallback when the daemon is not
-// responding to health probes.
-func runtimePID() int {
-	runtimes, err := listAllRuntimes()
-	if err != nil || len(runtimes) == 0 {
-		return 0
-	}
-	for _, info := range runtimes {
-		if info != nil && info.PID > 0 {
-			return info.PID
-		}
-	}
-	return 0
-}
 
 // runtimeHasPID returns true when a runtime file for pid exists.
 // On read/list errors, it conservatively returns true so callers continue
@@ -166,14 +100,6 @@ func replacementRuntimePID(previousPID int) int {
 	return best
 }
 
-func pidInSet(pids map[int]struct{}, pid int) bool {
-	if len(pids) == 0 || pid <= 0 {
-		return false
-	}
-	_, ok := pids[pid]
-	return ok
-}
-
 // runtimePIDSet returns all runtime PIDs currently on disk.
 func runtimePIDSet() (map[int]struct{}, error) {
 	runtimes, err := listAllRuntimes()
@@ -189,145 +115,15 @@ func runtimePIDSet() (map[int]struct{}, error) {
 	return pids, nil
 }
 
-// initialPIDsExited returns true when none of the initial runtime PIDs
-// are still represented by a runtime file or a live process, excluding
-// allowPID (typically the manager-restarted PID).
-func initialPIDsExited(initialPIDs map[int]struct{}, allowPID int) bool {
-	if len(initialPIDs) == 0 {
+// managedUpdateNoRestart applies --no-restart when a service manager owns the
+// daemon: update could otherwise stop a daemon outside that service and start
+// its replacement detached, in this shell's environment.
+func managedUpdateNoRestart(out io.Writer, noRestart bool) bool {
+	if _, managed := managedDaemon(); managed && !noRestart {
+		fmt.Fprintln(out, "Daemon is managed externally (daemon_managed or ROBOREV_NO_AUTOSTART); updating as with --no-restart. Restart it through its service manager.")
 		return true
 	}
-	currentPIDs, err := runtimePIDSet()
-	if err != nil {
-		return false
-	}
-	for pid := range initialPIDs {
-		if pid == allowPID {
-			continue
-		}
-		if _, exists := currentPIDs[pid]; exists || isPIDAliveForUpdate(pid) {
-			return false
-		}
-	}
-	return true
-}
-
-func restartDaemonAfterUpdate(binDir string, noRestart bool) {
-	// Check for a responsive daemon first; fall back to runtime
-	// files so we don't silently skip when the daemon is running
-	// but temporarily unresponsive.
-	runningInfo, err := getAnyRunningDaemon()
-	if err != nil && runtimePID() == 0 {
-		return
-	}
-
-	if noRestart {
-		fmt.Println("Skipping daemon restart (--no-restart)")
-		return
-	}
-
-	fmt.Print("Restarting daemon... ")
-
-	previousPID := 0
-	if runningInfo != nil {
-		previousPID = runningInfo.PID
-	} else {
-		previousPID = runtimePID()
-	}
-
-	initialRuntimePIDs, initialPIDsErr := runtimePIDSet()
-	if initialPIDsErr != nil {
-		initialRuntimePIDs = make(map[int]struct{})
-	}
-	if previousPID > 0 {
-		initialRuntimePIDs[previousPID] = struct{}{}
-	}
-
-	stopErr := stopDaemonForUpdate()
-	stopFailed := stopErr != nil && !errors.Is(stopErr, ErrDaemonNotRunning)
-	if stopFailed {
-		fmt.Printf("warning: failed to stop daemon: %v\n", stopErr)
-	}
-
-	// Wait for the old daemon to exit. If an external service
-	// manager (launchd/systemd) restarts it, we detect the new
-	// PID and skip manual start.
-	exited, newPID := waitForDaemonExit(
-		previousPID, updateRestartWaitTimeout,
-	)
-	if newPID > 0 {
-		// If stop reported failure, require stronger evidence that
-		// all pre-update daemon PIDs are gone before accepting
-		// manager restart as success.
-		if !stopFailed || (initialPIDsErr == nil && !pidInSet(initialRuntimePIDs, newPID) && initialPIDsExited(initialRuntimePIDs, newPID)) {
-			// Runtime-file handoff can race before the replacement daemon
-			// is actually serving; only accept success once responsive.
-			if waitForNewDaemonReady(updateRestartWaitTimeout) {
-				fmt.Println("OK")
-				return
-			}
-			// A replacement PID already exists; avoid manually starting
-			// another daemon instance while handoff is still warming up.
-			fmt.Println(
-				"warning: daemon handoff detected but replacement is not ready;" +
-					" restart it manually",
-			)
-			return
-		}
-		// Treat the handoff as unresolved.
-		exited = false
-	}
-	if !exited {
-		fmt.Printf(
-			"warning: daemon pid %d is still running;"+
-				" restart it manually\n", previousPID,
-		)
-		return
-	}
-
-	// stopDaemonForUpdate reported failure; do not manually start a new daemon
-	// unless daemon runtime state is successfully verified first.
-	if stopFailed {
-		if initialPIDsErr != nil {
-			// Initial snapshot failed; require a successful resnapshot with
-			// no remaining daemon runtimes before we attempt manual start.
-			currentPIDs, err := runtimePIDSet()
-			if err != nil {
-				fmt.Println(
-					"warning: failed to verify daemon runtimes after stop;" +
-						" restart it manually",
-				)
-				return
-			}
-			if len(currentPIDs) > 0 {
-				fmt.Println(
-					"warning: older daemon runtimes still present after stop;" +
-						" restart it manually",
-				)
-				return
-			}
-		} else if !initialPIDsExited(initialRuntimePIDs, 0) {
-			fmt.Println(
-				"warning: older daemon runtimes still present after stop;" +
-					" restart it manually",
-			)
-			return
-		}
-	}
-
-	if err := startUpdatedDaemon(binDir); err != nil {
-		fmt.Printf("warning: failed to start daemon: %v\n", err)
-		return
-	}
-
-	if waitForNewDaemonReady(updateRestartWaitTimeout) {
-		fmt.Println("OK")
-		return
-	}
-
-	fmt.Println(
-		"warning: daemon did not become ready after restart;" +
-			" restart it manually",
-	)
+	return noRestart
 }
 
 func updatedRoborevBinary(binDir string) string {
@@ -340,28 +136,17 @@ func updatedRoborevBinary(binDir string) string {
 
 type repairHookRunner func(opts repairHookOptions) error
 
-func repairHooksAfterUpdate(binDir string, noRestart bool, run repairHookRunner) {
-	if noRestart {
-		fmt.Println("Skipping git hook update (--no-restart)")
-		return
-	}
-
-	if err := repairHooksAfterUpdateResult(binDir, run); err != nil {
-		fmt.Printf("Updating git hooks... warning: %v\n", err)
-		return
-	}
-	fmt.Println("Updating git hooks... OK")
-}
-
-func repairHooksAfterUpdateResult(binDir string, run repairHookRunner) error {
+func repairHooksAfterUpdateResult(ctx context.Context, binDir string, run repairHookRunner) error {
 	newBinary := updatedRoborevBinary(binDir)
 	if run == nil {
 		run = func(opts repairHookOptions) error {
-			cmd := exec.Command(
+			cmd := exec.CommandContext(
+				ctx,
 				newBinary,
 				"install-hook",
 				"repair",
 				"--registered",
+				"--git-dir-only",
 			)
 			output, err := cmd.CombinedOutput()
 			if err != nil {
@@ -374,27 +159,29 @@ func repairHooksAfterUpdateResult(binDir string, run repairHookRunner) error {
 		}
 	}
 
-	if err := run(repairHookOptions{registered: true, binary: newBinary}); err != nil {
+	if err := run(repairHookOptions{registered: true, gitDirOnly: true, binary: newBinary}); err != nil {
 		return err
 	}
 	return nil
 }
 
 func installedSkillsNeedUpdate() bool {
-	return slices.ContainsFunc([]skills.Agent{
-		skills.AgentClaude,
-		skills.AgentCodex,
-		skills.AgentDroid,
-		skills.AgentGrok,
-	}, skills.IsInstalled)
+	// A detected agent whose directory cannot be resolved counts, so `skills
+	// update` runs and its error reaches the user instead of "not installed".
+	return slices.ContainsFunc(skills.Agents(), func(agent skills.Agent) bool {
+		if _, err := skills.ConfigDir(agent); err != nil {
+			return skills.Detected(agent)
+		}
+		return skills.IsInstalled(agent)
+	})
 }
 
-func updateSkillsAfterUpdateResult(binDir string) error {
+func updateSkillsAfterUpdateResult(ctx context.Context, binDir string) error {
 	if !installedSkillsNeedUpdate() {
 		return nil
 	}
 	newBinary := updatedRoborevBinary(binDir)
-	cmd := exec.Command(newBinary, "skills", "update")
+	cmd := exec.CommandContext(ctx, newBinary, "skills", "update")
 	output, err := cmd.CombinedOutput()
 	if err == nil {
 		return nil
@@ -571,11 +358,42 @@ func runControlledUpdate(
 			_, _ = session.release(releaseCtx)
 		}
 	}()
-	prepareDaemon := func(info *daemon.RuntimeInfo) error {
+	var serviceOwner *daemonService
+	var releaseRecovery func()
+	defer func() {
+		if releaseRecovery != nil {
+			releaseRecovery()
+		}
+	}()
+	prepareDaemon := func(info *daemon.RuntimeInfo, installed bool) error {
+		if restartThroughService {
+			var err error
+			serviceOwner, _, releaseRecovery, err = restartService(operationCtx, func() ([]*daemon.RuntimeInfo, error) {
+				current, err := discoverDaemonForUpdate()
+				if err != nil {
+					return nil, err
+				}
+				info, runningDaemon = current, current
+				if current == nil {
+					return nil, nil
+				}
+				return []*daemon.RuntimeInfo{current}, nil
+			})
+			if err != nil {
+				if installed {
+					return err
+				}
+				return fmt.Errorf("update stopped before install: %w; use --no-restart to install without restarting", err)
+			}
+		}
+		if info == nil {
+			return nil
+		}
+
 		prepared, err := prepareUpdateDaemonForCommand(
 			operationCtx,
 			info.Endpoint(),
-			storage.GenerateUUID(),
+			rand.Text(),
 			policy,
 			out,
 		)
@@ -613,7 +431,7 @@ func runControlledUpdate(
 		}
 	}
 	if runningDaemon != nil {
-		if err := prepareDaemon(runningDaemon); err != nil {
+		if err := prepareDaemon(runningDaemon, false); err != nil {
 			return err
 		}
 	}
@@ -646,10 +464,22 @@ func runControlledUpdate(
 			if policy == "" {
 				policy = policyWait
 			}
-			if err := prepareDaemon(runningDaemon); err != nil {
+			if restartThroughService {
+				// The install replaced the binary after the CLI captured its identity.
+				installed, err := os.Stat(updatedRoborevBinary(binDir))
+				if err != nil {
+					return installedUpdateInterruption(session, err)
+				}
+				previousIdentity := cliExecutableInfo
+				cliExecutableInfo = func() (os.FileInfo, error) { return installed, nil }
+				defer func() { cliExecutableInfo = previousIdentity }()
+			}
+			if err := prepareDaemon(runningDaemon, true); err != nil {
 				return installedUpdateInterruption(session, err)
 			}
-			session.Installed = true
+			if session != nil {
+				session.Installed = true
+			}
 		}
 	}
 
@@ -657,11 +487,7 @@ func runControlledUpdate(
 	if noRestart {
 		printUpdatePhase(out, "Daemon", "skipped (--no-restart)")
 		printUpdatePhase(out, "Git hooks", "skipped (--no-restart)")
-		printUpdatePhase(out, "Skills", "skipped (--no-restart)")
-		fmt.Fprintf(out, "\nUpdated roborev to %s\n", info.LatestVersion)
-		return nil
-	}
-	if session == nil {
+	} else if session == nil {
 		printUpdatePhase(out, "Daemon", "not running")
 	} else {
 		stopHeartbeat()
@@ -680,7 +506,7 @@ func runControlledUpdate(
 			}
 		}
 		if err := restartUpdatedDaemonForCommand(
-			operationCtx, binDir, info.LatestVersion, runningDaemon,
+			operationCtx, binDir, info.LatestVersion, runningDaemon, serviceOwner,
 		); err != nil {
 			if errors.Is(err, context.Canceled) || operationCtx.Err() != nil {
 				return installedUpdateInterruption(session, err)
@@ -692,17 +518,23 @@ func runControlledUpdate(
 		printUpdatePhase(out, "Daemon", "restarted ("+info.LatestVersion+")")
 	}
 
-	if err := repairHooksForUpdateCommand(binDir, nil); err != nil {
-		printUpdatePhase(out, "Git hooks", "warning: "+err.Error())
-	} else {
-		printUpdatePhase(out, "Git hooks", "done")
+	if releaseRecovery != nil {
+		releaseRecovery()
+		releaseRecovery = nil
+	}
+	if !noRestart {
+		if err := repairHooksForUpdateCommand(ctx, binDir, nil); err != nil {
+			printUpdatePhase(out, "Git hooks", "warning: "+err.Error())
+		} else {
+			printUpdatePhase(out, "Git hooks", "done")
+		}
 	}
 	if err := operationCtx.Err(); err != nil {
 		return installedUpdateInterruption(session, err)
 	}
 	if !installedSkillsForUpdateCommand() {
 		printUpdatePhase(out, "Skills", "not installed")
-	} else if err := updateSkillsForUpdateCommand(binDir); err != nil {
+	} else if err := updateSkillsForUpdateCommand(ctx, binDir); err != nil {
 		printUpdatePhase(out, "Skills", "warning: "+err.Error())
 	} else {
 		printUpdatePhase(out, "Skills", "done")
@@ -799,8 +631,12 @@ Requires confirmation before making changes (use --yes to skip).
 Dev builds are not replaced by default. Use --force to install the latest
 official release over a dev build.
 
-Use --no-restart when daemon lifecycle is managed externally (for example,
-launchd or systemd).`,
+Use --no-restart when daemon lifecycle is managed externally. On macOS, an
+owned LaunchAgent daemon restarts through its job automatically; on Linux, a
+daemon owned by a systemd user service restarts through its unit. Use
+--no-restart to install when the daemon is a wrapper child, belongs to another
+installation, its unit type cannot be restarted safely, or its job or unit is
+unreadable.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			policy, err := parseRunningReviewPolicy(runningPolicy)
 			if err != nil {
@@ -808,6 +644,14 @@ launchd or systemd).`,
 			}
 			out := cmd.OutOrStdout()
 			in := cmd.InOrStdin()
+
+			// Package-managed builds may check for releases but never
+			// replace themselves.
+			if !checkOnly {
+				if err := update.ManagedUpdateError(); err != nil {
+					return err
+				}
+			}
 
 			// kit already wraps check errors with "check for updates:".
 			info, err := checkForUpdateForCommand(true) // Force check, ignore cache
@@ -820,12 +664,19 @@ launchd or systemd).`,
 				return nil
 			}
 
+			if update.PackageManaged() {
+				fmt.Fprintln(out, "Update available")
+				fmt.Fprintf(out, "  Version  %s -> %s\n", info.CurrentVersion, info.LatestVersion)
+				fmt.Fprintf(out, "\n%s. Packages can trail GitHub releases.\n", update.UpgradeHint())
+				return nil
+			}
+
 			// Show install location
 			currentExe, err := os.Executable()
 			if err != nil {
 				return fmt.Errorf("find executable: %w", err)
 			}
-			currentExe, _ = filepath.EvalSymlinks(currentExe)
+			currentExe, _ = pathresolve.EvalSymlinks(currentExe)
 			binDir := filepath.Dir(currentExe)
 			printUpdateSummary(out, info, binDir)
 
@@ -842,6 +693,7 @@ launchd or systemd).`,
 				return nil
 			}
 
+			noRestart = managedUpdateNoRestart(out, noRestart)
 			ctx, stopSignals := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stopSignals()
 			return runControlledUpdate(
@@ -854,7 +706,7 @@ launchd or systemd).`,
 	cmd.Flags().BoolVar(&checkOnly, "check", false, "only check for updates, don't install")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "skip confirmation prompt")
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "replace dev build with latest official release")
-	cmd.Flags().BoolVar(&noRestart, "no-restart", false, "skip daemon restart after update (for launchd/systemd-managed daemons)")
+	cmd.Flags().BoolVar(&noRestart, "no-restart", false, "skip daemon restart for externally managed daemons (systemd/launchd)")
 	cmd.Flags().StringVar(&runningPolicy, "running", "", "when reviews are running: wait, interrupt, or abort")
 
 	return cmd

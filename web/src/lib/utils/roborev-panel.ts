@@ -1,8 +1,6 @@
-import type { components } from "../api/generated";
+import type { ReviewJob } from "../api/generated/models";
 import type { SessionCapabilities } from "../api/session";
 import { parseCostUsd } from "./roborev-usage";
-
-type ReviewJob = components["schemas"]["ReviewJob"];
 
 const TERMINAL_STATUSES = new Set([
   "done",
@@ -14,6 +12,10 @@ const TERMINAL_STATUSES = new Set([
 ]);
 
 const RERUNNABLE_STATUSES = new Set(["done", "failed", "canceled", "skipped"]);
+
+export function shortRef(ref: string): string {
+  return ref.length > 10 ? ref.slice(0, 8) : ref;
+}
 
 export function isTerminalStatus(status: string): boolean {
   return TERMINAL_STATUSES.has(status);
@@ -89,26 +91,17 @@ export function panelCostUsd(
   let total = ownCost ?? 0;
   let hasAnyCost = ownCost !== null;
 
-  if (members !== undefined) {
-    for (const member of members) {
-      const memberCost = parseCostUsd(member.token_usage);
-      if (memberCost !== null) {
-        total += memberCost;
-        hasAnyCost = true;
-      }
-    }
-    return hasAnyCost ? total : null;
-  }
-
   const summary = job.panel_summary;
-  if (
-    summary &&
-    ((summary.members_with_cost ?? 0) > 0 ||
-      summary.members_cost_complete === true)
-  ) {
+  if (summary?.members_cost_known) {
     return total + (summary.members_cost_usd ?? 0);
   }
-
+  for (const member of members ?? []) {
+    const memberCost = parseCostUsd(member.token_usage);
+    if (memberCost !== null) {
+      total += memberCost;
+      hasAnyCost = true;
+    }
+  }
   return hasAnyCost ? total : null;
 }
 
@@ -144,10 +137,11 @@ export function panelReviewHeader(
   if (!isPanelParent(job) || !summary) return null;
 
   if (members !== undefined && members.length > 0) {
-    const parts = members.map(
-      (member) =>
-        `${member.panel_member_name || member.agent} ${member.verdict ?? "·"}`,
-    );
+    const parts = members.map((member) => {
+      const name = member.panel_member_name || member.agent;
+      const label = member.non_voting ? `${name} (non-voting)` : name;
+      return `${label} ${member.verdict ?? "·"}`;
+    });
     return `${members.length} reviewers: ${parts.join(", ")}`;
   }
 

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,96 +15,66 @@ import (
 func TestValidateSessionID(t *testing.T) {
 	t.Parallel()
 
-	t.Run("Valid session ID matching agent session", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "test-session-123",
-		}
+	tests := []struct {
+		name           string
+		agentSession   string
+		clientSession  string
+		requestSession string
+		wantErr        string
+	}{
+		{
+			name:           "Valid session ID matching agent session",
+			agentSession:   "test-session-123",
+			requestSession: "test-session-123",
+		},
+		{
+			name:           "Invalid session ID not matching agent session",
+			agentSession:   "test-session-123",
+			requestSession: "wrong-session-456",
+			wantErr:        "session ID mismatch: expected test-session-123, got wrong-session-456",
+		},
+		{
+			name:           "Empty agent session ID rejects non-empty request session ID",
+			requestSession: "any-session-789",
+			wantErr:        "session ID mismatch: no active session, got any-session-789",
+		},
+		{
+			name:         "Empty request session ID with non-empty agent session",
+			agentSession: "test-session-123",
+			wantErr:      "session ID mismatch: expected test-session-123, got ",
+		},
+		{
+			name: "Both session IDs empty",
+		},
+		{
+			name:           "Client session ID matches when overriding agent session",
+			agentSession:   "agent-session",
+			clientSession:  "client-session",
+			requestSession: "client-session",
+		},
+		{
+			name:           "Client session ID rejects agent session when overriding",
+			agentSession:   "agent-session",
+			clientSession:  "client-session",
+			requestSession: "agent-session",
+			wantErr:        "session ID mismatch: expected client-session, got agent-session",
+		},
+	}
 
-		client := &acpClient{
-			agent: agent,
-		}
-
-		sessionID := acp.SessionId("test-session-123")
-		err := client.validateSessionID(sessionID)
-		require.NoError(t, err, "Expected no error for matching session ID")
-	})
-
-	t.Run("Invalid session ID not matching agent session", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "test-session-123",
-		}
-
-		client := &acpClient{
-			agent: agent,
-		}
-
-		sessionID := acp.SessionId("wrong-session-456")
-		err := client.validateSessionID(sessionID)
-		assert.EqualError(t, err, "session ID mismatch: expected test-session-123, got wrong-session-456")
-	})
-
-	t.Run("Empty agent session ID rejects non-empty request session ID", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "",
-		}
-
-		client := &acpClient{
-			agent: agent,
-		}
-
-		sessionID := acp.SessionId("any-session-789")
-		err := client.validateSessionID(sessionID)
-		require.Error(t, err, "Expected error for non-empty request session ID before session is established")
-		assert.EqualError(t, err, "session ID mismatch: no active session, got any-session-789")
-	})
-
-	t.Run("Empty request session ID with non-empty agent session", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "test-session-123",
-		}
-
-		client := &acpClient{
-			agent: agent,
-		}
-
-		sessionID := acp.SessionId("")
-		err := client.validateSessionID(sessionID)
-		require.Error(t, err, "Expected error for empty session ID when agent has session ID")
-		assert.EqualError(t, err, "session ID mismatch: expected test-session-123, got ")
-	})
-
-	t.Run("Both session IDs empty", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "",
-		}
-
-		client := &acpClient{
-			agent: agent,
-		}
-
-		sessionID := acp.SessionId("")
-		err := client.validateSessionID(sessionID)
-		require.NoError(t, err, "Expected no error when both session IDs are empty")
-	})
-
-	t.Run("Client session ID takes precedence over agent session ID", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "agent-session",
-		}
-		client := &acpClient{
-			agent:     agent,
-			sessionID: "client-session",
-		}
-
-		require.NoError(t, client.validateSessionID(acp.SessionId("client-session")), "Expected client session ID to validate")
-
-		err := client.validateSessionID(acp.SessionId("agent-session"))
-		require.Error(t, err, "Expected mismatch when request matches agent session but not client session")
-
-		if !strings.Contains(err.Error(), "expected client-session") {
-			require.Failf(t, "unexpected error", "Expected error to use client session ID, got: %v", err)
-		}
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &acpClient{
+				agent:     &ACPAgent{SessionID: tt.agentSession},
+				sessionID: tt.clientSession,
+			}
+			err := client.validateSessionID(acp.SessionId(tt.requestSession))
+			if tt.wantErr != "" {
+				assert.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestValidateAndResolvePathUsesClientRepoRootPrecedence(t *testing.T) {
@@ -274,7 +243,7 @@ func TestSessionUpdateValidatesSessionID(t *testing.T) {
 		SessionUpdate: "agent_message_chunk",
 	}
 
-	err := client.SessionUpdate(context.Background(), acp.SessionNotification{
+	err := client.SessionUpdate(t.Context(), acp.SessionNotification{
 		SessionId: acp.SessionId("wrong-session"),
 		Update: acp.SessionUpdate{
 			AgentMessageChunk: messageChunk,
@@ -286,7 +255,7 @@ func TestSessionUpdateValidatesSessionID(t *testing.T) {
 		assert.Empty(t, client.result.String(), "Expected no output to be appended on session mismatch, got: %q", client.result.String())
 	}
 
-	if err := client.SessionUpdate(context.Background(), acp.SessionNotification{
+	if err := client.SessionUpdate(t.Context(), acp.SessionNotification{
 		SessionId: acp.SessionId("expected-session"),
 		Update: acp.SessionUpdate{
 			AgentMessageChunk: messageChunk,
@@ -314,7 +283,7 @@ func TestSessionUpdateRejectsBeforeSessionEstablished(t *testing.T) {
 		SessionUpdate: "agent_message_chunk",
 	}
 
-	err := client.SessionUpdate(context.Background(), acp.SessionNotification{
+	err := client.SessionUpdate(t.Context(), acp.SessionNotification{
 		SessionId: acp.SessionId("attacker-session"),
 		Update: acp.SessionUpdate{
 			AgentMessageChunk: messageChunk,
@@ -330,7 +299,7 @@ func TestSessionUpdateRejectsBeforeSessionEstablished(t *testing.T) {
 	// remains rejected.
 	client.sessionID = "real-session"
 
-	err = client.SessionUpdate(context.Background(), acp.SessionNotification{
+	err = client.SessionUpdate(t.Context(), acp.SessionNotification{
 		SessionId: acp.SessionId("attacker-session"),
 		Update: acp.SessionUpdate{
 			AgentMessageChunk: messageChunk,
@@ -339,7 +308,7 @@ func TestSessionUpdateRejectsBeforeSessionEstablished(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, client.result.String(), "Stale notification for non-matching session must remain rejected")
 
-	err = client.SessionUpdate(context.Background(), acp.SessionNotification{
+	err = client.SessionUpdate(t.Context(), acp.SessionNotification{
 		SessionId: acp.SessionId("real-session"),
 		Update: acp.SessionUpdate{
 			AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
@@ -350,4 +319,151 @@ func TestSessionUpdateRejectsBeforeSessionEstablished(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "real-content", client.result.String(), "Valid SessionUpdate after NewSession must be accepted")
+}
+
+func TestSessionUpdateStreamsToolCallsToLiveLog(t *testing.T) {
+	t.Parallel()
+
+	var liveLog bytes.Buffer
+	client := &acpClient{
+		agent:     &ACPAgent{SessionID: "sess-1"},
+		sessionID: "sess-1",
+		output:    &liveLog,
+		result:    &bytes.Buffer{},
+	}
+
+	err := client.SessionUpdate(t.Context(), acp.SessionNotification{
+		SessionId: "sess-1",
+		Update: acp.StartReadToolCall(
+			acp.ToolCallId("call-1"),
+			"Read main.go",
+			"internal/example/main.go",
+		),
+	})
+	require.NoError(t, err)
+
+	got := liveLog.String()
+	assert.Contains(t, got, "Read main.go")
+	assert.Contains(t, got, "internal/example/main.go")
+	assert.True(t, strings.HasSuffix(got, "\n"), "live log tool lines must end with a newline so a running job can tail them")
+	assert.Empty(t, client.result.String(), "tool calls belong in the live log, not the final review")
+
+	err = client.SessionUpdate(t.Context(), acp.SessionNotification{
+		SessionId: "sess-1",
+		Update: acp.SessionUpdate{
+			AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+				Content:       acp.TextBlock("findings"),
+				SessionUpdate: "agent_message_chunk",
+			},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "findings", client.result.String())
+}
+
+func TestSessionUpdateSeparatesToolLineFromPriorText(t *testing.T) {
+	t.Parallel()
+
+	var liveLog bytes.Buffer
+	client := &acpClient{
+		agent:     &ACPAgent{SessionID: "sess-1"},
+		sessionID: "sess-1",
+		output:    &liveLog,
+		result:    &bytes.Buffer{},
+	}
+
+	err := client.SessionUpdate(t.Context(), acp.SessionNotification{
+		SessionId: "sess-1",
+		Update: acp.SessionUpdate{
+			AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+				Content:       acp.TextBlock("commentary"),
+				SessionUpdate: "agent_message_chunk",
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	err = client.SessionUpdate(t.Context(), acp.SessionNotification{
+		SessionId: "sess-1",
+		Update: acp.StartReadToolCall(
+			acp.ToolCallId("call-1"),
+			"Read main.go",
+			"internal/example/main.go",
+		),
+	})
+	require.NoError(t, err)
+
+	got := liveLog.String()
+	assert.Contains(t, got, "commentary\n")
+	assert.Contains(t, got, "[tool] Read main.go")
+	assert.NotContains(t, got, "commentary[tool]")
+	assert.Equal(t, "commentary", client.result.String())
+}
+
+func TestSessionUpdateSeparatesResultMessages(t *testing.T) {
+	t.Parallel()
+
+	message := func(id, text string) acp.SessionUpdate {
+		chunk := &acp.SessionUpdateAgentMessageChunk{
+			Content:       acp.TextBlock(text),
+			SessionUpdate: "agent_message_chunk",
+		}
+		if id != "" {
+			chunk.MessageId = &id
+		}
+		return acp.SessionUpdate{AgentMessageChunk: chunk}
+	}
+	toolCall := acp.StartReadToolCall(acp.ToolCallId("call-1"), "Read main.go", "internal/example/main.go")
+	firstID := "6f1c2a9e-3b7d-4c1a-9e2f-8a5b4c3d2e1f"
+	secondID := "0b8e4d2c-5a9f-4e3b-8c1d-7f6a5b4c3d2e"
+
+	tests := []struct {
+		name    string
+		updates []acp.SessionUpdate
+		want    string
+	}{
+		{
+			name: "tool call without message IDs",
+			updates: []acp.SessionUpdate{
+				message("", "I'll check the commit against its callers and tests in the repository."),
+				toolCall,
+				message("", `{"summary":`),
+				message("", `"ok"}`),
+			},
+			want: "I'll check the commit against its callers and tests in the repository.\n{\"summary\":\"ok\"}",
+		},
+		{
+			name: "tool call within one message",
+			updates: []acp.SessionUpdate{
+				message(firstID, `{"summary":"all `),
+				toolCall,
+				message(firstID, `good"}`),
+			},
+			want: `{"summary":"all good"}`,
+		},
+		{
+			name: "new message ID",
+			updates: []acp.SessionUpdate{
+				message(firstID, "I'll check the tests."),
+				message(secondID, `{"summary":"ok"}`),
+			},
+			want: "I'll check the tests.\n{\"summary\":\"ok\"}",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := &acpClient{
+				agent:     &ACPAgent{SessionID: "sess-1"},
+				sessionID: "sess-1",
+				result:    &bytes.Buffer{},
+			}
+			for _, update := range tt.updates {
+				require.NoError(t, client.SessionUpdate(t.Context(), acp.SessionNotification{SessionId: "sess-1", Update: update}))
+			}
+
+			assert.Equal(t, tt.want, client.resultString())
+		})
+	}
 }

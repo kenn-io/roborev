@@ -59,7 +59,7 @@ Construct the review command:
 If no base branch is specified, run:
 
 ```bash
-roborev review --branch --wait --type design [--panel <name>|none]
+roborev review --from-skill --branch --wait --type design [--panel <name>|none]
 ```
 
 If a base branch is specified, run:
@@ -68,8 +68,8 @@ If a base branch is specified, run:
 read -r branch <<'ROBOREV_REF'
 <branch>
 ROBOREV_REF
-git rev-parse --verify -- "$branch" || exit 1
-roborev review --branch --wait --type design --base "$branch" [--panel <name>|none]
+git rev-parse --verify --end-of-options "$branch" || exit 1
+roborev review --from-skill --branch --wait --type design --base "$branch" [--panel <name>|none]
 ```
 
 - If `--base` is specified, include it (otherwise auto-detects the base branch)
@@ -79,12 +79,12 @@ roborev review --branch --wait --type design --base "$branch" [--panel <name>|no
 
 Launch a background task that runs the command. This lets the user continue working while the review runs.
 
-Use the `Task` tool with `run_in_background: true` and `subagent_type: "Bash"`:
+Run the command directly with the `Bash` tool, using `run_in_background: true` and `timeout: 7200000` (two hours, in milliseconds). Do not delegate it to a subagent:
 
 If no base branch is specified, run:
 
 ```bash
-roborev review --branch --wait --type design [--panel <name>|none]
+roborev review --from-skill --branch --wait --type design [--panel <name>|none]
 ```
 
 If a base branch is specified, run:
@@ -93,17 +93,17 @@ If a base branch is specified, run:
 read -r branch <<'ROBOREV_REF'
 <branch>
 ROBOREV_REF
-git rev-parse --verify -- "$branch" || exit 1
-roborev review --branch --wait --type design --base "$branch" [--panel <name>|none]
+git rev-parse --verify --end-of-options "$branch" || exit 1
+roborev review --from-skill --branch --wait --type design --base "$branch" [--panel <name>|none]
 ```
 
 Tell the user that the design review has been submitted and they can continue working. You will present the results when the review completes.
 
 ### 4. Present the results
 
-When the background task completes, read the output.
+When the background task completes, read its output, even if it exited with status 1. A completed review with a Fail verdict also exits 1; present that review and do not submit it again.
 
-If the command output contains an error (e.g., daemon not running, repo not initialized, review errored), report it to the user. Suggest `roborev status` to check the daemon, `roborev init` if the repo is not initialized, or re-running the review.
+If the command output contains an error (e.g., daemon not running, repo not initialized, review errored), report it to the user. Suggest `roborev daemon status` to check the daemon, `roborev init` if the repo is not initialized, or re-running the review.
 
 Otherwise, present the review to the user:
 - Show the verdict prominently (Pass or Fail)
@@ -117,7 +117,7 @@ reviews, the review fans out to a panel of reviewers. In that case the
 `Enqueued job <id>` is the **synthesis (parent)** job that aggregates them, and
 its verdict and findings are the synthesized result across the whole panel.
 Present that synthesized verdict/findings, and offer fix on that parent id —
-never an individual reviewer. `roborev show` prints a one-line reviewers summary
+never an individual reviewer. `roborev job show` prints a one-line reviewers summary
 (e.g. `3 reviewers: bug P, security F`) for a synthesis job. `--panel none`
 forces a single-agent review, and automatic post-commit hook reviews stay
 single-agent regardless of `default_panel`.
@@ -139,7 +139,7 @@ If the review passed, confirm the result and do not offer `/roborev-fix`.
 User: `/roborev-design-review-branch`
 
 Agent:
-1. Launches background task: `roborev review --branch --wait --type design`
+1. Launches background task: `roborev review --from-skill --branch --wait --type design`
 2. Tells user: "Design review submitted for branch. I'll present the results when it completes."
 3. When complete, presents the verdict and findings grouped by severity
 4. If findings exist: "Would you like me to address these findings? Run `/roborev-fix 1042`"
@@ -151,7 +151,7 @@ User: `/roborev-design-review-branch --base develop`
 
 Agent:
 1. Validates `develop` resolves to a valid ref
-2. Launches background task: `roborev review --branch --wait --type design --base develop`
+2. Launches background task: `roborev review --from-skill --branch --wait --type design --base develop`
 3. Tells user: "Design review submitted for branch (against develop). I'll present the results when it completes."
 4. When complete, presents the verdict and findings
 5. If findings exist: "Would you like me to address these findings? Run `/roborev-fix 1043`"

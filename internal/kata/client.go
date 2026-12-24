@@ -1,8 +1,10 @@
 package kata
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -12,18 +14,25 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/procutil"
 )
 
 // CLIClient implements Client by shelling out to the kata CLI.
 type CLIClient struct {
-	bin     string
-	workdir string
-	env     []string
-	run     func(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) ([]byte, error)
+	archiveReuse atomic.Uint32
+	bin          string
+	workdir      string
+	env          []string
+	run          func(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) ([]byte, error)
+	projectIDsMu sync.Mutex
+	projectIDs   map[string]int64
 }
 
 var _ Client = (*CLIClient)(nil)
@@ -33,8 +42,9 @@ func NewCLIClient(workdir string) *CLIClient {
 	return &CLIClient{bin: "kata", workdir: workdir, run: realRun}
 }
 
-// NewCLIClientWithEnv is NewCLIClient plus extra environment entries appended to
-// the process environment (used by tests to set KATA_HOME).
+// NewCLIClientWithEnv is NewCLIClient with env as the complete environment of
+// every kata subprocess. Nothing is inherited from the process, so a test can
+// keep the caller's Kata routing, token, and attribution out of the run.
 func NewCLIClientWithEnv(workdir string, env []string) *CLIClient {
 	c := NewCLIClient(workdir)
 	c.env = env
@@ -42,11 +52,11 @@ func NewCLIClientWithEnv(workdir string, env []string) *CLIClient {
 }
 
 func buildKataCmd(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, c.bin, args...)
+	cmd := procutil.CommandContext(ctx, c.bin, args...)
 	procutil.HideConsole(cmd)
 	cmd.Dir = c.workdir
-	if len(c.env) > 0 {
-		cmd.Env = append(os.Environ(), c.env...)
+	if c.env != nil {
+		cmd.Env = c.env
 	}
 	cmd.Stdin = stdin
 	return cmd
@@ -73,7 +83,29 @@ func realRun(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) 
 			return nil, fmt.Errorf("kata %s: %w", verb, ctxErr)
 		}
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-			return nil, fmt.Errorf("kata %s: exit %d: %s", verb, ee.ExitCode(), strings.TrimSpace(string(ee.Stderr)))
+			stderr := strings.TrimSpace(string(ee.Stderr))
+			// The CLI may print warnings before its JSON error, which is the
+			// final line.
+			final := stderr
+			if i := strings.LastIndexByte(final, '\n'); i >= 0 {
+				final = strings.TrimSpace(final[i+1:])
+			}
+			var envelope struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if json.Unmarshal([]byte(final), &envelope) == nil {
+				switch envelope.Error.Code {
+				case "docbank_not_configured":
+					return nil, fmt.Errorf("kata %s: exit %d: %w: %s", verb, ee.ExitCode(), ErrDocbankNotConfigured, stderr)
+				case "daemon_unavailable":
+					return nil, fmt.Errorf("kata %s: exit %d: %w: %s", verb, ee.ExitCode(), ErrDaemonUnavailable, stderr)
+				case "daemon_api_too_old":
+					return nil, fmt.Errorf("kata %s: exit %d: %w: %s", verb, ee.ExitCode(), ErrDaemonAPITooOld, stderr)
+				}
+			}
+			return nil, fmt.Errorf("kata %s: exit %d: %s", verb, ee.ExitCode(), stderr)
 		}
 		return nil, fmt.Errorf("kata %s: %w", verb, err)
 	}
@@ -135,12 +167,120 @@ func readKataProjectName(path string) (name string, found bool, err error) {
 	return doc.Project.Name, doc.Project.Name != "", nil
 }
 
+type workspaceProject struct {
+	name, root, gitRoot string
+}
+
+func discoverWorkspace(workdir string) (workspaceProject, error) {
+	abs, err := filepath.Abs(cmp.Or(workdir, "."))
+	if err != nil {
+		return workspaceProject{}, err
+	}
+	resolved, err := pathresolve.EvalSymlinks(abs)
+	if err != nil {
+		return workspaceProject{}, fmt.Errorf("kata: resolve workspace: %w", err)
+	}
+	lexicalGit, err := workspaceGitRoot(abs)
+	if err != nil {
+		return workspaceProject{}, err
+	}
+	physicalGit, err := workspaceGitRoot(resolved)
+	if err != nil {
+		return workspaceProject{}, err
+	}
+	gitRoot := lexicalGit
+	if physicalGit != "" {
+		resolvedLexical, resolveErr := pathresolve.EvalSymlinks(lexicalGit)
+		if resolveErr != nil || resolvedLexical != physicalGit {
+			abs, gitRoot = resolved, physicalGit
+		}
+	}
+	for {
+		name, found, err := readAPIProjectName(filepath.Join(abs, ".kata.toml"))
+		if err != nil {
+			return workspaceProject{}, err
+		}
+		if found {
+			return workspaceProject{name: name, root: abs, gitRoot: gitRoot}, nil
+		}
+		if abs == gitRoot {
+			break
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			break
+		}
+		abs = parent
+	}
+	return workspaceProject{}, ErrNoBinding
+}
+
+func workspaceGitRoot(start string) (string, error) {
+	for {
+		_, err := os.Stat(filepath.Join(start, ".git"))
+		switch {
+		case err == nil:
+			return start, nil
+		case !errors.Is(err, fs.ErrNotExist):
+			return "", fmt.Errorf("kata: discover .git: %w", err)
+		case filepath.Dir(start) == start:
+			return "", nil
+		}
+		start = filepath.Dir(start)
+	}
+}
+
+func readAPIProjectName(path string) (name string, found bool, err error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("kata: read %s: %w", path, err)
+	}
+	var doc struct {
+		Version int `toml:"version"`
+		Project struct {
+			Name     string `toml:"name"`
+			Identity string `toml:"identity"`
+		} `toml:"project"`
+	}
+	if _, err := toml.Decode(string(data), &doc); err != nil {
+		return "", false, fmt.Errorf("kata: parse %s: %w", path, err)
+	}
+	if doc.Version != 1 {
+		return "", false, fmt.Errorf("kata: unsupported binding version %d (expected 1)", doc.Version)
+	}
+	name = strings.TrimSpace(doc.Project.Name)
+	identity := strings.TrimSpace(doc.Project.Identity)
+	if name == "" && identity != "" {
+		name = identity[strings.LastIndexAny(identity, "/:")+1:]
+	}
+	if name == "" {
+		return "", false, fmt.Errorf("kata: %s: project.name must be non-empty", path)
+	}
+	for _, r := range name {
+		if !unicode.IsPrint(r) {
+			return "", false, fmt.Errorf("kata: %s: project.name contains non-printable character %U", path, r)
+		}
+	}
+	return name, true, nil
+}
+
 type listEnvelope struct {
 	Issues []Issue `json:"issues"`
 }
 
+// linkEdge is one link of an issue as Kata reports it.
+type linkEdge struct {
+	Type string   `json:"type"`
+	From LinkPeer `json:"from"`
+	To   LinkPeer `json:"to"`
+}
+
 type showEnvelope struct {
-	Issue  Issue `json:"issue"`
+	Issue  Issue      `json:"issue"`
+	Links  []linkEdge `json:"links"`
 	Labels []struct {
 		Label string `json:"label"`
 	} `json:"labels"`
@@ -153,19 +293,46 @@ type createEnvelope struct {
 	Reused bool `json:"reused"`
 }
 
-// List returns issues filtered by status (default "open").
+// List returns all issues filtered by status (default "open").
 func (c *CLIClient) List(ctx context.Context, opts ListOpts) ([]Issue, error) {
 	status := opts.Status
 	if status == "" {
 		status = "open"
 	}
-	out, err := c.run(ctx, c, []string{"list", "--json", "--status", status}, nil)
+	out, err := c.run(ctx, c, []string{"list", "--json", "--status", status, "--limit", "0"}, nil)
 	if err != nil {
 		return nil, err
 	}
 	var env listEnvelope
 	if err := json.Unmarshal(out, &env); err != nil {
 		return nil, fmt.Errorf("parse kata list: %w", err)
+	}
+	if opts.Unlimited {
+		var raw struct {
+			Issues *[]map[string]jsontext.Value `json:"issues"`
+		}
+		if err := json.Unmarshal(out, &raw); err != nil {
+			return nil, err
+		}
+		if raw.Issues == nil {
+			return nil, fmt.Errorf("kata list requires an issues array for complete graph capture")
+		}
+		for i, row := range *raw.Issues {
+			if _, complete := row["body"]; complete {
+				continue
+			}
+			detail, err := c.Show(ctx, env.Issues[i].ShortID)
+			if err != nil {
+				return nil, err
+			}
+			if detail.ShortID != env.Issues[i].ShortID {
+				return nil, fmt.Errorf("kata show returned a different issue")
+			}
+			if detail.QualifiedID == "" {
+				detail.QualifiedID = env.Issues[i].QualifiedID
+			}
+			env.Issues[i] = detail
+		}
 	}
 	return env.Issues, nil
 }
@@ -182,12 +349,87 @@ func (c *CLIClient) Show(ctx context.Context, ref string) (Issue, error) {
 		return Issue{}, fmt.Errorf("parse kata show: %w", err)
 	}
 	iss := env.Issue
+	if len(env.Links) > 0 {
+		currentID, err := c.qualifiedShownIssueID(ctx, ref, iss)
+		if err != nil {
+			return Issue{}, err
+		}
+		iss.QualifiedID = currentID
+		if err := attachLinks(&iss, currentID, env.Links); err != nil {
+			return Issue{}, err
+		}
+	}
 	for _, l := range env.Labels {
 		if l.Label != "" {
 			iss.Labels = append(iss.Labels, l.Label)
 		}
 	}
 	return iss, nil
+}
+
+// attachLinks sorts an issue's links into parent, blocks, blocked-by, and
+// related, using currentID to tell which end of each link is this issue.
+func attachLinks(iss *Issue, currentID string, links []linkEdge) error {
+	for _, link := range links {
+		fromID := qualifiedLinkPeerID(link.From)
+		toID := qualifiedLinkPeerID(link.To)
+		outgoing := fromID == currentID
+		if !outgoing && toID != currentID {
+			return fmt.Errorf("kata show returned a link that cannot be resolved against %q", currentID)
+		}
+		if fromID == "" || toID == "" {
+			return fmt.Errorf("kata show returned a link without a qualified issue identity")
+		}
+		peer := link.From
+		if outgoing {
+			peer = link.To
+		}
+		switch link.Type {
+		case "parent":
+			if outgoing {
+				iss.Parent = &peer
+			}
+		case "blocks":
+			if outgoing {
+				iss.Blocks = append(iss.Blocks, peer)
+			} else {
+				iss.BlockedBy = append(iss.BlockedBy, peer)
+			}
+		case "related":
+			iss.Related = append(iss.Related, peer)
+		}
+	}
+	return nil
+}
+
+func (c *CLIClient) qualifiedShownIssueID(ctx context.Context, ref string, iss Issue) (string, error) {
+	if iss.QualifiedID != "" {
+		return iss.QualifiedID, nil
+	}
+	if project, shortID, qualified := strings.Cut(ref, "#"); qualified {
+		if project == "" || shortID == "" || (iss.ShortID != "" && shortID != iss.ShortID) {
+			return "", fmt.Errorf("kata show returned an issue that does not match %q", ref)
+		}
+		return ref, nil
+	}
+	binding, err := c.Binding(ctx)
+	if err != nil {
+		return "", fmt.Errorf("resolve Kata issue link direction: %w", err)
+	}
+	if binding.Project == "" || iss.ShortID == "" {
+		return "", fmt.Errorf("resolve Kata issue link direction: workspace binding and issue ID are required")
+	}
+	return binding.Project + "#" + iss.ShortID, nil
+}
+
+func qualifiedLinkPeerID(peer LinkPeer) string {
+	if peer.QualifiedID != "" {
+		return peer.QualifiedID
+	}
+	if peer.Project != "" && peer.ShortID != "" {
+		return peer.Project + "#" + peer.ShortID
+	}
+	return ""
 }
 
 // Create files an issue, piping the body over stdin via --body-stdin.

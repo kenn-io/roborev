@@ -5,6 +5,7 @@ package config
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -15,6 +16,11 @@ const (
 	ReviewTypeSecurity  = "security"
 	ReviewTypeDesign    = "design"
 	ReviewTypeLookahead = "lookahead"
+	ReviewTypeTestValue = "test-value"
+	// ReviewTypeExhaustive is the default code review told to report every
+	// supportable problem, with a finding count scaled to the change size.
+	ReviewTypeExhaustive = "exhaustive"
+	ReviewTypeGoal       = "goal"
 )
 
 // IsDefaultReviewType returns true if the review type represents the standard
@@ -25,17 +31,17 @@ func IsDefaultReviewType(rt string) bool {
 		rt == "general" || rt == "review"
 }
 
-func IsBuiltInReviewType(rt string) bool {
-	return IsDefaultReviewType(rt) || rt == ReviewTypeSecurity ||
-		rt == ReviewTypeDesign || rt == ReviewTypeLookahead
+// IsGeneralReviewType reports whether the review type runs the general code
+// review: the default review or its exhaustive variant. Both use the default
+// system prompt and the review workflow's agent and model.
+func IsGeneralReviewType(rt string) bool {
+	return IsDefaultReviewType(rt) || rt == ReviewTypeExhaustive
 }
 
-// ValidateReviewTypes canonicalizes, validates, and deduplicates
-// a list of review type strings. Aliases ("general", "review")
-// are normalized to "default". Returns an error if any type is
-// empty or unrecognized.
-func ValidateReviewTypes(types []string) ([]string, error) {
-	return validateReviewTypes(types, nil)
+func IsBuiltInReviewType(rt string) bool {
+	return IsGeneralReviewType(rt) || rt == ReviewTypeSecurity ||
+		rt == ReviewTypeDesign || rt == ReviewTypeLookahead ||
+		rt == ReviewTypeTestValue
 }
 
 func validateReviewTypes(
@@ -43,9 +49,11 @@ func validateReviewTypes(
 	custom map[string]bool,
 ) ([]string, error) {
 	validSpecial := map[string]bool{
-		ReviewTypeSecurity:  true,
-		ReviewTypeDesign:    true,
-		ReviewTypeLookahead: true,
+		ReviewTypeSecurity:   true,
+		ReviewTypeDesign:     true,
+		ReviewTypeLookahead:  true,
+		ReviewTypeTestValue:  true,
+		ReviewTypeExhaustive: true,
 	}
 	seen := make(map[string]bool, len(types))
 	canonical := make([]string, 0, len(types))
@@ -53,7 +61,7 @@ func validateReviewTypes(
 		if rt == "" {
 			return nil, fmt.Errorf(
 				"invalid review_type %q "+
-					"(valid: default, security, design, lookahead)", rt)
+					"(valid: %s)", rt, validReviewTypesHelp(custom))
 		}
 		if IsDefaultReviewType(rt) {
 			rt = ReviewTypeDefault
@@ -73,7 +81,8 @@ func validateReviewTypes(
 func validReviewTypesHelp(custom map[string]bool) string {
 	types := []string{
 		ReviewTypeDefault, ReviewTypeSecurity,
-		ReviewTypeDesign, ReviewTypeLookahead,
+		ReviewTypeDesign, ReviewTypeLookahead, ReviewTypeTestValue,
+		ReviewTypeExhaustive,
 	}
 	customTypes := make([]string, 0, len(custom))
 	for name := range custom {
@@ -85,19 +94,14 @@ func validReviewTypesHelp(custom map[string]bool) string {
 }
 
 func ExplicitReviewTypes() []string {
-	return []string{ReviewTypeSecurity, ReviewTypeDesign, ReviewTypeLookahead}
-}
-
-func ExplicitReviewTypesHelp() string {
-	return strings.Join(ExplicitReviewTypes(), ", ")
-}
-
-func ValidReviewTypesHelp() string {
-	return "default, " + ExplicitReviewTypesHelp()
+	return []string{
+		ReviewTypeSecurity, ReviewTypeDesign, ReviewTypeLookahead,
+		ReviewTypeTestValue, ReviewTypeExhaustive,
+	}
 }
 
 func WorkflowForReviewType(reviewType string) string {
-	if IsDefaultReviewType(reviewType) {
+	if IsGeneralReviewType(reviewType) || reviewType == ReviewTypeGoal {
 		return "review"
 	}
 	return reviewType
@@ -159,19 +163,48 @@ var severityAbove = map[string]string{
 // from "agent couldn't fix it."
 const SeverityThresholdMarker = "SEVERITY_THRESHOLD_MET"
 
+// timestampPrefix matches a bracketed time or date-time at the start of a
+// line, after optional indentation and an optional list marker, e.g.
+// "[2026-10-08 07:53am] ", "- [2026-10-08T14:53:00Z] ", "[07:53] ".
+// Repository instructions sometimes tell agents to stamp every reply; the
+// stamp is not part of the verdict, a severity label, or a section heading.
+// Only one delimiter after the stamp is consumed, so indentation that belongs
+// to the content (a rubric description, say) survives.
+var timestampPrefix = regexp.MustCompile(`(?i)^([ \t]*(?:(?:[-*+•]|\d{1,9}[.)])[ \t]+)?)` +
+	`\[\s*(?:\d{4}-\d{2}-\d{2}(?:[ t]` + stampTime + `)?|` + stampTime + `)\s*\][ \t]?`)
+
+// stampTime matches a clock time with optional seconds, fraction, am/pm,
+// UTC offset, and zone abbreviation, e.g. "07:53am", "14:53:00.123 +0000 UTC".
+const stampTime = `\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:am|pm)?` +
+	`(?:\s*(?:z|[+-]\d{2}:?\d{2}))?(?:\s*[a-z]{2,5})?`
+
+// StripTimestampPrefix removes a bracketed timestamp from the start of a
+// line, keeping the indentation and list marker before it and the content's
+// own indentation after it.
+func StripTimestampPrefix(line string) string {
+	if !strings.Contains(line, "[") {
+		return line
+	}
+	return timestampPrefix.ReplaceAllString(line, "${1}")
+}
+
 // IsMarkerOnlyOutput reports whether output is essentially the
-// SeverityThresholdMarker by itself, allowing only whitespace and
-// minimal markdown decoration: bold (**...** or __...__), italic
-// (*...* or _..._), a fenced code block, a leading list bullet,
-// and an optional trailing period. Any prose or other substantive
-// content disqualifies the output, since we cannot reliably tell
-// chatty narration from prose findings without severity labels.
+// SeverityThresholdMarker by itself, allowing only whitespace,
+// timestamp prefixes, and minimal markdown decoration: bold (**...**
+// or __...__), italic (*...* or _..._), a fenced code block, a leading
+// list bullet, and an optional trailing period. Any prose or other
+// substantive content disqualifies the output, since we cannot reliably
+// tell chatty narration from prose findings without severity labels.
 //
 // Callers that want to treat the marker as a "below threshold"
 // signal should use this helper rather than substring matching,
 // which is too easy to fool with marker-bearing prose findings.
 func IsMarkerOnlyOutput(output string) bool {
-	s := strings.TrimSpace(output)
+	lines := strings.Split(output, "\n")
+	for i, line := range lines {
+		lines[i] = StripTimestampPrefix(line)
+	}
+	s := strings.TrimSpace(strings.Join(lines, "\n"))
 	if s == "" {
 		return false
 	}
@@ -212,8 +245,8 @@ func IsMarkerOnlyOutput(output string) bool {
 	return sNoSpace == SeverityThresholdMarker
 }
 
-// SeverityInstruction returns a prompt instruction telling the agent
-// to focus only on findings at or above minSeverity. Returns "" for
+// SeverityInstruction returns a fix prompt instruction telling the agent
+// to address only findings at or above minSeverity. Returns "" for
 // empty, "low", or unrecognized input (no filtering needed).
 func SeverityInstruction(minSeverity string) string {
 	instruction, ok := severityAbove[minSeverity]
@@ -229,13 +262,13 @@ func SeverityInstruction(minSeverity string) string {
 		" and make no code changes.\n"
 }
 
-// ResolveReviewReasoning determines reasoning level for reviews.
-// Priority: explicit > per-repo config > global config > default (thorough)
-func ResolveReviewReasoning(explicit string, repoPath string, globalCfg *Config) (string, error) {
+func resolveWorkflowReasoning(
+	explicit, repoPath string,
+	repoField func(*RepoConfig) string,
+	fromConfig func(*RepoConfig) (string, error),
+) (string, error) {
 	if strings.TrimSpace(explicit) != "" {
-		if err := validateRepoReasoningOverride(repoPath, func(cfg *RepoConfig) string {
-			return cfg.ReviewReasoning
-		}); err != nil {
+		if err := validateRepoReasoningOverride(repoPath, repoField); err != nil {
 			return "", err
 		}
 		return NormalizeReasoning(explicit)
@@ -244,85 +277,100 @@ func ResolveReviewReasoning(explicit string, repoPath string, globalCfg *Config)
 	if err != nil {
 		return "", err
 	}
-	return ResolveReviewReasoningFromConfig("", repoCfg, globalCfg)
+	return fromConfig(repoCfg)
+}
+
+func resolveReasoningFromConfig(
+	explicit, defaultVal string,
+	repoCfg *RepoConfig,
+	repoField func(*RepoConfig) string,
+	candidates ...string,
+) (string, error) {
+	if strings.TrimSpace(explicit) != "" {
+		if err := validateRepoReasoningOverrideValue(repoCfg, repoField); err != nil {
+			return "", err
+		}
+		return NormalizeReasoning(explicit)
+	}
+	for _, value := range candidates {
+		if strings.TrimSpace(value) != "" {
+			return NormalizeReasoning(value)
+		}
+	}
+	return defaultVal, nil
+}
+
+// ResolveReviewReasoning determines reasoning level for reviews.
+// Priority: explicit > per-repo config > project > global config > default (thorough)
+func ResolveReviewReasoning(explicit string, repoPath string, globalCfg *Config) (string, error) {
+	return resolveWorkflowReasoning(explicit, repoPath,
+		func(cfg *RepoConfig) string { return cfg.ReviewReasoning },
+		func(repoCfg *RepoConfig) (string, error) {
+			return ResolveReviewReasoningFromConfig("", repoCfg, globalCfg.ForRepo(repoPath))
+		},
+	)
 }
 
 // ResolveReviewReasoningFromConfig is the config-taking core of
-// ResolveReviewReasoning: it resolves explicit > repoCfg > globalCfg > default
-// ("thorough") entirely from the passed configs, never reading the working
-// tree. When explicit is set it still validates the repo override field on the
-// passed repoCfg before accepting the explicit value.
+// ResolveReviewReasoning: it resolves explicit > repoCfg > project > globalCfg > default
+// ("thorough") entirely from the passed configs, never reading the working tree.
 func ResolveReviewReasoningFromConfig(
 	explicit string,
 	repoCfg *RepoConfig,
 	globalCfg *Config,
 ) (string, error) {
-	if strings.TrimSpace(explicit) != "" {
-		if err := validateRepoReasoningOverrideValue(repoCfg, func(cfg *RepoConfig) string {
-			return cfg.ReviewReasoning
-		}); err != nil {
-			return "", err
+	if strings.TrimSpace(explicit) == "" {
+		if value, ok := experimentOverlayString(repoCfg, "review_reasoning"); ok {
+			if value == "" {
+				return "thorough", nil
+			}
+			return NormalizeReasoning(value)
 		}
-		return NormalizeReasoning(explicit)
 	}
-	if value, ok := experimentOverlayString(repoCfg, "review_reasoning"); ok {
-		if value == "" {
-			return "thorough", nil
-		}
-		return NormalizeReasoning(value)
+	var repoVal, projectVal, globalVal string
+	if repoCfg != nil {
+		repoVal = repoCfg.ReviewReasoning
 	}
-	if repoCfg != nil && strings.TrimSpace(repoCfg.ReviewReasoning) != "" {
-		return NormalizeReasoning(repoCfg.ReviewReasoning)
+	if globalCfg != nil {
+		projectVal = globalCfg.project.ReviewReasoning
+		globalVal = globalCfg.ReviewReasoning
 	}
-	if globalCfg != nil && strings.TrimSpace(globalCfg.ReviewReasoning) != "" {
-		return NormalizeReasoning(globalCfg.ReviewReasoning)
-	}
-	return "thorough", nil // Default for reviews: deep analysis
+	return resolveReasoningFromConfig(explicit, "thorough", repoCfg,
+		func(cfg *RepoConfig) string { return cfg.ReviewReasoning },
+		repoVal, projectVal, globalVal,
+	)
 }
 
 // ResolveRefineReasoning determines reasoning level for refine.
 // Priority: explicit > per-repo config > global config > default (standard)
 func ResolveRefineReasoning(explicit string, repoPath string, globalCfg *Config) (string, error) {
-	if strings.TrimSpace(explicit) != "" {
-		if err := validateRepoReasoningOverride(repoPath, func(cfg *RepoConfig) string {
-			return cfg.RefineReasoning
-		}); err != nil {
-			return "", err
-		}
-		return NormalizeReasoning(explicit)
-	}
-
-	repoCfg, err := LoadRepoConfig(repoPath)
-	if err != nil {
-		return "", err
-	}
-	if repoCfg != nil && strings.TrimSpace(repoCfg.RefineReasoning) != "" {
-		return NormalizeReasoning(repoCfg.RefineReasoning)
-	}
-
-	if globalCfg != nil && strings.TrimSpace(globalCfg.RefineReasoning) != "" {
-		return NormalizeReasoning(globalCfg.RefineReasoning)
-	}
-
-	return "standard", nil // Default for refine: balanced analysis
+	return resolveWorkflowReasoning(explicit, repoPath,
+		func(cfg *RepoConfig) string { return cfg.RefineReasoning },
+		func(repoCfg *RepoConfig) (string, error) {
+			var repoVal, globalVal string
+			if repoCfg != nil {
+				repoVal = repoCfg.RefineReasoning
+			}
+			if globalCfg != nil {
+				globalVal = globalCfg.RefineReasoning
+			}
+			return resolveReasoningFromConfig("", "standard", repoCfg,
+				func(cfg *RepoConfig) string { return cfg.RefineReasoning },
+				repoVal, globalVal,
+			)
+		},
+	)
 }
 
 // ResolveFixReasoning determines reasoning level for fix.
 // Priority: explicit > per-repo config > global config > default (standard)
 func ResolveFixReasoning(explicit string, repoPath string, globalCfg *Config) (string, error) {
-	if strings.TrimSpace(explicit) != "" {
-		if err := validateRepoReasoningOverride(repoPath, func(cfg *RepoConfig) string {
-			return cfg.FixReasoning
-		}); err != nil {
-			return "", err
-		}
-		return NormalizeReasoning(explicit)
-	}
-	repoCfg, err := LoadRepoConfig(repoPath)
-	if err != nil {
-		return "", err
-	}
-	return ResolveFixReasoningFromConfig("", repoCfg, globalCfg)
+	return resolveWorkflowReasoning(explicit, repoPath,
+		func(cfg *RepoConfig) string { return cfg.FixReasoning },
+		func(repoCfg *RepoConfig) (string, error) {
+			return ResolveFixReasoningFromConfig("", repoCfg, globalCfg)
+		},
+	)
 }
 
 // ResolveFixReasoningFromConfig is the config-taking core of ResolveFixReasoning:
@@ -333,21 +381,17 @@ func ResolveFixReasoningFromConfig(
 	repoCfg *RepoConfig,
 	globalCfg *Config,
 ) (string, error) {
-	if strings.TrimSpace(explicit) != "" {
-		if err := validateRepoReasoningOverrideValue(repoCfg, func(cfg *RepoConfig) string {
-			return cfg.FixReasoning
-		}); err != nil {
-			return "", err
-		}
-		return NormalizeReasoning(explicit)
+	var repoVal, globalVal string
+	if repoCfg != nil {
+		repoVal = repoCfg.FixReasoning
 	}
-	if repoCfg != nil && strings.TrimSpace(repoCfg.FixReasoning) != "" {
-		return NormalizeReasoning(repoCfg.FixReasoning)
+	if globalCfg != nil {
+		globalVal = globalCfg.FixReasoning
 	}
-	if globalCfg != nil && strings.TrimSpace(globalCfg.FixReasoning) != "" {
-		return NormalizeReasoning(globalCfg.FixReasoning)
-	}
-	return "standard", nil // Default for fix: balanced analysis
+	return resolveReasoningFromConfig(explicit, "standard", repoCfg,
+		func(cfg *RepoConfig) string { return cfg.FixReasoning },
+		repoVal, globalVal,
+	)
 }
 
 func validateRepoReasoningOverride(
@@ -392,9 +436,11 @@ func validateRepoReasoningOverrideValue(
 	return err
 }
 
-// ResolveFixMinSeverity determines minimum severity for fix.
-// Priority: explicit > per-repo config > global config > "" (no filter)
-func ResolveFixMinSeverity(explicit string, repoPath string, globalCfg *Config) (string, error) {
+func resolveWorkflowMinSeverity(
+	explicit, repoPath string,
+	repoField func(*RepoConfig) string,
+	globalVal string,
+) (string, error) {
 	if strings.TrimSpace(explicit) != "" {
 		return NormalizeMinSeverity(explicit)
 	}
@@ -402,32 +448,35 @@ func ResolveFixMinSeverity(explicit string, repoPath string, globalCfg *Config) 
 	if err != nil {
 		return "", err
 	}
-	if repoCfg != nil && strings.TrimSpace(repoCfg.FixMinSeverity) != "" {
-		return NormalizeMinSeverity(repoCfg.FixMinSeverity)
+	if repoCfg != nil && strings.TrimSpace(repoField(repoCfg)) != "" {
+		return NormalizeMinSeverity(repoField(repoCfg))
 	}
-	if globalCfg != nil && strings.TrimSpace(globalCfg.FixMinSeverity) != "" {
-		return NormalizeMinSeverity(globalCfg.FixMinSeverity)
+	if strings.TrimSpace(globalVal) != "" {
+		return NormalizeMinSeverity(globalVal)
 	}
 	return "", nil
+}
+
+// ResolveFixMinSeverity determines minimum severity for fix.
+// Priority: explicit > per-repo config > global config > "" (no filter)
+func ResolveFixMinSeverity(explicit string, repoPath string, globalCfg *Config) (string, error) {
+	var globalVal string
+	if globalCfg != nil {
+		globalVal = globalCfg.FixMinSeverity
+	}
+	return resolveWorkflowMinSeverity(explicit, repoPath,
+		func(cfg *RepoConfig) string { return cfg.FixMinSeverity }, globalVal)
 }
 
 // ResolveRefineMinSeverity determines minimum severity for refine.
 // Priority: explicit > per-repo config > global config > "" (no filter)
 func ResolveRefineMinSeverity(explicit string, repoPath string, globalCfg *Config) (string, error) {
-	if strings.TrimSpace(explicit) != "" {
-		return NormalizeMinSeverity(explicit)
+	var globalVal string
+	if globalCfg != nil {
+		globalVal = globalCfg.RefineMinSeverity
 	}
-	repoCfg, err := LoadRepoConfig(repoPath)
-	if err != nil {
-		return "", err
-	}
-	if repoCfg != nil && strings.TrimSpace(repoCfg.RefineMinSeverity) != "" {
-		return NormalizeMinSeverity(repoCfg.RefineMinSeverity)
-	}
-	if globalCfg != nil && strings.TrimSpace(globalCfg.RefineMinSeverity) != "" {
-		return NormalizeMinSeverity(globalCfg.RefineMinSeverity)
-	}
-	return "", nil
+	return resolveWorkflowMinSeverity(explicit, repoPath,
+		func(cfg *RepoConfig) string { return cfg.RefineMinSeverity }, globalVal)
 }
 
 // ResolveReviewMinSeverity determines minimum severity for review.
@@ -466,10 +515,11 @@ func ResolveReviewMinSeverityFromConfig(
 	return "", nil
 }
 
-// severityRank returns a numeric rank for a severity level.
-// Higher rank = stricter threshold (fewer findings pass).
-func severityRank(s string) int {
-	switch s {
+// SeverityRank returns a numeric rank for a severity level: critical is
+// 4, high 3, medium 2, low 1, and anything else 0. Higher rank means a
+// stricter threshold (fewer findings pass).
+func SeverityRank(s string) int {
+	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "critical":
 		return 4
 	case "high":
@@ -481,15 +531,6 @@ func severityRank(s string) int {
 	default:
 		return 0
 	}
-}
-
-// StricterSeverity returns whichever severity threshold is stricter
-// (filters more). Empty string means "no filter" (least strict).
-func StricterSeverity(a, b string) string {
-	if severityRank(a) >= severityRank(b) {
-		return a
-	}
-	return b
 }
 
 // ResolveAgentForWorkflow determines which agent to use based on workflow and level.
@@ -579,7 +620,7 @@ func HasWorkflowAgentOverrideFromConfig(
 			return true
 		}
 		if allowAnalyzeFallback {
-			if globalCustomDefined {
+			if globalCustomDefined && !repoCustomDefined {
 				return customReviewTypeField(
 					globalCfg.Review.Types, workflow, true,
 				) != ""
@@ -592,16 +633,8 @@ func HasWorkflowAgentOverrideFromConfig(
 	return false
 }
 
-// ResolveModelForWorkflow determines which model to use based on workflow and level.
-// Same priority as ResolveAgentForWorkflow, but returns empty string as default.
-func ResolveModelForWorkflow(cli, repoPath string, globalCfg *Config, workflow, level string) string {
-	repoCfg, _ := LoadRepoConfig(repoPath)
-	return ResolveModelForWorkflowFromConfig(cli, repoCfg, globalCfg, workflow, level)
-}
-
-// ResolveModelForWorkflowFromConfig is the config-taking core of
-// ResolveModelForWorkflow: it resolves entirely from the passed repoCfg and
-// globalCfg, never reading the working tree.
+// ResolveModelForWorkflowFromConfig resolves a workflow model from the passed
+// repoCfg and globalCfg only, never reading the working tree.
 func ResolveModelForWorkflowFromConfig(
 	cli string,
 	repoCfg *RepoConfig,
@@ -617,18 +650,9 @@ func ResolveModelForWorkflowFromConfig(
 	return getWorkflowValue(repoCfg, globalCfg, workflow, level, false)
 }
 
-// ResolveWorkflowModel resolves a model from workflow-specific config only,
-// skipping generic defaults (repo model, global default_model). Use this
-// when the agent was overridden from a different source (e.g., CLI --agent)
-// and the generic model is likely paired with a different default agent.
-func ResolveWorkflowModel(repoPath string, globalCfg *Config, workflow, level string) string {
-	repoCfg, _ := LoadRepoConfig(repoPath)
-	return ResolveWorkflowModelFromConfig(repoCfg, globalCfg, workflow, level)
-}
-
-// ResolveWorkflowModelFromConfig is the config-taking core of
-// ResolveWorkflowModel: it resolves a workflow-specific model from the passed
-// repoCfg and globalCfg only, never reading the working tree.
+// ResolveWorkflowModelFromConfig resolves a workflow-specific model from the
+// passed repoCfg and globalCfg only, skipping generic defaults (repo model,
+// global default_model) and never reading the working tree.
 func ResolveWorkflowModelFromConfig(
 	repoCfg *RepoConfig,
 	globalCfg *Config,
@@ -677,7 +701,7 @@ func ResolveWorkflowModelFromConfig(
 			return s
 		}
 		if allowAnalyzeFallback {
-			if globalCustomDefined {
+			if globalCustomDefined && !repoCustomDefined {
 				return customReviewTypeField(
 					globalCfg.Review.Types, workflow, false,
 				)
@@ -692,47 +716,53 @@ func ResolveWorkflowModelFromConfig(
 	return ""
 }
 
-// ResolveBackupAgentForWorkflow returns the backup agent for a workflow,
-// or empty string if none is configured.
-// Priority:
-//  1. Repo {workflow}_backup_agent
-//  2. Repo backup_agent (generic)
-//  3. Global {workflow}_backup_agent
-//  4. Global default_backup_agent
-//  5. "" (no backup)
-func ResolveBackupAgentForWorkflow(repoPath string, globalCfg *Config, workflow string) string {
-	repoCfg, _ := LoadRepoConfig(repoPath)
-	return ResolveBackupAgentForWorkflowFromConfig(repoCfg, globalCfg, workflow)
-}
-
-// ResolveBackupAgentForWorkflowFromConfig is the config-taking core of
-// ResolveBackupAgentForWorkflow: it resolves entirely from the passed repoCfg
-// and globalCfg, never reading the working tree.
-func ResolveBackupAgentForWorkflowFromConfig(repoCfg *RepoConfig, globalCfg *Config, workflow string) string {
-	if value, ok := experimentWorkflowBackupValue(repoCfg, workflow, true); ok {
+func resolveBackupWorkflowValue(
+	repoCfg *RepoConfig,
+	globalCfg *Config,
+	workflow string,
+	isAgent, includeGlobalDefault bool,
+) string {
+	if value, ok := experimentWorkflowBackupValue(repoCfg, workflow, isAgent); ok {
 		return value
 	}
-	// Repo layer: workflow-specific > generic
+	suffix := "_backup_model"
+	if isAgent {
+		suffix = "_backup_agent"
+	}
 	if repoCfg != nil {
-		if s := lookupFieldByTag(reflect.ValueOf(*repoCfg), workflow+"_backup_agent"); s != "" {
+		if s := lookupFieldByTag(reflect.ValueOf(*repoCfg), workflow+suffix); s != "" {
 			return s
 		}
-		if s := strings.TrimSpace(repoCfg.BackupAgent); s != "" {
+		repoGeneric := repoCfg.BackupModel
+		if isAgent {
+			repoGeneric = repoCfg.BackupAgent
+		}
+		if s := strings.TrimSpace(repoGeneric); s != "" {
 			return s
 		}
 	}
-
-	// Global layer: workflow-specific > default
 	if globalCfg != nil {
-		if s := lookupFieldByTag(reflect.ValueOf(*globalCfg), workflow+"_backup_agent"); s != "" {
+		if s := lookupFieldByTag(reflect.ValueOf(*globalCfg), workflow+suffix); s != "" {
 			return s
 		}
-		if s := strings.TrimSpace(globalCfg.DefaultBackupAgent); s != "" {
-			return s
+		if includeGlobalDefault {
+			globalDefault := globalCfg.DefaultBackupModel
+			if isAgent {
+				globalDefault = globalCfg.DefaultBackupAgent
+			}
+			if s := strings.TrimSpace(globalDefault); s != "" {
+				return s
+			}
 		}
 	}
-
 	return ""
+}
+
+// ResolveBackupAgentForWorkflowFromConfig resolves the backup agent for a
+// workflow from the passed repoCfg and globalCfg only, never reading the
+// working tree.
+func ResolveBackupAgentForWorkflowFromConfig(repoCfg *RepoConfig, globalCfg *Config, workflow string) string {
+	return resolveBackupWorkflowValue(repoCfg, globalCfg, workflow, true, true)
 }
 
 // ResolveBackupModelForWorkflow returns the backup model for a workflow,
@@ -752,21 +782,7 @@ func ResolveBackupModelForWorkflow(repoPath string, globalCfg *Config, workflow 
 // ResolveBackupModelForWorkflow: it resolves entirely from the passed repoCfg
 // and globalCfg, never reading the working tree.
 func ResolveBackupModelForWorkflowFromConfig(repoCfg *RepoConfig, globalCfg *Config, workflow string) string {
-	if value, ok := experimentWorkflowBackupValue(repoCfg, workflow, false); ok {
-		return value
-	}
-	if s := ResolveWorkflowScopedBackupModelFromConfig(repoCfg, globalCfg, workflow); s != "" {
-		return s
-	}
-
-	// Global default layer.
-	if globalCfg != nil {
-		if s := strings.TrimSpace(globalCfg.DefaultBackupModel); s != "" {
-			return s
-		}
-	}
-
-	return ""
+	return resolveBackupWorkflowValue(repoCfg, globalCfg, workflow, false, true)
 }
 
 // ResolveWorkflowScopedBackupModelFromConfig resolves only the
@@ -778,27 +794,7 @@ func ResolveBackupModelForWorkflowFromConfig(repoCfg *RepoConfig, globalCfg *Con
 // with default_backup_agent; the ACP backup pairing guard relies on this
 // distinction.
 func ResolveWorkflowScopedBackupModelFromConfig(repoCfg *RepoConfig, globalCfg *Config, workflow string) string {
-	if value, ok := experimentWorkflowBackupValue(repoCfg, workflow, false); ok {
-		return value
-	}
-	// Repo layer: workflow-specific > generic
-	if repoCfg != nil {
-		if s := lookupFieldByTag(reflect.ValueOf(*repoCfg), workflow+"_backup_model"); s != "" {
-			return s
-		}
-		if s := strings.TrimSpace(repoCfg.BackupModel); s != "" {
-			return s
-		}
-	}
-
-	// Global layer: workflow-specific only
-	if globalCfg != nil {
-		if s := lookupFieldByTag(reflect.ValueOf(*globalCfg), workflow+"_backup_model"); s != "" {
-			return s
-		}
-	}
-
-	return ""
+	return resolveBackupWorkflowValue(repoCfg, globalCfg, workflow, false, false)
 }
 
 // lookupFieldByTag finds a struct field by its TOML tag and returns its trimmed value.
@@ -864,7 +860,7 @@ func getWorkflowValue(repo *RepoConfig, global *Config, workflow, level string, 
 		if s := globalWorkflowField(global, workflow, "", isAgent); s != "" {
 			return s
 		}
-		if allowAnalyzeFallback {
+		if allowAnalyzeFallback && !repoCustomDefined {
 			if s := customReviewTypeField(global.Review.Types, workflow, isAgent); s != "" {
 				return s
 			}
@@ -977,6 +973,11 @@ func repoWorkflowField(r *RepoConfig, workflow, level string, isAgent bool) stri
 func globalWorkflowField(g *Config, workflow, level string, isAgent bool) string {
 	if g == nil {
 		return ""
+	}
+	if !isAgent && workflow == "review" {
+		if model := strings.TrimSpace(g.project.ReviewModel); model != "" {
+			return model
+		}
 	}
 	return lookupWorkflowField(reflect.ValueOf(*g), workflow, level, isAgent)
 }

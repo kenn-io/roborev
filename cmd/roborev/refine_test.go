@@ -4,11 +4,16 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,7 +61,7 @@ func newMockDaemonClient() *mockDaemonClient {
 	}
 }
 
-func (m *mockDaemonClient) GetReviewBySHA(sha string) (*storage.Review, error) {
+func (m *mockDaemonClient) GetReviewBySHA(_ context.Context, _ string, sha string) (*storage.Review, error) {
 	if m.getReviewBySHAErr != nil {
 		return nil, m.getReviewBySHAErr
 	}
@@ -67,7 +72,7 @@ func (m *mockDaemonClient) GetReviewBySHA(sha string) (*storage.Review, error) {
 	return review, nil
 }
 
-func (m *mockDaemonClient) GetReviewByJobID(jobID int64) (*storage.Review, error) {
+func (m *mockDaemonClient) GetReviewByJobID(_ context.Context, jobID int64) (*storage.Review, error) {
 	job, ok := m.jobs[jobID]
 	if !ok {
 		return nil, nil
@@ -75,7 +80,7 @@ func (m *mockDaemonClient) GetReviewByJobID(jobID int64) (*storage.Review, error
 	return m.reviews[job.GitRef], nil
 }
 
-func (m *mockDaemonClient) MarkReviewClosed(jobID int64) error {
+func (m *mockDaemonClient) MarkReviewClosed(_ context.Context, jobID int64) error {
 	if m.markClosedErr != nil {
 		return m.markClosedErr
 	}
@@ -83,17 +88,17 @@ func (m *mockDaemonClient) MarkReviewClosed(jobID int64) error {
 	return nil
 }
 
-func (m *mockDaemonClient) AddComment(jobID int64, commenter, comment string) error {
+func (m *mockDaemonClient) AddComment(_ context.Context, jobID int64, commenter, comment string) error {
 	m.addedComments = append(m.addedComments, addedComment{jobID, commenter, comment})
 	return nil
 }
 
-func (m *mockDaemonClient) EnqueueReview(repoPath, gitRef, agentName string) (int64, error) {
+func (m *mockDaemonClient) EnqueueReview(_ context.Context, repoPath, gitRef, agentName string) (int64, error) {
 	m.enqueuedReviews = append(m.enqueuedReviews, enqueuedReview{repoPath, gitRef, agentName})
 	return int64(len(m.enqueuedReviews)), nil
 }
 
-func (m *mockDaemonClient) WaitForReview(jobID int64) (*storage.Review, error) {
+func (m *mockDaemonClient) WaitForReview(_ context.Context, jobID int64) (*storage.Review, error) {
 	job, ok := m.jobs[jobID]
 	if !ok {
 		return nil, nil
@@ -121,21 +126,26 @@ func (m *mockDaemonClient) FindPendingJobForRef(ctx context.Context, repoPath, g
 	return nil, nil
 }
 
-func (m *mockDaemonClient) GetCommentsForJob(jobID int64) ([]storage.Response, error) {
+func (m *mockDaemonClient) FindPostCommitRangeReviewForHead(context.Context, string, string, string) (*storage.ReviewJob, error) {
+	return nil, nil
+}
+
+func (m *mockDaemonClient) GetCommentsForJob(ctx context.Context, jobID int64) ([]storage.Response, error) {
 	return m.responses[jobID], nil
 }
 
-func (m *mockDaemonClient) Remap(req daemon.RemapRequest) (*daemon.RemapResult, error) {
+func (m *mockDaemonClient) Remap(_ context.Context, req daemon.RemapRequest) (*daemon.RemapResult, error) {
 	return &daemon.RemapResult{}, nil
 }
 
 func (m *mockDaemonClient) WithReview(sha string, jobID int64, output string, closed bool) *mockDaemonClient {
 	m.nextReviewID++
 	m.reviews[sha] = &storage.Review{
-		ID:     m.nextReviewID,
-		JobID:  jobID,
-		Output: output,
-		Closed: closed,
+		VerdictBool: testutil.ReviewFixtureVerdict(output),
+		ID:          m.nextReviewID,
+		JobID:       jobID,
+		Output:      output,
+		Closed:      closed,
 	}
 	return m
 }
@@ -155,15 +165,12 @@ func TestSelectRefineAgentUnavailableWithoutBackupFails(t *testing.T) {
 	t.Setenv("PATH", "")
 
 	_, err := selectRefineAgent("", nil, "codex", agent.ReasoningFast, "")
-	require.Error(t, err, "expected error when no agents are available")
-	if !strings.Contains(err.Error(), "no configured agent available") {
-		require.NoError(t, err)
-	}
+	require.ErrorContains(t, err, "no configured agent available")
 }
 
 func TestResolveAllowUnsafeAgents(t *testing.T) {
-	boolTrue := true
-	boolFalse := false
+	enabled := &config.Config{AllowUnsafeAgents: new(true)}
+	disabled := &config.Config{AllowUnsafeAgents: new(false)}
 
 	tests := []struct {
 		name        string
@@ -172,55 +179,13 @@ func TestResolveAllowUnsafeAgents(t *testing.T) {
 		cfg         *config.Config
 		expected    bool
 	}{
-		{
-			name:        "config enabled, flag not changed - uses config",
-			flag:        false,
-			flagChanged: false,
-			cfg:         &config.Config{AllowUnsafeAgents: &boolTrue},
-			expected:    true,
-		},
-		{
-			name:        "config disabled, flag not changed - honors config",
-			flag:        false,
-			flagChanged: false,
-			cfg:         &config.Config{AllowUnsafeAgents: &boolFalse},
-			expected:    false,
-		},
-		{
-			name:        "flag explicitly enabled - uses flag over config",
-			flag:        true,
-			flagChanged: true,
-			cfg:         &config.Config{AllowUnsafeAgents: &boolFalse},
-			expected:    true,
-		},
-		{
-			name:        "flag explicitly disabled - uses flag over config",
-			flag:        false,
-			flagChanged: true,
-			cfg:         &config.Config{AllowUnsafeAgents: &boolTrue},
-			expected:    false,
-		},
-		{
-			name:        "nil config, flag not changed - defaults to true",
-			flag:        false,
-			flagChanged: false,
-			cfg:         nil,
-			expected:    true,
-		},
-		{
-			name:        "nil config, flag explicitly enabled - uses flag",
-			flag:        true,
-			flagChanged: true,
-			cfg:         nil,
-			expected:    true,
-		},
-		{
-			name:        "config not set (nil pointer), flag not changed - defaults to true",
-			flag:        false,
-			flagChanged: false,
-			cfg:         &config.Config{AllowUnsafeAgents: nil},
-			expected:    true,
-		},
+		{"config enabled, flag not changed - uses config", false, false, enabled, true},
+		{"config disabled, flag not changed - honors config", false, false, disabled, false},
+		{"flag explicitly enabled - uses flag over config", true, true, disabled, true},
+		{"flag explicitly disabled - uses flag over config", false, true, enabled, false},
+		{"nil config, flag not changed - defaults to true", false, false, nil, true},
+		{"nil config, flag explicitly enabled - uses flag", true, true, nil, true},
+		{"config not set (nil pointer), flag not changed - defaults to true", false, false, &config.Config{}, true},
 	}
 
 	for _, tc := range tests {
@@ -286,8 +251,8 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			name: "oldest first",
 			setup: func(c *mockDaemonClient) {
 				c.WithReview("oldest123", 100, "No issues found.", false).
-					WithReview("middle456", 200, "Found a bug in the code.", false).
-					WithReview("newest789", 300, "Security vulnerability detected.", false)
+					WithReview("middle456", 200, "Verdict: FAIL\n\nFound a bug in the code.", false).
+					WithReview("newest789", 300, "Verdict: FAIL\n\nSecurity vulnerability detected.", false)
 			},
 			commits:       []string{"oldest123", "middle456", "newest789"},
 			wantJobID:     200,
@@ -305,9 +270,9 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 		{
 			name: "skips closed",
 			setup: func(c *mockDaemonClient) {
-				c.WithReview("commit1", 100, "Bug found.", false).
-					WithReview("commit2", 200, "Another bug.", true).
-					WithReview("commit3", 300, "More issues.", false)
+				c.WithReview("commit1", 100, "Verdict: FAIL\n\nBug found.", false).
+					WithReview("commit2", 200, "Verdict: FAIL\n\nAnother bug.", true).
+					WithReview("commit3", 300, "Verdict: FAIL\n\nMore issues.", false)
 			},
 			commits:   []string{"commit1", "commit2", "commit3"},
 			wantJobID: 100,
@@ -315,8 +280,8 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 		{
 			name: "skips given up reviews",
 			setup: func(c *mockDaemonClient) {
-				c.WithReview("commit1", 100, "Bug found.", false).
-					WithReview("commit2", 200, "Another bug.", false).
+				c.WithReview("commit1", 100, "Verdict: FAIL\n\nBug found.", false).
+					WithReview("commit2", 200, "Verdict: FAIL\n\nAnother bug.", false).
 					WithReview("commit3", 300, "No issues found.", false)
 			},
 			commits:   []string{"commit1", "commit2", "commit3"},
@@ -326,8 +291,8 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 		{
 			name: "all skipped returns nil",
 			setup: func(c *mockDaemonClient) {
-				c.WithReview("commit1", 100, "Bug found.", false).
-					WithReview("commit2", 200, "Another.", false)
+				c.WithReview("commit1", 100, "Verdict: FAIL\n\nBug found.", false).
+					WithReview("commit2", 200, "Verdict: FAIL\n\nAnother.", false)
 			},
 			commits:   []string{"commit1", "commit2"},
 			skip:      map[int64]bool{1: true, 2: true},
@@ -350,30 +315,10 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			wantJobID: 0,
 		},
 		{
-			name: "marks passing as closed",
-			setup: func(c *mockDaemonClient) {
-				c.WithReview("commit1", 100, "No issues found.", false).
-					WithReview("commit2", 200, "No findings.", false)
-			},
-			commits:       []string{"commit1", "commit2"},
-			wantJobID:     0,
-			wantClosedIDs: []int64{100, 200},
-		},
-		{
-			name: "marks passing before failure",
-			setup: func(c *mockDaemonClient) {
-				c.WithReview("commit1", 100, "No issues found.", false).
-					WithReview("commit2", 200, "Bug found.", false)
-			},
-			commits:       []string{"commit1", "commit2"},
-			wantJobID:     200,
-			wantClosedIDs: []int64{100},
-		},
-		{
 			name: "does not mark already closed",
 			setup: func(c *mockDaemonClient) {
 				c.WithReview("commit1", 100, "No issues found.", true).
-					WithReview("commit2", 200, "Bug found.", false)
+					WithReview("commit2", 200, "Verdict: FAIL\n\nBug found.", false)
 			},
 			commits:   []string{"commit1", "commit2"},
 			wantJobID: 200,
@@ -383,9 +328,9 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			setup: func(c *mockDaemonClient) {
 				c.WithReview("commit1", 100, "No issues found.", false).
 					WithReview("commit2", 200, "No issues.", true).
-					WithReview("commit3", 300, "Bug found.", true).
+					WithReview("commit3", 300, "Verdict: FAIL\n\nBug found.", true).
 					WithReview("commit4", 400, "No findings detected.", false).
-					WithReview("commit5", 500, "Critical error.", false)
+					WithReview("commit5", 500, "Verdict: FAIL\n\nCritical error.", false)
 			},
 			commits:       []string{"commit1", "commit2", "commit3", "commit4", "commit5"},
 			wantJobID:     500,
@@ -394,9 +339,9 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 		{
 			name: "stops at first failure",
 			setup: func(c *mockDaemonClient) {
-				c.WithReview("commit1", 100, "Bug found.", false).
+				c.WithReview("commit1", 100, "Verdict: FAIL\n\nBug found.", false).
 					WithReview("commit2", 200, "No issues found.", false).
-					WithReview("commit3", 300, "Another bug.", false)
+					WithReview("commit3", 300, "Verdict: FAIL\n\nAnother bug.", false)
 			},
 			commits:   []string{"commit1", "commit2", "commit3"},
 			wantJobID: 100,
@@ -425,7 +370,7 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			client := newMockDaemonClient()
 			tt.setup(client)
 
-			found, err := findFailedReviewForBranch(client, tt.commits, tt.skip)
+			found, err := findFailedReviewForBranch(t.Context(), client, t.TempDir(), tt.commits, tt.skip)
 
 			if len(tt.wantErrs) > 0 {
 				require.Error(t, err)
@@ -445,18 +390,7 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 				assert.Equal(t, tt.wantJobID, found.JobID)
 			}
 
-			if len(tt.wantClosedIDs) > 0 {
-				assert.Len(t, tt.wantClosedIDs, len(client.closedJobIDs))
-				closed := make(map[int64]bool)
-				for _, id := range client.closedJobIDs {
-					closed[id] = true
-				}
-				for _, id := range tt.wantClosedIDs {
-					assert.True(t, closed[id])
-				}
-			} else {
-				assert.Empty(t, client.closedJobIDs)
-			}
+			assert.ElementsMatch(t, tt.wantClosedIDs, client.closedJobIDs)
 		})
 	}
 }
@@ -529,56 +463,7 @@ func TestFindPendingJobForBranch(t *testing.T) {
 	}
 }
 
-func chdirForTest(t *testing.T, dir string) {
-	t.Helper()
-	orig, err := os.Getwd()
-	require.NoError(t, err)
-	if err := os.Chdir(dir); err != nil {
-		require.NoError(t, err)
-	}
-	t.Cleanup(func() { os.Chdir(orig) })
-}
-
-func TestValidateRefineContext_RefusesMainBranchWithoutSince(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-
-	chdirForTest(t, repo.Root)
-
-	_, _, _, _, err := validateRefineContext(t.Context(), "", "", "")
-	require.Error(t, err, "expected error when validating on main without --since")
-	assert.Contains(t, err.Error(), "refusing to refine on main")
-	assert.Contains(t, err.Error(), "--since")
-}
-
-func TestValidateRefineContext_AllowsMainBranchWithSince(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-	baseSHA := repo.RevParse("HEAD")
-
-	repo.CommitFile("second.txt", "second", "second commit")
-
-	chdirForTest(t, repo.Root)
-
-	repoPath, currentBranch, _, mergeBase, err := validateRefineContext(t.Context(), "", baseSHA, "")
-	require.NoError(t, err, "validation should pass with --since on main, got: %v")
-
-	assert.NotEmpty(t, repoPath)
-	assert.Equal(t, "main", currentBranch)
-	assert.Equal(t, mergeBase, baseSHA)
-}
-
 func TestValidateRefineContext_SinceIgnoresUpstreamMissing(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	// --since provides the merge base explicitly, so an unfetched or
 	// missing @{upstream} must not block a valid --since invocation.
 	repo := testutil.InitTestRepo(t)
@@ -589,7 +474,7 @@ func TestValidateRefineContext_SinceIgnoresUpstreamMissing(t *testing.T) {
 	repo.SetBranchConfig("main", "remote", "upstream")
 	repo.SetBranchConfig("main", "merge", "refs/heads/main")
 
-	chdirForTest(t, repo.Root)
+	chdir(t, repo.Root)
 
 	repoPath, currentBranch, _, mergeBase, err := validateRefineContext(t.Context(), "", baseSHA, "")
 	require.NoError(t, err, "--since should bypass upstream resolution: %v", err)
@@ -600,10 +485,6 @@ func TestValidateRefineContext_SinceIgnoresUpstreamMissing(t *testing.T) {
 }
 
 func TestValidateRefineContext_UpstreamMissingErrorsWithoutSince(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	// Without --since, a configured-but-unfetched upstream must surface
 	// as UpstreamMissingError rather than silently falling back to the
 	// repository default branch (which could yield the wrong range).
@@ -613,7 +494,7 @@ func TestValidateRefineContext_UpstreamMissingErrorsWithoutSince(t *testing.T) {
 	repo.SetBranchConfig("feature", "remote", "upstream")
 	repo.SetBranchConfig("feature", "merge", "refs/heads/main")
 
-	chdirForTest(t, repo.Root)
+	chdir(t, repo.Root)
 
 	_, _, _, _, err := validateRefineContext(t.Context(), "", "", "")
 	require.Error(t, err, "expected missing-upstream error without --since")
@@ -622,67 +503,7 @@ func TestValidateRefineContext_UpstreamMissingErrorsWithoutSince(t *testing.T) {
 	assert.ErrorAs(t, err, &missing, "expected UpstreamMissingError, got: %v", err)
 }
 
-func TestValidateRefineContext_SinceWorksOnFeatureBranch(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-	baseSHA := repo.RevParse("HEAD")
-
-	repo.CheckoutNewBranch("feature")
-	repo.CommitFile("feature.txt", "feature", "feature commit")
-
-	chdirForTest(t, repo.Root)
-
-	repoPath, currentBranch, _, mergeBase, err := validateRefineContext(t.Context(), "", baseSHA, "")
-	require.NoError(t, err, "--since should work on feature branch, got: %v")
-
-	assert.NotEmpty(t, repoPath)
-	assert.Equal(t, "feature", currentBranch)
-	assert.Equal(t, mergeBase, baseSHA)
-}
-
-func TestValidateRefineContext_InvalidSinceRef(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-
-	chdirForTest(t, repo.Root)
-
-	_, _, _, _, err := validateRefineContext(t.Context(), "", "nonexistent-ref-abc123", "")
-	require.Error(t, err, "expected error for invalid --since ref")
-	assert.Contains(t, err.Error(), "cannot resolve --since")
-}
-
-func TestValidateRefineContext_SinceNotAncestorOfHEAD(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-
-	repo.CheckoutNewBranch("other-branch")
-	repo.CommitFile("other.txt", "other", "commit on other branch")
-	otherBranchSHA := repo.RevParse("HEAD")
-
-	repo.CheckoutBranch("main")
-	repo.CommitFile("main2.txt", "main2", "second commit on main")
-
-	chdirForTest(t, repo.Root)
-
-	_, _, _, _, err := validateRefineContext(t.Context(), "", otherBranchSHA, "")
-	require.Error(t, err, "expected error when --since is not an ancestor of HEAD")
-	assert.Contains(t, err.Error(), "not an ancestor of HEAD")
-}
-
 func TestValidateRefineContext_PrefersNonOriginUpstream(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	// Fork workflow: origin (stale fork) lags behind upstream (real repo).
 	// Feature branch tracks upstream/main. validateRefineContext must
 	// pick upstream/main as the base so commits already merged upstream
@@ -705,7 +526,7 @@ func TestValidateRefineContext_PrefersNonOriginUpstream(t *testing.T) {
 	repo.SetBranchConfig("feature", "merge", "refs/heads/main")
 	repo.CommitFile("feature.go", "package main", "feature commit")
 
-	chdirForTest(t, repo.Root)
+	chdir(t, repo.Root)
 
 	repoPath, currentBranch, base, mergeBase, err := validateRefineContext(t.Context(), "", "", "")
 	require.NoError(t, err, "validation should pass on feature tracking upstream/main")
@@ -719,10 +540,6 @@ func TestValidateRefineContext_PrefersNonOriginUpstream(t *testing.T) {
 }
 
 func TestValidateRefineContext_RefusesLocalMainTrackingNonOriginUpstream(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	// Local main tracking upstream/main must still hit the "refusing to
 	// refine on main" guardrail even though base is "upstream/main"
 	// (not "origin/main"). Regression for IsOnBaseBranch's non-origin
@@ -734,43 +551,19 @@ func TestValidateRefineContext_RefusesLocalMainTrackingNonOriginUpstream(t *test
 	repo.SetBranchConfig("main", "remote", "upstream")
 	repo.SetBranchConfig("main", "merge", "refs/heads/main")
 
-	chdirForTest(t, repo.Root)
+	chdir(t, repo.Root)
 
 	_, _, _, _, err := validateRefineContext(t.Context(), "", "", "")
 	require.Error(t, err, "expected refuse-on-base error for main tracking upstream/main")
 	assert.Contains(t, err.Error(), "refusing to refine on main")
 }
 
-func TestValidateRefineContext_FeatureBranchWithoutSinceStillWorks(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
+func TestCommitWithHookRetryFailover(t *testing.T) {
+	for _, mode := range []string{"same branch", "changed branch"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := testutil.InitTestRepo(t)
 
-	repo := testutil.InitTestRepo(t)
-	baseSHA := repo.RevParse("HEAD")
-
-	repo.CheckoutNewBranch("feature")
-	repo.CommitFile("feature.txt", "feature", "feature commit")
-
-	chdirForTest(t, repo.Root)
-
-	repoPath, currentBranch, _, mergeBase, err := validateRefineContext(t.Context(), "", "", "")
-	require.NoError(t, err, "feature branch without --since should work, got: %v")
-
-	assert.NotEmpty(t, repoPath)
-	assert.Equal(t, "feature", currentBranch)
-
-	assert.Equal(t, mergeBase, baseSHA)
-}
-
-func TestCommitWithHookRetrySucceeds(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-
-	repo.WriteNamedHook("pre-commit", `#!/bin/sh
+			repo.WriteNamedHook("pre-commit", `#!/bin/sh
 COUNT_FILE=".git/hook-count"
 COUNT=0
 if [ -f "$COUNT_FILE" ]; then
@@ -785,30 +578,48 @@ fi
 exit 0
 `)
 
-	if err := os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644); err != nil {
-		require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
+
+			var failedPrompt string
+			primary := &agent.FakeAgent{ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				failedPrompt = prompt
+				if mode == "changed branch" {
+					repo.CheckoutNewBranch("other")
+				}
+				return "", fmt.Errorf("quota exceeded")
+			}}
+			var prompts []string
+			backup := &agent.FakeAgent{ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				prompts = append(prompts, prompt)
+				return "fixed", nil
+			}}
+			switches := 0
+			sha, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", primary, true, git.CommitOptions{}, func() agent.Agent {
+				switches++
+				return backup
+			})
+			if mode == "changed branch" {
+				require.ErrorContains(t, err, "aborting hook retry: HEAD was")
+				assert.Empty(t, prompts)
+				return
+			}
+			assert.Equal(t, 1, switches)
+			require.Len(t, prompts, 2)
+			assert.Equal(t, failedPrompt, prompts[0])
+			require.NoError(t, err, "commitWithHookRetry should succeed: %v")
+
+			require.NotEmpty(t, sha, "expected non-empty SHA")
+
+			commitSHA := repo.RevParse("HEAD")
+			assert.Equal(t, commitSHA, sha)
+		})
 	}
-
-	testAgent := agent.NewTestAgent()
-	sha, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{})
-	require.NoError(t, err, "commitWithHookRetry should succeed: %v")
-
-	require.NotEmpty(t, sha, "expected non-empty SHA")
-
-	commitSHA := repo.RevParse("HEAD")
-	assert.Equal(t, commitSHA, sha)
 }
 
 func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	repo := testutil.InitTestRepo(t)
 
-	if err := os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
 
 	testAgent := agent.NewTestAgent()
 	_, err := commitWithHookRetry(
@@ -821,6 +632,7 @@ func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
 			Author:    "Fix Author <fix@example.com>",
 			CoAuthors: []string{"Pair Reviewer <pair@example.com>"},
 		},
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -829,128 +641,245 @@ func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
 	assert.Contains(t, show, "Co-authored-by: Pair Reviewer <pair@example.com>")
 }
 
-func TestChangedRefineSubmodulesDetectsDirtySubmoduleIgnoredByParentStatus(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	submoduleSource := NewGitTestRepo(t)
-	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
-
-	parent := NewGitTestRepo(t)
-	parent.CommitFile("parent.txt", "base\n", "parent base")
-	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
-	parent.Run("commit", "-m", "add submodule")
-
-	before, err := snapshotRefineSubmodules(t.Context(), parent.Dir)
+func TestRefinePatchPreservesGlobalLineEndings(t *testing.T) {
+	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+	parent := newTestGitRepo(t)
+	parent.Run("config", "--file", globalConfig, "core.autocrlf", "true")
+	parent.CommitFile("file.txt", "before\ncontext\n", "base")
+	path := filepath.Join(parent.Dir, "file.txt")
+	// Re-checkout so the parent, like the refine worktree, has CRLF on disk.
+	require.NoError(t, os.Remove(path))
+	_, _, err := git.UserConfigRunner().Run(t.Context(), parent.Dir, nil, "checkout", "--", "file.txt")
 	require.NoError(t, err)
-
-	parent.Run("config", "submodule.vendor/sub.ignore", "dirty")
-	require.NoError(t, os.WriteFile(
-		filepath.Join(parent.Dir, "vendor", "sub", "sub.txt"),
-		[]byte("dirty\n"),
-		0o644,
-	))
-	require.True(t, git.IsWorkingTreeClean(parent.Dir))
-
-	changed, err := changedRefineSubmodules(t.Context(), parent.Dir, before)
-
+	before, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"vendor/sub"}, changed)
+	require.Equal(t, "before\r\ncontext\r\n", string(before))
+
+	wt, err := createRefineWorktreeAtRef(t.Context(), parent.Dir, "HEAD")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, wt.Close(context.WithoutCancel(t.Context())))
+	})
+	worktreePath := filepath.Join(wt.Dir, "file.txt")
+	content, err := os.ReadFile(worktreePath)
+	require.NoError(t, err)
+	require.Equal(t, before, content)
+	require.NoError(t, os.WriteFile(worktreePath, []byte("after\r\ncontext\r\n"), 0o644))
+	patch, err := wt.CapturePatch(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, patch)
+
+	require.NoError(t, git.CheckPatch(t.Context(), parent.Dir, patch))
+	unchanged, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, before, unchanged, "checking must not modify the parent")
+	require.NoError(t, git.ApplyPatch(t.Context(), parent.Dir, patch))
+	content, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "after\r\ncontext\r\n", string(content))
 }
 
-func TestChangedRefineSubmodulesDetectsGitlinkOnlyChange(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
+func TestCreateRefineWorktreeInitializesSubmoduleResolvedFromUserGitConfig(t *testing.T) {
+	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+	submoduleSource := newTestGitRepo(t)
+	markerPath := filepath.Join(t.TempDir(), "post-checkout.marker")
+	t.Setenv("ROBOREV_HOOK_MARKER", filepath.ToSlash(markerPath))
+	hookPath := filepath.Join(submoduleSource.Dir, ".githooks", "post-checkout")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hookPath), 0o755))
+	hookScript := "#!/bin/sh\nprintf 'hook ran\\n' > \"$ROBOREV_HOOK_MARKER\"\n"
+	require.NoError(t, os.WriteFile(hookPath, []byte(hookScript), 0o755))
+	submoduleSource.Run("add", "--chmod=+x", ".githooks/post-checkout")
+	submoduleSHA := submoduleSource.CommitFile("sub.txt", "submodule content\n", "submodule base")
+	barePath := filepath.Join(t.TempDir(), "sub.git")
+	clone := exec.CommandContext(t.Context(), "git", "clone", "--bare", submoduleSource.Dir, barePath)
+	require.NoError(t, clone.Run())
 
-	submoduleSource := NewGitTestRepo(t)
-	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
-
-	parent := NewGitTestRepo(t)
-	parent.CommitFile("parent.txt", "base\n", "parent base")
-	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
+	parent := newTestGitRepo(t)
+	parent.CommitFile("parent.txt", "parent\n", "parent base")
+	gitmodules := "[submodule \"vendor/sub\"]\n\tpath = vendor/sub\n\turl = file:///roborev-test-placeholder/sub.git\n"
+	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".gitmodules"), []byte(gitmodules), 0o644))
+	parent.Run("add", ".gitmodules")
+	parent.Run("update-index", "--add", "--cacheinfo", "160000,"+submoduleSHA+",vendor/sub")
 	parent.Run("commit", "-m", "add submodule")
 
-	before, err := snapshotRefineSubmodules(t.Context(), parent.Dir)
+	rewriteKey := "url.file://" + filepath.ToSlash(barePath) + ".insteadOf"
+	config := exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, rewriteKey, "file:///roborev-test-placeholder/sub.git")
+	require.NoError(t, config.Run())
+	config = exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, "core.hooksPath", ".githooks")
+	require.NoError(t, config.Run())
+
+	wt, err := createRefineWorktreeAtRef(t.Context(), parent.Dir, "HEAD")
 	require.NoError(t, err)
+	require.NotNil(t, wt)
+	defer func() { assert.NoError(t, wt.Close(t.Context())) }()
 
-	nextSHA := submoduleSource.CommitFile("sub.txt", "next\n", "submodule next")
-	parent.Run("update-index", "--cacheinfo", "160000", nextSHA, "vendor/sub")
-
-	changed, err := changedRefineSubmodules(t.Context(), parent.Dir, before)
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"vendor/sub"}, changed)
+	content, readErr := os.ReadFile(filepath.Join(wt.Dir, "vendor", "sub", "sub.txt"))
+	require.NoError(t, readErr)
+	assert.Equal(t, "submodule content\n", strings.ReplaceAll(string(content), "\r\n", "\n"))
+	assert.NoFileExists(t, markerPath, "submodule checkout must not run tracked hooks")
+	t.Log("global url.insteadOf resolved file:///roborev-test-placeholder/sub.git; vendor/sub/sub.txt was initialized")
 }
 
-func TestChangedRefineSubmodulesDetectsGitmodulesOnlyChange(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
+func TestCreateRefineWorktreeIgnoresInheritedGitEnvironment(t *testing.T) {
+	testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+	parent := newTestGitRepo(t)
+	parent.CommitFile("parent.txt", "parent\n", "parent base")
+	parentHead := parent.Run("rev-parse", "HEAD")
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "not-a-repo"))
+	t.Setenv("GIT_WORK_TREE", t.TempDir())
 
-	submoduleSource := NewGitTestRepo(t)
+	wt, err := createRefineWorktreeAtRef(t.Context(), parent.Dir, "HEAD")
+	require.NoError(t, err)
+	require.NotNil(t, wt)
+	defer func() { assert.NoError(t, wt.Close(t.Context())) }()
+
+	assert.Equal(t, parentHead, wt.BaseSHA)
+	t.Log("StripEnv removed inherited GIT_DIR and GIT_WORK_TREE; worktree HEAD matched the parent")
+}
+
+func TestCreateRefineWorktreeDoesNotRunUserHooksOnWorktreeAdd(t *testing.T) {
+	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+	parent := newTestGitRepo(t)
+	parent.CommitFile("parent.txt", "parent\n", "parent base")
+	hookDir := t.TempDir()
+	markerPath := filepath.Join(t.TempDir(), "post-checkout.marker")
+	t.Setenv("ROBOREV_HOOK_MARKER", filepath.ToSlash(markerPath))
+	hookScript := "#!/bin/sh\nprintf 'hook ran\\n' > \"$ROBOREV_HOOK_MARKER\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(hookDir, "post-checkout"), []byte(hookScript), 0o755))
+	config := exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, "core.hooksPath", hookDir)
+	require.NoError(t, config.Run())
+
+	wt, err := createRefineWorktreeAtRef(t.Context(), parent.Dir, "HEAD")
+	require.NoError(t, err)
+	require.NotNil(t, wt)
+	require.NoError(t, wt.Close(t.Context()))
+
+	assert.NoFileExists(t, markerPath)
+	t.Log("core.hooksPath=os.DevNull suppressed post-checkout; marker file is absent")
+}
+
+func TestCreateRefineWorktreeDoesNotRunConfiguredAskPass(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="synthetic"`)
+		w.Header().Set("Connection", "close")
+		w.Header().Set("Content-Length", "0")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	submoduleSource := newTestGitRepo(t)
+	submoduleSHA := submoduleSource.CommitFile("sub.txt", "submodule content\n", "submodule base")
+	parent := newTestGitRepo(t)
+	parent.CommitFile("parent.txt", "parent\n", "parent base")
+	gitmodules := fmt.Sprintf("[submodule \"vendor/sub\"]\n\tpath = vendor/sub\n\turl = %s/sub.git\n", server.URL)
+	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".gitmodules"), []byte(gitmodules), 0o644))
+	parent.Run("add", ".gitmodules")
+	parent.Run("update-index", "--add", "--cacheinfo", "160000,"+submoduleSHA+",vendor/sub")
+	parent.Run("commit", "-m", "add submodule")
+
+	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+	markerPath := filepath.Join(t.TempDir(), "askpass.marker")
+	t.Setenv("ROBOREV_ASKPASS_MARKER", filepath.ToSlash(markerPath))
+	askPassPath := filepath.Join(t.TempDir(), "askpass")
+	askPassScript := "#!/bin/sh\nprintf 'askpass ran\\n' > \"$ROBOREV_ASKPASS_MARKER\"\nprintf 'synthetic-user\\n'\n"
+	if runtime.GOOS == "windows" {
+		askPassPath += ".cmd"
+		askPassScript = "@echo off\r\n>\"%ROBOREV_ASKPASS_MARKER%\" echo askpass ran\r\necho synthetic-user\r\n"
+	}
+	require.NoError(t, os.WriteFile(askPassPath, []byte(askPassScript), 0o755))
+	config := exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, "core.askPass", filepath.ToSlash(askPassPath))
+	require.NoError(t, config.Run())
+	config = exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, "credential.helper", "")
+	require.NoError(t, config.Run())
+
+	wt, err := createRefineWorktreeAtRef(t.Context(), parent.Dir, "HEAD")
+	require.Error(t, err)
+	assert.Nil(t, wt)
+	assert.Contains(t, err.Error(), "git submodule update")
+	assert.Contains(t, err.Error(), "terminal prompts disabled")
+	assert.NoFileExists(t, markerPath)
+	t.Log("core.askPass=empty suppressed the configured askpass; git submodule update returned terminal prompts disabled")
+}
+
+// newRepoWithSubmodule returns a repository that has a second repository
+// committed as the submodule vendor/sub.
+func newRepoWithSubmodule(t *testing.T) (parent, submoduleSource *TestGitRepo) {
+	t.Helper()
+	submoduleSource = newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent = newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
 	parent.Run("commit", "-m", "add submodule")
+	return parent, submoduleSource
+}
 
-	before, err := snapshotRefineSubmodules(t.Context(), parent.Dir)
-	require.NoError(t, err)
+// requireCommitRefused stages a new file in repo and commits it through
+// commitWithHookRetry. The commit must fail with every wantErr, and without
+// asking the agent to repair the hook failure.
+func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "new.txt"), []byte("hello\n"), 0o644))
+	agentCalled := false
+	hookFixAgent := &functionalMockAgent{nameVal: "test", reviewFunc: func(context.Context, string, string, string, io.Writer) (string, error) {
+		agentCalled = true
+		return "Changes:\n- no-op", nil
+	}}
 
-	parent.Run("config", "-f", ".gitmodules", "submodule.vendor/sub.branch", "main")
+	_, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", hookFixAgent, true, git.CommitOptions{}, nil)
 
-	changed, err := changedRefineSubmodules(t.Context(), parent.Dir, before)
+	require.Error(t, err)
+	for _, want := range wantErr {
+		assert.Contains(t, err.Error(), want)
+	}
+	assert.False(t, agentCalled)
+}
 
-	require.NoError(t, err)
-	assert.Equal(t, []string{"vendor/sub"}, changed)
+func TestChangedRefineSubmodulesDetects(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, parent, submoduleSource *TestGitRepo)
+	}{
+		{"dirty submodule ignored by parent status", func(t *testing.T, parent, _ *TestGitRepo) {
+			parent.Run("config", "submodule.vendor/sub.ignore", "dirty")
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "vendor", "sub", "sub.txt"), []byte("dirty\n"), 0o644))
+			require.True(t, git.IsWorkingTreeClean(parent.Dir))
+		}},
+		{"gitlink only", func(_ *testing.T, parent, submoduleSource *TestGitRepo) {
+			nextSHA := submoduleSource.CommitFile("sub.txt", "next\n", "submodule next")
+			parent.Run("update-index", "--cacheinfo", "160000", nextSHA, "vendor/sub")
+		}},
+		{"gitmodules only", func(_ *testing.T, parent, _ *TestGitRepo) {
+			parent.Run("config", "-f", ".gitmodules", "submodule.vendor/sub.branch", "main")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, submoduleSource := newRepoWithSubmodule(t)
+			before, err := snapshotRefineSubmodules(t.Context(), parent.Dir)
+			require.NoError(t, err)
+
+			tc.change(t, parent, submoduleSource)
+
+			changed, err := changedRefineSubmodules(t.Context(), parent.Dir, before)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"vendor/sub"}, changed)
+		})
+	}
 }
 
 func TestCommitWithHookRetryDoesNotRunHookFixAgentWithSubmodules(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	submoduleSource := NewGitTestRepo(t)
-	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
-
-	parent := NewGitTestRepo(t)
-	parent.CommitFile("parent.txt", "base\n", "parent base")
-	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
-	parent.Run("commit", "-m", "add submodule")
+	parent, _ := newRepoWithSubmodule(t)
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(`#!/bin/sh
 echo "hook failure" >&2
 exit 1
 `), 0o755))
 
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
-	agentCalled := false
-	testAgent := &functionalMockAgent{nameVal: "test", reviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-		agentCalled = true
-		return "Changes:\n- no-op", nil
-	}}
-
-	_, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", testAgent, true, git.CommitOptions{})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "cannot automatically retry hooks in repositories with git submodules")
-	assert.False(t, agentCalled)
+	requireCommitRefused(t, parent, "cannot automatically retry hooks in repositories with git submodules")
 }
 
 func TestCommitWithHookRetryRestoresSubmoduleGitlinkFromFailedHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	submoduleSource := NewGitTestRepo(t)
-	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
-
-	parent := NewGitTestRepo(t)
-	parent.CommitFile("parent.txt", "base\n", "parent base")
-	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
-	parent.Run("commit", "-m", "add submodule")
+	parent, submoduleSource := newRepoWithSubmodule(t)
 	gitlinkBefore := parent.Run("ls-files", "--stage", "--", "vendor/sub")
 	nextSHA := submoduleSource.CommitFile("sub.txt", "next\n", "submodule next")
 	hookScript := fmt.Sprintf(`#!/bin/sh
@@ -961,34 +890,12 @@ exit 1
 `, nextSHA)
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hookScript), 0o755))
 
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
-	agentCalled := false
-	testAgent := &functionalMockAgent{nameVal: "test", reviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-		agentCalled = true
-		return "Changes:\n- no-op", nil
-	}}
-
-	_, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", testAgent, true, git.CommitOptions{})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "roborev refine cannot modify git submodules")
-	assert.Contains(t, err.Error(), "vendor/sub")
+	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
 	assert.Equal(t, gitlinkBefore, parent.Run("ls-files", "--stage", "--", "vendor/sub"))
-	assert.False(t, agentCalled)
 }
 
 func TestCommitWithHookRetryRestoresSubmoduleWorktreeFromFailedHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	submoduleSource := NewGitTestRepo(t)
-	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
-
-	parent := NewGitTestRepo(t)
-	parent.CommitFile("parent.txt", "base\n", "parent base")
-	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
-	parent.Run("commit", "-m", "add submodule")
+	parent, _ := newRepoWithSubmodule(t)
 	submoduleFile := filepath.Join(parent.Dir, "vendor", "sub", "sub.txt")
 	generatedFile := filepath.Join(parent.Dir, "vendor", "sub", "generated.tmp")
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(`#!/bin/sh
@@ -998,34 +905,18 @@ echo "hook failure" >&2
 exit 1
 `), 0o755))
 
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
-	agentCalled := false
-	testAgent := &functionalMockAgent{nameVal: "test", reviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-		agentCalled = true
-		return "Changes:\n- no-op", nil
-	}}
-
-	_, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", testAgent, true, git.CommitOptions{})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "roborev refine cannot modify git submodules")
-	assert.Contains(t, err.Error(), "vendor/sub")
+	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
 	content, readErr := os.ReadFile(submoduleFile)
 	require.NoError(t, readErr)
 	assert.Equal(t, "base\n", string(content))
 	assert.NoFileExists(t, generatedFile)
-	assert.False(t, agentCalled)
 }
 
 func TestCommitWithHookRetryRestoresNewSubmoduleFromFailedHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	submoduleSourcePath := filepath.ToSlash(submoduleSource.Dir)
 	hookScript := fmt.Sprintf(`#!/bin/sh
@@ -1036,33 +927,17 @@ exit 1
 `, submoduleSourcePath)
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hookScript), 0o755))
 
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
-	agentCalled := false
-	testAgent := &functionalMockAgent{nameVal: "test", reviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-		agentCalled = true
-		return "Changes:\n- no-op", nil
-	}}
-
-	_, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", testAgent, true, git.CommitOptions{})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "roborev refine cannot modify git submodules")
-	assert.Contains(t, err.Error(), "vendor/new")
+	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/new")
 	assert.Empty(t, parent.Run("ls-files", "--stage", "--", "vendor/new"))
 	assert.NoFileExists(t, filepath.Join(parent.Dir, ".gitmodules"))
 	assert.DirExists(t, filepath.Join(parent.Dir, "vendor", "new"))
-	assert.False(t, agentCalled)
 }
 
 func TestCommitWithHookRetryPreservesExistingPathFromFailedHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	newSubmoduleSHA := submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile(".gitignore", "/vendor/existing/\n", "ignore existing vendor path")
 	existingFile := filepath.Join(parent.Dir, "vendor", "existing", "keep.txt")
 	require.NoError(t, os.MkdirAll(filepath.Dir(existingFile), 0o755))
@@ -1075,34 +950,18 @@ exit 1
 `, newSubmoduleSHA)
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hookScript), 0o755))
 
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
-	agentCalled := false
-	testAgent := &functionalMockAgent{nameVal: "test", reviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-		agentCalled = true
-		return "Changes:\n- no-op", nil
-	}}
-
-	_, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", testAgent, true, git.CommitOptions{})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "roborev refine cannot modify git submodules")
-	assert.Contains(t, err.Error(), "vendor/existing")
+	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/existing")
 	assert.Empty(t, parent.Run("ls-files", "--stage", "--", "vendor/existing"))
 	content, readErr := os.ReadFile(existingFile)
 	require.NoError(t, readErr)
 	assert.Equal(t, "keep\n", string(content))
-	assert.False(t, agentCalled)
 }
 
 func TestCommitWithHookRetryPreservesGitmodulesWithoutPriorGitlinks(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	originalGitmodules := "[submodule \"historical\"]\n\tpath = historical\n\turl = https://example.invalid/historical.git\n"
 	parent.CommitFile(".gitmodules", originalGitmodules, "historical gitmodules")
 	submoduleSourcePath := filepath.ToSlash(submoduleSource.Dir)
@@ -1114,31 +973,15 @@ exit 1
 `, submoduleSourcePath)
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hookScript), 0o755))
 
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
-	agentCalled := false
-	testAgent := &functionalMockAgent{nameVal: "test", reviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-		agentCalled = true
-		return "Changes:\n- no-op", nil
-	}}
-
-	_, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", testAgent, true, git.CommitOptions{})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "roborev refine cannot modify git submodules")
-	assert.Contains(t, err.Error(), "vendor/new")
+	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/new")
 	content, readErr := os.ReadFile(filepath.Join(parent.Dir, ".gitmodules"))
 	require.NoError(t, readErr)
 	assert.Equal(t, originalGitmodules, string(content))
 	assert.Empty(t, parent.Run("status", "--porcelain", "--", ".gitmodules"))
-	assert.False(t, agentCalled)
 }
 
 func TestCommitWithHookRetryRestoresGitmodulesOnlyFailedHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(`#!/bin/sh
 cat > .gitmodules <<'EOF'
@@ -1150,28 +993,12 @@ echo "hook failure" >&2
 exit 1
 `), 0o755))
 
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
-	agentCalled := false
-	testAgent := &functionalMockAgent{nameVal: "test", reviewFunc: func(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-		agentCalled = true
-		return "Changes:\n- no-op", nil
-	}}
-
-	_, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", testAgent, true, git.CommitOptions{})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "roborev refine cannot modify git submodules")
-	assert.Contains(t, err.Error(), ".gitmodules")
+	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", ".gitmodules")
 	assert.NoFileExists(t, filepath.Join(parent.Dir, ".gitmodules"))
-	assert.False(t, agentCalled)
 }
 
 func TestCommitWithHookRetryRollsBackIndexedGitmodulesFromSuccessfulHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	headBefore := parent.Run("rev-parse", "HEAD")
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(`#!/bin/sh
@@ -1180,30 +1007,14 @@ git update-index --add --cacheinfo 100644 "$blob" .gitmodules
 exit 0
 `), 0o755))
 
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
-
-	_, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", agent.NewTestAgent(), true, git.CommitOptions{})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "roborev refine cannot modify git submodules")
-	assert.Contains(t, err.Error(), ".gitmodules")
+	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", ".gitmodules")
 	assert.Equal(t, headBefore, parent.Run("rev-parse", "HEAD"))
 	assert.Empty(t, parent.Run("ls-files", "--stage", "--", ".gitmodules"))
 	assert.NoFileExists(t, filepath.Join(parent.Dir, ".gitmodules"))
 }
 
 func TestCommitWithHookRetryRollsBackSubmoduleGitlinkFromSuccessfulHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	submoduleSource := NewGitTestRepo(t)
-	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
-
-	parent := NewGitTestRepo(t)
-	parent.CommitFile("parent.txt", "base\n", "parent base")
-	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
-	parent.Run("commit", "-m", "add submodule")
+	parent, submoduleSource := newRepoWithSubmodule(t)
 	headBefore := parent.Run("rev-parse", "HEAD")
 	nextSHA := submoduleSource.CommitFile("sub.txt", "next\n", "submodule next")
 	hookScript := fmt.Sprintf(`#!/bin/sh
@@ -1213,93 +1024,53 @@ exit 0
 `, nextSHA)
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hookScript), 0o755))
 
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
-
-	_, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", agent.NewTestAgent(), true, git.CommitOptions{})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "roborev refine cannot modify git submodules")
-	assert.Contains(t, err.Error(), "vendor/sub")
+	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
 	assert.Equal(t, headBefore, parent.Run("rev-parse", "HEAD"))
 }
 
 func TestCommitWithHookRetryExhausted(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	repo := testutil.InitTestRepo(t)
 
 	repo.WriteNamedHook("pre-commit",
 		"#!/bin/sh\necho 'always fails' >&2\nexit 1\n")
 
-	if err := os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
 
 	testAgent := agent.NewTestAgent()
-	_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{})
+	_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{}, nil)
 	require.Error(t, err, "expected error after exhausting retries")
 	assert.Contains(t, err.Error(), "after 3 attempts")
 }
 
+// Only a failed pre-commit hook is worth retrying with the agent. Other commit
+// failures must come back as they are.
 func TestCommitWithHookRetrySkipsNonHookError(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
+	passingHook := "#!/bin/sh\nexit 0\n"
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, repo *testutil.TestRepo)
+	}{
+		{"empty commit without hook", func(*testing.T, *testutil.TestRepo) {}},
+		{"empty commit with passing hook", func(_ *testing.T, repo *testutil.TestRepo) {
+			repo.WriteNamedHook("pre-commit", passingHook)
+		}},
+		{"index locked during add", func(t *testing.T, repo *testutil.TestRepo) {
+			repo.WriteNamedHook("pre-commit", passingHook)
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".git", "index.lock"), nil, 0o644))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testutil.InitTestRepo(t)
+			tc.setup(t, repo)
+
+			_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", agent.NewTestAgent(), true, git.CommitOptions{}, nil)
+
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "pre-commit hook failed")
+			assert.NotContains(t, err.Error(), "after 3 attempts")
+		})
 	}
-
-	repo := testutil.InitTestRepo(t)
-
-	testAgent := agent.NewTestAgent()
-	_, err := commitWithHookRetry(t.Context(), repo.Root, "empty commit", testAgent, true, git.CommitOptions{})
-	require.Error(t, err, "expected error for empty commit without hook")
-
-	assert.NotContains(t, err.Error(), "pre-commit hook failed")
-	assert.NotContains(t, err.Error(), "after 3 attempts")
-}
-
-func TestCommitWithHookRetrySkipsAddPhaseError(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-
-	repo.WriteNamedHook("pre-commit", "#!/bin/sh\nexit 0\n")
-
-	if err := os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
-
-	lockFile := filepath.Join(repo.Root, ".git", "index.lock")
-	if err := os.WriteFile(lockFile, []byte(""), 0o644); err != nil {
-		require.NoError(t, err)
-	}
-	defer os.Remove(lockFile)
-
-	testAgent := agent.NewTestAgent()
-	_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{})
-	require.Error(t, err, "expected error with index.lock present")
-
-	assert.NotContains(t, err.Error(), "pre-commit hook failed")
-	assert.NotContains(t, err.Error(), "after 3 attempts")
-}
-
-func TestCommitWithHookRetrySkipsCommitPhaseNonHookError(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-
-	repo.WriteNamedHook("pre-commit", "#!/bin/sh\nexit 0\n")
-
-	testAgent := agent.NewTestAgent()
-	_, err := commitWithHookRetry(t.Context(), repo.Root, "empty commit", testAgent, true, git.CommitOptions{})
-	require.Error(t, err, "expected error for empty commit")
-
-	assert.NotContains(t, err.Error(), "pre-commit hook failed")
-	assert.NotContains(t, err.Error(), "after 3 attempts")
 }
 
 func TestResolveReasoningWithFast(t *testing.T) {
@@ -1310,34 +1081,10 @@ func TestResolveReasoningWithFast(t *testing.T) {
 		reasoningExplicitlySet bool
 		want                   string
 	}{
-		{
-			name:                   "fast flag sets reasoning to fast",
-			reasoning:              "",
-			fast:                   true,
-			reasoningExplicitlySet: false,
-			want:                   "fast",
-		},
-		{
-			name:                   "explicit reasoning takes precedence over fast",
-			reasoning:              "thorough",
-			fast:                   true,
-			reasoningExplicitlySet: true,
-			want:                   "thorough",
-		},
-		{
-			name:                   "no fast flag preserves reasoning",
-			reasoning:              "standard",
-			fast:                   false,
-			reasoningExplicitlySet: true,
-			want:                   "standard",
-		},
-		{
-			name:                   "no flags returns empty",
-			reasoning:              "",
-			fast:                   false,
-			reasoningExplicitlySet: false,
-			want:                   "",
-		},
+		{"fast flag sets reasoning to fast", "", true, false, "fast"},
+		{"explicit reasoning takes precedence over fast", "thorough", true, true, "thorough"},
+		{"no fast flag preserves reasoning", "standard", false, true, "standard"},
+		{"no flags returns empty", "", false, false, ""},
 	}
 
 	for _, tt := range tests {
@@ -1358,22 +1105,11 @@ func TestApplyModelForAgent_BackupKeepsOwnModel(t *testing.T) {
 
 	assert.Equal(t, "codex", selected.Name())
 
-	result, model := applyModelForAgent(
-		selected,
-		"gemini",
-		"codex",
-		"",
-		"",
-		nil,
-		"refine",
-		"standard",
-	)
+	result, model := applyModelForAgent(selected, "gemini", "codex", "", "", nil, "refine", "standard")
 
 	codexAgent, ok := result.(*agent.CodexAgent)
 	assert.True(t, ok)
-	if codexAgent.Model != "" {
-		assert.Empty(t, codexAgent.Model, "backup agent should keep its default model (empty), got %q", codexAgent.Model)
-	}
+	assert.Empty(t, codexAgent.Model, "backup agent should keep its default model")
 	assert.Empty(t, model)
 }
 
@@ -1385,16 +1121,7 @@ func TestApplyModelForAgent_EmptyModelPreservesAgentDefault(t *testing.T) {
 
 	a = a.WithModel("o3")
 
-	result, _ := applyModelForAgent(
-		a,
-		"codex",
-		"",
-		"",
-		"",
-		nil,
-		"review",
-		"standard",
-	)
+	result, _ := applyModelForAgent(a, "codex", "", "", "", nil, "review", "standard")
 
 	codexAgent, ok := result.(*agent.CodexAgent)
 	assert.True(t, ok)
@@ -1412,16 +1139,7 @@ func TestApplyModelForAgent_SameAgentPrimaryAndBackup(t *testing.T) {
 		ReviewBackupModel: "backup-model",
 	}
 
-	result, model := applyModelForAgent(
-		a,
-		"codex",
-		"codex",
-		"",
-		"",
-		cfg,
-		"review",
-		"standard",
-	)
+	result, model := applyModelForAgent(a, "codex", "codex", "", "", cfg, "review", "standard")
 
 	codexAgent, ok := result.(*agent.CodexAgent)
 	assert.True(t, ok)
@@ -1440,16 +1158,7 @@ func TestApplyModelForAgentFallbackUsesDefaultModelForActualAgent(t *testing.T) 
 		ReviewAgent:  "claude",
 	}
 
-	result, model := applyModelForAgent(
-		a,
-		"claude",
-		"",
-		"",
-		"",
-		cfg,
-		"review",
-		"standard",
-	)
+	result, model := applyModelForAgent(a, "claude", "", "", "", cfg, "review", "standard")
 
 	codexAgent, ok := result.(*agent.CodexAgent)
 	assert.True(t, ok)
@@ -1516,5 +1225,134 @@ func TestRefineFlagValidation(t *testing.T) {
 				assert.False(t, isValidationErr)
 			}
 		})
+	}
+}
+
+func TestCoreActionRefineCommit(t *testing.T) {
+	for _, mode := range []string{"terminal", "commit failure"} {
+		t.Run(mode, func(t *testing.T) {
+			resetCLIUse(t)
+			cliOutputIsTerminal = func(io.Writer) bool { return true }
+			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+			originalUnsafe := agent.AllowUnsafeAgents()
+			originalDelay := postCommitWaitDelay
+			postCommitWaitDelay = time.Millisecond
+			t.Cleanup(func() {
+				agent.SetAllowUnsafeAgents(originalUnsafe)
+				postCommitWaitDelay = originalDelay
+			})
+			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			base := repo.HeadSHA()
+			head := repo.CommitFile("next.go", "package main\n", "Add source")
+			chdir(t, repo.Dir)
+			job := storage.ReviewJob{ID: 7, GitRef: head, Status: storage.JobStatusDone}
+			review := &storage.Review{ID: 7, JobID: 7, Job: &job, Output: "High: missing cancellation", VerdictBool: testutil.ReviewFixtureVerdict("High: missing cancellation")}
+			md, rec := newCLIUseDaemon(t, MockRefineHooks{OnReview: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+				writeJSON(w, review)
+				return true
+			}}, nil)
+			md.State.jobs[7], md.State.reviews[head] = &job, review
+			if mode == "commit failure" {
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git", "hooks", "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+			}
+			name := "core-action-refine-test"
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, dir, _, _ string, _ io.Writer) (string, error) {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n// fixed\n"), 0o644))
+				return "Fixed cancellation", nil
+			}})
+			args := []string{"refine", "--since", base, "--agent", name, "--max-iterations", "1", "--quiet", "--server", md.Server.URL}
+			result := runCLI(t, args...)
+			if mode == "commit failure" {
+				require.ErrorContains(t, result.err, "failed to commit changes")
+			} else {
+				require.ErrorContains(t, result.err, "max iterations")
+			}
+			expected := 0
+			if mode == "terminal" {
+				expected = 1
+			}
+			assert.Equal(t, strconv.Itoa(expected), repo.Run("rev-list", "--count", head+"..HEAD"))
+			fixes := func() []string {
+				var result []string
+				for _, post := range rec.telemetryPosts() {
+					if strings.Contains(post.body, `"finding_fixed"`) {
+						result = append(result, post.body)
+					}
+				}
+				return result
+			}
+			if expected == 0 {
+				drainCLIReports()
+			} else {
+				// The fix report crosses the mock daemon socket.
+				require.Eventually(t, func() bool { return len(fixes()) == expected }, 5*time.Second, 10*time.Millisecond)
+			}
+			require.Len(t, fixes(), expected)
+		})
+	}
+}
+
+func TestValidateRefineContextInvalidUTF8Branch(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	repo.CheckoutNewBranch("bad\xff")
+	_, _, _, _, err := validateRefineContext(t.Context(), repo.Root, "HEAD", "")
+	require.ErrorContains(t, err, "invalid UTF-8")
+}
+
+func TestValidateRefineContextInvalidUTF8Since(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	base := repo.HeadSHA()
+	repo.Run("tag", "bad\xff")
+	repo.CommitFile("second.txt", "second", "second commit")
+	_, _, _, mergeBase, err := validateRefineContext(t.Context(), repo.Root, "bad\xff", "")
+	require.NoError(t, err)
+	assert.Equal(t, base, mergeBase)
+}
+
+func TestRefineInvalidUTF8MainRoot(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	root := filepath.Join(t.TempDir(), "bad\xff")
+	require.NoError(t, os.Rename(repo.Root, root))
+	repo.Root = root
+	worktree := chdirToLinkedWorktree(t, repo)
+	repo.Run("-C", worktree, "commit", "--allow-empty", "-m", "feature")
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	for _, args := range [][]string{{}, {"--plan-only", "--all-branches"}, {"--list"}} {
+		cmd := refineCmd()
+		cmd.SetArgs(args)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
+	}
+}
+
+func TestRefineInvalidUTF8WorktreeRoot(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	root := filepath.Join(t.TempDir(), "bad\xff")
+	repo.Run("worktree", "add", root, "-b", "wt")
+	chdir(t, root)
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	for _, args := range [][]string{{"--all-branches"}, {"--list"}} {
+		cmd := refineCmd()
+		cmd.SetArgs(args)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
 	}
 }

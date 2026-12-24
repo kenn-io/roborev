@@ -1,7 +1,9 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
 type exportCIMetricsOpts struct {
@@ -42,12 +45,15 @@ next_cursor value from a previous export to resume strictly after that
 position. --cursor cannot be used with --since; --until and --limit still
 apply.
 
-Cursor tokens are opaque and versioned. Export documents include
-database_id; a cursor from a different database is rejected with exit code
-3 so callers can discard it and backfill. Panels finalized before outcome
-persistence existed are backfilled at startup from their retained jobs;
-rows whose jobs were deleted export with outcome "unknown" and null
-first_attempt_at.
+An empty --since or --until, or a --since later than --until, is an error.
+
+A cursor that can no longer resume exits with code 3: it is from another
+database, or its panel was removed or changed. Discard it and backfill with
+--since. Other cursor errors exit 1.
+
+Panels finalized before outcome persistence existed are backfilled at startup
+from their retained jobs; rows whose jobs were deleted export with outcome
+"unknown" and null first_attempt_at.
 
 Use --legacy to export the frozen pre-panel CI era instead: review jobs
 from before the database's first panel activity, grouped per
@@ -56,29 +62,31 @@ from before the database's first panel activity, grouped per
 an ongoing feed. Legacy cursors cannot be resumed against a non-legacy
 export, or vice versa.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
+				return err
+			}
+			if err := rejectEmptyExportValues(cmd, "since", "until"); err != nil {
+				return err
+			}
 			limitSet := cmd.Flags().Changed("limit")
 			if err := validateExportCIMetricsOpts(opts, limitSet); err != nil {
 				return usageErr(cmd, err)
 			}
 			if err := ensureDaemon(); err != nil {
-				return fmt.Errorf("daemon not running: %w", err)
+				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
 			doc, err := fetchAllExportCIMetrics(getDaemonEndpoint(), opts, limitSet)
 			if err != nil {
-				if errors.Is(err, errExportCursorDatabaseReset) {
-					return &exitError{code: exportReviewsCursorResetExitCode, cause: err}
-				}
-				return err
+				return exportCommandError(err)
 			}
-			enc := json.NewEncoder(cmd.OutOrStdout())
-			enc.SetIndent("", "  ")
-			return enc.Encode(doc)
+			enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
+			return json.MarshalEncode(enc, doc)
 		},
 	}
 	cmd.Flags().StringVar(&opts.format, "format", "json", "output format")
 	cmd.Flags().StringVar(&opts.since, "since", "", "inclusive posted_at lower bound (RFC3339 or YYYY-MM-DD)")
-	cmd.Flags().StringVar(&opts.until, "until", "", "exclusive posted_at upper bound (RFC3339 or YYYY-MM-DD)")
+	cmd.Flags().StringVar(&opts.until, "until", "", "posted_at upper bound (RFC3339 exclusive; YYYY-MM-DD includes that UTC day)")
 	cmd.Flags().StringVar(&opts.cursor, "cursor", "", "opaque next_cursor from a previous export; cannot be used with --since")
 	cmd.Flags().IntVar(&opts.limit, "limit", 0, "maximum number of panels to emit")
 	cmd.Flags().BoolVar(&opts.legacy, "legacy", false,
@@ -86,12 +94,21 @@ export, or vice versa.`),
 	return cmd
 }
 
+// rejectEmptyExportCursor stops an explicit empty --cursor, such as one read
+// from an empty checkpoint file, from exporting the full history.
+func rejectEmptyExportCursor(cmd *cobra.Command, cursor string) error {
+	if cursor == "" && cmd.Flags().Changed("cursor") {
+		return errors.New("invalid export cursor: empty value")
+	}
+	return nil
+}
+
 func validateExportCIMetricsOpts(opts exportCIMetricsOpts, limitSet bool) error {
 	if opts.format != "json" {
-		return fmt.Errorf("unsupported export format %q", opts.format)
+		return invalidValue(fmt.Errorf("unsupported export format %q", opts.format))
 	}
 	if limitSet && opts.limit <= 0 {
-		return fmt.Errorf("--limit must be greater than 0")
+		return invalidValue(fmt.Errorf("--limit must be greater than 0"))
 	}
 	if opts.cursor != "" && opts.since != "" {
 		return fmt.Errorf("--cursor cannot be used with --since; cursor already defines the resume position")
@@ -110,7 +127,7 @@ func fetchAllExportCIMetrics(ep daemon.DaemonEndpoint, opts exportCIMetricsOpts,
 		}
 		page, err := fetchExportCIMetricsPage(ep, opts, cursor, pageLimit)
 		if err != nil {
-			return nil, err
+			return nil, exportPageError(err, out != nil)
 		}
 		if out == nil {
 			copy := page
@@ -167,21 +184,20 @@ func fetchExportCIMetricsPage(ep daemon.DaemonEndpoint, opts exportCIMetricsOpts
 		params.Set("legacy", "true")
 	}
 
-	resp, err := ep.HTTPClient(30 * time.Second).Get(ep.BaseURL() + "/api/export/ci-metrics?" + params.Encode())
+	resp, err := ep.APIClient(30*time.Second).ExportCiMetricsRaw(context.Background(), nil, roborevclient.WithQuery(params))
 	if err != nil {
 		return daemon.ExportCIMetricsDocument{}, fmt.Errorf("failed to connect to daemon: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode == http.StatusConflict {
-			return daemon.ExportCIMetricsDocument{}, fmt.Errorf("%w: daemon returned %s: %s",
-				errExportCursorDatabaseReset, resp.Status, strings.TrimSpace(string(body)))
+		if err := exportCursorResponseError(resp.StatusCode, resp.Status, strings.TrimSpace(string(body))); err != nil {
+			return daemon.ExportCIMetricsDocument{}, err
 		}
 		return daemon.ExportCIMetricsDocument{}, fmt.Errorf("daemon returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 	var doc daemon.ExportCIMetricsDocument
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+	if err := json.UnmarshalRead(resp.Body, &doc); err != nil {
 		return daemon.ExportCIMetricsDocument{}, fmt.Errorf("failed to parse export response: %w", err)
 	}
 	return doc, nil

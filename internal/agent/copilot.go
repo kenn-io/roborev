@@ -1,91 +1,38 @@
 package agent
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"os/exec"
 	"strings"
-	"sync"
-)
-
-var (
-	copilotAllowAllToolsSupport      sync.Map
-	copilotStreamOffSupport          sync.Map
-	copilotJSONOutputSupport         sync.Map
-	copilotDisableBuiltInMCPsSupport sync.Map
 )
 
 var errNoCopilotJSON = errors.New("no valid copilot JSON events parsed from output")
 
-// copilotSupportsAllowAllTools checks whether the copilot binary supports
-// the --allow-all-tools flag needed for non-interactive tool approval.
-// Results are cached per command path.
+const copilotPlanningTools = "view,glob,grep,skill"
+
 func copilotSupportsAllowAllTools(ctx context.Context, command string) (bool, error) {
-	if cached, ok := copilotAllowAllToolsSupport.Load(command); ok {
-		return cached.(bool), nil
-	}
-	cmd := exec.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(cmd)
-	output, err := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), "--allow-all-tools")
-	if err != nil && !supported {
-		return false, fmt.Errorf("check %s --help: %w: %s", command, err, output)
-	}
-	copilotAllowAllToolsSupport.Store(command, supported)
-	return supported, nil
+	return probeHelpFlag(ctx, command, []string{"--help"}, "--allow-all-tools")
 }
 
-// copilotSupportsStreamOff checks whether the copilot binary supports
-// disabling streaming output so stdout remains pipe-capturable.
-// Results are cached per command path.
 func copilotSupportsStreamOff(ctx context.Context, command string) (bool, error) {
-	if cached, ok := copilotStreamOffSupport.Load(command); ok {
-		return cached.(bool), nil
-	}
-	cmd := exec.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(cmd)
-	output, err := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), "--stream")
-	if err != nil && !supported {
-		return false, fmt.Errorf("check %s --help: %w: %s", command, err, output)
-	}
-	copilotStreamOffSupport.Store(command, supported)
-	return supported, nil
+	return probeHelpFlag(ctx, command, []string{"--help"}, "--stream")
 }
 
 func copilotSupportsJSONOutput(ctx context.Context, command string) (bool, error) {
-	if cached, ok := copilotJSONOutputSupport.Load(command); ok {
-		return cached.(bool), nil
-	}
-	cmd := exec.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(cmd)
-	output, err := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), "--output-format")
-	if err != nil && !supported {
-		return false, fmt.Errorf("check %s --help: %w: %s", command, err, output)
-	}
-	copilotJSONOutputSupport.Store(command, supported)
-	return supported, nil
+	return probeHelpFlag(ctx, command, []string{"--help"}, "--output-format")
 }
 
 func copilotSupportsDisableBuiltInMCPs(ctx context.Context, command string) (bool, error) {
-	if cached, ok := copilotDisableBuiltInMCPsSupport.Load(command); ok {
-		return cached.(bool), nil
-	}
-	cmd := exec.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(cmd)
-	output, err := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), "--disable-builtin-mcps")
-	if err != nil && !supported {
-		return false, fmt.Errorf("check %s --help: %w: %s", command, err, output)
-	}
-	copilotDisableBuiltInMCPsSupport.Store(command, supported)
-	return supported, nil
+	return probeHelpFlag(ctx, command, []string{"--help"}, "--disable-builtin-mcps")
+}
+
+func copilotSupportsAvailableTools(ctx context.Context, command string) (bool, error) {
+	return probeHelpFlag(ctx, command, []string{"--help"}, "--available-tools")
 }
 
 // copilotReviewDenyTools lists tools denied in review mode to enforce read-only
@@ -104,82 +51,40 @@ var copilotReviewDenyTools = []string{
 	"shell(rm:*)",
 }
 
-// buildArgs constructs CLI arguments for a copilot invocation.
-// In review mode, destructive tools are denied. In agentic mode, all tools
-// are allowed without restriction.
-func (a *CopilotAgent) buildArgs(agenticMode bool) []string {
-	return a.commandArgs(agenticMode, true, true, true, true)
+var copilotDriver = &cliDriver{
+	name:           "copilot",
+	defaultCommand: "copilot",
+	commandLine: func(a *cliAgent, agentic, planning bool) string {
+		if planning {
+			return a.Command + " " + strings.Join(copilotPlanningArgs(a, true, true, true, true), " ")
+		}
+		return a.Command + " " + strings.Join(copilotCommandArgs(a, agentic, false, false, false, false), " ")
+	},
+	review: copilotReview,
 }
 
-// CopilotAgent runs code reviews using the GitHub Copilot CLI
-type CopilotAgent struct {
-	Command   string         // The copilot command to run (default: "copilot")
-	Model     string         // Model to use
-	Reasoning ReasoningLevel // Reasoning level (for future support)
-	Agentic   bool           // Whether agentic mode is enabled (controls --deny-tool flags)
+// NewCopilotAgent creates a new Copilot agent.
+func NewCopilotAgent(command string) *cliAgent {
+	return newCLIAgent(copilotDriver, command)
 }
 
-// NewCopilotAgent creates a new Copilot agent
-func NewCopilotAgent(command string) *CopilotAgent {
-	if command == "" {
-		command = "copilot"
+func copilotPlanningArgs(a *cliAgent, includePermissions, includeStreamOff, includeJSONOutput, includeDisableBuiltInMCPs bool) []string {
+	args := copilotCommandArgs(a, false, includePermissions, includeStreamOff, includeJSONOutput, includeDisableBuiltInMCPs)
+	return append(args, "--available-tools="+copilotPlanningTools)
+}
+
+func copilotReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, output io.Writer) (string, error) {
+	planningMode := planningReadOnly(ctx)
+	if planningMode {
+		supported, err := copilotSupportsAvailableTools(ctx, a.Command)
+		if err != nil {
+			return "", fmt.Errorf("check Copilot planning tool restrictions: %w", err)
+		}
+		if !supported {
+			return "", errors.New("copilot planning requires --available-tools support to keep the planner read-only")
+		}
 	}
-	return &CopilotAgent{Command: command, Reasoning: ReasoningStandard}
-}
-
-func (a *CopilotAgent) clone(opts ...agentCloneOption) *CopilotAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		"",
-		opts...,
-	)
-	return &CopilotAgent{
-		Command:   cfg.Command,
-		Model:     cfg.Model,
-		Reasoning: cfg.Reasoning,
-		Agentic:   cfg.Agentic,
-	}
-}
-
-// WithReasoning returns a copy of the agent with the model preserved (reasoning not yet supported).
-func (a *CopilotAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
-}
-
-// WithAgentic returns a copy of the agent configured for agentic mode.
-// In agentic mode, all tools are allowed without restriction. In review mode
-// (default), destructive tools are denied via --deny-tool flags.
-func (a *CopilotAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
-}
-
-// WithModel returns a copy of the agent configured to use the specified model.
-func (a *CopilotAgent) WithModel(model string) Agent {
-	if model == "" {
-		return a
-	}
-	return a.clone(withClonedModel(model))
-}
-
-func (a *CopilotAgent) Name() string {
-	return "copilot"
-}
-
-func (a *CopilotAgent) CommandName() string {
-	return a.Command
-}
-
-func (a *CopilotAgent) CommandLine() string {
-	agenticMode := a.Agentic || AllowUnsafeAgents()
-	args := a.commandArgs(agenticMode, false, false, false, false)
-	return a.Command + " " + strings.Join(args, " ")
-}
-
-func (a *CopilotAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-	agenticMode := a.Agentic || AllowUnsafeAgents()
+	agenticMode := effectiveAgentic(ctx, a.Agentic)
 
 	supportsAllowAllTools, err := copilotSupportsAllowAllTools(ctx, a.Command)
 	if err != nil {
@@ -201,49 +106,54 @@ func (a *CopilotAgent) Review(ctx context.Context, repoPath, commitSHA, prompt s
 		log.Printf("copilot: cannot detect --disable-builtin-mcps support: %v", err)
 	}
 
-	args := a.commandArgs(
-		agenticMode,
-		supportsAllowAllTools,
-		supportsStreamOff,
-		supportsJSONOutput,
-		supportsDisableBuiltInMCPs,
-	)
+	var args []string
+	if planningMode {
+		args = copilotPlanningArgs(a, supportsAllowAllTools, supportsStreamOff, supportsJSONOutput, supportsDisableBuiltInMCPs)
+	} else {
+		args = copilotCommandArgs(
+			a,
+			agenticMode,
+			supportsAllowAllTools,
+			supportsStreamOff,
+			supportsJSONOutput,
+			supportsDisableBuiltInMCPs,
+		)
+	}
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
-	cmd.Stdin = strings.NewReader(prompt)
-	cmd.Dir = repoPath
 	// copilot authenticates with a GitHub token, so it is exempt from the
 	// GitHub half of the forge credential strip (see forge_env.go).
-	tracker := configureSubprocess(cmd, withGitHubCredentials())
-
-	var stdout, stderr bytes.Buffer
-	if sw := newSyncWriter(output); sw != nil {
-		if supportsJSONOutput {
-			cmd.Stdout = &stdout
-		} else {
-			cmd.Stdout = io.MultiWriter(&stdout, sw)
-		}
-		cmd.Stderr = io.MultiWriter(&stderr, sw)
-	} else {
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-	}
-
-	if err := cmd.Run(); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return "", ctxErr
-		}
-		return "", fmt.Errorf("copilot failed: %w\nstderr: %s", err, stderr.String())
-	}
-
-	result := stdout.String()
+	res := runBufferedCLI(ctx, bufferedCLISpec{
+		Command:        a.Command,
+		Args:           args,
+		Dir:            repoPath,
+		Stdin:          strings.NewReader(prompt),
+		Output:         output,
+		StreamStdout:   !supportsJSONOutput,
+		StreamStderr:   true,
+		SubprocessOpts: []subprocessOption{withGitHubCredentials()},
+	})
+	result := res.Stdout
 	if supportsJSONOutput {
+		// Failed and canceled runs can still emit a session and partial response.
 		if sessionCapture, ok := output.(*SessionCaptureWriter); ok {
 			sessionCapture.capture([]byte(lineTerminated(result)))
 		}
+	}
+	if res.RunErr != nil {
+		if supportsJSONOutput {
+			writeCopilotReviewOutput(output, result)
+		}
+		if res.CtxErr != nil {
+			return result, res.CtxErr
+		}
+		return result, fmt.Errorf("copilot failed: %w\nstderr: %s", res.RunErr, res.Stderr)
+	}
+
+	if supportsJSONOutput {
 		parsed, parseErr := parseCopilotJSON(strings.NewReader(result))
 		if parseErr != nil && !errors.Is(parseErr, errNoCopilotJSON) {
-			return "", parseErr
+			writeCopilotReviewOutput(output, result)
+			return result, parseErr
 		}
 		if parsed != "" {
 			writeCopilotReviewOutput(output, parsed)
@@ -278,7 +188,8 @@ func writeCopilotReviewOutput(output io.Writer, text string) {
 	_, _ = sw.Write([]byte(lineTerminated(text)))
 }
 
-func (a *CopilotAgent) commandArgs(
+func copilotCommandArgs(
+	a *cliAgent,
 	agenticMode, includePermissions, includeStreamOff, includeJSONOutput, includeDisableBuiltInMCPs bool,
 ) []string {
 	args := []string{}
@@ -308,10 +219,10 @@ func (a *CopilotAgent) commandArgs(
 type copilotEvent struct {
 	Type string `json:"type"`
 	Data struct {
-		MessageID    string            `json:"messageId,omitempty"`
-		Content      string            `json:"content,omitempty"`
-		ToolCalls    []json.RawMessage `json:"toolCalls,omitempty"`
-		ToolRequests []json.RawMessage `json:"toolRequests,omitempty"`
+		MessageID    string           `json:"messageId,omitempty"`
+		Content      string           `json:"content,omitempty"`
+		ToolCalls    []jsontext.Value `json:"toolCalls,omitempty"`
+		ToolRequests []jsontext.Value `json:"toolRequests,omitempty"`
 	} `json:"data,omitempty"`
 }
 

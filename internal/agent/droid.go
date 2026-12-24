@@ -1,63 +1,28 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
 	"strings"
 )
 
-// DroidAgent runs code reviews using Factory's Droid CLI
-type DroidAgent struct {
-	Command   string         // The droid command to run (default: "droid")
-	Reasoning ReasoningLevel // Reasoning level for the agent
-	Agentic   bool           // Whether agentic mode is enabled (allow file edits)
+var droidDriver = &cliDriver{
+	name:           "droid",
+	defaultCommand: "droid",
+	commandLine: func(a *cliAgent, agentic, planning bool) string {
+		return a.Command + " " + strings.Join(droidBuildArgs(a, agentic, planning), " ")
+	},
+	review: droidReview,
 }
 
-// NewDroidAgent creates a new Droid agent with standard reasoning
-func NewDroidAgent(command string) *DroidAgent {
-	if command == "" {
-		command = "droid"
-	}
-	return &DroidAgent{Command: command, Reasoning: ReasoningStandard}
+// NewDroidAgent creates a new Droid agent with standard reasoning.
+func NewDroidAgent(command string) *cliAgent {
+	return newCLIAgent(droidDriver, command)
 }
 
-func (a *DroidAgent) clone(opts ...agentCloneOption) *DroidAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		"",
-		a.Reasoning,
-		a.Agentic,
-		"",
-		opts...,
-	)
-	return &DroidAgent{
-		Command:   cfg.Command,
-		Reasoning: cfg.Reasoning,
-		Agentic:   cfg.Agentic,
-	}
-}
-
-// WithReasoning returns a copy of the agent with the specified reasoning level
-func (a *DroidAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
-}
-
-// WithAgentic returns a copy of the agent configured for agentic mode.
-func (a *DroidAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
-}
-
-// WithModel returns the agent unchanged (model selection not supported for droid).
-func (a *DroidAgent) WithModel(model string) Agent {
-	return a
-}
-
-// droidReasoningEffort maps ReasoningLevel to droid-specific effort values
-func (a *DroidAgent) droidReasoningEffort() string {
-	switch a.Reasoning {
+func droidReasoningEffort(level ReasoningLevel) string {
+	switch level {
 	case ReasoningMaximum, ReasoningThorough, ReasoningHigh:
 		return "high"
 	case ReasoningMedium:
@@ -69,70 +34,54 @@ func (a *DroidAgent) droidReasoningEffort() string {
 	}
 }
 
-func (a *DroidAgent) Name() string {
-	return "droid"
-}
+func droidBuildArgs(a *cliAgent, agenticMode, planning bool) []string {
+	args := []string{"exec", "--tag", "roborev"}
 
-func (a *DroidAgent) CommandName() string {
-	return a.Command
-}
-
-func (a *DroidAgent) CommandLine() string {
-	agenticMode := a.Agentic || AllowUnsafeAgents()
-	args := a.buildArgs(agenticMode)
-	return a.Command + " " + strings.Join(args, " ")
-}
-
-func (a *DroidAgent) buildArgs(agenticMode bool) []string {
-	args := []string{"exec"}
-
-	// Set autonomy level based on agentic mode
-	if agenticMode {
-		args = append(args, "--auto", "medium")
-	} else {
-		args = append(args, "--auto", "low")
+	// Droid defaults to read-only. Even --auto low permits file edits.
+	if !planning {
+		if agenticMode {
+			args = append(args, "--auto", "medium")
+		} else {
+			args = append(args, "--auto", "low")
+		}
 	}
 
-	// Set reasoning effort if specified
-	if effort := a.droidReasoningEffort(); effort != "" {
+	if a.Model != "" {
+		args = append(args, "-m", a.Model)
+	}
+
+	if effort := droidReasoningEffort(a.Reasoning); effort != "" {
 		args = append(args, "--reasoning-effort", effort)
 	}
 
 	return args
 }
 
-func (a *DroidAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-	// Use agentic mode if either per-job setting or global setting enables it
-	agenticMode := a.Agentic || AllowUnsafeAgents()
+func droidReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, output io.Writer) (string, error) {
+	agenticMode := effectiveAgentic(ctx, a.Agentic)
 
-	args := a.buildArgs(agenticMode)
-
-	cmd := exec.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	cmd.Stdin = strings.NewReader(prompt)
-	tracker := configureSubprocess(cmd)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	if sw := newSyncWriter(output); sw != nil {
-		cmd.Stderr = io.MultiWriter(&stderr, sw)
-	} else {
-		cmd.Stderr = &stderr
-	}
-
-	if err := cmd.Run(); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return "", ctxErr
+	res := runBufferedCLI(ctx, bufferedCLISpec{
+		Command:      a.Command,
+		Args:         droidBuildArgs(a, agenticMode, planningReadOnly(ctx)),
+		Dir:          repoPath,
+		Stdin:        strings.NewReader(prompt),
+		Output:       output,
+		StreamStderr: true,
+	})
+	if res.RunErr != nil {
+		if output != nil {
+			_, _ = io.WriteString(output, res.Stdout)
 		}
-		return "", fmt.Errorf("droid failed: %w\nstderr: %s", err, stderr.String())
+		if res.CtxErr != nil {
+			return "", res.CtxErr
+		}
+		return "", fmt.Errorf("droid failed: %w\nstderr: %s", res.RunErr, res.Stderr)
 	}
 
-	result := stdout.String()
-	if len(result) == 0 {
+	if len(res.Stdout) == 0 {
 		return "No review output generated", nil
 	}
-
-	return result, nil
+	return res.Stdout, nil
 }
 
 func init() {

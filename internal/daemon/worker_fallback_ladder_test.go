@@ -1,91 +1,77 @@
 package daemon
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"testing"
-	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func TestWorkerFallbackLadderWalksOrderedTargetsAndSkipsCooldown(t *testing.T) {
-	t.Parallel()
-
-	db, err := storage.Open(t.TempDir() + "/reviews.db")
-	require.NoError(t, err)
-	defer db.Close()
-
-	repo, err := db.GetOrCreateRepo(t.TempDir())
-	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repo.ID, "abc1234", "author", "subject", time.Now())
-	require.NoError(t, err)
-
-	memberCfg, err := json.Marshal(config.ResolvedMember{
-		Name:     "pi-deepseek",
-		Agent:    "pi",
-		Provider: "cliproxyapi",
-		Model:    "deepseek-v4.1-flash",
-		Fallbacks: []config.FallbackTarget{
-			{Agent: "pi", Provider: "cliproxyapi", Model: "qwen3-235b-a22b-2507"},
-			{Agent: "pi", Provider: "cliproxyapi", Model: "free"},
-			{Agent: "opencode", Model: "shunkakinoki/free"},
-		},
-	})
-	require.NoError(t, err)
-
-	job, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:                repo.ID,
-		CommitID:              commit.ID,
-		GitRef:                "abc1234",
-		Agent:                 "pi",
-		Provider:              "cliproxyapi",
-		Model:                 "deepseek-v4.1-flash",
-		PanelRole:             storage.PanelRoleMember,
-		PanelName:             "full",
-		PanelMemberName:       "pi-deepseek",
-		PanelMemberConfigJSON: string(memberCfg),
-	})
-	require.NoError(t, err)
-
-	wp := &WorkerPool{
-		db:             db,
-		agentCooldowns: make(map[string]time.Time),
+func TestPanelFallbacksAfterQuota(t *testing.T) {
+	for _, role := range []string{storage.PanelRoleMember, storage.PanelRoleSynthesis} {
+		t.Run(role, func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			targets := []config.FallbackTarget{{Agent: "pi", Provider: "second", Model: "b"}, {Agent: "opencode", Model: "c"}, {Agent: "opencode", Model: "c"}}
+			run := uuid.New()
+			var opts storage.EnqueueOpts
+			if role == storage.PanelRoleSynthesis {
+				var err error
+				opts, err = panelSynthesisOpts(targetDescriptor{}, "full", run, config.SynthesisSpec{Agent: "pi", Model: "a", Fallbacks: targets, BackupAgent: "test"}, nil, config.DefaultConfig())
+				require.NoError(t, err)
+				opts.ClaimBlocked = false
+			} else {
+				raw, err := json.Marshal(config.ResolvedMember{Agent: "pi", Model: "a", Fallbacks: targets})
+				require.NoError(t, err)
+				opts = storage.EnqueueOpts{Agent: "pi", Model: "a", BackupAgent: "test", PanelRole: role, PanelMemberConfigJSON: string(raw)}
+			}
+			opts.RepoID, opts.GitRef = tc.Repo.ID, "abc1234"
+			job, err := tc.DB.EnqueueJob(opts)
+			require.NoError(t, err)
+			for i, want := range []config.FallbackTarget{targets[0], targets[1], {Agent: "test"}} {
+				claimed, err := tc.DB.ClaimJob(testWorkerID)
+				require.NoError(t, err)
+				require.NotNil(t, claimed)
+				tc.Pool.failOrRetryInnerLocked(testWorkerID, claimed, claimed.Agent, "quota", true, &agent.LimitClassification{Kind: agent.LimitKindQuota})
+				next, err := tc.DB.GetJobByID(job.ID)
+				require.NoError(t, err)
+				require.Equal(t, storage.JobStatusQueued, next.Status)
+				require.Equal(t, want, config.FallbackTarget{Agent: next.Agent, Provider: next.Provider, Model: next.Model})
+				assert.False(t, tc.Pool.jobCoolingDown(next, next.Agent))
+				snapshot := jobFallbacks(next)
+				require.NotNil(t, snapshot.Progress)
+				assert.Equal(t, []int{1, 2, 4}[i], snapshot.Progress.Next)
+				var rerun storage.EnqueueOpts
+				if role == storage.PanelRoleMember {
+					rerun = panelRerunMemberOpts(*next, run, "", nil, "")
+				} else {
+					rerun = panelRerunSynthesisOpts(next, run, "", nil, "")
+				}
+				assert.Equal(t, "pi", rerun.Agent)
+				assert.Equal(t, "a", rerun.Model)
+				assert.Empty(t, rerun.Provider)
+				assert.JSONEq(t, opts.PanelMemberConfigJSON, rerun.PanelMemberConfigJSON)
+			}
+			backup, err := tc.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			require.NotNil(t, backup)
+			assert.False(t, tc.Pool.tryFailoverLocked(testWorkerID, backup, backup.Agent))
+		})
 	}
+}
 
-	// Step 1: pi/deepseek -> pi/qwen (same harness, different model)
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	assert.Equal(t, job.ID, claimed.ID)
-	require.True(t, wp.tryFallbackLadderLocked("worker-1", claimed, "test", "boom"))
-
-	step1, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusQueued, step1.Status)
-	assert.Equal(t, "pi", step1.Agent)
-	assert.Equal(t, "cliproxyapi", step1.Provider)
-	assert.Equal(t, "qwen3-235b-a22b-2507", step1.Model)
-
-	// Step 2: cool down pi -> skips pi/free and jumps straight to opencode/free
-	wp.cooldownAgent("pi", time.Now().Add(10*time.Minute))
-	claimed2, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.NotNil(t, claimed2)
-	require.True(t, wp.tryFallbackLadderLocked("worker-1", claimed2, "quota", "429"))
-
-	step2, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusQueued, step2.Status)
-	assert.Equal(t, "opencode", step2.Agent)
-	assert.Equal(t, "", step2.Provider)
-	assert.Equal(t, "shunkakinoki/free", step2.Model)
-
-	// Step 3: ladder exhausted -> returns false
-	claimed3, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.NotNil(t, claimed3)
-	assert.False(t, wp.tryFallbackLadderLocked("worker-1", claimed3, "test", "boom"))
+func TestPanelFallbackValidation(t *testing.T) {
+	member := config.ResolvedMember{Name: "custom", Agent: "test", ReviewType: "custom", Fallbacks: []config.FallbackTarget{{Agent: "opencode"}}}
+	cfg := config.DefaultConfig()
+	_, _, _, _, err := resolvePanelMemberExecution(member, targetDescriptor{}, nil, cfg)
+	require.ErrorContains(t, err, "opencode")
+	_, _, _, _, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, member)
+	require.ErrorContains(t, err, "opencode")
+	member.ReviewType = "default"
+	require.NoError(t, validateMemberFallbacks(member, agent.WorkflowConfig{}))
 }

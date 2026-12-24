@@ -50,6 +50,138 @@ func (o *ListActivityRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// RecordAgentHookEventRequestOptions is the options needed to make a request to RecordAgentHookEvent.
+type RecordAgentHookEventRequestOptions struct {
+	Body *RecordAgentHookEventBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *RecordAgentHookEventRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *RecordAgentHookEventRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *RecordAgentHookEventRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *RecordAgentHookEventRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *RecordAgentHookEventRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// CompleteAgentHookFixRequestOptions is the options needed to make a request to CompleteAgentHookFix.
+type CompleteAgentHookFixRequestOptions struct {
+	Body *CompleteAgentHookFixBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *CompleteAgentHookFixRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *CompleteAgentHookFixRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *CompleteAgentHookFixRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *CompleteAgentHookFixRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *CompleteAgentHookFixRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// ResetAgentHookSessionsRequestOptions is the options needed to make a request to ResetAgentHookSessions.
+type ResetAgentHookSessionsRequestOptions struct {
+	Body *ResetAgentHookSessionsBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *ResetAgentHookSessionsRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ResetAgentHookSessionsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *ResetAgentHookSessionsRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ResetAgentHookSessionsRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *ResetAgentHookSessionsRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // SetAgentHookSnoozeRequestOptions is the options needed to make a request to SetAgentHookSnooze.
 type SetAgentHookSnoozeRequestOptions struct {
 	Body *SetAgentHookSnoozeBody
@@ -270,6 +402,50 @@ func (o *GetCostRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// DoctorAgentsRequestOptions is the options needed to make a request to DoctorAgents.
+type DoctorAgentsRequestOptions struct {
+	Query *DoctorAgentsQuery
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *DoctorAgentsRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *DoctorAgentsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *DoctorAgentsRequestOptions) GetQuery() (map[string]any, error) {
+	return runtime.AsMap[any](o.Query)
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *DoctorAgentsRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *DoctorAgentsRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // EnqueueJobRequestOptions is the options needed to make a request to EnqueueJob.
 type EnqueueJobRequestOptions struct {
 	Body *EnqueueJobBody
@@ -311,6 +487,59 @@ func (o *EnqueueJobRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *EnqueueJobRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// GetExperimentReportRequestOptions is the options needed to make a request to GetExperimentReport.
+type GetExperimentReportRequestOptions struct {
+	PathParams *GetExperimentReportPath
+	Query      *GetExperimentReportQuery
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *GetExperimentReportRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.PathParams != nil {
+		if v, ok := any(o.PathParams).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("PathParams", err)
+			}
+		}
+	}
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetExperimentReportRequestOptions) GetPathParams() (map[string]any, error) {
+	return runtime.AsMap[any](o.PathParams)
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetExperimentReportRequestOptions) GetQuery() (map[string]any, error) {
+	return runtime.AsMap[any](o.Query)
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetExperimentReportRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetExperimentReportRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
@@ -446,6 +675,50 @@ func (o *ExportReviewsRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// GoalReviewRequestOptions is the options needed to make a request to GoalReview.
+type GoalReviewRequestOptions struct {
+	Body *GoalReviewBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *GoalReviewRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GoalReviewRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *GoalReviewRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GoalReviewRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *GoalReviewRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // MarkJobAppliedRequestOptions is the options needed to make a request to MarkJobApplied.
 type MarkJobAppliedRequestOptions struct {
 	Body *MarkJobAppliedBody
@@ -575,6 +848,50 @@ func (o *CreateFixJobRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *CreateFixJobRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// GetJobInvocationsRequestOptions is the options needed to make a request to GetJobInvocations.
+type GetJobInvocationsRequestOptions struct {
+	Query *GetJobInvocationsQuery
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *GetJobInvocationsRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetJobInvocationsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetJobInvocationsRequestOptions) GetQuery() (map[string]any, error) {
+	return runtime.AsMap[any](o.Query)
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetJobInvocationsRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetJobInvocationsRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
@@ -939,6 +1256,534 @@ func (o *BatchJobsRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// KataCommentRequestOptions is the options needed to make a request to KataComment.
+type KataCommentRequestOptions struct {
+	Body *KataCommentBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *KataCommentRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *KataCommentRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *KataCommentRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *KataCommentRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *KataCommentRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// KataDiscussionRequestOptions is the options needed to make a request to KataDiscussion.
+type KataDiscussionRequestOptions struct {
+	Query *KataDiscussionQuery
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *KataDiscussionRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *KataDiscussionRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *KataDiscussionRequestOptions) GetQuery() (map[string]any, error) {
+	return runtime.AsMap[any](o.Query)
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *KataDiscussionRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *KataDiscussionRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// KataPublishRequestOptions is the options needed to make a request to KataPublish.
+type KataPublishRequestOptions struct {
+	Body *KataPublishBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *KataPublishRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *KataPublishRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *KataPublishRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *KataPublishRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *KataPublishRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// CleanJobLogsRequestOptions is the options needed to make a request to CleanJobLogs.
+type CleanJobLogsRequestOptions struct {
+	Body *CleanJobLogsBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *CleanJobLogsRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *CleanJobLogsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *CleanJobLogsRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *CleanJobLogsRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *CleanJobLogsRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// ConvertLegacyReviewsRequestOptions is the options needed to make a request to ConvertLegacyReviews.
+type ConvertLegacyReviewsRequestOptions struct {
+	Body *ConvertLegacyReviewsBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *ConvertLegacyReviewsRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ConvertLegacyReviewsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *ConvertLegacyReviewsRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ConvertLegacyReviewsRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *ConvertLegacyReviewsRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// ExportLegacyReviewsRequestOptions is the options needed to make a request to ExportLegacyReviews.
+type ExportLegacyReviewsRequestOptions struct {
+	Body *ExportLegacyReviewsBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *ExportLegacyReviewsRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ExportLegacyReviewsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *ExportLegacyReviewsRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ExportLegacyReviewsRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *ExportLegacyReviewsRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// ImportLegacyReviewRequestOptions is the options needed to make a request to ImportLegacyReview.
+type ImportLegacyReviewRequestOptions struct {
+	Body *ImportLegacyReviewBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *ImportLegacyReviewRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ImportLegacyReviewRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *ImportLegacyReviewRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ImportLegacyReviewRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *ImportLegacyReviewRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// ScanTokenUsageRequestOptions is the options needed to make a request to ScanTokenUsage.
+type ScanTokenUsageRequestOptions struct {
+	Body *ScanTokenUsageBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *ScanTokenUsageRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ScanTokenUsageRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *ScanTokenUsageRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ScanTokenUsageRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *ScanTokenUsageRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// EnqueueSuppliedPanelRequestOptions is the options needed to make a request to EnqueueSuppliedPanel.
+type EnqueueSuppliedPanelRequestOptions struct {
+	Body *EnqueueSuppliedPanelBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *EnqueueSuppliedPanelRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *EnqueueSuppliedPanelRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *EnqueueSuppliedPanelRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *EnqueueSuppliedPanelRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *EnqueueSuppliedPanelRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// StartPanelSynthesisRequestOptions is the options needed to make a request to StartPanelSynthesis.
+type StartPanelSynthesisRequestOptions struct {
+	Body *StartPanelSynthesisBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *StartPanelSynthesisRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *StartPanelSynthesisRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *StartPanelSynthesisRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *StartPanelSynthesisRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *StartPanelSynthesisRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// SchedulePostCommitRequestOptions is the options needed to make a request to SchedulePostCommit.
+type SchedulePostCommitRequestOptions struct {
+	Body *SchedulePostCommitBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *SchedulePostCommitRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *SchedulePostCommitRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *SchedulePostCommitRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *SchedulePostCommitRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *SchedulePostCommitRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// RebuttalRequestOptions is the options needed to make a request to Rebuttal.
+type RebuttalRequestOptions struct {
+	Body *RebuttalBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *RebuttalRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *RebuttalRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *RebuttalRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *RebuttalRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *RebuttalRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // RemapJobsRequestOptions is the options needed to make a request to RemapJobs.
 type RemapJobsRequestOptions struct {
 	Body *RemapJobsBody
@@ -1027,6 +1872,182 @@ func (o *ListReposRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// DeleteRepoRequestOptions is the options needed to make a request to DeleteRepo.
+type DeleteRepoRequestOptions struct {
+	Body *DeleteRepoBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *DeleteRepoRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *DeleteRepoRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *DeleteRepoRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *DeleteRepoRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *DeleteRepoRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// GetRepoRequestOptions is the options needed to make a request to GetRepo.
+type GetRepoRequestOptions struct {
+	Query *GetRepoQuery
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *GetRepoRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetRepoRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetRepoRequestOptions) GetQuery() (map[string]any, error) {
+	return runtime.AsMap[any](o.Query)
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetRepoRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetRepoRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// MergeReposRequestOptions is the options needed to make a request to MergeRepos.
+type MergeReposRequestOptions struct {
+	Body *MergeReposBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *MergeReposRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *MergeReposRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *MergeReposRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *MergeReposRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *MergeReposRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// MoveRepoRequestOptions is the options needed to make a request to MoveRepo.
+type MoveRepoRequestOptions struct {
+	Body *MoveRepoBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *MoveRepoRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *MoveRepoRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *MoveRepoRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *MoveRepoRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *MoveRepoRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // RegisterRepoRequestOptions is the options needed to make a request to RegisterRepo.
 type RegisterRepoRequestOptions struct {
 	Body *RegisterRepoBody
@@ -1068,6 +2089,50 @@ func (o *RegisterRepoRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *RegisterRepoRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// RenameRepoRequestOptions is the options needed to make a request to RenameRepo.
+type RenameRepoRequestOptions struct {
+	Body *RenameRepoBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *RenameRepoRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *RenameRepoRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *RenameRepoRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *RenameRepoRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *RenameRepoRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
@@ -1200,6 +2265,94 @@ func (o *CloseReviewRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *CloseReviewRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// MigrateReviewRequestOptions is the options needed to make a request to MigrateReview.
+type MigrateReviewRequestOptions struct {
+	Body *MigrateReviewBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *MigrateReviewRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *MigrateReviewRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *MigrateReviewRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *MigrateReviewRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *MigrateReviewRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// SearchReviewsRequestOptions is the options needed to make a request to SearchReviews.
+type SearchReviewsRequestOptions struct {
+	Query *SearchReviewsQuery
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *SearchReviewsRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *SearchReviewsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *SearchReviewsRequestOptions) GetQuery() (map[string]any, error) {
+	return runtime.AsMap[any](o.Query)
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *SearchReviewsRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *SearchReviewsRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
@@ -1423,6 +2576,182 @@ func (o *GetWebAnalyticsRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// AddWebRepositoryRequestOptions is the options needed to make a request to AddWebRepository.
+type AddWebRepositoryRequestOptions struct {
+	Body *AddWebRepositoryBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *AddWebRepositoryRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *AddWebRepositoryRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *AddWebRepositoryRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *AddWebRepositoryRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *AddWebRepositoryRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// SetWebRepositoryPausedRequestOptions is the options needed to make a request to SetWebRepositoryPaused.
+type SetWebRepositoryPausedRequestOptions struct {
+	Body *SetWebRepositoryPausedBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *SetWebRepositoryPausedRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *SetWebRepositoryPausedRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *SetWebRepositoryPausedRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *SetWebRepositoryPausedRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *SetWebRepositoryPausedRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// RemoveWebRepositoryRequestOptions is the options needed to make a request to RemoveWebRepository.
+type RemoveWebRepositoryRequestOptions struct {
+	Body *RemoveWebRepositoryBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *RemoveWebRepositoryRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *RemoveWebRepositoryRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *RemoveWebRepositoryRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *RemoveWebRepositoryRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *RemoveWebRepositoryRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// ReviewWebRepositoryRequestOptions is the options needed to make a request to ReviewWebRepository.
+type ReviewWebRepositoryRequestOptions struct {
+	Body *ReviewWebRepositoryBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *ReviewWebRepositoryRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ReviewWebRepositoryRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *ReviewWebRepositoryRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ReviewWebRepositoryRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *ReviewWebRepositoryRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // GetReviewProjectionRequestOptions is the options needed to make a request to GetReviewProjection.
 type GetReviewProjectionRequestOptions struct {
 	Query *GetReviewProjectionQuery
@@ -1552,6 +2881,50 @@ func (o *LoginWebSessionRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *LoginWebSessionRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// PutWebSettingsRequestOptions is the options needed to make a request to PutWebSettings.
+type PutWebSettingsRequestOptions struct {
+	Body *PutWebSettingsBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *PutWebSettingsRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *PutWebSettingsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *PutWebSettingsRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *PutWebSettingsRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *PutWebSettingsRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 

@@ -66,16 +66,16 @@ func TestResolveBackupClassifyModel(t *testing.T) {
 
 func TestResolveClassifyAgent(t *testing.T) {
 	t.Run("explicit CLI agent takes precedence", func(t *testing.T) {
-		agent, err := ResolveClassifyAgent("claude-3-opus", "/tmp/repo", nil)
+		agent, err := ResolveClassifyAgent("claude-3-opus", "/tmp/repo", &Config{ClassifyAgent: "global-agent"})
 		require.NoError(t, err)
 		assert.Equal(t, "claude-3-opus", agent)
 	})
 
-	t.Run("falls back to repo config", func(t *testing.T) {
+	t.Run("falls back to repo config over global", func(t *testing.T) {
 		testDir := t.TempDir()
 		writeRepoConfigStr(t, testDir, `classify_agent = "gemini"`)
 
-		agent, err := ResolveClassifyAgent("", testDir, nil)
+		agent, err := ResolveClassifyAgent("", testDir, &Config{ClassifyAgent: "global-agent"})
 		require.NoError(t, err)
 		assert.Equal(t, "gemini", agent)
 	})
@@ -90,39 +90,39 @@ func TestResolveClassifyAgent(t *testing.T) {
 		assert.Equal(t, "global-agent", agent)
 	})
 
-	t.Run("defaults to constant", func(t *testing.T) {
+	t.Run("defaults to claude-code", func(t *testing.T) {
 		agent, err := ResolveClassifyAgent("", "/tmp/nonexistent", nil)
 		require.NoError(t, err)
-		assert.Equal(t, DefaultClassifyAgent, agent)
+		assert.Equal(t, "claude-code", agent)
 	})
 }
 
 func TestResolveClassifyReasoning(t *testing.T) {
 	t.Run("explicit CLI reasoning takes precedence", func(t *testing.T) {
-		reasoning := ResolveClassifyReasoning("thorough", "/tmp/repo", nil)
+		reasoning := ResolveClassifyReasoning("thorough", "/tmp/repo", &Config{ClassifyReasoning: "standard"})
 		assert.Equal(t, "thorough", reasoning)
 	})
 
-	t.Run("falls back to repo config", func(t *testing.T) {
+	t.Run("falls back to repo config over global", func(t *testing.T) {
 		testDir := t.TempDir()
 		writeRepoConfigStr(t, testDir, `classify_reasoning = "medium"`)
 
-		reasoning := ResolveClassifyReasoning("", testDir, nil)
+		reasoning := ResolveClassifyReasoning("", testDir, &Config{ClassifyReasoning: "thorough"})
 		assert.Equal(t, "medium", reasoning)
 	})
 
 	t.Run("falls back to global config", func(t *testing.T) {
 		globalCfg := &Config{
-			ClassifyReasoning: "fast",
+			ClassifyReasoning: "thorough",
 		}
 
 		reasoning := ResolveClassifyReasoning("", "/tmp/nonexistent", globalCfg)
-		assert.Equal(t, "fast", reasoning)
+		assert.Equal(t, "thorough", reasoning)
 	})
 
 	t.Run("defaults to fast", func(t *testing.T) {
 		reasoning := ResolveClassifyReasoning("", "/tmp/nonexistent", nil)
-		assert.Equal(t, DefaultClassifyReasoning, reasoning)
+		assert.Equal(t, "fast", reasoning)
 	})
 }
 

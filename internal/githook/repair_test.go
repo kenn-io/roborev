@@ -3,7 +3,9 @@ package githook
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"testing"
 
@@ -17,6 +19,32 @@ func writeExecutableFile(t *testing.T, path string) string {
 	t.Helper()
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755))
 	return path
+}
+
+func TestRepairTestsLeaveEnclosingHooksUnchanged(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	hooks := map[string]string{
+		hookPostCommit:  GeneratePostCommitWithBinary("old-roborev"),
+		hookPostRewrite: GeneratePostRewriteWithBinary("old-roborev"),
+		hookPrePush:     GeneratePrePushWithBinary("old-roborev"),
+	}
+	for name, hook := range hooks {
+		repo.WriteNamedHook(name, hook)
+	}
+	tmpDir := filepath.Join(repo.Root, "tmp")
+	require.NoError(t, os.Mkdir(tmpDir, 0o755))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), exe, "-test.v", "-test.run=^TestRepairRepoHooks$")
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir)
+	output, err := cmd.CombinedOutput()
+	assert.Regexp(t, `--- (PASS|FAIL): TestRepairRepoHooks/not_a_git_repo`, string(output))
+	for name, hook := range hooks {
+		content, err := os.ReadFile(repo.GetHookPath(name))
+		require.NoError(t, err)
+		assert.Equal(t, hook, string(content), name)
+	}
+	require.NoError(t, err, "%s", output)
 }
 
 func TestRepairRepoHooks(t *testing.T) {
@@ -71,7 +99,9 @@ func TestRepairRepoHooks(t *testing.T) {
 
 	t.Run("not a git repo", func(t *testing.T) {
 		t.Parallel()
-		found, err := RepairRepoHooks(t.Context(), t.TempDir(), writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
+		dir := t.TempDir()
+		testutil.NonGitDir(t, dir)
+		found, err := RepairRepoHooks(t.Context(), dir, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
 		require.NoError(t, err)
 		assert.False(t, found)
 	})
@@ -133,13 +163,13 @@ func TestHookBinaryStale(t *testing.T) {
 	})
 }
 
-func TestHooksDirInsideGitDir(t *testing.T) {
+func TestHooksInsideGitDir(t *testing.T) {
 	t.Parallel()
 
 	t.Run("default hooks dir is inside git dir", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
-		inside, err := HooksDirInsideGitDir(t.Context(), repo.Root)
+		inside, err := HooksInsideGitDir(t.Context(), repo.Root)
 		require.NoError(t, err)
 		assert.True(t, inside)
 	})
@@ -149,7 +179,7 @@ func TestHooksDirInsideGitDir(t *testing.T) {
 		repo := testutil.NewTestRepo(t)
 		require.NoError(t, os.MkdirAll(filepath.Join(repo.Root, ".githooks"), 0o755))
 		repo.Run("config", "core.hooksPath", ".githooks")
-		inside, err := HooksDirInsideGitDir(t.Context(), repo.Root)
+		inside, err := HooksInsideGitDir(t.Context(), repo.Root)
 		require.NoError(t, err)
 		assert.False(t, inside)
 	})
@@ -159,7 +189,7 @@ func TestHooksDirInsideGitDir(t *testing.T) {
 		repo := testutil.NewTestRepo(t)
 		external := t.TempDir()
 		repo.Run("config", "core.hooksPath", external)
-		inside, err := HooksDirInsideGitDir(t.Context(), repo.Root)
+		inside, err := HooksInsideGitDir(t.Context(), repo.Root)
 		require.NoError(t, err)
 		assert.False(t, inside)
 	})
@@ -171,7 +201,7 @@ func TestHooksDirInsideGitDir(t *testing.T) {
 		wtDir := filepath.Join(t.TempDir(), "wt")
 		repo.Run("worktree", "add", wtDir, "hooks-wt")
 
-		inside, err := HooksDirInsideGitDir(t.Context(), wtDir)
+		inside, err := HooksInsideGitDir(t.Context(), wtDir)
 		require.NoError(t, err)
 		assert.True(t, inside)
 	})
@@ -185,7 +215,7 @@ func TestHooksDirInsideGitDir(t *testing.T) {
 		wtDir := filepath.Join(t.TempDir(), "wt")
 		repo.Run("worktree", "add", wtDir, "hooks-wt")
 
-		inside, err := HooksDirInsideGitDir(t.Context(), wtDir)
+		inside, err := HooksInsideGitDir(t.Context(), wtDir)
 		require.NoError(t, err)
 		assert.False(t, inside, "hooks dir resolves into the main worktree and must not be daemon-writable")
 	})
@@ -202,14 +232,83 @@ func TestHooksDirInsideGitDir(t *testing.T) {
 		require.NoError(t, os.RemoveAll(hooksDir))
 		require.NoError(t, os.Symlink(target, hooksDir))
 
-		inside, err := HooksDirInsideGitDir(t.Context(), repo.Root)
+		inside, err := HooksInsideGitDir(t.Context(), repo.Root)
 		require.NoError(t, err)
 		assert.False(t, inside, "symlinked hooks dir escapes the git dir into the worktree")
 	})
 
 	t.Run("not a git repo returns error", func(t *testing.T) {
 		t.Parallel()
-		_, err := HooksDirInsideGitDir(t.Context(), t.TempDir())
+		dir := t.TempDir()
+		testutil.NonGitDir(t, dir)
+		_, err := HooksInsideGitDir(t.Context(), dir)
 		assert.Error(t, err)
 	})
+}
+
+func TestIgnoredHooksWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope, script string
+		linked, warn        bool
+	}{
+		{"local absolute", "local", "", false, false},
+		{"tracked relative", "local", "", true, false},
+		{"global relative", "global", "", true, true},
+		{"global invokes roborev", "global", "roborev post-commit", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+			repo := testutil.NewTestRepoWithCommit(t)
+			root := repo.Root
+			path := t.TempDir()
+			if tc.linked {
+				path = ".githooks"
+				repo.WriteFile(".githooks/post-commit", "#!/bin/sh\nexit 0\n")
+				repo.RunGit("add", ".githooks")
+				repo.RunGit("commit", "-m", "Track hook")
+				root = filepath.Join(t.TempDir(), "linked")
+				repo.RunGit("worktree", "add", "--detach", root)
+			}
+			installed := repo.HooksDir
+			switch tc.scope {
+			case "local":
+				repo.RunGit("config", "--local", "core.hooksPath", path)
+				installed = path
+				if tc.linked {
+					installed = filepath.Join(root, path)
+				}
+			case "global":
+				repo.RunGit("config", "--file", cfg, "core.hooksPath", path)
+				assert.Empty(t, IgnoredHooksWarning(t.Context(), root))
+				if tc.script != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(path, "post-commit"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755))
+				}
+			}
+			require.NoError(t, os.MkdirAll(installed, 0o755))
+			hook := filepath.Join(installed, "post-commit")
+			require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nroborev review HEAD\n"), 0o755))
+			require.NoError(t, os.Chmod(hook, 0o755))
+			warning := IgnoredHooksWarning(t.Context(), root)
+			if tc.warn {
+				// Git resolves symlinks in the hooks directory, but -C keeps the supplied root.
+				installed, err := filepath.EvalSymlinks(installed)
+				require.NoError(t, err)
+				assert.Contains(t, warning, "Reviews may not run")
+				assert.Regexp(t, fmt.Sprintf(`git -C ["']?%s["']? config --local core\.hooksPath ["']?%s["']?`, regexp.QuoteMeta(root), regexp.QuoteMeta(installed)), warning)
+			} else {
+				assert.Empty(t, warning)
+			}
+		})
+	}
+}
+
+func TestHooksPathCommand(t *testing.T) {
+	assert.Equal(t, `git -C "C:\my repo" config --local core.hooksPath "C:\my repo\hooks"`,
+		hooksPathCommand("windows", `C:\my repo`, `C:\my repo\hooks`))
+	assert.Equal(t, `& 'git' '-C' 'C:\$repo' 'config' '--local' 'core.hooksPath' 'C:\hooks'`,
+		hooksPathCommand("windows", `C:\$repo`, `C:\hooks`))
+	assert.Equal(t, "& 'git' '-C' 'C:\\repo' 'config' '--local' 'core.hooksPath' 'C:\\a`b'",
+		hooksPathCommand("windows", `C:\repo`, "C:\\a`b"))
+	assert.Equal(t, `git -C '/src/$repo' config --local core.hooksPath '/src/$repo/hooks'`,
+		hooksPathCommand("linux", "/src/$repo", "/src/$repo/hooks"))
 }

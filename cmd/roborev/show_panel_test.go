@@ -11,33 +11,37 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// TestFetchPanelMembersRequestsFullRun verifies show requests the full member
-// list (limit=0) so a panel with >=50 rows is not truncated, and that the
-// synthesis row is filtered out of the returned members.
-func TestFetchPanelMembersRequestsFullRun(t *testing.T) {
+// TestFetchPanelRunRequestsFullRun verifies show requests the full run
+// (limit=0) so a panel with >=50 rows is not truncated, and that the
+// synthesis row is returned apart from the members.
+func TestFetchPanelRunRequestsFullRun(t *testing.T) {
 	assert := assert.New(t)
+	runUUID := testUUID("run-uuid-1")
 	var gotLimit, gotPanelRun string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("/api/jobs", r.URL.Path)
+		assert.Equal("true", r.URL.Query().Get("omit_stats"))
 		gotLimit = r.URL.Query().Get("limit")
 		gotPanelRun = r.URL.Query().Get("panel_run")
-		writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{
+		writeJobs(w, []storage.ReviewJob{
 			{ID: 41, PanelRole: storage.PanelRoleMember, PanelMemberIndex: 1},
 			{ID: 40, PanelRole: storage.PanelRoleMember, PanelMemberIndex: 0},
 			{ID: 99, PanelRole: storage.PanelRoleSynthesis},
-		}})
+		})
 	}))
 	defer server.Close()
 
-	members, err := fetchPanelMembers(server.Client(), server.URL, "run-uuid-1")
+	members, synthesis, err := fetchPanelRun(t.Context(), server.Client(), server.URL, runUUID)
 	require.NoError(t, err)
 
 	assert.Equal("0", gotLimit, "show must request the full run (limit=0)")
-	assert.Equal("run-uuid-1", gotPanelRun)
+	assert.Equal(runUUID.String(), gotPanelRun) //nolint:forbidigo // HTTP query text boundary.
 	// Synthesis row excluded; members ordered by panel_member_index.
 	require.Len(t, members, 2)
 	assert.Equal(int64(40), members[0].ID)
 	assert.Equal(int64(41), members[1].ID)
+	require.NotNil(t, synthesis)
+	assert.Equal(int64(99), synthesis.ID)
 }
 
 func sampleMembers() []storage.ReviewJob {
@@ -51,9 +55,10 @@ func sampleMembers() []storage.ReviewJob {
 func TestBuildShowPanelBlock(t *testing.T) {
 	assert := assert.New(t)
 
-	block := buildShowPanelBlock(99, "run-uuid-1", "branch_final", sampleMembers())
+	runUUID := testUUID("run-uuid-1")
+	block := buildShowPanelBlock(99, runUUID, "branch_final", sampleMembers())
 
-	assert.Equal("run-uuid-1", block.RunUUID)
+	assert.Equal(runUUID, block.RunUUID)
 	assert.Equal("branch_final", block.Name)
 	assert.Equal(int64(99), block.SynthesisJobID)
 	assert.Len(block.Members, 3)
@@ -88,4 +93,20 @@ func TestFormatReviewersSummaryFallsBackToAgent(t *testing.T) {
 		{ID: 1, PanelMemberName: "", Agent: "codex", Status: storage.JobStatusDone, Verdict: new("P")},
 	}
 	assert.Equal("1 reviewers: codex P", formatReviewersSummary(members))
+}
+
+func TestFormatReviewersSummaryMarksNonVoting(t *testing.T) {
+	members := []storage.ReviewJob{
+		{ID: 1, PanelMemberName: "bug", Agent: "codex", Status: storage.JobStatusDone, Verdict: new("P")},
+		{
+			ID: 2, PanelMemberName: "observer", Agent: "gemini", Status: storage.JobStatusDone, Verdict: new("F"),
+			PanelRole: storage.PanelRoleMember, NonVoting: true,
+		},
+	}
+	assert.Equal(t, "2 reviewers: bug P, observer (non-voting) F", formatReviewersSummary(members))
+
+	block := buildShowPanelBlock(9, testUUID("run-uuid-2"), "trial", members)
+	require.Len(t, block.Members, 2)
+	assert.False(t, block.Members[0].NonVoting)
+	assert.True(t, block.Members[1].NonVoting)
 }

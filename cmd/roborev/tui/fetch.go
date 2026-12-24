@@ -2,16 +2,22 @@ package tui
 
 import (
 	"bytes"
-	"encoding/json"
+	"cmp"
+	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	neturl "net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"uuid"
 
 	tea "charm.land/bubbletea/v2"
 	gansi "charm.land/glamour/v2/ansi"
@@ -22,7 +28,9 @@ import (
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
+	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/update"
+	roborevclient "go.kenn.io/roborev/pkg/client"
 	daemonclient "go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -71,12 +79,15 @@ type branchListResult struct {
 
 func (m model) loadJobsPage(params neturl.Values) (*jobsPageResult, error) {
 	apiParams := daemonclient.ListJobsRequestOptions{Query: listJobsQuery(params)}
+	if m.sharedCheckout(apiParams.Query.Repo) {
+		apiParams.Query.SharedHistory = new(true)
+	}
 	resp, err := m.api.ListJobsWithResponse(m.apiContext(), &apiParams)
 	if err != nil && resp == nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return nil, apiStatusError(resp.StatusCode, resp.Body)
 	}
 	var result jobsPageResult
 	if err := decodeAPIBody(resp.Body, &result); err != nil {
@@ -99,7 +110,7 @@ func (m model) loadRepoList(branchFilter string) (*repoListResult, bool, error) 
 		return nil, false, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, false, apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return nil, false, apiStatusError(resp.StatusCode, resp.Body)
 	}
 	var result repoListResult
 	if err := decodeAPIBody(resp.Body, &result); err != nil {
@@ -109,19 +120,16 @@ func (m model) loadRepoList(branchFilter string) (*repoListResult, bool, error) 
 }
 
 func (m model) loadBranchList(rootPaths []string) (*branchListResult, error) {
-	var query daemonclient.ListBranchesQuery
-	if len(rootPaths) > 0 {
-		query.Repo = append([]string(nil), rootPaths...)
+	query := daemonclient.ListBranchesQuery{Repo: rootPaths}
+	if m.sharedCheckout(rootPaths) {
+		query.SharedHistory = new(true)
 	}
-	resp, err := m.api.ListBranchesWithResponse(
-		m.apiContext(),
-		&daemonclient.ListBranchesRequestOptions{Query: &query},
-	)
+	resp, err := m.api.ListBranchesWithResponse(m.apiContext(), &daemonclient.ListBranchesRequestOptions{Query: &query})
 	if err != nil && resp == nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return nil, apiStatusError(resp.StatusCode, resp.Body)
 	}
 	var result branchListResult
 	if err := decodeAPIBody(resp.Body, &result); err != nil {
@@ -154,6 +162,10 @@ func listJobsQuery(values neturl.Values) *daemonclient.ListJobsQuery {
 	}
 	setStringParam("git_ref", &query.GitRef)
 	setStringParam("branch", &query.Branch)
+	if value := values.Get("branch_empty"); value != "" {
+		typed := daemonclient.ListJobsQueryBranchEmpty(value)
+		query.BranchEmpty = &typed
+	}
 	if value := values.Get("branch_include_empty"); value != "" {
 		typed := daemonclient.ListJobsQueryBranchIncludeEmpty(value)
 		query.BranchIncludeEmpty = &typed
@@ -168,9 +180,17 @@ func listJobsQuery(values neturl.Values) *daemonclient.ListJobsQuery {
 		typed := daemonclient.ListJobsQueryHideClassifyJobs(value)
 		query.HideClassifyJobs = &typed
 	}
+	if value := values.Get("omit_stats"); value != "" {
+		typed := daemonclient.ListJobsQueryOmitStats(value)
+		query.OmitStats = &typed
+	}
 	if value := values.Get("omit_prompt"); value != "" {
 		typed := daemonclient.ListJobsQueryOmitPrompt(value)
 		query.OmitPrompt = &typed
+	}
+	if value := values.Get("include_findings"); value != "" {
+		typed := daemonclient.ListJobsQueryIncludeFindings(value)
+		query.IncludeFindings = &typed
 	}
 	setStringParam("repo_prefix", &query.RepoPrefix)
 	setIntParam("limit", &query.Limit)
@@ -190,31 +210,24 @@ func (m model) fetchJobs() tea.Cmd {
 	seq := m.fetchSeq
 
 	jobsCmd := func() tea.Msg {
-		// Build URL with server-side filters where possible, falling back to
-		// limit=0 (no pagination) only when client-side filtering is required.
+		// Build a paginated query with server-side filters.
 		params := neturl.Values{}
 
 		// Repo filter: one ?repo= per path. A display name spanning multiple
 		// repos is scoped server-side via an IN clause, so it paginates like a
 		// single repo rather than loading every job for client-side filtering.
-		needsAllJobs := false
 		for _, path := range m.activeRepoFilter {
 			params.Add("repo", path)
 		}
 
-		// Branch filter: use server-side for real branch names.
-		// branchNone is a client-side sentinel for empty/NULL branches and can't be
-		// sent to the server, so it falls through to client-side filtering.
-		if m.activeBranchFilter != "" && m.activeBranchFilter != branchNone {
+		// Scope named and empty branches server-side.
+		if m.activeBranchFilter == branchNone {
+			params.Set("branch_empty", "true")
+		} else if m.activeBranchFilter != "" {
 			params.Set("branch", m.activeBranchFilter)
-		} else if m.activeBranchFilter == branchNone {
-			needsAllJobs = true
 		}
 
-		// Closed filter: use server-side to avoid fetching all jobs.
-		// Skip for client-side filtered views (needsAllJobs) so we get
-		// all jobs for accurate client-side metrics counting.
-		if m.hideClosed && !needsAllJobs {
+		if m.hideClosed {
 			params.Set("closed", "false")
 		}
 
@@ -225,6 +238,7 @@ func (m model) fetchJobs() tea.Cmd {
 		// from the queue and dominate the payload. Queued/running jobs
 		// keep their prompt server-side for the prompt view.
 		params.Set("omit_prompt", "true")
+		params.Set("include_findings", "true")
 
 		// Hide auto-design-router byproducts (classify rows + skipped design
 		// rows) unless the user opted in via show_classify_jobs. Resolved at
@@ -233,15 +247,9 @@ func (m model) fetchJobs() tea.Cmd {
 			params.Set("hide_classify_jobs", "true")
 		}
 
-		// Set limit: use pagination unless we need client-side filtering (multi-repo)
-		if needsAllJobs {
-			params.Set("limit", "0")
-		} else {
-			limit := max(currentJobCount,
-				// Maintain paginated view on refresh
-				visibleRows)
-			params.Set("limit", fmt.Sprintf("%d", limit))
-		}
+		// Maintain the loaded page size on refresh.
+		limit := max(currentJobCount, visibleRows)
+		params.Set("limit", fmt.Sprintf("%d", limit))
 
 		result, err := m.loadJobsPage(params)
 		if err != nil {
@@ -260,21 +268,19 @@ func (m model) fetchJobs() tea.Cmd {
 func (m model) fetchMoreJobs() tea.Cmd {
 	seq := m.fetchSeq
 	return func() tea.Msg {
-		// Only fetch more when not doing client-side filtering that loads all jobs.
-		// Multi-repo display names paginate server-side via repeated repo params;
-		// the "(none)" branch sentinel still loads everything client-side.
-		if m.activeBranchFilter == branchNone {
-			return nil
-		}
 		offset := len(m.jobs)
 		params := neturl.Values{}
 		params.Set("limit", "50")
 		params.Set("offset", fmt.Sprintf("%d", offset))
+		params.Set("omit_stats", "true")
 		params.Set("omit_prompt", "true")
+		params.Set("include_findings", "true")
 		for _, path := range m.activeRepoFilter {
 			params.Add("repo", path)
 		}
-		if m.activeBranchFilter != "" && m.activeBranchFilter != branchNone {
+		if m.activeBranchFilter == branchNone {
+			params.Set("branch_empty", "true")
+		} else if m.activeBranchFilter != "" {
 			params.Set("branch", m.activeBranchFilter)
 		}
 		if m.hideClosed {
@@ -305,6 +311,9 @@ func (m model) fetchCost() tea.Cmd {
 	var query daemonclient.GetCostQuery
 	if len(m.activeRepoFilter) > 0 {
 		query.Repo = append([]string(nil), m.activeRepoFilter...)
+		if m.sharedCheckout(query.Repo) {
+			query.SharedHistory = new(true)
+		}
 	}
 	if m.activeBranchFilter == branchNone {
 		be := daemonclient.True
@@ -338,7 +347,7 @@ func (m model) fetchStatus() tea.Cmd {
 		}
 		if resp.StatusCode != http.StatusOK {
 			return statusErrMsg{
-				err: apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body),
+				err: apiStatusError(resp.StatusCode, resp.Body),
 				gen: gen,
 			}
 		}
@@ -374,12 +383,99 @@ func (m *model) requestFetchStatus() tea.Cmd {
 }
 
 func (m model) checkForUpdate() tea.Cmd {
+	// Package-managed builds upgrade through their package manager, which
+	// can trail GitHub releases, so they show no update notification.
+	if update.PackageManaged() {
+		return nil
+	}
 	return func() tea.Msg {
 		info, err := update.CheckForUpdate(false) // Use cache
 		if err != nil || info == nil {
 			return updateCheckMsg{} // No update or error
 		}
 		return updateCheckMsg{version: info.LatestVersion, isDevBuild: info.IsDevBuild}
+	}
+}
+
+// reportAppOpened tells the daemon the TUI started; its result never reaches Update, so a slow, old or missing daemon changes nothing on screen.
+func (m model) reportAppOpened() tea.Cmd {
+	if !m.telemetryEnabled {
+		return nil
+	}
+	client, url := m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath
+	return func() tea.Msg {
+		m.telemetryGate.PostAppOpened(m.apiContext(), client, url, telemetry.SurfaceTUI)
+		return nil
+	}
+}
+
+func (m model) reportSessionEnded(elapsed time.Duration) {
+	select {
+	case <-m.ready:
+	default:
+		return
+	}
+	if !m.telemetryEnabled {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), telemetry.NotificationTimeout)
+	var sends telemetry.SendGroup
+	sends.Go(func() {
+		defer cancel()
+		m.telemetryGate.PostSessionEnded(ctx, m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath, telemetry.SurfaceTUI, elapsed)
+	})
+	sends.Wait(telemetry.ExitWaitLimit)
+}
+
+func (m model) reportScreenViewed() tea.Cmd {
+	return m.postScreen(m.currentView.String())
+}
+
+func (m model) screensShown() []string {
+	if m.splitActive() {
+		screens := []string{"queue"}
+		if m.selectedReviewLoaded() {
+			screens = append(screens, "review")
+		}
+		return screens
+	}
+	return []string{m.currentView.String()}
+}
+
+func (m model) postScreen(screen string) tea.Cmd {
+	if !m.telemetryEnabled {
+		return nil
+	}
+	client, url := m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath
+	day := time.Now().UTC().Format(time.DateOnly)
+	return func() tea.Msg {
+		err := m.telemetryGate.PostScreenViewed(m.apiContext(), client, url, screen, telemetry.SurfaceTUI)
+		return screenDeliveryMsg{screen: screen, day: day, err: err}
+	}
+}
+
+type screenDeliveryMsg struct {
+	screen, day string
+	err         error
+}
+
+func (m model) fetchReleaseNotes() tea.Cmd {
+	return func() tea.Msg {
+		resp, err := newDaemonAPI(m.endpoint, m.client).ListReleasesRaw(m.apiContext())
+		if err != nil {
+			return releaseNotesErrMsg{err: err}
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return releaseNotesErrMsg{err: fmt.Errorf(
+				"fetch release notes: %s", readErrorBody(resp.Body, resp.Status),
+			)}
+		}
+		var result daemon.ReleaseNotesResponse
+		if err := json.UnmarshalRead(io.LimitReader(resp.Body, 2<<20), &result); err != nil {
+			return releaseNotesErrMsg{err: fmt.Errorf("decode release notes: %w", err)}
+		}
+		return releaseNotesMsg{releases: result.Releases, stale: result.Stale}
 	}
 }
 
@@ -407,7 +503,7 @@ func (m model) fetchRepoNames() tea.Cmd {
 		names := make(map[string][]string)
 		identities := make(map[string][]string)
 		for _, r := range result.Repos {
-			displayName := config.GetDisplayName(r.RootPath)
+			displayName := config.GetDisplayName(r.RootPath, m.globalCfg)
 			if displayName == "" {
 				displayName = r.Name
 			}
@@ -421,7 +517,10 @@ func (m model) fetchRepoNames() tea.Cmd {
 }
 
 func (m model) fetchRepos() tea.Cmd {
-	activeBranchFilter := m.activeBranchFilter // Constrain repos by active branch filter
+	var activeBranchFilter string
+	if m.lockedBranchFilter {
+		activeBranchFilter = m.activeBranchFilter
+	}
 
 	return func() tea.Msg {
 		reposResult, filtered, err := m.loadRepoList(activeBranchFilter)
@@ -429,12 +528,11 @@ func (m model) fetchRepos() tea.Cmd {
 			return errMsg(fmt.Errorf("fetch repos: %w", err))
 		}
 
-		// Aggregate repos by display name
 		displayNameMap := make(map[string]*repoFilterItem)
 		identities := make(map[string][]string)
 		var displayNameOrder []string // Preserve order for stable display
 		for _, r := range reposResult.Repos {
-			displayName := config.GetDisplayName(r.RootPath)
+			displayName := config.GetDisplayName(r.RootPath, m.globalCfg)
 			if displayName == "" {
 				displayName = r.Name
 			}
@@ -453,11 +551,42 @@ func (m model) fetchRepos() tea.Cmd {
 				displayNameOrder = append(displayNameOrder, displayName)
 			}
 		}
-		repos := make([]repoFilterItem, len(displayNameOrder))
-		for i, name := range displayNameOrder {
-			repos[i] = *displayNameMap[name]
+		msg := reposMsg{identities: identities, branchFiltered: filtered}
+		var checkout *repoFilterItem
+		for _, item := range displayNameMap {
+			if slices.Contains(item.rootPaths, m.cwdRepoRoot) {
+				checkout = item
+			}
 		}
-		return reposMsg{repos: repos, identities: identities, branchFiltered: filtered}
+		if m.cwdRepoRoot != "" && !m.lockedRepoFilter && (checkout == nil || len(checkout.rootPaths) == 1) {
+			paths := []string{m.cwdRepoRoot}
+			// Shared counts are optional; keep the repo list if the lookup fails.
+			if history, err := m.loadBranchList(paths); err == nil {
+				count := history.TotalCount
+				if activeBranchFilter != "" {
+					count = 0
+					for _, b := range history.Branches {
+						if b.Name == activeBranchFilter {
+							count = b.Count
+							break
+						}
+					}
+				}
+				if checkout != nil {
+					checkout.historyCount = &count
+				} else if count > 0 {
+					name := cmp.Or(config.GetDisplayName(m.cwdRepoRoot, m.globalCfg), filepath.Base(m.cwdRepoRoot))
+					if displayNameMap[name] != nil {
+						name += " (current checkout)"
+					}
+					msg.checkout = &repoFilterItem{name: name, rootPaths: paths, historyCount: &count}
+				}
+			}
+		}
+		for _, name := range displayNameOrder {
+			msg.repos = append(msg.repos, *displayNameMap[name])
+		}
+		return msg
 	}
 }
 
@@ -497,6 +626,7 @@ func (m model) fetchBranchesForRepo(
 			repoIdx:      repoIdx,
 			rootPaths:    rootPaths,
 			branches:     branches,
+			totalCount:   branchResult.TotalCount,
 			expandOnLoad: expand,
 			searchSeq:    searchSeq,
 		}
@@ -510,13 +640,13 @@ func (m model) fetchBranchesForRepo(
 // persisting the branchNone sentinel would freeze the row at "(none)"
 // Backfill runs once per TUI session (branchBackfillDone), so the
 // repeated lookup cost for skipped rows is bounded.
-func backfillBranchValue(job storage.ReviewJob, machineID string) (string, bool) {
-	// Mark task jobs (run, analyze, custom) or dirty jobs with no-branch sentinel
-	if job.IsTaskJob() || job.IsDirtyJob() {
+func backfillBranchValue(ctx context.Context, job storage.ReviewJob, machineID *uuid.UUID) (string, bool) {
+	// These jobs have no commit from which to derive a branch.
+	if job.IsTaskJob() || job.IsDirtyJob() || job.IsGoalReviewJob() {
 		return branchNone, true
 	}
 	// Mark remote jobs with no-branch sentinel (can't look up)
-	if job.RepoPath == "" || (machineID != "" && job.SourceMachineID != "" && job.SourceMachineID != machineID) {
+	if job.RepoPath == "" || (machineID != nil && job.SourceMachineID != nil && *job.SourceMachineID != *machineID) {
 		return branchNone, true
 	}
 
@@ -531,7 +661,7 @@ func backfillBranchValue(job storage.ReviewJob, machineID string) (string, bool)
 	if idx := strings.Index(sha, ".."); idx != -1 {
 		sha = sha[idx+2:]
 	}
-	branch := git.GetBranchName(job.RepoPath, sha)
+	branch := git.GetBranchNameCtx(ctx, job.RepoPath, sha)
 	if branch == "" {
 		if detachedBranchLabel(job) != "" {
 			return "", false
@@ -571,7 +701,9 @@ func (m model) backfillBranches() tea.Cmd {
 				if job.Branch != "" {
 					continue // Already has branch
 				}
-				branch, ok := backfillBranchValue(job, machineID)
+				ctx, cancel := context.WithTimeout(m.apiContext(), 2*time.Second)
+				branch, ok := backfillBranchValue(ctx, job, machineID)
+				cancel()
 				if !ok {
 					continue
 				}
@@ -614,7 +746,7 @@ func (m model) loadReview(jobID int64) (*storage.Review, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		err := apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err := apiStatusError(resp.StatusCode, resp.Body)
 		if errors.Is(err, errNotFound) {
 			return nil, fmt.Errorf("no review found")
 		}
@@ -676,7 +808,7 @@ func (m model) loadPatch(jobID int64) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		err := apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err := apiStatusError(resp.StatusCode, resp.Body)
 		if errors.Is(err, errNotFound) {
 			return "", fmt.Errorf("no patch available")
 		}
@@ -701,7 +833,7 @@ func (m model) loadComments(
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return apiStatusError(resp.StatusCode, resp.Body)
 	}
 	return decodeAPIBody(resp.Body, out)
 }
@@ -772,6 +904,7 @@ func (m model) loadJob(jobID int64) (*storage.ReviewJob, error) {
 // applies to any other pointer-receiver mutation returned alongside m.
 func (m *model) dispatchReviewFetch(jobID int64) tea.Cmd {
 	m.reviewFetchSeq++
+	m.reviewErrReportedJobID = 0
 	// Arm the pending-open intent (see pendingReviewOpenJobID's doc comment,
 	// tui.go) BEFORE the fetch closure captures m.currentView below, so a
 	// follow fetch that later races this one and lands first still knows
@@ -917,6 +1050,9 @@ func reviewBranchName(job *storage.ReviewJob) string {
 	if job.Branch != "" {
 		return job.Branch
 	}
+	if job.IsGoalReviewJob() {
+		return ""
+	}
 	if job.RepoPath != "" && !strings.Contains(job.GitRef, "..") {
 		if branch := git.GetBranchName(job.RepoPath, job.GitRef); branch != "" {
 			return branch
@@ -961,16 +1097,19 @@ func (m model) fetchReviewForPrompt(jobID int64, promptSeq uint64) tea.Cmd {
 
 // fetchPanelMembers loads a panel run's member rows via GET /api/jobs?panel_run.
 // The generated client has no panel_run param, so this issues a raw request like
-// fetchJobLog (and show.go's fetchPanelMembers). The endpoint returns the full
+// fetchJobLog (and show.go's fetchPanelRun). The endpoint returns the full
 // run (members + synthesis); keep only members, sorted by member index. On error
 // the msg carries err and the handler leaves the panel uncached so a later
 // expand retries.
-func (m model) fetchPanelMembers(runUUID string) tea.Cmd {
-	baseURL := m.endpoint.BaseURL()
-	client := m.client
+func (m model) fetchPanelMembers(runUUID uuid.UUID) tea.Cmd {
+	api := newDaemonAPI(m.endpoint, m.client)
 	return func() tea.Msg {
-		url := fmt.Sprintf("%s/api/jobs?panel_run=%s&limit=0&omit_prompt=true", baseURL, neturl.QueryEscape(runUUID))
-		resp, err := client.Get(url)
+		resp, err := api.ListJobsRaw(m.apiContext(), &daemonclient.ListJobsRequestOptions{Query: &daemonclient.ListJobsQuery{
+			PanelRun: new(runUUID), Limit: new(int64(0)),
+			OmitPrompt:      new(daemonclient.ListJobsQueryOmitPromptTrue),
+			OmitStats:       new(daemonclient.ListJobsQueryOmitStatsTrue),
+			IncludeFindings: new(daemonclient.ListJobsQueryIncludeFindingsTrue),
+		}})
 		if err != nil {
 			return panelMembersMsg{runUUID: runUUID, err: err}
 		}
@@ -981,7 +1120,7 @@ func (m model) fetchPanelMembers(runUUID string) tea.Cmd {
 		var result struct {
 			Jobs []storage.ReviewJob `json:"jobs"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		if err := json.UnmarshalRead(resp.Body, &result); err != nil {
 			return panelMembersMsg{runUUID: runUUID, err: err}
 		}
 		members := make([]storage.ReviewJob, 0, len(result.Jobs))
@@ -998,65 +1137,33 @@ func (m model) fetchPanelMembers(runUUID string) tea.Cmd {
 }
 
 // fetchJobLog fetches raw JSONL from /api/job/log, renders it
-// through streamFormatter, and returns pre-styled logLines.
-// Uses incremental fetching: only new bytes since logOffset are
-// downloaded and rendered, reusing the persistent logFmtr state.
+// through streamFormatter, and returns pre-styled fullLog.lines.
+// Uses incremental fetching: only new bytes since fullLog.offset are
+// downloaded and rendered, reusing the persistent fullLog.fmtr state.
 func (m model) fetchJobLog(jobID int64) tea.Cmd {
-	state := logFetchState{
-		baseURL: m.endpoint.BaseURL(),
-		client:  m.client,
-		width:   m.width,
-		style:   m.glamourStyle,
-		offset:  m.logOffset,
-		fmtr:    m.logFmtr,
-		agent:   m.logAgent,
-		source:  m.logSource,
-	}
-	seq := m.logFetchSeq
-	return func() tea.Msg {
-		result := fetchLog(jobID, state)
-		return logOutputMsg{
-			lines:     result.lines,
-			hasMore:   result.hasMore,
-			err:       result.err,
-			newOffset: result.newOffset,
-			append:    result.append,
-			agent:     result.agent,
-			source:    result.source,
-			seq:       seq,
-			fmtr:      result.fmtr,
-		}
-	}
+	state := m.logFetchState(m.fullLog, m.width)
+	return func() tea.Msg { return logOutputMsg(fetchLog(jobID, state)) }
 }
 
 // fetchPaneLog uses the split detail pane's independent stream state while
 // sharing the log-fetch protocol with the full-screen view.
 func (m model) fetchPaneLog(jobID int64) tea.Cmd {
-	state := logFetchState{
+	state := m.logFetchState(m.paneLog, m.paneLogWidth())
+	return func() tea.Msg { return paneLogOutputMsg(fetchLog(jobID, state)) }
+}
+
+func (m model) logFetchState(s logStream, width int) logFetchState {
+	return logFetchState{
 		baseURL: m.endpoint.BaseURL(),
 		client:  m.client,
-		width:   m.paneLogWidth(),
+		width:   width,
 		style:   m.glamourStyle,
-		offset:  m.paneLogOffset,
-		fmtr:    m.paneLogFmtr,
-		agent:   m.paneLogAgent,
-		source:  m.paneLogSource,
-	}
-	seq := m.paneLogSeq
-	return func() tea.Msg {
-		result := fetchLog(jobID, state)
-		return paneLogOutputMsg{
-			jobID:     jobID,
-			lines:     result.lines,
-			hasMore:   result.hasMore,
-			err:       result.err,
-			newOffset: result.newOffset,
-			append:    result.append,
-			agent:     result.agent,
-			source:    result.source,
-			seq:       seq,
-			fmtr:      result.fmtr,
-		}
+		offset:  s.offset,
+		pending: s.pending,
+		fmtr:    s.fmtr,
+		agent:   s.agent,
+		source:  s.source,
+		seq:     s.seq,
 	}
 }
 
@@ -1066,35 +1173,43 @@ type logFetchState struct {
 	width   int
 	style   gansi.StyleConfig
 	offset  int64
+	pending string
 	fmtr    *streamfmt.Formatter
 	agent   string
 	source  string
+	seq     uint64
 }
 
+// logFetchResult is one fetch of a job log. jobID and seq identify the
+// fetch so handlers can drop stale responses.
 type logFetchResult struct {
-	lines     []logLine
-	hasMore   bool
-	err       error
-	newOffset int64
-	append    bool
-	agent     string
-	source    string
-	fmtr      *streamfmt.Formatter
+	jobID       int64
+	seq         uint64
+	lines       []logLine
+	hasMore     bool
+	err         error
+	newOffset   int64
+	append      bool
+	agent       string
+	source      string
+	fmtr        *streamfmt.Formatter
+	pending     string
+	pendingRows int
 }
 
-func fetchLog(jobID int64, state logFetchState) logFetchResult {
-	url := fmt.Sprintf(
-		"%s/api/job/log?job_id=%d&offset=%d",
-		state.baseURL, jobID, state.offset,
-	)
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+func fetchLog(jobID int64, state logFetchState) (r logFetchResult) {
+	defer func() { r.jobID, r.seq = jobID, state.seq }()
+	api, err := roborevclient.NewWithHTTPClient(state.baseURL, state.client)
 	if err != nil {
 		return logFetchResult{err: err}
 	}
+	options := &daemonclient.GetJobLogRequestOptions{Query: &daemonclient.GetJobLogQuery{
+		JobID: new(strconv.FormatInt(jobID, 10)), Offset: new(strconv.FormatInt(state.offset, 10)),
+	}}
 	if state.agent != "" {
-		req.Header.Set("X-Job-Agent", state.agent)
+		options.Header = &daemonclient.GetJobLogHeaders{XJobAgent: &state.agent}
 	}
-	resp, err := state.client.Do(req)
+	resp, err := api.GetJobLogRaw(context.Background(), options)
 	if err != nil {
 		return logFetchResult{err: err}
 	}
@@ -1130,6 +1245,7 @@ func fetchLog(jobID int64, state logFetchState) logFetchResult {
 	isIncremental := state.offset > 0 && state.fmtr != nil
 	if newOffset < state.offset || identityChanged || serverReset {
 		isIncremental = false
+		state.pending = ""
 	}
 	if newOffset == state.offset && isIncremental && hasMore {
 		return logFetchResult{
@@ -1138,6 +1254,24 @@ func fetchLog(jobID int64, state logFetchState) logFetchResult {
 			append:    true,
 			agent:     responseAgent,
 			source:    responseSource,
+			pending:   state.pending,
+		}
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return logFetchResult{err: err}
+	}
+	combined := state.pending + string(body)
+	toRender := combined
+	pending := ""
+	if hasMore {
+		if i := strings.LastIndexByte(combined, '\n'); i >= 0 {
+			toRender = combined[:i+1]
+			pending = combined[i+1:]
+		} else {
+			toRender = ""
+			pending = combined
 		}
 	}
 
@@ -1156,30 +1290,69 @@ func fetchLog(jobID int64, state logFetchState) logFetchResult {
 	if hasMore {
 		renderLog = streamfmt.RenderLogChunkWith
 	}
-	if err := renderLog(resp.Body, renderFmtr); err != nil {
-		return logFetchResult{err: err}
-	}
-
-	raw := buf.String()
 	var lines []logLine
-	if raw != "" {
-		for line := range strings.SplitSeq(raw, "\n") {
-			lines = append(lines, logLine{text: line})
+	if toRender != "" {
+		if err := renderLog(strings.NewReader(toRender), renderFmtr); err != nil {
+			return logFetchResult{err: err}
 		}
-		if len(lines) > 0 && lines[len(lines)-1].text == "" {
-			lines = lines[:len(lines)-1]
+		lines = append(lines, splitRenderedLogLines(buf.String())...)
+		buf.Reset()
+	} else if !hasMore {
+		renderFmtr.Flush()
+		lines = append(lines, splitRenderedLogLines(buf.String())...)
+		buf.Reset()
+	}
+	pendingRows := 0
+	if pending != "" {
+		if err := streamfmt.RenderLogChunkWith(strings.NewReader(pending), renderFmtr); err != nil {
+			return logFetchResult{err: err}
 		}
+		pendingLines := splitRenderedLogLines(buf.String())
+		pendingRows = len(pendingLines)
+		lines = append(lines, pendingLines...)
 	}
 
 	return logFetchResult{
-		lines:     lines,
-		hasMore:   hasMore,
-		newOffset: newOffset,
-		append:    isIncremental,
-		agent:     responseAgent,
-		source:    responseSource,
-		fmtr:      renderFmtr,
+		lines:       lines,
+		hasMore:     hasMore,
+		newOffset:   newOffset,
+		append:      isIncremental,
+		agent:       responseAgent,
+		source:      responseSource,
+		fmtr:        renderFmtr,
+		pending:     pending,
+		pendingRows: pendingRows,
 	}
+}
+
+func splitRenderedLogLines(raw string) []logLine {
+	if raw == "" {
+		return nil
+	}
+	var lines []logLine
+	for line := range strings.SplitSeq(raw, "\n") {
+		lines = append(lines, logLine{text: line})
+	}
+	if len(lines) > 0 && lines[len(lines)-1].text == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+func applyIncrementalLogLines(dst, src []logLine, appendMode bool, replaceCount int) []logLine {
+	if !appendMode {
+		return src
+	}
+	if replaceCount > 0 {
+		if replaceCount > len(dst) {
+			replaceCount = len(dst)
+		}
+		dst = dst[:len(dst)-replaceCount]
+	}
+	if len(src) == 0 {
+		return dst
+	}
+	return append(dst, src...)
 }
 
 func decoderForJobLog(agent, source string) streamfmt.Decoder {
@@ -1217,10 +1390,17 @@ func (m model) fetchReviewAndCopy(jobID int64, job *storage.ReviewJob) tea.Cmd {
 // fetchCommitMsg fetches commit message(s) for a job.
 // For single commits, returns the commit message.
 // For ranges, returns all commit messages in the range.
-// For dirty reviews or prompt jobs, returns an error.
+// For goal reviews, dirty reviews, or prompt jobs, returns an error.
 func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 	jobID := job.ID
 	return func() tea.Msg {
+		if job.IsGoalReviewJob() {
+			return commitMsgMsg{
+				jobID: jobID,
+				err:   fmt.Errorf("no commit message for goal reviews"),
+			}
+		}
+
 		// Handle task jobs first (run, analyze, custom labels)
 		// Check this before dirty to handle backward compatibility with older run jobs
 		if job.IsTaskJob() {
@@ -1246,10 +1426,18 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 			}
 		}
 
+		// A review synced before this clone existed records a path that is
+		// not here, but the checkout has its commits. The path can also be a
+		// remote URL, which Windows rejects as an invalid name.
+		repoPath := job.RepoPath
+		if _, err := os.Stat(repoPath); err != nil {
+			repoPath = m.cwdRepoRoot
+		}
+
 		// Check if this is a range (contains "..")
 		if strings.Contains(job.GitRef, "..") {
 			// Fetch all commits in range
-			commits, err := git.GetRangeCommits(job.RepoPath, job.GitRef)
+			commits, err := git.GetRangeCommits(repoPath, job.GitRef)
 			if err != nil {
 				return commitMsgMsg{jobID: jobID, err: err}
 			}
@@ -1265,7 +1453,7 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 			fmt.Fprintf(&content, "Commits in %s (%d commits):\n\n", job.GitRef, len(commits))
 
 			for i, sha := range commits {
-				info, err := git.GetCommitInfo(job.RepoPath, sha)
+				info, err := git.GetCommitInfo(repoPath, sha)
 				if err != nil {
 					fmt.Fprintf(&content, "%d. %s: (error: %v)\n\n", i+1, gitrepo.ShortSHA(sha), err)
 					continue
@@ -1288,7 +1476,7 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 		}
 
 		// Single commit
-		info, err := git.GetCommitInfo(job.RepoPath, job.GitRef)
+		info, err := git.GetCommitInfo(repoPath, job.GitRef)
 		if err != nil {
 			return commitMsgMsg{jobID: jobID, err: err}
 		}
@@ -1326,6 +1514,7 @@ func (m model) fetchFixJobs() tea.Cmd {
 		params := neturl.Values{}
 		params.Set("job_type", "fix")
 		params.Set("limit", "200")
+		params.Set("omit_stats", "true")
 		params.Set("omit_prompt", "true")
 
 		result, err := m.loadJobsPage(params)
@@ -1357,4 +1546,24 @@ func (m *model) requestFetchFixJobs() tea.Cmd {
 	}
 	m.loadingFixJobs = true
 	return m.fetchFixJobs()
+}
+
+func (m model) reportAction(event string, props map[string]any) tea.Cmd {
+	if !m.telemetryEnabled {
+		return nil
+	}
+	day := time.Now().UTC().Format(time.DateOnly)
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.apiContext(), telemetry.NotificationTimeout)
+		defer cancel()
+		if props == nil {
+			props = make(map[string]any)
+		}
+		props[telemetry.PropertySurface] = telemetry.SurfaceTUI
+		_, err := m.telemetryGate.PostEvent(ctx, m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath, event, props)
+		if event == telemetry.EventReviewViewed {
+			return screenDeliveryMsg{day: day, err: err}
+		}
+		return nil
+	}
 }

@@ -10,9 +10,9 @@ import (
 )
 
 func TestAgentHookSnoozeIsScopedAndExpires(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repoPath := filepath.Join(t.TempDir(), "repo")
 	_, err := db.GetOrCreateRepo(repoPath)
 	require.NoError(t, err)
@@ -57,9 +57,9 @@ func TestAgentHookSnoozeIsScopedAndExpires(t *testing.T) {
 }
 
 func TestListActiveAgentHookSnoozes(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	base := t.TempDir()
 	now := time.Date(2026, 8, 10, 15, 0, 0, 0, time.UTC)
 
@@ -107,11 +107,13 @@ func TestListActiveAgentHookSnoozes(t *testing.T) {
 }
 
 func TestOpenAddsAgentHookSnoozesToExistingDatabase(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "existing.db")
 	db, err := Open(dbPath)
 	require.NoError(t, err)
-	_, err = db.Exec(`DROP TABLE agent_hook_snoozes`)
+	_, err = db.ExecContext(t.Context(), `DROP TABLE agent_hook_snoozes`)
 	require.NoError(t, err)
+	forgetSchemaVersion(t, db)
 	require.NoError(t, db.Close())
 
 	db, err = Open(dbPath)

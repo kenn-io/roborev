@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log"
@@ -10,8 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -42,6 +41,9 @@ type targetDescriptor struct {
 	promptPrebuilt    bool
 	outputPrefix      string
 	label             string // prompt jobs only (= gitRef display)
+	analysisType      string
+	analysisFiles     []string
+	analysisCommitSHA string
 	agentic           bool
 	requestedModel    string
 	requestedProvider string
@@ -57,6 +59,7 @@ func (d targetDescriptor) baseOpts() storage.EnqueueOpts {
 		PatchID: d.patchID, DiffContent: d.diffContent, DirtyFiles: d.dirtyFiles, MinSeverity: d.minSeverity,
 		WorktreePath: d.worktreePath, JobType: d.jobType, Prompt: d.prompt,
 		Source: d.source, PromptPrebuilt: d.promptPrebuilt, OutputPrefix: d.outputPrefix, Label: d.label,
+		AnalysisType: d.analysisType, AnalysisFiles: append([]string(nil), d.analysisFiles...), AnalysisCommitSHA: d.analysisCommitSHA,
 		Agentic: d.agentic, RequestedModel: d.requestedModel, RequestedProvider: d.requestedProvider,
 	}
 }
@@ -139,6 +142,13 @@ func (s *Server) buildTargetDescriptor(
 		return targetDescriptor{}, early
 	}
 	desc.source = in.req.Source
+	if in.req.ReviewPrompt != "" {
+		// Choose the code-review type before adding a stored prompt, which
+		// otherwise makes storage infer an ad-hoc task.
+		desc.jobType = storage.JobTypeForEnqueue(desc.baseOpts())
+		desc.prompt = in.req.ReviewPrompt
+		desc.promptPrebuilt = true
+	}
 	return desc, nil
 }
 
@@ -153,19 +163,15 @@ func (s *Server) resolveInsightsPrompt(
 		return "", nil
 	}
 	if in.req.Since == "" {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: "since is required for insights jobs"})
-		return "", out
+		return "", errorJSON(http.StatusBadRequest, "since is required for insights jobs")
 	}
 	since, err := time.Parse(time.RFC3339, in.req.Since)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: "since must be RFC3339"})
-		return "", out
+		return "", errorJSON(http.StatusBadRequest, "since must be RFC3339")
 	}
 
 	insightsPrompt, reviewCount, err := s.buildInsightsPrompt(
-		ctx, in.repoRoot, in.req.Branch, since,
+		ctx, in.repoRoot, in.checkoutRoot, in.req.Branch, since,
 	)
 	if err != nil {
 		if s.errorLog != nil {
@@ -173,9 +179,7 @@ func (s *Server) resolveInsightsPrompt(
 				"server", fmt.Sprintf("build insights prompt: %v", err), 0,
 			)
 		}
-		out, _ := rawJSONOutput(http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("build insights prompt: %v", err)})
-		return "", out
+		return "", errorJSON(http.StatusInternalServerError, fmt.Sprintf("build insights prompt: %v", err))
 	}
 	if reviewCount == 0 {
 		out, _ := rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
@@ -191,7 +195,7 @@ func (s *Server) resolveInsightsPrompt(
 // gitRef/commitID/diffContent/patchID/sessionSHA stay empty; Label carries the
 // git_ref display value.
 func (s *Server) descriptorForPrompt(in freezeInputs) targetDescriptor {
-	return targetDescriptor{
+	desc := targetDescriptor{
 		repoID:            in.repo.ID,
 		branch:            in.req.Branch,
 		minSeverity:       in.normalizedMinSev,
@@ -204,27 +208,21 @@ func (s *Server) descriptorForPrompt(in freezeInputs) targetDescriptor {
 		requestedModel:    in.requestedModel,
 		requestedProvider: in.requestedProvider,
 	}
+	if in.req.JobType == "" || in.req.JobType == storage.JobTypeTask {
+		desc.analysisType = in.req.AnalysisType
+		desc.analysisFiles = append([]string(nil), in.req.AnalysisFiles...)
+		desc.analysisCommitSHA = in.req.AnalysisCommitSHA
+	}
+	return desc
 }
 
-// descriptorForDirty freezes an uncommitted-changes target. The diff-size and
-// required-diff checks stay here as early returns. sessionSHA is HEAD so session
-// reuse keys on the working-tree base commit.
+// descriptorForDirty freezes an uncommitted-changes target. sessionSHA is HEAD
+// so session reuse keys on the working-tree base commit.
 func (s *Server) descriptorForDirty(
 	ctx context.Context, in freezeInputs,
 ) (targetDescriptor, *RawJSONOutput) {
 	if in.req.DiffContent == "" && !prompt.HasDependencyMetadataFiles(in.req.DirtyFiles) {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: "diff_content required for dirty review"})
-		return targetDescriptor{}, out
-	}
-	const maxDiffSize = 200 * 1024
-	if len(in.req.DiffContent) > maxDiffSize {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf(
-				"diff_content too large (%d bytes, max %d)",
-				len(in.req.DiffContent), maxDiffSize,
-			)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, "diff_content required for dirty review")
 	}
 
 	targetSHA, _ := in.metadata.Resolve("HEAD")
@@ -264,27 +262,36 @@ func (s *Server) descriptorForRange(
 	startSHA, err := in.metadata.Resolve(parts[0])
 	if err != nil {
 		if before, ok := strings.CutSuffix(parts[0], "^"); ok {
-			if _, resolveErr := in.metadata.Resolve(before + "^{commit}"); resolveErr == nil {
-				startSHA = git.EmptyTreeSHA
-				err = nil
+			if first, resolveErr := in.metadata.Resolve(before + "^{commit}"); resolveErr == nil {
+				// Only a root commit diffs against the empty tree. The oldest
+				// commit of a shallow clone has a parent that was not fetched,
+				// and the empty tree would put the whole tree under review.
+				isRoot, rootErr := git.IsRootCommitCtx(ctx, in.checkoutRoot, first)
+				switch {
+				case rootErr != nil:
+					err = rootErr
+				case isRoot:
+					startSHA = git.EmptyTreeSHA
+					err = nil
+				default:
+					err = fmt.Errorf("the parent of %s is not in this clone; fetch more history (for example git fetch --deepen) and retry", git.ShortRef(first))
+				}
 			}
 		}
 		if err != nil {
-			out, _ := rawJSONOutput(http.StatusBadRequest,
-				ErrorResponse{Error: fmt.Sprintf("invalid start commit: %v", err)})
-			return targetDescriptor{}, out
+			return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid start commit: %v", err))
 		}
 	}
 	endSHA, err := in.metadata.Resolve(parts[1])
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("invalid end commit: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid end commit: %v", err))
 	}
 
 	fullRef := startSHA + ".." + endSHA
-	if skip := s.rangeExclusionSkip(in.repoRoot, in.metadata, fullRef); skip != nil {
-		return targetDescriptor{}, skip
+	if in.req.ReviewSettings == nil {
+		if skip := s.rangeExclusionSkip(in.repoRoot, in.metadata, fullRef); skip != nil {
+			return targetDescriptor{}, skip
+		}
 	}
 
 	return targetDescriptor{
@@ -335,20 +342,18 @@ func (s *Server) descriptorForSingleCommit(
 ) (targetDescriptor, *RawJSONOutput) {
 	sha, err := in.metadata.Resolve(in.gitRef)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("invalid commit: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid commit: %v", err))
 	}
 
 	info, err := in.metadata.CommitInfo(sha)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("get commit info: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("get commit info: %v", err))
 	}
 
+	sha = info.SHA
+
 	fullMessage := info.Subject + "\n" + info.Body
-	if config.IsCommitMessageExcluded(in.repoRoot, fullMessage) {
+	if in.req.ReviewSettings == nil && config.IsCommitMessageExcluded(in.repoRoot, fullMessage) {
 		out, _ := rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 			Skipped: true,
 			Reason:  "commit message matches an excluded pattern",
@@ -356,13 +361,11 @@ func (s *Server) descriptorForSingleCommit(
 		return targetDescriptor{}, out
 	}
 
-	commit, err := s.db.GetOrCreateCommit(
-		in.repo.ID, sha, info.Author, info.Subject, info.Timestamp,
+	commit, err := s.db.GetOrCreateCommitContext(
+		ctx, in.repo.ID, sha, info.Author, info.Subject, info.Timestamp,
 	)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("get commit: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusInternalServerError, fmt.Sprintf("get commit: %v", err))
 	}
 
 	return targetDescriptor{
@@ -433,7 +436,15 @@ type experimentReviewPlan struct {
 	Synthesis experimentJobPlan
 }
 
-func experimentPlanForJob(opts storage.EnqueueOpts) experimentJobPlan {
+func experimentPlanForJob(opts storage.EnqueueOpts) (experimentJobPlan, error) {
+	snapshot := opts.PanelMemberConfigJSON
+	if storage.JobTypeForEnqueue(opts) == storage.JobTypeSynthesis {
+		var err error
+		snapshot, err = synthesisExperimentConfig(snapshot)
+		if err != nil {
+			return experimentJobPlan{}, err
+		}
+	}
 	return experimentJobPlan{
 		Agent:                 opts.Agent,
 		Model:                 opts.Model,
@@ -446,23 +457,30 @@ func experimentPlanForJob(opts storage.EnqueueOpts) experimentJobPlan {
 		PanelName:             opts.PanelName,
 		PanelMemberName:       opts.PanelMemberName,
 		PanelMemberIndex:      opts.PanelMemberIndex,
-		PanelMemberConfigJSON: opts.PanelMemberConfigJSON,
+		PanelMemberConfigJSON: snapshot,
 		JobType:               storage.JobTypeForEnqueue(opts),
-	}
+	}, nil
 }
 
 func experimentPlanForPanel(
 	members []storage.EnqueueOpts,
 	synthesis storage.EnqueueOpts,
-) experimentReviewPlan {
+) (experimentReviewPlan, error) {
+	synthPlan, err := experimentPlanForJob(synthesis)
+	if err != nil {
+		return experimentReviewPlan{}, err
+	}
 	plan := experimentReviewPlan{
 		Members:   make([]experimentJobPlan, len(members)),
-		Synthesis: experimentPlanForJob(synthesis),
+		Synthesis: synthPlan,
 	}
 	for i := range members {
-		plan.Members[i] = experimentPlanForJob(members[i])
+		plan.Members[i], err = experimentPlanForJob(members[i])
+		if err != nil {
+			return experimentReviewPlan{}, err
+		}
 	}
-	return plan
+	return plan, nil
 }
 
 func applyFrozenExperimentSettings(
@@ -473,7 +491,7 @@ func applyFrozenExperimentSettings(
 		return nil
 	}
 	var plan experimentJobPlan
-	if job.PanelRunUUID == "" {
+	if job.PanelRunUUID == nil {
 		if err := json.Unmarshal([]byte(assignment.EffectiveConfigJSON), &plan); err != nil {
 			return fmt.Errorf("decode frozen experiment plan: %w", err)
 		}
@@ -550,30 +568,68 @@ func storageAssignmentForExperiment(
 // availability is deferred to worker time (failover). Member execution fields
 // are resolved up front so a selected backup agent receives its own model
 // instead of the preferred agent's model.
-func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJSONOutput, error) {
-	members, synth, err := config.ResolveCIPanel(in.panelName, in.repoCfg, in.cfg)
-	if err != nil {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
-	}
+// panelRunPlan is the member and synthesis jobs that queueing a panel would
+// create, before anything is written.
+type panelRunPlan struct {
+	members    []config.ResolvedMember
+	memberOpts []storage.EnqueueOpts
+	synthOpts  storage.EnqueueOpts
+}
 
-	runUUID := uuid.NewString()
-	memberOpts, err := panelMemberOpts(
-		in.descriptor, in.panelName, runUUID, members,
-		in.repoCfg, in.cfg,
-	)
+// planPanelRun resolves a panel and selects every member's agent without
+// writing anything. Queueing a panel review and the doctor endpoint both use
+// it, so doctor reports exactly what queueing would do.
+func planPanelRun(
+	descriptor targetDescriptor, panelName string, runUUID uuid.UUID,
+	repoCfg *config.RepoConfig, cfg *config.Config,
+) (panelRunPlan, error) {
+	members, synth, err := config.ResolveCIPanel(panelName, repoCfg, cfg)
 	if err != nil {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		return panelRunPlan{}, err
 	}
-	synthOpts := panelSynthesisOpts(
-		in.descriptor, in.panelName, runUUID, synth, in.repoCfg, in.cfg,
-	)
+	memberOpts, err := panelMemberOpts(descriptor, panelName, runUUID, members, repoCfg, cfg)
+	if err != nil {
+		return panelRunPlan{}, err
+	}
+	synthOpts, err := panelSynthesisOpts(descriptor, panelName, runUUID, synth, repoCfg, cfg)
+	if err != nil {
+		return panelRunPlan{}, err
+	}
+	return panelRunPlan{
+		members:    members,
+		memberOpts: memberOpts,
+		synthOpts:  synthOpts,
+	}, nil
+}
+
+func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJSONOutput, error) {
+	runUUID := uuid.New()
+	plan, err := planPanelRun(in.descriptor, in.panelName, runUUID, in.repoCfg, in.cfg)
+	if err != nil {
+		return errorJSON(panelPlanErrorStatus(err), err.Error()), nil
+	}
+	members, memberOpts, synthOpts := plan.members, plan.memberOpts, plan.synthOpts
+	if in.req.HoldSynthesis {
+		snapshot, err := synthesisConfig(&storage.ReviewJob{JobType: storage.JobTypeSynthesis, PanelMemberConfigJSON: synthOpts.PanelMemberConfigJSON})
+		if err != nil {
+			return nil, err
+		}
+		snapshot.HoldSynthesis = true
+		synthOpts.PanelMemberConfigJSON, err = snapshot.encode()
+		if err != nil {
+			return nil, err
+		}
+	}
 	if in.experiment != nil {
+		plan, planErr := experimentPlanForPanel(memberOpts, synthOpts)
+		if planErr != nil {
+			return errorJSON(http.StatusInternalServerError, planErr.Error()), nil
+		}
 		assignment, assignErr := storageAssignmentForExperiment(
-			in.experiment, experimentPlanForPanel(memberOpts, synthOpts),
+			in.experiment, plan,
 		)
 		if assignErr != nil {
-			return rawJSONOutput(http.StatusInternalServerError,
-				ErrorResponse{Error: fmt.Sprintf("fingerprint experiment plan: %v", assignErr)})
+			return errorJSON(http.StatusInternalServerError, fmt.Sprintf("fingerprint experiment plan: %v", assignErr)), nil
 		}
 		synthOpts.Experiment = assignment
 	} else {
@@ -585,7 +641,7 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 		}
 	}
 	for i := range memberOpts {
-		memberOpts[i].SessionID, memberOpts[i].ResumeSourceJobUUID = findCompatibleReusableSession(
+		memberOpts[i].SessionID, memberOpts[i].SessionCLI, memberOpts[i].ResumeSourceJobUUID = findCompatibleReusableSession(
 			ctx, s.db, in.resolutionPath, in.descriptor.sessionSHA,
 			memberOpts[i], in.repoCfg, in.rawRepoCfg, in.cfg, synthOpts.Experiment, 0,
 		)
@@ -593,20 +649,31 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 
 	var memberJobs []*storage.ReviewJob
 	var synthJob *storage.ReviewJob
-	var duplicate bool
-	if in.req.Source == storage.JobSourcePostCommit {
+	var duplicate, replayed bool
+	switch {
+	case in.req.Source == storage.JobSourcePostCommit:
 		memberJobs, synthJob, duplicate, err = s.db.EnqueuePostCommitPanelRun(
-			memberOpts, synthOpts,
+			ctx, memberOpts, synthOpts,
 		)
-	} else {
+	case in.req.Receipt != nil:
+		memberJobs, synthJob, replayed, err = s.db.EnqueuePanelRunRequest(
+			ctx, memberOpts, synthOpts, *in.req.Receipt,
+		)
+	default:
 		memberJobs, synthJob, err = s.db.EnqueuePanelRun(memberOpts, synthOpts)
 	}
 	if err != nil {
-		return rawJSONOutput(http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("enqueue panel run: %v", err)})
+		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("enqueue panel run: %v", err)), nil
 	}
 	if duplicate {
 		return postCommitDuplicateResponse()
+	}
+	// The request already queued this panel, whose after-queue work ran then.
+	if replayed {
+		return rawJSONOutput(http.StatusOK, PanelEnqueueResponse{
+			ReviewJob:    synthJob,
+			PanelRunUUID: *synthJob.PanelRunUUID,
+		})
 	}
 
 	synthJob.RepoPath = in.repo.RootPath
@@ -635,7 +702,7 @@ func (s *Server) maybeDispatchPanelAutoDesign(
 	members []config.ResolvedMember,
 	memberJobs []*storage.ReviewJob,
 ) {
-	if !config.IsDefaultReviewType(in.req.ReviewType) ||
+	if !config.IsGeneralReviewType(in.req.ReviewType) ||
 		panelHasDesignMember(members) ||
 		len(memberJobs) == 0 ||
 		memberJobs[0].JobType != storage.JobTypeReview {
@@ -649,9 +716,12 @@ func (s *Server) maybeDispatchPanelAutoDesign(
 	}
 }
 
+// panelHasDesignMember reports whether the panel already provides design
+// coverage. Only voting members count: a non-voting design trial never feeds
+// synthesis, so it must not suppress the automatic design review.
 func panelHasDesignMember(members []config.ResolvedMember) bool {
 	for _, m := range members {
-		if strings.EqualFold(strings.TrimSpace(m.ReviewType), "design") {
+		if !m.NonVoting && strings.EqualFold(strings.TrimSpace(m.ReviewType), "design") {
 			return true
 		}
 	}
@@ -661,7 +731,7 @@ func panelHasDesignMember(members []config.ResolvedMember) bool {
 // panelMemberOpts overlays each resolved member's agent/model/provider/reasoning
 // /review_type and panel fields onto the frozen base opts.
 func panelMemberOpts(
-	descriptor targetDescriptor, panelName, runUUID string, members []config.ResolvedMember,
+	descriptor targetDescriptor, panelName string, runUUID uuid.UUID, members []config.ResolvedMember,
 	repoCfg *config.RepoConfig, cfg *config.Config,
 ) ([]storage.EnqueueOpts, error) {
 	out := make([]storage.EnqueueOpts, len(members))
@@ -677,12 +747,38 @@ func panelMemberOpts(
 		}
 		o.Provider = m.Provider
 		o.Reasoning, o.ReviewType = m.Reasoning, m.ReviewType
-		o.PanelRunUUID, o.PanelRole = runUUID, storage.PanelRoleMember
+		o.PanelRunUUID, o.PanelRole = &runUUID, storage.PanelRoleMember
 		o.PanelName, o.PanelMemberName, o.PanelMemberIndex = panelName, m.Name, m.Index
 		o.PanelMemberConfigJSON = string(cfgJSON)
+		o.NonVoting = m.NonVoting
 		out[i] = o
 	}
 	return out, nil
+}
+
+// panelAgentUnavailable marks a member's agent-selection failure as one a
+// retry can fix once the agent is installed. An unknown agent name stays a
+// configuration error.
+func panelAgentUnavailable(err error) error {
+	if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
+		return err
+	}
+	return agentUnavailableError{err}
+}
+
+// agentUnavailableError matches errNoCIAgent while keeping the agent's own
+// message, which already says no agent is available.
+type agentUnavailableError struct{ error }
+
+func (e agentUnavailableError) Unwrap() []error { return []error{e.error, errNoCIAgent} }
+
+// panelPlanErrorStatus answers 503 when a panel can't start only because a
+// member's agent is unavailable, and 400 for any other planning error.
+func panelPlanErrorStatus(err error) int {
+	if errors.Is(err, errNoCIAgent) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusBadRequest
 }
 
 func resolvePanelMemberExecution(
@@ -693,6 +789,9 @@ func resolvePanelMemberExecution(
 		m.Agent, repoCfg, cfg, workflowForPanelReviewType(m.ReviewType), m.Reasoning,
 	)
 	if err != nil {
+		return "", "", "", "", err
+	}
+	if err := validateMemberFallbacks(m, resolution); err != nil {
 		return "", "", "", "", err
 	}
 	strictWorkflowAgent := m.AgentExplicit ||
@@ -709,14 +808,23 @@ func resolvePanelMemberExecution(
 		selected, err = agent.GetAvailableWithConfigFromConfig(
 			repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
+		if err != nil {
+			err = fmt.Errorf("agent %q: %w", resolution.PreferredAgent, err)
+		}
 	}
 	if err != nil {
-		return "", "", "", "", err
+		return "", "", "", "", panelAgentUnavailable(err)
 	}
 	if err := agent.ValidateStructuredReviewSelection(m.ReviewType, selected); err != nil {
 		return "", "", "", "", err
 	}
+	if err := agent.ValidateReviewToolSelection(m.Tools, selected, descriptor.agentic); err != nil {
+		return "", "", "", "", err
+	}
 	selectedName := agent.StorageNameFromConfig(selected.Name(), repoCfg, cfg)
+	if err := agent.ValidateReviewToolBackup(m.Tools, resolution, selectedName); err != nil {
+		return "", "", "", "", err
+	}
 	if err := agent.ValidateStructuredReviewBackup(
 		m.ReviewType, resolution, selectedName,
 	); err != nil {
@@ -724,6 +832,9 @@ func resolvePanelMemberExecution(
 	}
 	if !m.ModelExplicit || !resolution.AgentMatches(selectedName, m.Agent) {
 		model = resolution.ModelForSelectedAgent(selectedName, "")
+	}
+	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(selectedName) {
+		model = override
 	}
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
 		resolution, selectedName, repoCfg, cfg,
@@ -737,21 +848,40 @@ func workflowForPanelReviewType(reviewType string) string {
 
 // panelSynthesisOpts overlays the synthesis spec and panel fields onto the
 // frozen base opts. The synthesis BackupAgent/BackupModel are persisted so the
-// worker can prefer them on synthesis failover.
+// worker can prefer them on synthesis failover, and the synthesis instructions
+// are frozen with the job so reruns keep them.
 // EnqueuePanelRun enforces JobTypeSynthesis/PanelRoleSynthesis/ClaimBlocked, but
 // they are set here too so the opts are self-describing.
 func panelSynthesisOpts(
-	descriptor targetDescriptor, panelName, runUUID string,
+	descriptor targetDescriptor, panelName string, runUUID uuid.UUID,
 	synth config.SynthesisSpec,
 	repoCfg *config.RepoConfig, cfg *config.Config,
-) storage.EnqueueOpts {
+) (storage.EnqueueOpts, error) {
+	snapshot, err := synthesisJobConfig{Instructions: synth.Instructions, Fallbacks: synth.Fallbacks}.encode()
+	if err != nil {
+		return storage.EnqueueOpts{}, fmt.Errorf("snapshot synthesis config: %w", err)
+	}
 	o := descriptor.baseOpts()
 	o.JobType = storage.JobTypeSynthesis
 	o.Agent = agent.StorageNameFromConfig(synth.Agent, repoCfg, cfg)
 	o.Model, o.Reasoning = synth.Model, synth.Reasoning
 	o.BackupAgent = agent.StorageNameFromConfig(synth.BackupAgent, repoCfg, cfg)
 	o.BackupModel = synth.BackupModel
-	o.PanelRunUUID, o.PanelRole = runUUID, storage.PanelRoleSynthesis
+	o.PanelRunUUID, o.PanelRole = &runUUID, storage.PanelRoleSynthesis
 	o.PanelName, o.ClaimBlocked = panelName, true
-	return o
+	o.PanelMemberConfigJSON = snapshot
+	return o, nil
+}
+
+func validateMemberFallbacks(m config.ResolvedMember, resolution agent.WorkflowConfig) error {
+	for _, target := range m.Fallbacks {
+		resolution.BackupAgent = target.Agent
+		if err := agent.ValidateStructuredReviewBackup(m.ReviewType, resolution, ""); err != nil {
+			return fmt.Errorf("fallback %q: %w", target.Agent, err)
+		}
+		if err := agent.ValidateReviewToolBackup(m.Tools, resolution, ""); err != nil {
+			return fmt.Errorf("fallback %q: %w", target.Agent, err)
+		}
+	}
+	return nil
 }

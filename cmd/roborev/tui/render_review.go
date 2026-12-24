@@ -8,8 +8,13 @@ import (
 	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
+	"github.com/muesli/termenv"
+	"go.kenn.io/kit/tui/helplayout"
+	"go.kenn.io/kit/tui/helprender"
+	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/termstyle"
 	"go.kenn.io/roborev/internal/tokens"
 )
 
@@ -25,7 +30,11 @@ func panelReviewHeader(job storage.ReviewJob, members []storage.ReviewJob) strin
 			if mem.Verdict != nil && *mem.Verdict != "" {
 				v = *mem.Verdict
 			}
-			parts = append(parts, fmt.Sprintf("%s %s", mem.PanelMemberName, v))
+			name := mem.PanelMemberName
+			if mem.NonVoting {
+				name += " (non-voting)"
+			}
+			parts = append(parts, fmt.Sprintf("%s %s", name, v))
 		}
 		return fmt.Sprintf("%d reviewers: %s", len(members), strings.Join(parts, ", "))
 	}
@@ -42,12 +51,20 @@ func panelReviewHeader(job storage.ReviewJob, members []storage.ReviewJob) strin
 func (m model) reviewContentString(review *storage.Review) string {
 	var content strings.Builder
 	if review.Job != nil && review.Job.IsSynthesisJob() {
-		if header := panelReviewHeader(*review.Job, m.panelMembers[review.Job.PanelRunUUID]); header != "" {
+		var members []storage.ReviewJob
+		if review.Job.PanelRunUUID != nil {
+			members = m.panelMembers[*review.Job.PanelRunUUID]
+		}
+		if header := panelReviewHeader(*review.Job, members); header != "" {
 			content.WriteString(sanitizeForDisplay(header))
 			content.WriteString("\n\n")
 		}
 	}
-	content.WriteString(review.Output)
+	output := review.Output
+	if !m.foldExpanded {
+		output, _ = review.FoldedOutput()
+	}
+	content.WriteString(output)
 
 	// Append responses if any
 	if len(m.currentResponses) > 0 {
@@ -60,6 +77,81 @@ func (m model) reviewContentString(review *storage.Review) string {
 		}
 	}
 	return content.String()
+}
+
+func (m model) reviewBodyLines(review *storage.Review, wrapWidth, maxWidth int) []string {
+	content := m.reviewContentString(review)
+	if m.mdCache == nil {
+		return sanitizeLines(wrapText(content, wrapWidth))
+	}
+	lines := m.mdCache.getReviewLines(content, wrapWidth, maxWidth, review.ID)
+	if m.foldExpanded || m.mdCache.colorProfile == termenv.Ascii {
+		return lines
+	}
+	if m.mdCache.reviewStyled {
+		return lines
+	}
+	folded, ok := review.FoldedOutput()
+	if !ok {
+		return lines
+	}
+	label := strings.TrimSpace(folded)
+	label = label[strings.LastIndex(label, "\n")+1:]
+	withoutComments := m
+	withoutComments.currentResponses = nil
+	prefix := renderMarkdownLines(withoutComments.reviewContentString(review), wrapWidth, maxWidth, m.mdCache.glamourStyle, m.mdCache.tabWidth, m.mdCache.colorProfile)
+	count := renderMarkdownLines(label, wrapWidth, maxWidth, m.mdCache.glamourStyle, m.mdCache.tabWidth, m.mdCache.colorProfile)
+	for len(prefix) > 0 && strings.TrimSpace(xansi.Strip(prefix[len(prefix)-1])) == "" {
+		prefix = prefix[:len(prefix)-1]
+	}
+	for len(count) > 0 && strings.TrimSpace(xansi.Strip(count[len(count)-1])) == "" {
+		count = count[:len(count)-1]
+	}
+	for len(count) > 0 && strings.TrimSpace(xansi.Strip(count[0])) == "" {
+		count = count[1:]
+	}
+	start, end := len(prefix)-len(count), len(prefix)
+	if start < 0 || end > len(lines) {
+		return lines
+	}
+	color := "#6b7280"
+	if termstyle.DarkBackground() {
+		color = "#9ca3af"
+	}
+	for i := start; i < end; i++ {
+		lines[i] = termenv.String(xansi.Strip(lines[i])).Foreground(m.mdCache.colorProfile.Color(color)).String()
+	}
+	m.mdCache.reviewStyled = true
+	return lines
+}
+
+func reviewTypeMetadata(job storage.ReviewJob) string {
+	label := "Review type: " + displayReviewType(job.ReviewType, job.PanelRole)
+	if job.PanelRole == storage.PanelRoleMember {
+		if name := panelMemberLabel(job); name != "" {
+			label = "Reviewer: " + name + " | " + label
+		}
+	}
+	return label
+}
+
+// reviewTimingMetadata returns when the job was queued and finished, and how
+// long it ran, or "" when the job carries no timestamps.
+func (m model) reviewTimingMetadata(job storage.ReviewJob) string {
+	const layout = "2006-01-02 15:04"
+	var parts []string
+	if !job.EnqueuedAt.IsZero() {
+		parts = append(parts, "Queued: "+job.EnqueuedAt.Local().Format(layout))
+	}
+	if job.FinishedAt != nil {
+		parts = append(parts, "Finished: "+job.FinishedAt.Local().Format(layout))
+	} else if job.StartedAt != nil {
+		parts = append(parts, "Started: "+job.StartedAt.Local().Format(layout))
+	}
+	if elapsed := m.jobElapsedCell(job); elapsed != "" {
+		parts = append(parts, "Took: "+elapsed)
+	}
+	return strings.Join(parts, " | ")
 }
 
 func (m model) renderReviewView() string {
@@ -108,38 +200,53 @@ func (m model) renderReviewView() string {
 		b.WriteString(statusStyle.Render(locationLine))
 		b.WriteString("\x1b[K") // Clear to end of line
 
-		// Show verdict, closed status, and token usage on next line (skip verdict for fix jobs)
+		// Show review type, verdict, closed status, and token usage on next line
+		// (skip verdict for fix jobs).
 		hasVerdict := review.Job.Verdict != nil && *review.Job.Verdict != "" && !review.Job.IsFixJob()
 		tokenSummary := ""
 		if tu := tokens.ParseJSON(review.Job.TokenUsage); tu != nil {
 			tokenSummary = tu.FormatSummary()
 		}
-		if hasVerdict || review.Closed || tokenSummary != "" {
-			b.WriteString("\n")
-			if hasVerdict {
-				v := *review.Job.Verdict
-				if v == "P" {
-					b.WriteString(passStyle.Render("Verdict: Pass"))
-				} else {
-					b.WriteString(failStyle.Render("Verdict: Fail"))
-				}
+		var metadata strings.Builder
+		metadata.WriteString(statusStyle.Render(reviewTypeMetadata(*review.Job)))
+		metadata.WriteString(statusStyle.Render(" | Reasoning: " + displayReasoning(review.Job.Reasoning)))
+		if hasVerdict {
+			metadata.WriteString(" ")
+			v := *review.Job.Verdict
+			if v == "P" {
+				metadata.WriteString(passStyle.Render("Verdict: Pass"))
+			} else {
+				metadata.WriteString(failStyle.Render("Verdict: Fail"))
 			}
-			// Show [CLOSED] with distinct color (after verdict if present)
-			if review.Closed {
-				if hasVerdict {
-					b.WriteString(" ")
-				}
-				b.WriteString(closedStyle.Render("[CLOSED]"))
-			}
-			if tokenSummary != "" {
-				if hasVerdict || review.Closed {
-					b.WriteString(" ")
-				}
-				b.WriteString(statusStyle.Render("[" + tokenSummary + "]"))
-			}
-			b.WriteString("\x1b[K") // Clear to end of line
+		}
+		if review.Closed {
+			metadata.WriteString(" ")
+			metadata.WriteString(closedStyle.Render("[CLOSED]"))
+		}
+		if tokenSummary != "" {
+			metadata.WriteString(" ")
+			metadata.WriteString(statusStyle.Render("[" + tokenSummary + "]"))
+		}
+		if s := review.FileCoverage.FormatSummary(); s != "" {
+			metadata.WriteString(" ")
+			metadata.WriteString(statusStyle.Render("[" + s + "]"))
+		}
+		metadataLine := metadata.String()
+		if m.width > 0 {
+			metadataLine = xansi.Truncate(metadataLine, m.width, "")
 		}
 		b.WriteString("\n")
+		b.WriteString(metadataLine)
+		b.WriteString("\x1b[K") // Clear to end of line
+		b.WriteString("\n")
+		if timing := m.reviewTimingMetadata(*review.Job); timing != "" {
+			timingLine := statusStyle.Render(timing)
+			if m.width > 0 {
+				timingLine = xansi.Truncate(timingLine, m.width, "")
+			}
+			b.WriteString(timingLine)
+			b.WriteString("\x1b[K\n")
+		}
 	} else {
 		title = "Review"
 		titleLen = len(title)
@@ -151,13 +258,7 @@ func (m model) renderReviewView() string {
 	// wrapWidth caps at 100 for readability; maxWidth uses actual terminal width for truncation.
 	maxWidth := max(20, m.width-4)
 	wrapWidth := min(maxWidth, 100)
-	contentStr := m.reviewContentString(review)
-	var lines []string
-	if m.mdCache != nil {
-		lines = m.mdCache.getReviewLines(contentStr, wrapWidth, maxWidth, review.ID)
-	} else {
-		lines = sanitizeLines(wrapText(contentStr, wrapWidth))
-	}
+	lines := m.reviewBodyLines(review, wrapWidth, maxWidth)
 
 	// Compute title line count based on actual title length
 	titleLines := 1
@@ -166,14 +267,17 @@ func (m model) renderReviewView() string {
 	}
 
 	// Help table rows
-	reviewHelpRows := [][]helpItem{
-		{{"p", "prompt"}, {"c", "comment"}, {"m", "commit"}, {"a", "close"}, {"y", "copy"}},
-		{{"↑/↓", "scroll"}, {"←/→", "prev/next"}, {"?", "commands"}, {"esc", "back"}},
+	reviewHelpRows := [][]helplayout.HelpItem{
+		{{Key: "p", Description: "prompt"}, {Key: "c", Description: "comment"}, {Key: "m", Description: "commit"}, {Key: "a", Description: "close"}, {Key: "y", Description: "copy"}},
+		{{Key: "↑/↓", Description: "scroll"}, {Key: "←/→", Description: "prev/next"}, {Key: "?", Description: "commands"}, {Key: "esc", Description: "back"}},
+	}
+	if hint := m.foldHint(); hint != "" {
+		reviewHelpRows[0] = append(reviewHelpRows[0], helplayout.HelpItem{Key: "e", Description: hint})
 	}
 	if m.tasksWorkflowEnabled() {
-		reviewHelpRows[0] = append(reviewHelpRows[0], helpItem{"F", "fix"})
+		reviewHelpRows[0] = append(reviewHelpRows[0], helplayout.HelpItem{Key: "F", Description: "fix"})
 	}
-	helpLines := len(reflowHelpRows(reviewHelpRows, m.width))
+	helpLines := len(convertAndReflowHelpRows(reviewHelpRows, m.width))
 
 	// Compute location line count (repo path + ref + branch can wrap)
 	locationLines := 0
@@ -184,12 +288,13 @@ func (m model) renderReviewView() string {
 		}
 	}
 
-	// Reserve title, location, footer status, help, and optional verdict.
+	// Reserve title, location, review metadata, footer status, and help.
 	headerHeight := titleLines + locationLines + 1 + helpLines
-	hasVerdict := review.Job != nil && review.Job.Verdict != nil && *review.Job.Verdict != "" && !review.Job.IsFixJob()
-	hasTokens := review.Job != nil && tokens.ParseJSON(review.Job.TokenUsage) != nil
-	if hasVerdict || review.Closed || hasTokens {
-		headerHeight++ // Add 1 for verdict/closed/tokens line
+	if review.Job != nil {
+		headerHeight++ // Review type/verdict/closed/tokens line
+		if m.reviewTimingMetadata(*review.Job) != "" {
+			headerHeight++
+		}
 	}
 	panelReserve := 0
 	if m.reviewFixPanelOpen {
@@ -201,34 +306,24 @@ func (m model) renderReviewView() string {
 	maxScroll := max(len(lines)-visibleLines, 0)
 	if m.mdCache != nil {
 		m.mdCache.lastReviewMaxScroll = maxScroll
+		m.mdCache.lastReviewVisibleLines = visibleLines
 	}
 	start := max(min(m.reviewScroll, maxScroll), 0)
 	end := min(start+visibleLines, len(lines))
 
-	linesWritten := 0
-	for i := start; i < end; i++ {
-		line := lines[i]
-		if m.width > 0 {
-			line = xansi.Truncate(line, m.width, "")
-		}
-		b.WriteString(line)
-		b.WriteString("\x1b[K\n") // Clear to end of line before newline
-		linesWritten++
-	}
-
-	// Pad with clear-to-end-of-line sequences to prevent ghost text
-	for linesWritten < visibleLines {
-		b.WriteString("\x1b[K\n")
-		linesWritten++
-	}
+	writeScrollWindow(&b, lines[start:end], visibleLines, m.width)
 
 	// Render inline fix panel when open
 	if m.reviewFixPanelOpen {
+		planState := "off"
+		if m.fixPlanFirst {
+			planState = "on"
+		}
 		innerWidth := max(m.width-4, 18) // box inner width; total visual width = innerWidth+2 (borders)
 
 		if m.reviewFixPanelFocused {
 			// Label line
-			label := "Fix: enter instructions (or leave blank for default)"
+			label := "Fix: enter instructions | Plan first: " + planState
 			if runewidth.StringWidth(label) > m.width-1 {
 				label = runewidth.Truncate(label, m.width-1, "")
 			}
@@ -259,11 +354,11 @@ func (m model) renderReviewView() string {
 				b.WriteString(line)
 				b.WriteString("\x1b[K\n")
 			}
-			b.WriteString(helpStyle.Render("tab: scroll review | enter: submit | esc: cancel"))
+			b.WriteString(helpStyle.Render("ctrl+p: plan | tab: scroll review | enter: submit | esc: cancel"))
 			b.WriteString("\x1b[K\n")
 		} else {
 			// Label line (dimmed)
-			b.WriteString(statusStyle.Render("Fix (Tab to focus)"))
+			b.WriteString(statusStyle.Render("Fix (Tab to focus) | Plan first: " + planState))
 			b.WriteString("\x1b[K\n")
 
 			inputDisplay := m.fixPromptText
@@ -298,7 +393,7 @@ func (m model) renderReviewView() string {
 	}
 	b.WriteString("\x1b[K\n") // Clear status line
 
-	b.WriteString(renderHelpTable(reviewHelpRows, m.width))
+	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows(reviewHelpRows, m.width), helpTableStyles))
 	b.WriteString("\x1b[K")
 	b.WriteString("\x1b[J") // Clear to end of screen to prevent artifacts
 
@@ -341,36 +436,22 @@ func (m model) renderPromptView() string {
 	}
 
 	// Reserve: title + command(N, headerLines) + scroll indicator(1) + help(N) + margin(1)
-	promptHelpRows := [][]helpItem{
-		{{"↑/↓", "scroll"}, {"←/→", "prev/next"}, {"i", "toggle cmd"}, {"p", "toggle prompt/review"}, {"?", "commands"}, {"esc", "back"}},
+	promptHelpRows := [][]helplayout.HelpItem{
+		{{Key: "↑/↓", Description: "scroll"}, {Key: "←/→", Description: "prev/next"}, {Key: "i", Description: "toggle cmd"}, {Key: "p", Description: "toggle prompt/review"}, {Key: "?", Description: "commands"}, {Key: "esc", Description: "back"}},
 	}
-	promptHelpLines := len(reflowHelpRows(promptHelpRows, m.width))
+	promptHelpLines := len(convertAndReflowHelpRows(promptHelpRows, m.width))
 	visibleLines := max(m.height-(2+promptHelpLines)-headerLines, 1)
 
 	// Clamp scroll position to valid range
 	maxScroll := max(len(lines)-visibleLines, 0)
 	if m.mdCache != nil {
 		m.mdCache.lastPromptMaxScroll = maxScroll
+		m.mdCache.lastPromptVisibleLines = visibleLines
 	}
 	start := max(min(m.promptScroll, maxScroll), 0)
 	end := min(start+visibleLines, len(lines))
 
-	linesWritten := 0
-	for i := start; i < end; i++ {
-		line := lines[i]
-		if m.width > 0 {
-			line = xansi.Truncate(line, m.width, "")
-		}
-		b.WriteString(line)
-		b.WriteString("\x1b[K\n") // Clear to end of line before newline
-		linesWritten++
-	}
-
-	// Pad with clear-to-end-of-line sequences to prevent ghost text
-	for linesWritten < visibleLines {
-		b.WriteString("\x1b[K\n")
-		linesWritten++
-	}
+	writeScrollWindow(&b, lines[start:end], visibleLines, m.width)
 
 	// Scroll indicator
 	if len(lines) > visibleLines {
@@ -379,7 +460,7 @@ func (m model) renderPromptView() string {
 	}
 	b.WriteString("\x1b[K\n") // Clear scroll indicator line
 
-	b.WriteString(renderHelpTable(promptHelpRows, m.width))
+	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows(promptHelpRows, m.width), helpTableStyles))
 	b.WriteString("\x1b[K") // Clear help line
 	b.WriteString("\x1b[J") // Clear to end of screen to prevent artifacts
 
@@ -458,13 +539,18 @@ func (m model) renderRespondView() string {
 		linesWritten++
 	}
 
-	b.WriteString(renderHelpTable([][]helpItem{
-		{{"↵", "submit"}, {"esc", "cancel"}},
-	}, m.width))
+	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows([][]helplayout.HelpItem{
+		{{Key: "↵", Description: "submit"}, {Key: "esc", Description: "cancel"}},
+	}, m.width), helpTableStyles))
 	b.WriteString("\x1b[K")
 	b.WriteString("\x1b[J") // Clear to end of screen to prevent artifacts
 
 	return b.String()
+}
+
+func (m model) commitMsgLines() []string {
+	// Wrap text to terminal width minus padding.
+	return wrapText(m.commitMsgContent, max(20, min(m.width-4, 100)))
 }
 
 func (m model) renderCommitMsgView() string {
@@ -488,9 +574,7 @@ func (m model) renderCommitMsgView() string {
 		return b.String()
 	}
 
-	// Wrap text to terminal width minus padding
-	wrapWidth := max(20, min(m.width-4, 100))
-	lines := wrapText(m.commitMsgContent, wrapWidth)
+	lines := m.commitMsgLines()
 
 	// Reserve: title(1) + scroll indicator(1) + help(1) + margin(1)
 	visibleLines := max(m.height-4, 1)
@@ -500,18 +584,7 @@ func (m model) renderCommitMsgView() string {
 	start := max(min(m.commitMsgScroll, maxScroll), 0)
 	end := min(start+visibleLines, len(lines))
 
-	linesWritten := 0
-	for i := start; i < end; i++ {
-		b.WriteString(lines[i])
-		b.WriteString("\x1b[K\n") // Clear to end of line before newline
-		linesWritten++
-	}
-
-	// Pad with clear-to-end-of-line sequences to prevent ghost text
-	for linesWritten < visibleLines {
-		b.WriteString("\x1b[K\n")
-		linesWritten++
-	}
+	writeScrollWindow(&b, lines[start:end], visibleLines, 0)
 
 	// Scroll indicator
 	if len(lines) > visibleLines {
@@ -520,11 +593,40 @@ func (m model) renderCommitMsgView() string {
 	}
 	b.WriteString("\x1b[K\n") // Clear scroll indicator line
 
-	b.WriteString(renderHelpTable([][]helpItem{
-		{{"↑/↓", "scroll"}, {"esc/q", "back"}},
-	}, m.width))
+	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows([][]helplayout.HelpItem{
+		{{Key: "↑/↓", Description: "scroll"}, {Key: "esc/q", Description: "back"}},
+	}, m.width), helpTableStyles))
 	b.WriteString("\x1b[K") // Clear help line
 	b.WriteString("\x1b[J") // Clear to end of screen to prevent artifacts
 
 	return b.String()
+}
+
+func (m model) foldHint() string {
+	if m.currentReview == nil || (m.currentView == viewQueue && m.layout == splitlayout.Split && !m.selectedReviewLoaded()) {
+		return ""
+	}
+	if _, ok := m.currentReview.FoldedOutput(); !ok {
+		return ""
+	}
+	if m.foldExpanded {
+		return "collapse"
+	}
+	return "expand"
+}
+
+// writeScrollWindow writes the visible window of lines, each truncated to
+// width when width > 0, and pads it to visible rows. Every row ends with
+// clear-to-end-of-line so no text from the previous frame remains.
+func writeScrollWindow(b *strings.Builder, window []string, visible, width int) {
+	for _, line := range window {
+		if width > 0 {
+			line = xansi.Truncate(line, width, "")
+		}
+		b.WriteString(line)
+		b.WriteString("\x1b[K\n")
+	}
+	for range visible - len(window) {
+		b.WriteString("\x1b[K\n")
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"uuid"
 )
 
 // ReviewAttempt is the local CI-poller retry state for a single reviewed HEAD,
@@ -26,7 +27,7 @@ type ReviewAttempt struct {
 	LastErrorClass             string     `json:"last_error_class"`
 	ConsecutiveGenuineAttempts int        `json:"consecutive_genuine_attempts"`
 	LastErrorExcerpt           string     `json:"last_error_excerpt"`
-	LastPanelRunUUID           string     `json:"last_panel_run_uuid"`
+	LastPanelRunUUID           *uuid.UUID `json:"last_panel_run_uuid,omitempty"`
 	State                      string     `json:"state"`
 	UpdatedAt                  time.Time  `json:"updated_at"`
 }
@@ -36,7 +37,7 @@ type ReviewAttempt struct {
 // stay in lockstep.
 const reviewAttemptColumns = `id, github_repo, pr_number, head_sha, attempt,
 	first_attempt_at, next_attempt_at, last_error_class,
-	consecutive_genuine_attempts, last_error_excerpt, last_panel_run_uuid,
+	consecutive_genuine_attempts, last_error_excerpt, NULLIF(last_panel_run_uuid, ''),
 	state, updated_at`
 
 // scanReviewAttempt hydrates a ReviewAttempt from a row selecting
@@ -48,10 +49,11 @@ func scanReviewAttempt(row sqlScanner) (*ReviewAttempt, error) {
 	var firstAttemptAt sql.NullString
 	var nextAttemptAt sql.NullString
 	var updatedAt sql.NullString
+	var lastPanelRunUUID sql.Null[uuid.UUID]
 	if err := row.Scan(
 		&a.ID, &a.GithubRepo, &a.PRNumber, &a.HeadSHA, &a.Attempt,
 		&firstAttemptAt, &nextAttemptAt, &a.LastErrorClass,
-		&a.ConsecutiveGenuineAttempts, &a.LastErrorExcerpt, &a.LastPanelRunUUID,
+		&a.ConsecutiveGenuineAttempts, &a.LastErrorExcerpt, &lastPanelRunUUID,
 		&a.State, &updatedAt,
 	); err != nil {
 		return nil, err
@@ -65,6 +67,9 @@ func scanReviewAttempt(row sqlScanner) (*ReviewAttempt, error) {
 	}
 	if updatedAt.Valid {
 		a.UpdatedAt = parseSQLiteTime(updatedAt.String)
+	}
+	if lastPanelRunUUID.Valid {
+		a.LastPanelRunUUID = &lastPanelRunUUID.V
 	}
 	return &a, nil
 }
@@ -141,7 +146,7 @@ func (db *DB) GetReviewAttempt(repo string, pr int, sha string) (*ReviewAttempt,
 // on it. bumpGenuine increments consecutive_genuine_attempts (a genuine
 // failure that recurs) or resets it to zero (a transient outage), matching the
 // give-up threshold semantics.
-func (db *DB) DeferReviewAttempt(repo string, pr int, sha, errClass, excerpt, lastRunUUID string,
+func (db *DB) DeferReviewAttempt(repo string, pr int, sha, errClass, excerpt string, lastRunUUID *uuid.UUID,
 	nextAttemptAt time.Time, bumpGenuine bool,
 ) error {
 	_, err := db.Exec(`
@@ -150,7 +155,7 @@ func (db *DB) DeferReviewAttempt(repo string, pr int, sha, errClass, excerpt, la
 		    next_attempt_at = ?,
 		    last_error_class = ?,
 		    last_error_excerpt = ?,
-		    last_panel_run_uuid = ?,
+		    last_panel_run_uuid = COALESCE(?, ''),
 		    consecutive_genuine_attempts =
 		        CASE WHEN ? THEN consecutive_genuine_attempts + 1 ELSE 0 END,
 		    updated_at = ?
@@ -187,6 +192,70 @@ func (db *DB) MakeTransientReviewAttemptsDue(now time.Time) (int64, error) {
 		return 0, fmt.Errorf("make transient review attempts due rows: %w", err)
 	}
 	return n, nil
+}
+
+// RearmFailedReviewAttempts grants exhausted reviews a fresh retry budget on
+// daemon startup, when an operator may have repaired an agent or provider.
+// The normal poll never calls this: repeated failures still exhaust the usual
+// budget. Retain error details until a review is delivered so restart alone
+// does not clear failure health. Empty results and permanent GitHub failures
+// are not agent failures and remain terminal.
+func (db *DB) RearmFailedReviewAttempts(now time.Time) (int64, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(`SELECT p.id, p.github_repo, p.pr_number, p.head_sha
+		FROM ci_pr_panels p JOIN ci_pr_review_attempts a
+		  ON a.github_repo = p.github_repo AND a.pr_number = p.pr_number AND a.head_sha = p.head_sha
+		WHERE a.state = 'done' AND a.last_error_class IN ('genuine', 'transient')
+		  AND p.retired_at IS NULL AND p.outcome = ?
+		  AND EXISTS (SELECT 1 FROM review_jobs j
+		    WHERE j.panel_run_uuid = p.panel_run_uuid AND j.status = 'failed'
+		      AND ((j.panel_role = 'member' AND COALESCE(j.non_voting, 0) = 0
+		        AND COALESCE(j.error, '') NOT LIKE 'no-verdict: %') OR
+		        (j.panel_role = 'synthesis' AND (j.error LIKE 'outage: %' OR j.error LIKE 'quota: %'))))`,
+		PanelOutcomeNoReviewPosted)
+	if err != nil {
+		return 0, err
+	}
+	var panels []CIPanel
+	for rows.Next() {
+		var panel CIPanel
+		if err := rows.Scan(&panel.ID, &panel.GithubRepo, &panel.PRNumber, &panel.HeadSHA); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		panels = append(panels, panel)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, panel := range panels {
+		_, err := tx.Exec(`UPDATE ci_pr_review_attempts
+			SET state = 'deferred', attempt = 0, consecutive_genuine_attempts = 0,
+			    first_attempt_at = ?, next_attempt_at = ?, updated_at = ?
+			WHERE github_repo = ? AND pr_number = ? AND head_sha = ?`,
+			now.Format(time.RFC3339), now.Format(time.RFC3339), now.Format(time.RFC3339),
+			panel.GithubRepo, panel.PRNumber, panel.HeadSHA)
+		if err != nil {
+			return 0, err
+		}
+		// This finalized failure is retired to free retry ownership. It is
+		// posted history, so it has no unposted discard reason.
+		if _, err := tx.Exec(`UPDATE ci_pr_panels SET retired_at = ?, posting_claimed_at = NULL WHERE id = ?`,
+			now.Format(time.RFC3339), panel.ID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int64(len(panels)), nil
 }
 
 // RearmStuckReviewAttempt re-defers a 'pending' attempt that the crash/stuck
@@ -271,10 +340,10 @@ func (db *DB) MarkReviewAttemptDone(repo string, pr int, sha string) error {
 	return nil
 }
 
-// DeleteReviewAttempt removes a single attempt row.
+// DeleteReviewAttempt removes a single attempt and retires its failed terminal
+// panel so that a reopened or unskipped PR can review the same HEAD again.
 func (db *DB) DeleteReviewAttempt(repo string, pr int, sha string) error {
-	_, err := db.Exec(`DELETE FROM ci_pr_review_attempts
-		WHERE github_repo = ? AND pr_number = ? AND head_sha = ?`, repo, pr, sha)
+	_, err := db.deleteReviewAttempts(repo, pr, &sha)
 	if err != nil {
 		return fmt.Errorf("delete review attempt: %w", err)
 	}
@@ -284,14 +353,47 @@ func (db *DB) DeleteReviewAttempt(repo string, pr int, sha string) error {
 // DeleteReviewAttemptsForPR removes every attempt row for a PR (across HEAD
 // SHAs) and returns the number deleted. Used by closed-PR cleanup.
 func (db *DB) DeleteReviewAttemptsForPR(repo string, pr int) (int64, error) {
-	res, err := db.Exec(`DELETE FROM ci_pr_review_attempts
-		WHERE github_repo = ? AND pr_number = ?`, repo, pr)
+	n, err := db.deleteReviewAttempts(repo, pr, nil)
 	if err != nil {
 		return 0, fmt.Errorf("delete review attempts for PR: %w", err)
 	}
+	return n, nil
+}
+
+// Keep attempt removal and failed-panel retirement atomic: leaving either one
+// behind can suppress the next review or lose the health failure on cleanup errors.
+// Retain any publication lease until its owner finishes skip or status delivery.
+// These posted rows are ownership cleanup, so retire_reason stays unspecified.
+func (db *DB) deleteReviewAttempts(repo string, pr int, sha *string) (int64, error) {
+	where := "github_repo = ? AND pr_number = ?"
+	args := []any{repo, pr}
+	if sha != nil {
+		where += " AND head_sha = ?"
+		args = append(args, *sha)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`UPDATE ci_pr_panels
+		SET retired_at = datetime('now')
+		WHERE `+where+` AND posted_at IS NOT NULL AND retired_at IS NULL
+		  AND outcome IN (?, ?, ?)`,
+		append(args, PanelOutcomeNoReviewPosted, PanelOutcomeGiveupPosted, PanelOutcomeAbandoned)...)
+	if err != nil {
+		return 0, fmt.Errorf("retire failed panels: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM ci_pr_review_attempts WHERE `+where, args...)
+	if err != nil {
+		return 0, err
+	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return 0, fmt.Errorf("delete review attempts for PR rows: %w", err)
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
 	return n, nil
 }
@@ -341,6 +443,43 @@ func (db *DB) GetPendingReviewAttempts(repo string) ([]ReviewAttempt, error) {
 		a, err := scanReviewAttempt(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan pending review attempt: %w", err)
+		}
+		attempts = append(attempts, *a)
+	}
+	return attempts, rows.Err()
+}
+
+// GetFailedReviewAttempts returns unresolved review failures, including queued
+// retries and attempts finalized without delivering a review. Successful posted
+// reviews retain their historical error fields but are no longer failures.
+func (db *DB) GetFailedReviewAttempts(repo string) ([]ReviewAttempt, error) {
+	return getFailedReviewAttempts(db, repo)
+}
+
+func getFailedReviewAttempts(q querier, repo string) ([]ReviewAttempt, error) {
+	rows, err := q.Query(`SELECT `+reviewAttemptColumns+`
+		FROM ci_pr_review_attempts
+		WHERE github_repo = ? AND (
+		  (state IN ('pending', 'deferred')
+		    AND (last_error_class != '' OR last_error_excerpt != ''))
+		  OR (state = 'done' AND EXISTS (
+		    SELECT 1 FROM ci_pr_panels p
+		    WHERE p.github_repo = ci_pr_review_attempts.github_repo
+		      AND p.pr_number = ci_pr_review_attempts.pr_number
+		      AND p.head_sha = ci_pr_review_attempts.head_sha
+		      AND p.retired_at IS NULL
+		      AND p.outcome IN (?, ?, ?))))`,
+		repo, PanelOutcomeNoReviewPosted, PanelOutcomeGiveupPosted, PanelOutcomeAbandoned)
+	if err != nil {
+		return nil, fmt.Errorf("get failed review attempts: %w", err)
+	}
+	defer rows.Close()
+
+	var attempts []ReviewAttempt
+	for rows.Next() {
+		a, err := scanReviewAttempt(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan failed review attempt: %w", err)
 		}
 		attempts = append(attempts, *a)
 	}

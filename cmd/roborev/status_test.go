@@ -2,17 +2,55 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
 )
+
+func TestStatusCmdWarnsAboutInactivePostApplypatch(t *testing.T) {
+	repo := initNoDaemonSetup(t)
+	require.NoError(t, githook.InstallAllWithOptions(repo.HooksDir, githook.InstallOptions{}))
+	require.NoError(t, os.Chmod(filepath.Join(repo.HooksDir, "post-applypatch"), 0o644))
+	md := statusDaemon(t, storage.DaemonStatus{Version: version.Version}, storage.HealthStatus{Healthy: true, Version: version.Version})
+	defer md.Close()
+
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, "Warning: post-applypatch hook")
+}
+
+func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
+	local, remote := uuid.New(), uuid.New()
+	md := NewMockDaemon(t, MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{Version: version.Version, MachineID: &local})
+			return true
+		},
+		OnGetJobs: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			jobs := []storage.ReviewJob{
+				{ID: 1, GitRef: "local", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &local},
+				{ID: 2, GitRef: "remote", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &remote},
+			}
+			writeJobs(w, jobs)
+			return true
+		},
+	})
+	defer md.Close()
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Regexp(t, `(?m)^\s*1\s+local\s+project\s*$`, output)
+	assert.Regexp(t, `(?m)^\s*2\s+remote\s+project \[remote\]\s*$`, output)
+}
 
 type statusJSONOutput struct {
 	Running bool                 `json:"running"`
@@ -22,134 +60,92 @@ type statusJSONOutput struct {
 	Error   string               `json:"error,omitempty"`
 }
 
-func TestStatusCmdShowsWebUIURL(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
+func TestStatusCmdWebUI(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		runtime            daemon.RuntimeInfo
+		jsonMode           bool
+		wantLine           string
+		wantWebURL         string
+		wantDisabledReason string
+	}{
+		{
+			name:     "text shows web UI URL",
+			runtime:  daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"},
+			wantLine: "Web UI: https://reviews.example.com\n",
+		},
+		{
+			name:     "text shows unavailable web UI",
+			runtime:  daemon.RuntimeInfo{},
+			wantLine: "Web UI: unavailable\n",
+		},
+		{
+			name:     "text explains web disabled reason",
+			runtime:  daemon.RuntimeInfo{WebDisabledReason: daemon.WebDisabledReasonMissingAssets},
+			wantLine: "Web UI: disabled (this build has no embedded web assets; reinstall from an official release)\n",
+		},
+		{
+			name:     "json includes empty web_url when unavailable",
+			runtime:  daemon.RuntimeInfo{},
+			jsonMode: true,
+		},
+		{
+			name:               "json includes web_disabled_reason",
+			runtime:            daemon.RuntimeInfo{WebDisabledReason: daemon.WebDisabledReasonConfig},
+			jsonMode:           true,
+			wantDisabledReason: daemon.WebDisabledReasonConfig,
+		},
+		{
+			name:       "json includes web_url",
+			runtime:    daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"},
+			jsonMode:   true,
+			wantWebURL: "https://reviews.example.com",
+		},
+		{
+			name: "json includes prefixed web_url",
+			runtime: daemon.RuntimeInfo{
+				WebOrigin:   "https://reviews.example.com",
+				WebBasePath: "/roborev-ci",
+			},
+			jsonMode:   true,
+			wantWebURL: "https://reviews.example.com/roborev-ci/",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			md := NewMockDaemon(t, MockRefineHooks{})
+			defer md.Close()
 
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
-	})
+			rt := tc.runtime
+			withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
+				return &rt, nil
+			})
 
-	output := captureStdout(t, func() {
-		require.NoError(t, statusCmd().Execute())
-	})
+			output := captureStdout(t, func() {
+				cmd := statusCmd()
+				if tc.jsonMode {
+					cmd.SetArgs([]string{"--json"})
+				}
+				require.NoError(t, cmd.Execute())
+			})
 
-	assert.Contains(t, output, "Web UI: https://reviews.example.com\n")
-}
+			if !tc.jsonMode {
+				assert.Contains(t, output, tc.wantLine)
+				return
+			}
 
-func TestStatusCmdShowsUnavailableWebUI(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
+			var raw map[string]any
+			require.NoError(t, json.Unmarshal([]byte(output), &raw))
+			assert.Contains(t, raw, "web_url")
 
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{}, nil
-	})
-
-	output := captureStdout(t, func() {
-		require.NoError(t, statusCmd().Execute())
-	})
-
-	assert.Contains(t, output, "Web UI: unavailable\n")
-}
-
-func TestStatusCmdJSONIncludesEmptyWebUIURLWhenUnavailable(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{}, nil
-	})
-
-	output := captureStdout(t, func() {
-		cmd := statusCmd()
-		cmd.SetArgs([]string{"--json"})
-		require.NoError(t, cmd.Execute())
-	})
-
-	var parsed map[string]any
-	require.NoError(t, json.Unmarshal([]byte(output), &parsed))
-	assert.Contains(t, parsed, "web_url")
-	assert.Empty(t, parsed["web_url"])
-}
-
-func TestStatusCmdExplainsWebDisabledReason(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{WebDisabledReason: daemon.WebDisabledReasonMissingAssets}, nil
-	})
-
-	output := captureStdout(t, func() {
-		require.NoError(t, statusCmd().Execute())
-	})
-
-	assert.Contains(t, output,
-		"Web UI: disabled (this build has no embedded web assets; reinstall from an official release)\n")
-}
-
-func TestStatusCmdJSONIncludesWebDisabledReason(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{WebDisabledReason: daemon.WebDisabledReasonConfig}, nil
-	})
-
-	output := captureStdout(t, func() {
-		cmd := statusCmd()
-		cmd.SetArgs([]string{"--json"})
-		require.NoError(t, cmd.Execute())
-	})
-
-	var parsed struct {
-		WebURL            string `json:"web_url"`
-		WebDisabledReason string `json:"web_disabled_reason"`
+			var parsed struct {
+				WebURL            string `json:"web_url"`
+				WebDisabledReason string `json:"web_disabled_reason"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(output), &parsed))
+			assert.Equal(t, tc.wantWebURL, parsed.WebURL)
+			assert.Equal(t, tc.wantDisabledReason, parsed.WebDisabledReason)
+		})
 	}
-	require.NoError(t, json.Unmarshal([]byte(output), &parsed))
-	assert.Empty(t, parsed.WebURL)
-	assert.Equal(t, daemon.WebDisabledReasonConfig, parsed.WebDisabledReason)
-}
-
-func TestStatusCmdJSONIncludesWebUIURL(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
-	})
-
-	output := captureStdout(t, func() {
-		cmd := statusCmd()
-		cmd.SetArgs([]string{"--json"})
-		require.NoError(t, cmd.Execute())
-	})
-
-	var parsed statusJSONOutput
-	require.NoError(t, json.Unmarshal([]byte(output), &parsed))
-	assert.Equal(t, "https://reviews.example.com", parsed.WebURL)
-}
-
-func TestStatusCmdJSONIncludesPrefixedWebUIURL(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{
-			WebOrigin:   "https://reviews.example.com",
-			WebBasePath: "/roborev-ci",
-		}, nil
-	})
-
-	output := captureStdout(t, func() {
-		cmd := statusCmd()
-		cmd.SetArgs([]string{"--json"})
-		require.NoError(t, cmd.Execute())
-	})
-
-	var parsed statusJSONOutput
-	require.NoError(t, json.Unmarshal([]byte(output), &parsed))
-	assert.Equal(t, "https://reviews.example.com/roborev-ci/", parsed.WebURL)
 }
 
 func TestDaemonStatusUsesSharedStatusOutput(t *testing.T) {
@@ -177,11 +173,21 @@ func withStatusWebRuntime(t *testing.T, discover func() (*daemon.RuntimeInfo, er
 	t.Cleanup(func() { statusDiscover = original })
 }
 
-func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
-	origEnsure := statusEnsureDaemon
-	statusEnsureDaemon = func() error { return daemon.ErrDaemonAccessDenied }
-	t.Cleanup(func() { statusEnsureDaemon = origEnsure })
+func TestStatusCmdReturnsRuntimeReadError(t *testing.T) {
+	isolateDaemonSelection(t)
+	readErr := &os.PathError{Op: "readdir", Path: "runtime", Err: os.ErrInvalid}
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, readErr }
+	cmd := statusCmd()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	var err error
+	output := captureStdout(t, func() { err = cmd.Execute() })
+	require.ErrorIs(t, err, readErr)
+	assert.NotContains(t, output, "Daemon: not running")
+}
 
+func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
 	output := captureStdout(t, func() {
 		cmd := statusCmd()
 		err := cmd.Execute()
@@ -193,14 +199,12 @@ func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
 	assert.Contains(t, output, "sandbox")
 	assert.Contains(t, output, "loopback or Unix socket")
 	assert.NotContains(t, output, "Daemon: not running")
-	assert.NotContains(t, output, "Start with: roborev daemon start")
+	assert.NotContains(t, output, "roborev daemon start")
 }
 
 func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {
-	origEnsure := statusEnsureDaemon
-	statusEnsureDaemon = func() error { return daemon.ErrDaemonAccessDenied }
-	t.Cleanup(func() { statusEnsureDaemon = origEnsure })
-
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
 	output := captureStdout(t, func() {
 		cmd := statusCmd()
 		cmd.SetArgs([]string{"--json"})
@@ -216,9 +220,12 @@ func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {
 }
 
 func TestStatusCmdDoesNotReportNotRunningWhenStatusRequestTimesOut(t *testing.T) {
+	oldTimeout := statusRequestTimeout
+	statusRequestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { statusRequestTimeout = oldTimeout })
 	md := NewMockDaemon(t, MockRefineHooks{
 		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			time.Sleep(3 * time.Second)
+			<-r.Context().Done()
 			return true
 		},
 	})
@@ -286,26 +293,14 @@ func TestStatusCmdJSONReportsHTTPErrorAsUnavailable(t *testing.T) {
 }
 
 func TestStatusCmdJSONIncludesDaemonEndpoint(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{
-				Version: version.Version,
-				Network: "tcp",
-				Address: "127.0.0.1:7373",
-				Port:    7373,
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, storage.DaemonStatus{
+		Version: version.Version,
+		Network: "tcp",
+		Address: "127.0.0.1:7373",
+		Port:    7373,
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -345,6 +340,36 @@ func TestFormatUpdateDrainStatus(t *testing.T) {
 	assert.Empty(t, formatUpdateDrainStatus(storage.DaemonStatus{}, now))
 }
 
+func TestStatusCmdShowsSearchHealthWithoutDegradingDaemon(t *testing.T) {
+	backlog := int64(3)
+	rate := 1.5
+	eta := int64(8)
+	md := statusDaemon(t, storage.DaemonStatus{Version: version.Version}, storage.HealthStatus{
+		Healthy: true, Version: version.Version,
+		Search: &storage.SearchHealth{
+			Indexed: 12, MirrorComplete: true, MirrorBacklog: &backlog,
+			EmbeddingsConfigured: true, Embedded: 5, Skipped: 2,
+			EmbeddingBacklog: 7, VectorState: "unavailable",
+			RatePerSecond: &rate, ETASeconds: &eta,
+			LastError: "embedding authentication rejected", LastErrorStatus: 401,
+			Credential: "rejected", CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "embedding authentication rejected (401)",
+		},
+	})
+	defer md.Close()
+
+	output := captureStdout(t, func() {
+		require.NoError(t, statusCmd().Execute())
+	})
+
+	assert.Contains(t, output, "Health: OK")
+	assert.Contains(t, output, "Search:")
+	assert.Contains(t, output, "Full-text search: 12 indexed, review index complete, 3 pending")
+	assert.Contains(t, output, "Semantic search: unavailable, 5 indexed, 7 pending, 2 skipped, 1.50/s, ETA 8s")
+	assert.Contains(t, output, "Error: embedding authentication rejected (HTTP 401)")
+	assert.Contains(t, output, "Credential: rejected (env:EMBEDDING_KEY)")
+	assert.Contains(t, output, "embedding authentication rejected (401)")
+}
+
 func TestStatusCmdJSONIncludesActiveSnoozes(t *testing.T) {
 	until := time.Date(2026, 8, 10, 20, 30, 0, 0, time.UTC)
 	snooze := storage.AgentHookSnooze{
@@ -354,24 +379,12 @@ func TestStatusCmdJSONIncludesActiveSnoozes(t *testing.T) {
 		Branch:       "feature/snooze-status",
 		SnoozedUntil: until,
 	}
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"version":        version.Version,
-				"active_snoozes": []storage.AgentHookSnooze{snooze},
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, map[string]any{
+		"version":        version.Version,
+		"active_snoozes": []storage.AgentHookSnooze{snooze},
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -401,24 +414,12 @@ func TestStatusCmdShowsActiveSnoozes(t *testing.T) {
 		Branch:       "feature/snooze-status",
 		SnoozedUntil: until,
 	}
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{
-				Version:       version.Version,
-				ActiveSnoozes: []storage.AgentHookSnooze{snooze},
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, storage.DaemonStatus{
+		Version:       version.Version,
+		ActiveSnoozes: []storage.AgentHookSnooze{snooze},
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -436,24 +437,12 @@ func TestStatusCmdShowsActiveSnoozes(t *testing.T) {
 }
 
 func TestStatusCmdOmitsActiveSnoozesWhenEmpty(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{
-				Version:       version.Version,
-				ActiveSnoozes: []storage.AgentHookSnooze{},
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, storage.DaemonStatus{
+		Version:       version.Version,
+		ActiveSnoozes: []storage.AgentHookSnooze{},
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -464,4 +453,84 @@ func TestStatusCmdOmitsActiveSnoozesWhenEmpty(t *testing.T) {
 	})
 
 	assert.NotContains(t, output, "Active Snoozes:")
+}
+
+func TestStatusCmdShowsMissingSearchCredential(t *testing.T) {
+	md := statusDaemon(t, storage.DaemonStatus{Version: version.Version}, storage.HealthStatus{Healthy: true, Version: version.Version, Search: &storage.SearchHealth{
+		EmbeddingsConfigured: true, VectorState: "unavailable", Credential: "missing", CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "no embedding API key (env EMBEDDING_KEY is unset)",
+	}})
+	defer md.Close()
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, "Health: OK")
+	assert.Contains(t, output, "Credential: missing (env:EMBEDDING_KEY)")
+	assert.Contains(t, output, "no embedding API key (env EMBEDDING_KEY is unset)")
+}
+
+func TestStatusLeavesOldDaemonRunning(t *testing.T) {
+	md := statusDaemon(t, storage.DaemonStatus{Version: "v-old"}, storage.HealthStatus{Healthy: true})
+	defer md.Close()
+	ep, err := daemon.ParseEndpoint(md.Server.URL)
+	require.NoError(t, err)
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		return &daemon.RuntimeInfo{PID: os.Getpid(), Network: ep.Network, Address: ep.Address, Version: "v-old"}, nil
+	}
+	probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+		t.Fatal("status entered upgrade path")
+		return nil, nil
+	}
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, "v-old")
+}
+
+func TestStatusWithoutResponsiveDaemon(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		t.Run(fmt.Sprint(live), func(t *testing.T) {
+			starts, units := managedNoRuntime(t, "example.service")
+			old := listAllRuntimes
+			t.Cleanup(func() { listAllRuntimes = old })
+			pid := os.Getpid()
+			if !live {
+				pid = exitedDaemonPID(t)
+			}
+			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+				return []*daemon.RuntimeInfo{{PID: pid, Network: "tcp", Address: "127.0.0.1:1"}}, nil
+			}
+			output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+			if live {
+				assert.Contains(t, output, "Daemon: running")
+				assert.Contains(t, output, "Status: unavailable")
+				assert.NotContains(t, output, "daemon not running")
+				assert.Contains(t, output, "roborev doctor")
+			} else {
+				assert.Contains(t, output, "Daemon: not running")
+				assert.Contains(t, output, "example.service")
+			}
+			assert.Zero(t, *starts)
+			assert.Empty(t, *units)
+		})
+	}
+}
+
+// statusDaemon serves status at /api/status and health at /api/health.
+func statusDaemon(t *testing.T, status any, health storage.HealthStatus) *MockDaemon {
+	t.Helper()
+	return NewMockDaemon(t, MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			_ = json.NewEncoder(w).Encode(status)
+			return true
+		},
+		Routes: map[string]http.HandlerFunc{"/api/health": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(health)
+		}},
+	})
+}
+
+func TestStatusIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	md := NewMockDaemon(t, MockRefineHooks{})
+	defer md.Close()
+	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev review HEAD\n")
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, global)
 }

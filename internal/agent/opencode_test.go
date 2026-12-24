@@ -4,9 +4,7 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -15,378 +13,202 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOpenCodeReviewModelFlag(t *testing.T) {
+func openCodeTextEvent(text string) string {
+	b, err := json.Marshal(text)
+	if err != nil {
+		panic(err)
+	}
+	return `{"type":"text","part":{"type":"text","text":` + string(b) + `}}`
+}
+
+func TestOpenCodeReview(t *testing.T) {
 	t.Parallel()
 	skipIfWindows(t)
+
 	tests := []struct {
-		name      string
-		model     string
-		wantFlag  bool
-		wantModel string
+		name            string
+		model           string
+		sessionID       string
+		prompt          string
+		mock            MockCLIOpts
+		captureOutput   bool
+		wantArgPairs    [][]string
+		notWantArg      string
+		checkStdin      bool
+		wantResult      string
+		notWantResult   []string
+		wantStreamed    []string
+		notWantStreamed []string
+		wantErr         string
 	}{
 		{
-			name:     "no model omits --model from args",
-			model:    "",
-			wantFlag: false,
+			name:         "no model omits --model",
+			prompt:       "review this",
+			mock:         MockCLIOpts{CaptureArgs: true, StdoutLines: []string{openCodeTextEvent("ok")}},
+			wantArgPairs: [][]string{{"--format", "json"}},
+			notWantArg:   "--model",
+			wantResult:   "ok",
 		},
 		{
-			name:      "explicit model passes --model to subprocess",
-			model:     "openai/gpt-4o",
-			wantFlag:  true,
-			wantModel: "openai/gpt-4o",
+			name:         "explicit model passes --model",
+			model:        "openai/gpt-4o",
+			prompt:       "review this",
+			mock:         MockCLIOpts{CaptureArgs: true, StdoutLines: []string{openCodeTextEvent("ok")}},
+			wantArgPairs: [][]string{{"--format", "json"}, {"--model", "openai/gpt-4o"}},
+			wantResult:   "ok",
 		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			_, args, _ := runMockOpenCodeReview(
-				t, tt.model, "review this", nil,
-			)
-			args = strings.TrimSpace(args)
-
-			assertContains(t, args, "--format json")
-			if tt.wantFlag {
-				assertContains(t, args, "--model")
-				assertContains(t, args, tt.wantModel)
-			} else {
-				assertNotContains(t, args, "--model")
-			}
-		})
-	}
-}
-
-func TestOpenCodeReviewPipesPromptViaStdin(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	prompt := "Review this commit carefully"
-	_, args, stdin := runMockOpenCodeReview(t, "", prompt, nil)
-
-	assert.Equal(t, strings.TrimSpace(stdin), prompt)
-
-	assertNotContains(t, args, prompt)
-}
-
-func TestOpenCodeReviewParsesJSONStream(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	stdoutLines := []string{
-		makeOpenCodeEvent("step_start", map[string]any{
-			"type": "step-start",
-		}),
-		makeTextEvent("**Review:** Fix the typo."),
-		makeOpenCodeEvent("tool", map[string]any{
-			"type": "tool",
-			"tool": "Read",
-			"state": map[string]any{
-				"status": "running",
-				"input": map[string]any{
-					"file_path": "/foo/bar.go",
+		{
+			name:         "session flag",
+			sessionID:    "ses_123",
+			mock:         MockCLIOpts{CaptureArgs: true, StdoutLines: []string{openCodeTextEvent("ok")}},
+			wantArgPairs: [][]string{{"--session", "ses_123"}},
+			wantResult:   "ok",
+		},
+		{
+			name:       "pipes prompt via stdin",
+			prompt:     "Review this commit carefully",
+			mock:       MockCLIOpts{CaptureArgs: true, CaptureStdin: true, StdoutLines: []string{openCodeTextEvent("ok")}},
+			checkStdin: true,
+			wantResult: "ok",
+		},
+		{
+			name: "parses JSON stream and drops tool metadata",
+			mock: MockCLIOpts{StdoutLines: []string{
+				`{"type":"step_start","part":{"type":"step-start"}}`,
+				openCodeTextEvent("**Review:** Fix the typo."),
+				`{"type":"tool","part":{"type":"tool","tool":"Read","state":{"status":"running","input":{"file_path":"/foo/bar.go"}}}}`,
+				openCodeTextEvent(" Done."),
+				`{"type":"step_finish","part":{"type":"step-finish","reason":"stop"}}`,
+			}},
+			wantResult:    " Done.",
+			notWantResult: []string{"Read", "file_path"},
+		},
+		{
+			name: "prefers final post-tool segment",
+			mock: MockCLIOpts{StdoutLines: []string{
+				openCodeTextEvent("## Review Findings\n- **Severity**: Low; **Problem**: Earlier provisional finding."),
+				`{"type":"tool","part":{"type":"tool","tool":"Read"}}`,
+				openCodeTextEvent("## Review Findings\n- **Severity**: Medium; **Problem**: Final persisted finding."),
+			}},
+			wantResult: "## Review Findings\n- **Severity**: Medium; **Problem**: Final persisted finding.",
+		},
+		{
+			name:          "streams JSONL to output writer",
+			mock:          MockCLIOpts{StdoutLines: []string{openCodeTextEvent("Hello world")}},
+			captureOutput: true,
+			wantResult:    "Hello world",
+			wantStreamed:  []string{`"type":"text"`},
+		},
+		{
+			name:    "surfaces partial text on error",
+			mock:    MockCLIOpts{StdoutLines: []string{openCodeTextEvent("Partial review text")}, ExitCode: 1},
+			wantErr: "Partial review text",
+		},
+		{
+			name: "no text events returns default message",
+			mock: MockCLIOpts{StdoutLines: []string{
+				`{"type":"step_start","part":{"type":"step-start"}}`,
+				`{"type":"step_finish","part":{"type":"step-finish","reason":"stop"}}`,
+			}},
+			wantResult: "No review output generated",
+		},
+		{
+			name: "stderr not streamed to live output",
+			mock: MockCLIOpts{
+				StdoutLines: []string{openCodeTextEvent("Review done")},
+				StderrLines: []string{
+					"Performing one time database migration, may take a few minutes...",
+					"sqlite-migration:0",
+					"sqlite-migration:done",
+					"Database migration complete.",
+					"warning: something",
 				},
 			},
-		}),
-		makeTextEvent(" Done."),
-		makeOpenCodeEvent("step_finish", map[string]any{
-			"type":   "step-finish",
-			"reason": "stop",
-		}),
-	}
-
-	result, _, _ := runMockOpenCodeReview(t, "", "prompt", stdoutLines)
-
-	assertEqual(t, result, " Done.")
-
-	assertNotContains(t, result, "Read")
-	assertNotContains(t, result, "file_path")
-}
-
-func TestOpenCodeReviewPrefersFinalPostToolSegment(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	stdoutLines := []string{
-		makeTextEvent("## Review Findings\n- **Severity**: Low; **Problem**: Earlier provisional finding."),
-		makeOpenCodeEvent("tool", map[string]any{
-			"type": "tool",
-			"tool": "Read",
-		}),
-		makeTextEvent("## Review Findings\n- **Severity**: Medium; **Problem**: Final persisted finding."),
-	}
-
-	result, _, _ := runMockOpenCodeReview(t, "", "prompt", stdoutLines)
-
-	assertEqual(t, result, "## Review Findings\n- **Severity**: Medium; **Problem**: Final persisted finding.")
-}
-
-func TestOpenCodeReviewStreamsToOutput(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	stdoutLines := []string{
-		makeTextEvent("Hello world"),
-	}
-
-	var outputBuf bytes.Buffer
-	result, _, _, err := executeReviewTest(t, reviewTestOpts{
-		MockOpts: MockCLIOpts{
-			CaptureStdin: true,
-			StdoutLines:  stdoutLines,
-		},
-		Prompt: "prompt",
-		Writer: &outputBuf,
-	})
-	require.NoError(t, err, "Review failed: %v")
-
-	assertEqual(t, result, "Hello world")
-
-	outStr := outputBuf.String()
-	assertContains(t, outStr, `"type":"text"`)
-}
-
-func TestOpenCodeReviewPartialOnError(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	stdoutLines := []string{
-		makeTextEvent("Partial review text"),
-	}
-
-	_, _, _, err := executeReviewTest(t, reviewTestOpts{
-		MockOpts: MockCLIOpts{
-			CaptureStdin: true,
-			StdoutLines:  stdoutLines,
-			ExitCode:     1,
-		},
-		Prompt: "prompt",
-	})
-	require.Error(t, err)
-
-	assertContains(t, err.Error(), "Partial review text")
-}
-
-func TestOpenCodeReviewNoOutput(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	stdoutLines := []string{
-		makeOpenCodeEvent("step_start", map[string]any{
-			"type": "step-start",
-		}),
-		makeOpenCodeEvent("step_finish", map[string]any{
-			"type":   "step-finish",
-			"reason": "stop",
-		}),
-	}
-
-	result, _, _ := runMockOpenCodeReview(t, "", "prompt", stdoutLines)
-
-	assertEqual(t, result, "No review output generated")
-}
-
-func TestOpenCodeReviewStderrNotStreamedToOutput(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	stdoutLines := []string{
-		makeTextEvent("Review done"),
-	}
-
-	var outputBuf bytes.Buffer
-	result, _, _, err := executeReviewTest(t, reviewTestOpts{
-		MockOpts: MockCLIOpts{
-			CaptureStdin: true,
-			StdoutLines:  stdoutLines,
-			StderrLines: []string{
-				"Performing one time database migration, may take a few minutes...",
-				"sqlite-migration:0",
-				"sqlite-migration:done",
-				"Database migration complete.",
+			captureOutput: true,
+			wantResult:    "Review done",
+			wantStreamed:  []string{`"type":"text"`},
+			notWantStreamed: []string{
+				"sqlite-migration",
+				"Performing one time database migration",
+				"Database migration complete",
 				"warning: something",
 			},
 		},
-		Prompt: "prompt",
-		Writer: &outputBuf,
-	})
-	require.NoError(t, err, "Review failed: %v")
-
-	assertEqual(t, result, "Review done")
-
-	// opencode's stderr is intentionally suppressed from the live
-	// log because it is dominated by sqlite-migration noise. Real
-	// errors still surface via formatDetailedCLIWaitError on
-	// non-zero exit (covered by TestOpenCodeReviewPartialOnError).
-	outStr := outputBuf.String()
-	assertContains(t, outStr, `"type":"text"`)
-	assertNotContains(t, outStr, "sqlite-migration")
-	assertNotContains(t, outStr, "Performing one time database migration")
-	assertNotContains(t, outStr, "Database migration complete")
-	assertNotContains(t, outStr, "warning: something")
-}
-
-func TestOpenCodeReviewStderrPreservedInError(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	// StreamStderr is disabled for opencode, so stderr does not
-	// appear in the live log on success. On non-zero exit the
-	// captured stderr must still reach the user via the returned
-	// error, otherwise failure diagnostics would be lost.
-	stdoutLines := []string{makeTextEvent("Partial review")}
-	stderrLines := []string{
-		"Performing one time database migration, may take a few minutes...",
-		"sqlite-migration:done",
-		"Error: authentication token expired",
-	}
-
-	_, _, _, err := executeReviewTest(t, reviewTestOpts{
-		MockOpts: MockCLIOpts{
-			CaptureStdin: true,
-			StdoutLines:  stdoutLines,
-			StderrLines:  stderrLines,
-			ExitCode:     1,
-		},
-		Prompt: "prompt",
-	})
-	require.Error(t, err)
-
-	msg := err.Error()
-	assertContains(t, msg, "Error: authentication token expired")
-}
-
-func TestOpenCodeReviewNilOutput(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	stdoutLines := []string{
-		makeTextEvent("Review content"),
-	}
-
-	result, _, _, err := executeReviewTest(t, reviewTestOpts{
-		MockOpts: MockCLIOpts{
-			CaptureStdin: true,
-			StdoutLines:  stdoutLines,
-		},
-		Prompt: "prompt",
-	})
-	require.NoError(t, err, "Review with nil output: %v")
-
-	assertEqual(t, result, "Review content")
-}
-
-type reviewTestOpts struct {
-	MockOpts  MockCLIOpts
-	Model     string
-	Prompt    string
-	Writer    io.Writer
-	SessionID string
-}
-
-func executeReviewTest(t *testing.T, opts reviewTestOpts) (string, string, string, error) {
-	t.Helper()
-
-	if opts.Prompt == "" {
-		require.NotEmpty(t, opts.Prompt, "executeReviewTest requires an explicit Prompt")
-	}
-
-	mock := mockAgentCLI(t, opts.MockOpts)
-
-	a := NewOpenCodeAgent(mock.CmdPath)
-	if opts.Model != "" {
-		a.Model = opts.Model
-	}
-	if opts.SessionID != "" {
-		a = a.WithSessionID(opts.SessionID).(*OpenCodeAgent)
-	}
-
-	out, err := a.Review(
-		context.Background(), t.TempDir(),
-		"HEAD", opts.Prompt, opts.Writer,
-	)
-
-	var argsBytes, stdinBytes []byte
-	if opts.MockOpts.CaptureArgs {
-		argsBytes = readFileOrFatal(t, mock.ArgsFile)
-	}
-	if opts.MockOpts.CaptureStdin {
-		stdinBytes = readFileOrFatal(t, mock.StdinFile)
-	}
-
-	return out, string(argsBytes), string(stdinBytes), err
-}
-
-func runMockOpenCodeReview(
-	t *testing.T, model, prompt string,
-	stdoutLines []string,
-) (output, args, stdin string) {
-	t.Helper()
-
-	if stdoutLines == nil {
-		stdoutLines = []string{
-			makeTextEvent("ok"),
-		}
-	}
-
-	out, argsStr, stdinStr, err := executeReviewTest(t, reviewTestOpts{
-		MockOpts: MockCLIOpts{
-			CaptureArgs:  true,
-			CaptureStdin: true,
-			StdoutLines:  stdoutLines,
-		},
-		Model:  model,
-		Prompt: prompt,
-	})
-	require.NoError(t, err, "Review failed: %v")
-
-	return out, argsStr, stdinStr
-}
-
-func TestOpenCodeReviewSessionFlag(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	_, args, _ := func() (string, string, string) {
-		out, argsStr, stdinStr, err := executeReviewTest(t, reviewTestOpts{
-			MockOpts: MockCLIOpts{
-				CaptureArgs:  true,
-				CaptureStdin: true,
-				StdoutLines:  []string{makeTextEvent("ok")},
+		{
+			name: "stderr preserved in error on non-zero exit",
+			mock: MockCLIOpts{
+				StdoutLines: []string{openCodeTextEvent("Partial review")},
+				StderrLines: []string{
+					"Performing one time database migration, may take a few minutes...",
+					"sqlite-migration:done",
+					"Error: authentication token expired",
+				},
+				ExitCode: 1,
 			},
-			Prompt:    "prompt",
-			SessionID: "ses_123",
+			wantErr: "Error: authentication token expired",
+		},
+		{
+			name:       "nil output writer succeeds",
+			mock:       MockCLIOpts{StdoutLines: []string{openCodeTextEvent("Review content")}},
+			wantResult: "Review content",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			mock := mockAgentCLI(t, tt.mock)
+			var a Agent = NewOpenCodeAgent(mock.CmdPath)
+			if tt.model != "" {
+				a = a.WithModel(tt.model)
+			}
+			if tt.sessionID != "" {
+				a = a.(*sessionCLIAgent).WithSessionID(tt.sessionID)
+			}
+			prompt := tt.prompt
+			if prompt == "" {
+				prompt = "prompt"
+			}
+			var outputBuf bytes.Buffer
+			var result string
+			var err error
+			if tt.captureOutput {
+				result, err = a.Review(t.Context(), t.TempDir(), "HEAD", prompt, &outputBuf)
+			} else {
+				result, err = a.Review(t.Context(), t.TempDir(), "HEAD", prompt, nil)
+			}
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantResult, result)
+			for _, s := range tt.notWantResult {
+				assert.NotContains(t, result, s)
+			}
+			for _, s := range tt.wantStreamed {
+				assert.Contains(t, outputBuf.String(), s)
+			}
+			for _, s := range tt.notWantStreamed {
+				assert.NotContains(t, outputBuf.String(), s)
+			}
+			if tt.mock.CaptureArgs {
+				args := readMockArgs(t, mock.ArgsFile)
+				for _, pair := range tt.wantArgPairs {
+					assertArgsContainContiguous(t, args, pair)
+				}
+				if tt.notWantArg != "" {
+					assert.NotContains(t, args, tt.notWantArg)
+				}
+				if tt.checkStdin {
+					assert.NotContains(t, strings.Join(args, "\x00"), prompt)
+				}
+			}
+			if tt.checkStdin {
+				stdinBytes, err := os.ReadFile(mock.StdinFile)
+				require.NoError(t, err)
+				assert.Equal(t, prompt, strings.TrimSpace(string(stdinBytes)))
+			}
 		})
-		require.NoError(t, err)
-		return out, argsStr, stdinStr
-	}()
-
-	assertContains(t, args, "--session")
-	assertContains(t, args, "ses_123")
-}
-
-func readFileOrFatal(t *testing.T, path string) []byte {
-	t.Helper()
-
-	data, err := os.ReadFile(path)
-	require.NoError(t, err, "failed to read file %s: %v", path)
-
-	return data
-}
-
-func makeOpenCodeEvent(eventType string, part map[string]any) string {
-	ev := map[string]any{
-		"type": eventType,
-		"part": part,
 	}
-	b, err := json.Marshal(ev)
-	if err != nil {
-		panic("makeOpenCodeEvent: " + err.Error())
-	}
-	return string(b)
-}
-
-func makeTextEvent(text string) string {
-	return makeOpenCodeEvent("text", map[string]any{
-		"type": "text",
-		"text": text,
-	})
 }

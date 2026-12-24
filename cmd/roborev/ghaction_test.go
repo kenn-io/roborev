@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -32,6 +32,7 @@ func TestGhActionCmd(t *testing.T) {
 		t.Skip("skipping on Windows due to shell script stubs")
 	}
 
+	bothAgents := []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "@openai/codex@latest", "@anthropic-ai/claude-code@latest"}
 	tests := []struct {
 		name             string
 		flags            []string
@@ -39,8 +40,23 @@ func TestGhActionCmd(t *testing.T) {
 		expectError      bool
 		errorContains    string
 		expectedContains []string
-		notContains      []string
 	}{
+		{
+			name:             "repeated agent flags",
+			flags:            []string{"--agent", "codex", "--agent", "claude-code"},
+			expectedContains: bothAgents,
+		},
+		{
+			name:             "agent list split across lines",
+			flags:            []string{"--agent", "codex,\nclaude-code"},
+			expectedContains: bothAgents,
+		},
+		{
+			name:             "empty agent flags use repo config",
+			flags:            []string{"--agent", "", "--agent", ""},
+			repoConfig:       `agent = "gemini"`,
+			expectedContains: []string{"GOOGLE_API_KEY", "@google/gemini-cli@latest"},
+		},
 		{
 			name:             "default flags",
 			flags:            []string{},
@@ -54,7 +70,7 @@ func TestGhActionCmd(t *testing.T) {
 		{
 			name:             "multi-agent flag",
 			flags:            []string{"--agent", "codex,claude-code"},
-			expectedContains: []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "@openai/codex@latest", "@anthropic-ai/claude-code@latest"},
+			expectedContains: bothAgents,
 		},
 		{
 			name:             "pinned version",
@@ -78,10 +94,10 @@ func TestGhActionCmd(t *testing.T) {
 			expectedContains: []string{"ANTHROPIC_API_KEY", "@kilocode/cli@latest", "different model provider", "default for kilo"},
 		},
 		{
-			name:             "kiro has no secret in env block",
-			flags:            []string{"--agent", "kiro"},
-			expectedContains: []string{"kiro.dev"},
-			notContains:      []string{"OPENAI_API_KEY:", "AWS_ACCESS_KEY_ID:"},
+			name:          "kiro is rejected",
+			flags:         []string{"--agent", "kiro"},
+			expectError:   true,
+			errorContains: "requires GitHub credentials",
 		},
 		{
 			name:             "infers agents from repo CI config",
@@ -115,16 +131,46 @@ func TestGhActionCmd(t *testing.T) {
 			}
 			require.NoError(t, err, "unexpected error: %v", err)
 
-			if len(tt.expectedContains) > 0 || len(tt.notContains) > 0 {
+			if len(tt.expectedContains) > 0 {
 				contentBytes, err := os.ReadFile(outPath)
 				require.NoError(t, err, "failed to read generated file")
 				content := string(contentBytes)
 				for _, expected := range tt.expectedContains {
 					assert.Contains(t, content, expected, "generated file missing expected content: %q", expected)
 				}
-				for _, bad := range tt.notContains {
-					assert.NotContains(t, content, bad, "generated file should not contain: %q", bad)
-				}
+			}
+		})
+	}
+}
+
+func TestGhActionCmd_DraftPolicy(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		flags     []string
+		wantGuard string
+	}{
+		{name: "default", wantGuard: "${{ !github.event.pull_request.draft }}"},
+		{name: "include drafts", flags: []string{"--include-drafts"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, outPath := setupGhActionTest(t)
+			cmd := ghActionCmd()
+			cmd.SetArgs(append([]string{"--output", outPath}, tt.flags...))
+			require.NoError(t, cmd.Execute())
+			content, err := os.ReadFile(outPath)
+			require.NoError(t, err)
+			var workflow struct {
+				Jobs map[string]struct {
+					If *string `yaml:"if"`
+				} `yaml:"jobs"`
+			}
+			require.NoError(t, yaml.Unmarshal(content, &workflow))
+			review, ok := workflow.Jobs["review"]
+			require.True(t, ok)
+			if tt.wantGuard == "" {
+				assert.Nil(t, review.If)
+			} else {
+				assert.Equal(t, &tt.wantGuard, review.If)
 			}
 		})
 	}
@@ -135,27 +181,46 @@ func TestGhActionCmd_ForceOverwrite(t *testing.T) {
 		t.Skip("skipping on Windows")
 	}
 
-	_, outPath := setupGhActionTest(t)
+	for _, tt := range []struct {
+		name      string
+		flags     []string
+		wantGuard string
+	}{
+		{name: "default", wantGuard: "${{ !github.event.pull_request.draft }}"},
+		{name: "include drafts", flags: []string{"--include-drafts"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, outPath := setupGhActionTest(t)
+			require.NoError(t, os.MkdirAll(filepath.Dir(outPath), 0o755))
+			require.NoError(t, os.WriteFile(outPath, []byte("existing content"), 0o644))
 
-	require.NoError(t, os.MkdirAll(filepath.Dir(outPath), 0o755), "failed to create directory")
-	require.NoError(t, os.WriteFile(outPath, []byte("existing content"), 0o644), "failed to write existing content")
+			cmd := ghActionCmd()
+			cmd.SetArgs(append([]string{"--output", outPath}, tt.flags...))
+			require.ErrorContains(t, cmd.Execute(), "use --force to overwrite")
+			content, err := os.ReadFile(outPath)
+			require.NoError(t, err)
+			assert.Equal(t, "existing content", string(content))
 
-	// Without --force should fail
-	cmd := ghActionCmd()
-	cmd.SetArgs([]string{"--output", outPath})
-	err := cmd.Execute()
-	require.Error(t, err, "expected error without --force flag")
-
-	content, _ := os.ReadFile(outPath)
-	assert.Equal(t, "existing content", string(content), "original content should be preserved")
-
-	// With --force should succeed
-	cmd2 := ghActionCmd()
-	cmd2.SetArgs([]string{"--output", outPath, "--force"})
-	require.NoError(t, cmd2.Execute(), "force should succeed")
-
-	content, _ = os.ReadFile(outPath)
-	assert.Contains(t, string(content), "name: roborev", "force should have overwritten with workflow")
+			cmd = ghActionCmd()
+			cmd.SetArgs(append([]string{"--output", outPath, "--force"}, tt.flags...))
+			require.NoError(t, cmd.Execute())
+			content, err = os.ReadFile(outPath)
+			require.NoError(t, err)
+			var workflow struct {
+				Jobs map[string]struct {
+					If *string `yaml:"if"`
+				} `yaml:"jobs"`
+			}
+			require.NoError(t, yaml.Unmarshal(content, &workflow))
+			review, ok := workflow.Jobs["review"]
+			require.True(t, ok)
+			if tt.wantGuard == "" {
+				assert.Nil(t, review.If)
+			} else {
+				assert.Equal(t, &tt.wantGuard, review.If)
+			}
+		})
+	}
 }
 
 func TestGhActionCmd_NotGitRepo(t *testing.T) {
@@ -175,73 +240,4 @@ func TestGhActionCmd_NotGitRepo(t *testing.T) {
 	err := cmd.Execute()
 	require.Error(t, err, "expected error outside git repo")
 	require.ErrorContains(t, err, "not a git repository", "expected 'not a git repository' error, got: %v", err)
-}
-
-func TestResolveWorkflowConfig(t *testing.T) {
-	tests := []struct {
-		name      string
-		agentFlag string
-		repoCfg   *config.RepoConfig
-		globalCfg *config.Config
-		want      []string
-	}{
-		{
-			name:      "flag overrides all",
-			agentFlag: "codex,gemini",
-			repoCfg: &config.RepoConfig{
-				Agent: "claude-code",
-				CI:    config.RepoCIConfig{Agents: []string{"cursor"}},
-			},
-			globalCfg: &config.Config{
-				DefaultAgent: "droid",
-				CI:           config.CIConfig{Agents: []string{"kiro"}},
-			},
-			want: []string{"codex", "gemini"},
-		},
-		{
-			name: "repo ci agents override repo agent",
-			repoCfg: &config.RepoConfig{
-				Agent: "claude-code",
-				CI:    config.RepoCIConfig{Agents: []string{"gemini"}},
-			},
-			want: []string{"gemini"},
-		},
-		{
-			name: "repo agent overrides global ci agents",
-			repoCfg: &config.RepoConfig{
-				Agent: "claude-code",
-			},
-			globalCfg: &config.Config{
-				CI: config.CIConfig{Agents: []string{"gemini"}},
-			},
-			want: []string{"claude-code"},
-		},
-		{
-			name: "global ci agents override global default agent",
-			globalCfg: &config.Config{
-				DefaultAgent: "claude-code",
-				CI:           config.CIConfig{Agents: []string{"gemini"}},
-			},
-			want: []string{"gemini"},
-		},
-		{
-			name: "global default agent beats built-in default",
-			globalCfg: &config.Config{
-				DefaultAgent: "claude-code",
-			},
-			want: []string{"claude-code"},
-		},
-		{
-			name: "falls back to built-in default",
-			want: []string{"codex"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := config.ResolveCIWorkflowAgents(
-				tt.agentFlag, tt.repoCfg, tt.globalCfg)
-			assert.Equal(t, tt.want, got)
-		})
-	}
 }

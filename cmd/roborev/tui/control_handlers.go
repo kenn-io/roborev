@@ -1,22 +1,24 @@
 package tui
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// handleControlQuery dispatches a control query to the appropriate
-// response builder and writes the result to the response channel.
-func (m model) handleControlQuery(
-	msg controlQueryMsg,
-) (tea.Model, tea.Cmd) {
+// handleControlMsg dispatches a control command to its handler, writes the
+// response, and returns the updated model with any side-effect tea.Cmd.
+func (m model) handleControlMsg(msg controlMsg) (tea.Model, tea.Cmd) {
 	var resp controlResponse
+	var cmd tea.Cmd
+
 	switch msg.req.Command {
 	case "get-state":
 		resp = m.buildStateResponse()
@@ -26,25 +28,6 @@ func (m model) handleControlQuery(
 		resp = m.buildJobsResponse()
 	case "get-selected":
 		resp = m.buildSelectedResponse()
-	default:
-		resp = controlResponse{
-			Error: fmt.Sprintf("unknown query: %s", msg.req.Command),
-		}
-	}
-	msg.respCh <- resp
-	return m, nil
-}
-
-// handleControlMutation dispatches a control mutation to the
-// appropriate handler, writes the response, and returns the
-// updated model with any side-effect tea.Cmd.
-func (m model) handleControlMutation(
-	msg controlMutationMsg,
-) (tea.Model, tea.Cmd) {
-	var resp controlResponse
-	var cmd tea.Cmd
-
-	switch msg.req.Command {
 	case "set-filter":
 		m, resp, cmd = m.handleCtrlSetFilter(msg.req.Params)
 	case "clear-filter":
@@ -62,10 +45,11 @@ func (m model) handleControlMutation(
 	case "rerun-job":
 		m, resp, cmd = m.handleCtrlRerunJob(msg.req.Params)
 	case "quit":
-		m, resp, cmd = m.handleCtrlQuit()
+		cmd = tea.Quit
+		resp = controlResponse{OK: true}
 	default:
 		resp = controlResponse{
-			Error: fmt.Sprintf("unknown mutation: %s", msg.req.Command),
+			Error: fmt.Sprintf("unknown command: %s", msg.req.Command),
 		}
 	}
 
@@ -73,11 +57,25 @@ func (m model) handleControlMutation(
 	return m, cmd
 }
 
+// controlTargetJob returns the loaded job a job_id control command
+// targets, or the error response to send when there is none.
+func (m *model) controlTargetJob(jobID int64) (*storage.ReviewJob, *controlResponse) {
+	if jobID == 0 {
+		return nil, &controlResponse{Error: "job_id is required"}
+	}
+	for i := range m.jobs {
+		if m.jobs[i].ID == jobID {
+			return &m.jobs[i], nil
+		}
+	}
+	return nil, &controlResponse{Error: fmt.Sprintf("job %d not found", jobID)}
+}
+
 // --- Query response builders ---
 
 func (m model) buildStateResponse() controlResponse {
 	focus := ""
-	if m.layout == layoutSplit {
+	if m.layout == splitlayout.Split {
 		focus = m.focus.String()
 	}
 	return controlResponse{
@@ -93,7 +91,7 @@ func (m model) buildStateResponse() controlResponse {
 			JobCount:        len(m.jobs),
 			VisibleJobCount: len(m.getVisibleJobs()),
 			Stats:           m.jobStats,
-			Layout:          m.layout.String(),
+			Layout:          layoutString(m.layout),
 			Focus:           focus,
 		},
 	}
@@ -210,7 +208,7 @@ func (m model) resolveRepoFilter(name string) []string {
 // mutations propagate through Bubble Tea's Update chain.
 
 func (m model) handleCtrlSetFilter(
-	raw json.RawMessage,
+	raw jsontext.Value,
 ) (model, controlResponse, tea.Cmd) {
 	var params struct {
 		Repo   *string `json:"repo"`
@@ -261,7 +259,7 @@ func (m model) handleCtrlSetFilter(
 }
 
 func (m model) handleCtrlClearFilter(
-	raw json.RawMessage,
+	raw jsontext.Value,
 ) (model, controlResponse, tea.Cmd) {
 	var params struct {
 		Repo   bool `json:"repo"`
@@ -302,7 +300,7 @@ func (m model) handleCtrlClearFilter(
 }
 
 func (m model) handleCtrlSetHideClosed(
-	raw json.RawMessage,
+	raw jsontext.Value,
 ) (model, controlResponse, tea.Cmd) {
 	var params struct {
 		HideClosed bool `json:"hide_closed"`
@@ -319,7 +317,7 @@ func (m model) handleCtrlSetHideClosed(
 }
 
 func (m model) handleCtrlSelectJob(
-	raw json.RawMessage,
+	raw jsontext.Value,
 ) (model, controlResponse, tea.Cmd) {
 	var params struct {
 		JobID int64 `json:"job_id"`
@@ -356,7 +354,7 @@ func (m model) handleCtrlSelectJob(
 			// the old job on this path, so nothing rejected it -- including
 			// a successful response, which would clear an error belonging
 			// to the newly selected job. scheduleDetailFollow bumps
-			// paneLogSeq when the selection moved off the tailed job
+			// paneLog.seq when the selection moved off the tailed job
 			// (invalidating exactly those responses), clears
 			// splitDetailErr, and arms the debounced fetch for the new job.
 			mm, cmd := m.followSelectionChange(prevSelected)
@@ -371,7 +369,7 @@ func (m model) handleCtrlSelectJob(
 }
 
 func (m model) handleCtrlSetView(
-	raw json.RawMessage,
+	raw jsontext.Value,
 ) (model, controlResponse, tea.Cmd) {
 	var params struct {
 		View string `json:"view"`
@@ -412,7 +410,7 @@ func (m model) handleCtrlSetView(
 }
 
 func (m model) handleCtrlCloseReview(
-	raw json.RawMessage,
+	raw jsontext.Value,
 ) (model, controlResponse, tea.Cmd) {
 	var params struct {
 		JobID  int64 `json:"job_id"`
@@ -423,24 +421,9 @@ func (m model) handleCtrlCloseReview(
 			Error: "invalid params: " + err.Error(),
 		}, nil
 	}
-	if params.JobID == 0 {
-		return m, controlResponse{
-			Error: "job_id is required",
-		}, nil
-	}
-
-	// Find the job
-	var job *storage.ReviewJob
-	for i := range m.jobs {
-		if m.jobs[i].ID == params.JobID {
-			job = &m.jobs[i]
-			break
-		}
-	}
-	if job == nil {
-		return m, controlResponse{
-			Error: fmt.Sprintf("job %d not found", params.JobID),
-		}, nil
+	job, errResp := m.controlTargetJob(params.JobID)
+	if errResp != nil {
+		return m, *errResp, nil
 	}
 	if job.Status != storage.JobStatusDone || job.Closed == nil {
 		return m, controlResponse{
@@ -487,33 +470,19 @@ func (m model) handleCtrlCloseReview(
 	restoreSelection := false
 	if m.hideClosed && newState &&
 		m.selectedJobID == params.JobID {
-		idx := m.findPrevVisibleJob(m.selectedIdx)
-		if idx < 0 {
-			idx = m.findNextVisibleJob(m.selectedIdx)
-		}
-		if idx < 0 {
-			idx = m.findFirstVisibleJob()
-		}
-		if idx >= 0 {
-			m.selectedIdx = idx
-			m.updateSelectedJobID()
-			restoreSelection = true
-		} else {
-			m.selectedIdx = -1
-			m.selectedJobID = 0
-			restoreSelection = true
-		}
+		m.selectNearestVisibleOrClear(m.selectedIdx)
+		restoreSelection = true
 	}
 
 	closeCmd := m.closeReviewInBackground(
-		params.JobID, newState, oldState, seq, restoreSelection,
+		closedResultMsg{jobID: params.JobID, newState: newState, oldState: oldState, seq: seq, restoreSelection: restoreSelection},
 	)
 	m, followCmd := m.followSelectionChange(prevSelected)
 	return m, controlResponse{OK: true}, tea.Batch(closeCmd, followCmd)
 }
 
 func (m model) handleCtrlCancelJob(
-	raw json.RawMessage,
+	raw jsontext.Value,
 ) (model, controlResponse, tea.Cmd) {
 	var params struct {
 		JobID int64 `json:"job_id"`
@@ -523,23 +492,9 @@ func (m model) handleCtrlCancelJob(
 			Error: "invalid params: " + err.Error(),
 		}, nil
 	}
-	if params.JobID == 0 {
-		return m, controlResponse{
-			Error: "job_id is required",
-		}, nil
-	}
-
-	var job *storage.ReviewJob
-	for i := range m.jobs {
-		if m.jobs[i].ID == params.JobID {
-			job = &m.jobs[i]
-			break
-		}
-	}
-	if job == nil {
-		return m, controlResponse{
-			Error: fmt.Sprintf("job %d not found", params.JobID),
-		}, nil
+	job, errResp := m.controlTargetJob(params.JobID)
+	if errResp != nil {
+		return m, *errResp, nil
 	}
 
 	if job.Status != storage.JobStatusRunning &&
@@ -564,20 +519,7 @@ func (m model) handleCtrlCancelJob(
 	prevSelected := m.selectedJobID
 	restoreSelection := false
 	if m.hideClosed && m.selectedJobID == params.JobID {
-		idx := m.findPrevVisibleJob(m.selectedIdx)
-		if idx < 0 {
-			idx = m.findNextVisibleJob(m.selectedIdx)
-		}
-		if idx < 0 {
-			idx = m.findFirstVisibleJob()
-		}
-		if idx >= 0 {
-			m.selectedIdx = idx
-			m.updateSelectedJobID()
-		} else {
-			m.selectedIdx = -1
-			m.selectedJobID = 0
-		}
+		m.selectNearestVisibleOrClear(m.selectedIdx)
 		restoreSelection = true
 	}
 
@@ -590,7 +532,7 @@ func (m model) handleCtrlCancelJob(
 }
 
 func (m model) handleCtrlRerunJob(
-	raw json.RawMessage,
+	raw jsontext.Value,
 ) (model, controlResponse, tea.Cmd) {
 	var params struct {
 		JobID int64 `json:"job_id"`
@@ -600,23 +542,9 @@ func (m model) handleCtrlRerunJob(
 			Error: "invalid params: " + err.Error(),
 		}, nil
 	}
-	if params.JobID == 0 {
-		return m, controlResponse{
-			Error: "job_id is required",
-		}, nil
-	}
-
-	var job *storage.ReviewJob
-	for i := range m.jobs {
-		if m.jobs[i].ID == params.JobID {
-			job = &m.jobs[i]
-			break
-		}
-	}
-	if job == nil {
-		return m, controlResponse{
-			Error: fmt.Sprintf("job %d not found", params.JobID),
-		}, nil
+	job, errResp := m.controlTargetJob(params.JobID)
+	if errResp != nil {
+		return m, *errResp, nil
 	}
 
 	if job.Status != storage.JobStatusDone &&
@@ -643,41 +571,6 @@ func (m model) handleCtrlRerunJob(
 		}, nil
 	}
 
-	snap := rerunSnapshot{
-		jobID:         job.ID,
-		oldStatus:     job.Status,
-		oldStartedAt:  job.StartedAt,
-		oldFinishedAt: job.FinishedAt,
-		oldError:      job.Error,
-		oldClosed:     job.Closed,
-		oldVerdict:    job.Verdict,
-		// Same as the keyboard path: a synthesis parent's rerun spawns a
-		// new panel run with new job IDs, not a new attempt of this job.
-		spawnsNewRun: job.IsSynthesisJob(),
-	}
-	// Same gate as the keyboard path: this optimistic
-	// re-queue is only consistent with what the daemon will do when the
-	// daemon really re-runs THIS row. A synthesis parent's rerun enqueues a
-	// separate run and leaves this row -- and its review -- exactly as they
-	// are, so the mutation would be wrong from the instant it was made.
-	if !snap.spawnsNewRun {
-		job.Status = storage.JobStatusQueued
-		job.StartedAt = nil
-		job.FinishedAt = nil
-		job.Error = ""
-		// Clear review-derived fields so the rerun job is visible
-		// under hideClosed and doesn't expose stale verdict data.
-		// For an ordinary rerun the daemon deletes the review row, so this
-		// keeps the local optimistic state consistent until the next fetch.
-		job.Closed = nil
-		job.Verdict = nil
-	} else {
-		m.markPanelRerunInFlight(job.ID)
-	}
-
-	return m, controlResponse{OK: true}, m.rerunJob(snap)
-}
-
-func (m model) handleCtrlQuit() (model, controlResponse, tea.Cmd) {
-	return m, controlResponse{OK: true}, tea.Quit
+	cmd := m.startRerun(job, "")
+	return m, controlResponse{OK: true}, cmd
 }

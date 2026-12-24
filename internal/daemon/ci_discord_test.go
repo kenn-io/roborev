@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,7 +8,6 @@ import (
 	neturl "net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,16 +32,8 @@ func TestDiscordFailureClass(t *testing.T) {
 			err:  review.OutageErrorPrefix + "429 too many requests",
 			want: "provider/session outage",
 		},
-		{
-			name: "agent timeout",
-			err:  agentTimeoutErrorPrefix + " 30m0s",
-			want: "timeout",
-		},
-		{
-			name: "generic",
-			err:  "agent: model not found",
-			want: "error",
-		},
+		{name: "agent timeout", err: agentTimeoutErrorPrefix + " 30m0s", want: "timeout"},
+		{name: "generic", err: "agent: model not found", want: "error"},
 	}
 
 	for _, tt := range tests {
@@ -128,21 +118,14 @@ func TestPostDiscordWebhookPostsJSON(t *testing.T) {
 	payload := discordWebhookPayload{Embeds: []discordEmbed{{Title: "roborev CI job failed"}}}
 
 	var logs []string
-	ok := postDiscordWebhook(context.Background(), server.URL, payload, func(format string, args ...any) {
+	ok := postDiscordWebhook(t.Context(), server.URL, payload, func(format string, args ...any) {
 		logs = append(logs, fmt.Sprintf(format, args...))
 	})
 
 	assert.True(t, ok)
 	assert.Empty(t, logs)
-	var got request
-	require.Eventually(t, func() bool {
-		select {
-		case got = <-reqCh:
-			return true
-		default:
-			return false
-		}
-	}, 2*time.Second, 10*time.Millisecond)
+	require.Len(t, reqCh, 1)
+	got := <-reqCh
 	assert.Equal(t, "application/json", got.contentType)
 	require.Len(t, got.payload.Embeds, 1)
 	assert.Equal(t, "roborev CI job failed", got.payload.Embeds[0].Title)
@@ -162,7 +145,7 @@ func TestPostDiscordWebhookRedactsURLInLogs(t *testing.T) {
 	webhookURL.Fragment = "frag"
 
 	var logs []string
-	ok := postDiscordWebhook(context.Background(), webhookURL.String(), discordWebhookPayload{}, func(format string, args ...any) {
+	ok := postDiscordWebhook(t.Context(), webhookURL.String(), discordWebhookPayload{}, func(format string, args ...any) {
 		logs = append(logs, fmt.Sprintf(format, args...))
 	})
 

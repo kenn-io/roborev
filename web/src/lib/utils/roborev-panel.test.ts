@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { components } from "../api/generated";
+import type { PanelSummary, ReviewJob } from "../api/generated/models";
 import {
   canCancelJob,
   canRerunJob,
@@ -10,9 +10,6 @@ import {
   panelReviewHeader,
   panelStatusLabel,
 } from "./roborev-panel";
-
-type ReviewJob = components["schemas"]["ReviewJob"];
-type PanelSummary = components["schemas"]["PanelSummary"];
 
 function makeJob(overrides: Partial<ReviewJob> = {}): ReviewJob {
   return {
@@ -120,6 +117,7 @@ describe("canCancelJob", () => {
     cancelAnyJob: false,
     cancelReviewJob: true,
     rerunJob: false,
+    editSettings: false,
   };
 
   it("limits remote cancellation to standalone non-CI reviews", () => {
@@ -187,12 +185,20 @@ describe("panelCostUsd", () => {
     const parent = makeParent(
       {
         members_with_cost: 2,
+        members_cost_known: true,
         members_cost_usd: 0.3,
         members_cost_complete: false,
       },
       { token_usage: priced(0.05) },
     );
     expect(panelCostUsd(parent, undefined)).toBeCloseTo(0.35);
+  });
+
+  it("distinguishes a known zero member cost from an unknown cost", () => {
+    expect(
+      panelCostUsd(makeParent({ members_cost_known: true }), undefined),
+    ).toBe(0);
+    expect(panelCostUsd(makeParent(), undefined)).toBeNull();
   });
 
   it("returns null when nothing is priced", () => {
@@ -232,6 +238,16 @@ describe("panelReviewHeader", () => {
     ];
     expect(panelReviewHeader(makeParent(), members)).toBe(
       "3 reviewers: default P, security F, design ·",
+    );
+  });
+
+  it("labels non-voting members", () => {
+    const members = [
+      makeMember(0, { verdict: "P" }),
+      makeMember(1, { verdict: "F", non_voting: true }),
+    ];
+    expect(panelReviewHeader(makeParent(), members)).toBe(
+      "2 reviewers: default P, security (non-voting) F",
     );
   });
 

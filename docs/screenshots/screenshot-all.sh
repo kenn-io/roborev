@@ -69,10 +69,10 @@ fi
 
 # --- Step 2: Build Docker image ---
 if [[ "$SKIP_BUILD" == false ]]; then
-    ROBOREV_VERSION=$(cd "$REPO" && git tag --sort=-v:refname | grep -E '^v[0-9]+\.' | head -1 || echo "dev")
-    echo "==> Building Docker image: $IMAGE_NAME (version: $ROBOREV_VERSION)"
+    # The screenshots show the build's version. Keep the Dockerfile's fixed
+    # "dev" so they change only when a view changes, not at each release.
+    echo "==> Building Docker image: $IMAGE_NAME"
     DOCKER_BUILDKIT=1 docker build \
-        --build-arg "VERSION=$ROBOREV_VERSION" \
         -t "$IMAGE_NAME" \
         -f "$SCRIPT_DIR/Dockerfile" "$REPO"
     echo ""
@@ -82,13 +82,28 @@ fi
 mkdir -p "$OUTPUT_DIR"
 
 echo "==> Generating documentation screenshots..."
-docker run --rm \
-    -v "$DEMO_DATA_DIR:/data" \
-    -v "$OUTPUT_DIR:/output" \
-    -v "$REPO:/repos/roborev:ro" \
-    -e ROBOREV_DATA_DIR=/data \
-    "$IMAGE_NAME" \
-    /screenshots/generate-screenshots.sh /output
+# Copy inputs and outputs with docker cp instead of bind mounts. Docker
+# runtimes such as Colima share only some host directories with their VM, and
+# an unshared bind mount silently becomes an empty directory.
+CONTAINER_ID=$(docker create -e ROBOREV_DATA_DIR=/data \
+    -e ROBOREV_SCREENSHOT_NOW="${ROBOREV_SCREENSHOT_NOW:-}" \
+    "$IMAGE_NAME" /screenshots/generate-screenshots.sh /output)
+REPO_COPY_DIR=""
+trap 'docker rm -f "$CONTAINER_ID" >/dev/null 2>&1 || true; [[ -z "$REPO_COPY_DIR" ]] || rm -rf "$REPO_COPY_DIR"' EXIT
+docker cp "$DEMO_DATA_DIR/." "$CONTAINER_ID:/data"
+# The daemon reads the watched checkout to decide whether a review agent can
+# run. A linked worktree's .git file points into a host repository the
+# container cannot see, so copy a standalone clone of the same commit instead.
+REPO_SOURCE="$REPO"
+if [[ -f "$REPO/.git" ]]; then
+    REPO_COPY_DIR="$(mktemp -d)"
+    REPO_SOURCE="$REPO_COPY_DIR/roborev"
+    git clone --quiet --no-checkout "$REPO" "$REPO_SOURCE"
+    git -C "$REPO_SOURCE" checkout --quiet --detach "$(git -C "$REPO" rev-parse HEAD)"
+fi
+docker cp "$REPO_SOURCE/." "$CONTAINER_ID:/repos/roborev"
+docker start -a "$CONTAINER_ID"
+docker cp "$CONTAINER_ID:/output/." "$OUTPUT_DIR/"
 
 echo ""
 echo "Done! Output files are in $OUTPUT_DIR"

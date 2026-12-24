@@ -8,8 +8,9 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
-	"charm.land/lipgloss/v2/table"
 	"github.com/mattn/go-runewidth"
+	"go.kenn.io/kit/tui/helplayout"
+	"go.kenn.io/kit/tui/helprender"
 
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -131,7 +132,7 @@ func (m model) taskCells(job storage.ReviewJob) []string {
 		defaultRepoName = filepath.Base(job.RepoPath)
 	}
 	repo := m.getDisplayName(job.RepoPath, defaultRepoName)
-	if m.status.MachineID != "" && job.SourceMachineID != "" && job.SourceMachineID != m.status.MachineID {
+	if m.status.MachineID != nil && job.SourceMachineID != nil && *job.SourceMachineID != *m.status.MachineID {
 		repo += " [R]"
 	}
 
@@ -144,6 +145,13 @@ func (m model) taskCells(job storage.ReviewJob) []string {
 	}
 
 	return []string{statusLabel, jobID, parentRef, queued, elapsed, branch, repo, refSubject}
+}
+
+func taskHelpRows() [][]helplayout.HelpItem {
+	return [][]helplayout.HelpItem{
+		{{Key: "enter", Description: "view"}, {Key: "P", Description: "parent"}, {Key: "p", Description: "patch"}, {Key: "A", Description: "apply"}, {Key: "l", Description: "log"}},
+		{{Key: "x", Description: "cancel"}, {Key: "o", Description: "options"}, {Key: "?", Description: "help"}, {Key: "T/esc", Description: "back"}},
+	}
 }
 
 func (m model) renderTasksView() string {
@@ -159,24 +167,21 @@ func (m model) renderTasksView() string {
 
 	if len(m.fixJobs) == 0 {
 		b.WriteString("\n  No fix tasks. Press F on a review to trigger a background fix.\n")
-		b.WriteString("\n")
-		emptyHelp := []helpItem{{"T", "back to queue"}, {"F", "fix review"}}
-		if !m.noQuit {
-			emptyHelp = append(emptyHelp, helpItem{"q", "quit"})
+		if flash := m.renderFlash(viewTasks); flash != "" {
+			b.WriteString(flash)
 		}
-		b.WriteString(renderHelpTable([][]helpItem{emptyHelp}, m.width))
+		b.WriteString("\n")
+		emptyHelp := []helplayout.HelpItem{{Key: "T", Description: "back to queue"}, {Key: "F", Description: "fix review"}}
+		if !m.noQuit {
+			emptyHelp = append(emptyHelp, helplayout.HelpItem{Key: "q", Description: "quit"})
+		}
+		b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows([][]helplayout.HelpItem{emptyHelp}, m.width), helpTableStyles))
 		b.WriteString("\x1b[K\x1b[J")
 		return b.String()
 	}
 
-	// Help row calculation for visible rows
-	tasksHelpRows := [][]helpItem{
-		{{"enter", "view"}, {"P", "parent"}, {"p", "patch"}, {"A", "apply"}, {"l", "log"}},
-		{{"x", "cancel"}, {"o", "options"}, {"?", "help"}, {"T/esc", "back"}},
-	}
-	tasksHelpLines := len(reflowHelpRows(tasksHelpRows, m.width))
-	visibleRows := m.height - (6 + tasksHelpLines) // title + header + separator + status + scroll + help(N)
-	visibleRows = max(visibleRows, 1)
+	helpRows := taskHelpRows()
+	visibleRows, startIdx, endIdx := m.tasksVisibleWindow(len(m.fixJobs))
 
 	// Columns in user-configured order.
 	visCols := m.visibleTaskColumns()
@@ -212,18 +217,7 @@ func (m model) renderTasksView() string {
 
 	// Column widths: fixed columns get their natural size,
 	// flexible columns (Branch, Repo, Ref/Subject) absorb excess space.
-	bordersOn := m.colBordersOn
-	borderColor := adaptiveColor("248", "242")
-
-	spacing := func(tableCol int, logCol int) int {
-		if logCol == tcolSel || tableCol == 0 {
-			return 0
-		}
-		if bordersOn {
-			return 2 // ▕ + PaddingLeft(1)
-		}
-		return 1 // PaddingRight(1)
-	}
+	tbl := columnTable{visCols: visCols, selCol: tcolSel, elapsedCol: tcolElapsed, bordersOn: m.colBordersOn}
 
 	fixedWidth := map[int]int{
 		tcolSel:     2,
@@ -241,7 +235,7 @@ func (m model) renderTasksView() string {
 	totalFlex := 0
 	flexContentTotal := 0
 	for ti, c := range visCols {
-		sp := spacing(ti, c)
+		sp := tbl.spacing(ti, c)
 		if fw, ok := fixedWidth[c]; ok {
 			totalFixed += fw + sp
 		} else {
@@ -279,14 +273,6 @@ func (m model) renderTasksView() string {
 		}
 	}
 
-	// Determine scroll window
-	startIdx := 0
-	if m.fixSelectedIdx >= visibleRows {
-		startIdx = m.fixSelectedIdx - visibleRows + 1
-	}
-	startIdx = min(startIdx, max(len(m.fixJobs)-1, 0))
-	endIdx := min(len(m.fixJobs), startIdx+visibleRows)
-
 	// Build visible rows for the window
 	windowJobs := m.fixJobs[startIdx:endIdx]
 	rows := make([][]string, 0, endIdx-startIdx)
@@ -305,65 +291,13 @@ func (m model) renderTasksView() string {
 		rows = append(rows, row)
 	}
 
-	selectedWindowIdx := m.fixSelectedIdx - startIdx
-	lastVisCol := len(visCols) - 1
+	tbl.widths = colWidths
+	tbl.selectedRow = m.fixSelectedIdx - startIdx
 
-	t := table.New().
-		BorderTop(false).
-		BorderBottom(false).
-		BorderLeft(false).
-		BorderRight(false).
-		BorderColumn(false).
-		BorderRow(false).
-		BorderHeader(true).
-		Border(lipgloss.Border{
-			Top:    "─",
-			Bottom: "─",
-			Middle: "─",
-		}).
-		Width(m.width).
-		Wrap(false).
+	t := newColumnTable(m.width, true).
 		StyleFunc(func(row, col int) lipgloss.Style {
-			s := lipgloss.NewStyle()
-
-			logicalCol := tcolSel
-			if col >= 0 && col < len(visCols) {
-				logicalCol = visCols[col]
-			}
-
-			// Inter-column spacing
-			if logicalCol != tcolSel && col > 0 {
-				if bordersOn {
-					s = s.Border(lipgloss.Border{Left: "▕"}, false, false, false, true).
-						BorderForeground(borderColor).PaddingLeft(1)
-				} else if col < lastVisCol {
-					s = s.PaddingRight(1)
-				}
-			}
-
-			// Set explicit width
-			w := colWidths[logicalCol]
-			if w > 0 {
-				s = s.Width(w + spacing(col, logicalCol))
-			}
-
-			// Right-align elapsed column
-			if logicalCol == tcolElapsed {
-				s = s.Align(lipgloss.Right)
-			}
-
-			// Header row styling
-			if row == table.HeaderRow {
-				return s.Foreground(adaptiveColor("242", "246"))
-			}
-
-			// Selection highlighting
-			if row == selectedWindowIdx {
-				bg := adaptiveColor("153", "24")
-				s = s.Background(bg)
-				if bordersOn {
-					s = s.BorderBackground(bg)
-				}
+			s, logicalCol, final := tbl.cellStyle(row, col)
+			if final {
 				return s
 			}
 
@@ -412,7 +346,7 @@ func (m model) renderTasksView() string {
 	b.WriteString("\x1b[K\n")
 
 	// Help
-	b.WriteString(renderHelpTable(tasksHelpRows, m.width))
+	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows(helpRows, m.width), helpTableStyles))
 	b.WriteString("\x1b[K\x1b[J")
 
 	return b.String()
@@ -520,13 +454,13 @@ func (m model) renderPatchView() string {
 		b.WriteString(helpStyle.Render(label))
 		b.WriteString(display)
 		b.WriteString("\x1b[K\n")
-		b.WriteString(renderHelpTable([][]helpItem{
-			{{"enter", "save"}, {"esc", "cancel"}},
-		}, m.width))
+		b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows([][]helplayout.HelpItem{
+			{{Key: "enter", Description: "save"}, {Key: "esc", Description: "cancel"}},
+		}, m.width), helpTableStyles))
 	} else {
-		b.WriteString(renderHelpTable([][]helpItem{
-			{{"j/k/↑/↓", "scroll"}, {"s", "save"}, {"esc", "back to tasks"}},
-		}, m.width))
+		b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows([][]helplayout.HelpItem{
+			{{Key: "j/k/↑/↓", Description: "scroll"}, {Key: "s", Description: "save"}, {Key: "esc", Description: "back to tasks"}},
+		}, m.width), helpTableStyles))
 	}
 	b.WriteString("\x1b[K\x1b[J")
 	return b.String()

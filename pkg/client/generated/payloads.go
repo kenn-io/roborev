@@ -2,11 +2,19 @@
 
 package generated
 
+type RecordAgentHookEventBody = Request
+
+type CompleteAgentHookFixBody = AgentHookFixDoneRequest
+
+type ResetAgentHookSessionsBody = AgentHookResetRequest
+
 type SetAgentHookSnoozeBody = AgentHookSnoozeRequest
 
 type AddCommentBody = AddCommentRequest
 
 type EnqueueJobBody = EnqueueRequest
+
+type GoalReviewBody = GoalGateRequest
 
 type MarkJobAppliedBody = JobIDRequest
 
@@ -22,17 +30,59 @@ type UpdateJobBranchBody = UpdateJobBranchRequest
 
 type BatchJobsBody = BatchJobsRequest
 
+type KataCommentBody = KataCommentRequest
+
+type KataPublishBody = KataPublishRequest
+
+type CleanJobLogsBody = CleanJobLogsInputBody
+
+type ConvertLegacyReviewsBody = ConvertLegacyReviewsInputBody
+
+type ExportLegacyReviewsBody = LegacyMaintenanceTarget
+
+type ImportLegacyReviewBody = ImportLegacyReviewInputBody
+
+type ScanTokenUsageBody = ScanTokenUsageInputBody
+
+type EnqueueSuppliedPanelBody = EnqueueSuppliedPanelInputBody
+
+type StartPanelSynthesisBody = StartPanelSynthesisInputBody
+
+type SchedulePostCommitBody = PostCommitScheduleRequest
+
+type RebuttalBody = RebuttalRequest
+
 type RemapJobsBody = RemapRequest
+
+type DeleteRepoBody = DeleteRepoInputBody
+
+type MergeReposBody = MergeReposInputBody
+
+type MoveRepoBody = MoveRepoInputBody
 
 type RegisterRepoBody = RegisterRepoRequest
 
+type RenameRepoBody = RenameRepoInputBody
+
 type CloseReviewBody = CloseReviewRequest
 
+type MigrateReviewBody = MigrateReviewInputBody
+
 type BackfillTokensBody = BackfillTokensRequest
+
+type AddWebRepositoryBody = WebRepositoryAddInputBody
+
+type SetWebRepositoryPausedBody = WebRepositoryPausedInputBody
+
+type RemoveWebRepositoryBody = WebRepositoryRemoveInputBody
+
+type ReviewWebRepositoryBody = WebRepositoryReviewInputBody
 
 type BootstrapWebSessionBody = WebBootstrapInputBody
 
 type LoginWebSessionBody = WebLoginRequest
+
+type PutWebSettingsBody = WebSettingsUpdate
 
 type PrepareUpdateBody = UpdateDrainRequestBody
 

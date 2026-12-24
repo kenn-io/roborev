@@ -29,26 +29,10 @@ func TestIsRoborevDaemonCommandForUpdate(t *testing.T) {
 			cmdLine: `"C:\Tools\roborev.exe" "daemon" "run" "--port" "7373"`,
 			want:    true,
 		},
-		{
-			name:    "plain flag value before run",
-			cmdLine: "roborev daemon --profile prod run",
-			want:    true,
-		},
-		{
-			name:    "daemon status command",
-			cmdLine: "/usr/local/bin/roborev daemon status",
-			want:    false,
-		},
-		{
-			name:    "daemon status with output run",
-			cmdLine: "roborev daemon status --output run",
-			want:    false,
-		},
-		{
-			name:    "non roborev process",
-			cmdLine: "python worker.py",
-			want:    false,
-		},
+		{name: "plain flag value before run", cmdLine: "roborev daemon --profile prod run", want: true},
+		{name: "daemon status command", cmdLine: "/usr/local/bin/roborev daemon status", want: false},
+		{name: "daemon status with output run", cmdLine: "roborev daemon status --output run", want: false},
+		{name: "non roborev process", cmdLine: "python worker.py", want: false},
 	}
 
 	for _, tt := range tests {

@@ -12,9 +12,10 @@ type LimitKind int
 const (
 	LimitKindNone      LimitKind = iota // no rate-limit signal recognized
 	LimitKindTransient                  // 429-style; retry locally, no cooldown
-	LimitKindQuota                      // hard quota exhaustion (Gemini/Codex today)
+	LimitKindQuota                      // hard quota exhaustion
 	// LimitKindSession is a session-level cap (e.g. Claude 5-hour).
 	LimitKindSession
+	LimitKindPermanent // explicit provider refusal; use backup without retry or cooldown
 )
 
 // LimitClassification is the result of inspecting an agent error.
@@ -24,6 +25,7 @@ type LimitClassification struct {
 	ResetAt     time.Time     // zero if not parseable from the message
 	CooldownFor time.Duration // zero if not parseable; caller applies its own fallback
 	Message     string        // raw error text (for logs / user display)
+	SignIn      bool          // the failure is a missing login
 }
 
 // LimitClassifier is the function shape used by callers that want to inject
@@ -64,6 +66,7 @@ type limitRule struct {
 	Agents    []string // canonical agent names; "*" = any
 	Substring string   // case-insensitive substring match on the error message
 	Kind      LimitKind
+	SignIn    bool // the matched failure is a missing login
 }
 
 // defaultLimitRules is the production rule table. The nine quota
@@ -79,6 +82,11 @@ type limitRule struct {
 // local retry with backoff (no cooldown), so the bar is deliberately
 // kept high to avoid retrying deterministic failures forever.
 var defaultLimitRules = []limitRule{
+	// The omp adapter writes this marker when omp's cost cap (--max-cost /
+	// session.maxCost) stopped the run, decided by omp's exit status. It
+	// precedes the quota rules so stderr text cannot reclassify it. A retry
+	// starts a new session that can spend up to the cap again.
+	{Agents: []string{"omp"}, Substring: ompCostCapStopped, Kind: LimitKindPermanent},
 	{Agents: []string{"*"}, Substring: "resource exhausted", Kind: LimitKindQuota},
 	{Agents: []string{"*"}, Substring: "quota exceeded", Kind: LimitKindQuota},
 	{Agents: []string{"*"}, Substring: "quota_exceeded", Kind: LimitKindQuota},
@@ -94,6 +102,17 @@ var defaultLimitRules = []limitRule{
 	{Agents: []string{"codex"}, Substring: "you've hit your usage limit", Kind: LimitKindQuota},
 	// Claude Code five-hour session cap, captured from real daemon logs.
 	{Agents: []string{"claude-code"}, Substring: "you've hit your session limit", Kind: LimitKindSession},
+	// Claude Code weekly limits outlast same-agent retries.
+	{Agents: []string{"claude-code"}, Substring: "you've hit your weekly limit", Kind: LimitKindQuota},
+	// Factory Droid subscription allowance used up (HTTP 403), captured from a
+	// real droid failure. It lasts until the next billing period.
+	{Agents: []string{"droid"}, Substring: "allowance for this period is used up", Kind: LimitKindQuota},
+	{Agents: []string{"codex"}, Substring: "stream disconnected before completion: access denied", Kind: LimitKindPermanent},
+	// Codex sent no credentials (401). Retrying cannot fix a missing login.
+	{Agents: []string{"codex"}, Substring: codexMissingAuthMarker, Kind: LimitKindPermanent, SignIn: true},
+	// Amazon Bedrock rejects image input for text-only models (400
+	// ValidationException). The same review reads the same image again.
+	{Agents: []string{"*"}, Substring: "model doesn't support the image field", Kind: LimitKindPermanent},
 	// Transient/outage — observed provider wording only (no speculative
 	// substrings; see the no-speculative note above). Retried with backoff.
 	{Agents: []string{"*"}, Substring: "too many requests", Kind: LimitKindTransient},
@@ -105,6 +124,11 @@ var defaultLimitRules = []limitRule{
 	{Agents: []string{"*"}, Substring: "502 bad gateway", Kind: LimitKindTransient},
 	{Agents: []string{"*"}, Substring: "503 service unavailable", Kind: LimitKindTransient},
 }
+
+// typographicApostrophes maps curly quotes to the ASCII apostrophe used in
+// limitRule substrings. Providers render "you've" with either form; Codex
+// usage-limit errors, for example, use U+2019.
+var typographicApostrophes = strings.NewReplacer("\u2018", "'", "\u2019", "'")
 
 // ClassifyLimit inspects an agent error message and returns a
 // LimitClassification describing whether (and how) the agent is
@@ -124,7 +148,7 @@ func classifyLimitWithRules(agent, errMsg string, rules []limitRule) LimitClassi
 	if errMsg == "" {
 		return LimitClassification{Kind: LimitKindNone, Agent: agent, Message: errMsg}
 	}
-	lower := strings.ToLower(errMsg)
+	lower := strings.ToLower(typographicApostrophes.Replace(errMsg))
 	for _, r := range rules {
 		if !limitRuleAppliesToAgent(r, agent) {
 			continue
@@ -138,6 +162,7 @@ func classifyLimitWithRules(agent, errMsg string, rules []limitRule) LimitClassi
 			ResetAt:     ParseResetTime(errMsg),
 			CooldownFor: ParseResetDuration(errMsg),
 			Message:     errMsg,
+			SignIn:      r.SignIn,
 		}
 	}
 	return LimitClassification{Kind: LimitKindNone, Agent: agent, Message: errMsg}

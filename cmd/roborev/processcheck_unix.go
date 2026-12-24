@@ -3,25 +3,18 @@
 package main
 
 import (
-	"errors"
+	"context"
 	"os"
 	"os/exec"
 	"strconv"
-	"syscall"
+
+	kitdaemon "go.kenn.io/kit/daemon"
 )
 
-// isPIDAliveForUpdateDefault returns true when pid exists.
-// Uses signal 0 so no signal is delivered.
+// isPIDAliveForUpdateDefault reports whether pid could still be a live roborev daemon.
 func isPIDAliveForUpdateDefault(pid int) bool {
-	if pid <= 0 {
+	if !kitdaemon.ProcessAlive(pid) {
 		return false
-	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	if err := proc.Signal(syscall.Signal(0)); err != nil {
-		return errors.Is(err, syscall.EPERM)
 	}
 	// PID exists. If it's clearly not a roborev daemon anymore, treat as exited
 	// (covers PID reuse after daemon shutdown).
@@ -49,8 +42,10 @@ func identifyPIDForUpdate(pid int) updatePIDIdentity {
 		return updatePIDNotRoborev
 	}
 
+	// Callers check PID identity from daemon lifecycle and update paths that
+	// do not carry a context; the probe ends on its own.
 	// Use -ww to request untruncated command output on BSD/macOS ps.
-	cmd := exec.Command("ps", "-ww", "-p", strconv.Itoa(pid), "-o", "command=")
+	cmd := exec.CommandContext(context.Background(), "ps", "-ww", "-p", strconv.Itoa(pid), "-o", "command=")
 	output, err := cmd.Output()
 	if err != nil {
 		return updatePIDUnknown

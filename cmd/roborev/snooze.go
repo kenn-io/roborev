@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -15,6 +12,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/daemon"
+	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
 const defaultAgentHookSnooze = 8 * time.Hour
@@ -36,13 +34,13 @@ action, snooze behaves like "on". Use "off" to resume reminders immediately.`,
 				action = strings.ToLower(strings.TrimSpace(args[0]))
 			}
 			if action != "on" && action != "off" {
-				return fmt.Errorf("action must be on or off")
+				return validationErr(cmd, fmt.Errorf("action must be on or off"))
 			}
 			if action == "off" && cmd.Flags().Changed("duration") {
-				return fmt.Errorf("--duration cannot be used with snooze off")
+				return usageErr(cmd, fmt.Errorf("--duration cannot be used with snooze off"))
 			}
 			if duration <= 0 {
-				return fmt.Errorf("snooze duration must be positive")
+				return validationErr(cmd, fmt.Errorf("snooze duration must be positive"))
 			}
 			return runSnooze(cmd, action == "on", duration)
 		},
@@ -77,25 +75,13 @@ func runSnooze(cmd *cobra.Command, enabled bool, duration time.Duration) error {
 		return fmt.Errorf("encode agent hook snooze: %w", err)
 	}
 	ep := getDaemonEndpoint()
-	httpReq, err := http.NewRequestWithContext(
-		cmd.Context(), http.MethodPost,
-		ep.BaseURL()+"/api/agent-hook/snooze", bytes.NewReader(body),
-	)
-	if err != nil {
-		return fmt.Errorf("create agent hook snooze request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := ep.HTTPClient(5 * time.Second).Do(httpReq)
+	resp, err := ep.APIClient(5*time.Second).SetAgentHookSnoozeRaw(cmd.Context(), nil, roborevclient.WithBody(body))
 	if err != nil {
 		return fmt.Errorf("update agent hook snooze: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		message, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf(
-			"update agent hook snooze: daemon returned %s: %s",
-			resp.Status, strings.TrimSpace(string(message)),
-		)
+	if err := checkDaemonResponse(resp, "update agent hook snooze"); err != nil {
+		return err
 	}
 
 	label := branch

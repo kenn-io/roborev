@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"maps"
 	"math"
@@ -36,6 +36,7 @@ const (
 // ExperimentDefinition is a named configuration experiment. Pointer fields
 // preserve the distinction between an omitted value and an explicit zero.
 type ExperimentDefinition struct {
+	Success   *ExperimentSuccess   `toml:"success,omitempty" json:"success,omitempty"`
 	Enabled   *bool                `toml:"enabled,omitempty" json:"-"`
 	Ratio     *float64             `toml:"ratio,omitempty" json:"ratio"`
 	Workflows []ExperimentWorkflow `toml:"workflows,omitempty" json:"workflows"`
@@ -82,12 +83,20 @@ type canonicalExperimentDefinition struct {
 	Ratio     float64              `json:"ratio"`
 	Workflows []ExperimentWorkflow `json:"workflows"`
 	Config    map[string]any       `json:"config"`
+	Success   *ExperimentSuccess   `json:"success,omitempty"`
 }
 
+// ExperimentConfigCheck validates one materialized experiment config beyond
+// what this package can check, such as whether its agents can run its review
+// types. raw is the overlaid repository config as written.
+type ExperimentConfigCheck func(effective *RepoConfig, raw map[string]any) error
+
 // ValidateExperimentConfigs validates every materialized experiment overlay
-// after merging global definitions with repository enablement overrides.
+// after merging global definitions with repository enablement overrides. A
+// non-nil check also runs on each materialized config.
 func ValidateExperimentConfigs(
 	global *Config, repo *RepoConfig, rawRepo map[string]any,
+	check ExperimentConfigCheck,
 ) error {
 	if repo != nil && rawRepo == nil {
 		return markExperimentConfigError(
@@ -98,13 +107,16 @@ func ValidateExperimentConfigs(
 	if err != nil {
 		return markExperimentConfigError(err)
 	}
-	return validateMaterializedExperimentConfigs(global, rawRepo, definitions)
+	return validateMaterializedExperimentConfigs(global, rawRepo, definitions, check)
 }
 
 // ValidateRepoExperimentConfigs validates complete experiment definitions in
 // repository config. Enablement-only entries need their global definition and
-// are validated by ValidateExperimentConfigs in merged scope.
-func ValidateRepoExperimentConfigs(repo *RepoConfig, rawRepo map[string]any) error {
+// are validated by ValidateExperimentConfigs in merged scope. A non-nil check
+// also runs on each materialized config.
+func ValidateRepoExperimentConfigs(
+	repo *RepoConfig, rawRepo map[string]any, check ExperimentConfigCheck,
+) error {
 	if repo == nil {
 		return nil
 	}
@@ -122,12 +134,12 @@ func ValidateRepoExperimentConfigs(repo *RepoConfig, rawRepo map[string]any) err
 			definitions[id] = definition
 		}
 	}
-	return validateMaterializedExperimentConfigs(nil, rawRepo, definitions)
+	return validateMaterializedExperimentConfigs(nil, rawRepo, definitions, check)
 }
 
 func validateMaterializedExperimentConfigs(
 	global *Config, rawRepo map[string]any,
-	definitions map[string]ExperimentDefinition,
+	definitions map[string]ExperimentDefinition, check ExperimentConfigCheck,
 ) error {
 	for _, id := range sortedMapKeys(definitions) {
 		effectiveRaw, err := applyExperimentOverlay(
@@ -142,6 +154,12 @@ func validateMaterializedExperimentConfigs(
 		}
 		effectiveCfg.experimentOverlay = cloneExperimentMap(definitions[id].Config)
 		if err := ValidateEffectiveReviewConfig(global, effectiveCfg); err != nil {
+			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
+		}
+		if check == nil {
+			continue
+		}
+		if err := check(effectiveCfg, effectiveRaw); err != nil {
 			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
 		}
 	}
@@ -284,23 +302,9 @@ func SelectReviewExperiment(in ExperimentSelectionInput) (ExperimentSelection, e
 	}
 	result.SubjectHash = hashExperimentSubject(in.Subject)
 
-	definitions, err := mergeExperimentDefinitions(in.Global, in.Repo)
+	selectedID, selected, err := experimentForWorkflow(in.Global, in.Repo, in.Workflow)
 	if err != nil {
 		return ExperimentSelection{}, err
-	}
-	var selectedID string
-	var selected ExperimentDefinition
-	for _, id := range sortedMapKeys(definitions) {
-		definition := definitions[id]
-		if experimentEnabled(definition) && slices.Contains(definition.Workflows, in.Workflow) {
-			if selectedID != "" {
-				return ExperimentSelection{}, fmt.Errorf(
-					"enabled experiments %q and %q both apply to workflow %q",
-					selectedID, id, in.Workflow,
-				)
-			}
-			selectedID, selected = id, definition
-		}
 	}
 	if selectedID == "" {
 		return result, nil
@@ -313,32 +317,16 @@ func SelectReviewExperiment(in ExperimentSelectionInput) (ExperimentSelection, e
 	}
 	arm := assignExperimentArm(selectedID, subjectHash, *selected.Ratio)
 
-	if in.Repo != nil && in.RawRepo == nil {
-		return ExperimentSelection{}, fmt.Errorf(
-			"experiment %q: repository config is missing its paired raw representation",
-			selectedID,
-		)
-	}
-	effectiveRaw := cloneExperimentMap(in.RawRepo)
-	effectiveCfg := in.Repo
-	overlaidRaw, err := applyExperimentOverlay(in.Global, effectiveRaw, selected.Config)
+	overlaidCfg, overlaidRaw, err := experimentalArmConfig(in.Global, in.Repo, in.RawRepo, selectedID, selected)
 	if err != nil {
 		return ExperimentSelection{}, err
 	}
-	overlaidCfg, err := decodeExperimentRepoConfig(overlaidRaw)
-	if err != nil {
-		return ExperimentSelection{}, fmt.Errorf("experiment %q config: %w", selectedID, err)
-	}
-	overlaidCfg.experimentOverlay = cloneExperimentMap(selected.Config)
-	if err := ValidateEffectiveReviewConfig(in.Global, overlaidCfg); err != nil {
-		return ExperimentSelection{}, fmt.Errorf("experiment %q config: %w", selectedID, err)
-	}
+	result.RepoConfig = in.Repo
+	result.RawRepoConfig = cloneExperimentMap(in.RawRepo)
 	if arm == ExperimentArmExperimental {
-		effectiveRaw = overlaidRaw
-		effectiveCfg = overlaidCfg
+		result.RepoConfig = overlaidCfg
+		result.RawRepoConfig = overlaidRaw
 	}
-	result.RepoConfig = effectiveCfg
-	result.RawRepoConfig = effectiveRaw
 	result.Assignment = &ExperimentAssignment{
 		ID:             selectedID,
 		Arm:            arm,
@@ -347,6 +335,122 @@ func SelectReviewExperiment(in ExperimentSelectionInput) (ExperimentSelection, e
 		DefinitionJSON: string(definitionJSON),
 	}
 	return result, nil
+}
+
+// ExperimentArmConfig is the repository config that one arm of a workflow's
+// experiment runs with. ExperimentID is empty when no experiment applies.
+type ExperimentArmConfig struct {
+	DefinitionHash string
+	ExperimentID   string
+	Arm            ExperimentArm
+	RepoConfig     *RepoConfig
+	RawRepoConfig  map[string]any
+	// Review is this arm's review config merged over the global config.
+	Review ReviewConfig
+	// Assignable is false only for the experimental arm at ratio 0, which no
+	// review can be assigned to. The default arm is always assignable: a
+	// review with no branch and a prompt-based task are not enrolled in the
+	// experiment, so they use it at any ratio. Checks that ask whether
+	// reviews can run should skip an arm that is not assignable; checks that
+	// validate or report configuration should still cover it.
+	Assignable bool
+}
+
+// PanelName returns the panel this arm selects for a kind of review: the
+// post-commit panel for a post-commit job source, the default panel for an
+// empty one. It is empty when the arm reviews with a single agent.
+func (a ExperimentArmConfig) PanelName(source string) string {
+	return SelectPanelName("", source, a.Review)
+}
+
+// WorkflowExperimentArms returns every repository config a workflow can run
+// with: the default arm, plus the experimental arm when an enabled
+// experiment applies to the workflow. It applies the experiment the same way
+// SelectReviewExperiment does, without assigning a branch to an arm. Anything
+// that checks or reports on a workflow's configuration must iterate this list
+// rather than look at the base config alone.
+func WorkflowExperimentArms(
+	workflow ExperimentWorkflow, global *Config, repo *RepoConfig, rawRepo map[string]any,
+) ([]ExperimentArmConfig, error) {
+	id, definition, err := experimentForWorkflow(global, repo, workflow)
+	if err != nil {
+		return nil, err
+	}
+	arms := []ExperimentArmConfig{{
+		ExperimentID: id, Arm: ExperimentArmDefault, RepoConfig: repo, RawRepoConfig: rawRepo,
+		Assignable: true,
+	}}
+	if id != "" {
+		cfg, raw, err := experimentalArmConfig(global, repo, rawRepo, id, definition)
+		if err != nil {
+			return nil, err
+		}
+		_, hash, err := canonicalizeExperimentDefinition(definition)
+		if err != nil {
+			return nil, fmt.Errorf("experiment %q: %w", id, err)
+		}
+		arms = append(arms, ExperimentArmConfig{
+			DefinitionHash: hash,
+			ExperimentID:   id, Arm: ExperimentArmExperimental, RepoConfig: cfg, RawRepoConfig: raw,
+			Assignable: *definition.Ratio > 0,
+		})
+	}
+	for i := range arms {
+		arms[i].Review = MergeReviewConfigFromConfig(arms[i].RepoConfig, global)
+	}
+	return arms, nil
+}
+
+// experimentForWorkflow returns the single enabled experiment that applies
+// to workflow, or an empty ID when none does.
+func experimentForWorkflow(
+	global *Config, repo *RepoConfig, workflow ExperimentWorkflow,
+) (string, ExperimentDefinition, error) {
+	definitions, err := mergeExperimentDefinitions(global, repo)
+	if err != nil {
+		return "", ExperimentDefinition{}, err
+	}
+	var selectedID string
+	var selected ExperimentDefinition
+	for _, id := range sortedMapKeys(definitions) {
+		definition := definitions[id]
+		if experimentEnabled(definition) && slices.Contains(definition.Workflows, workflow) {
+			if selectedID != "" {
+				return "", ExperimentDefinition{}, fmt.Errorf(
+					"enabled experiments %q and %q both apply to workflow %q",
+					selectedID, id, workflow,
+				)
+			}
+			selectedID, selected = id, definition
+		}
+	}
+	return selectedID, selected, nil
+}
+
+// experimentalArmConfig applies an experiment's overlay to the repository
+// config and validates the result.
+func experimentalArmConfig(
+	global *Config, repo *RepoConfig, rawRepo map[string]any,
+	id string, definition ExperimentDefinition,
+) (*RepoConfig, map[string]any, error) {
+	if repo != nil && rawRepo == nil {
+		return nil, nil, fmt.Errorf(
+			"experiment %q: repository config is missing its paired raw representation", id,
+		)
+	}
+	overlaidRaw, err := applyExperimentOverlay(global, cloneExperimentMap(rawRepo), definition.Config)
+	if err != nil {
+		return nil, nil, err
+	}
+	overlaidCfg, err := decodeExperimentRepoConfig(overlaidRaw)
+	if err != nil {
+		return nil, nil, fmt.Errorf("experiment %q config: %w", id, err)
+	}
+	overlaidCfg.experimentOverlay = cloneExperimentMap(definition.Config)
+	if err := ValidateEffectiveReviewConfig(global, overlaidCfg); err != nil {
+		return nil, nil, fmt.Errorf("experiment %q config: %w", id, err)
+	}
+	return overlaidCfg, overlaidRaw, nil
 }
 
 func mergeExperimentDefinitions(global *Config, repo *RepoConfig) (map[string]ExperimentDefinition, error) {
@@ -441,6 +545,9 @@ func validateExperimentDefinition(id string, definition ExperimentDefinition) er
 		}
 		seen[workflow] = struct{}{}
 	}
+	if err := ValidateExperimentSuccess(definition.Success); err != nil {
+		return fmt.Errorf("experiment %q: %w", id, err)
+	}
 	if err := validateExperimentOverlay(definition.Config); err != nil {
 		return fmt.Errorf("experiment %q config: %w", id, err)
 	}
@@ -474,9 +581,13 @@ func validateExperimentOverlay(overlay map[string]any) error {
 func canonicalizeExperimentDefinition(definition ExperimentDefinition) ([]byte, string, error) {
 	workflows := slices.Clone(definition.Workflows)
 	slices.Sort(workflows)
+	success, err := canonicalizeExperimentSuccess(definition.Success)
+	if err != nil {
+		return nil, "", err
+	}
 	encoded, err := json.Marshal(canonicalExperimentDefinition{
-		Ratio: *definition.Ratio, Workflows: workflows, Config: definition.Config,
-	})
+		Ratio: *definition.Ratio, Workflows: workflows, Config: definition.Config, Success: success,
+	}, json.Deterministic(true))
 	if err != nil {
 		return nil, "", err
 	}
@@ -564,6 +675,30 @@ func applyExperimentOverlay(global *Config, rawRepo, overlay map[string]any) (ma
 			}
 			baseMap, _ := baseEntry.(map[string]any)
 			effectiveEntries[name] = mergeExperimentMaps(baseMap, overlayMap)
+		}
+	}
+
+	// An experiment's tools replace the base policy as a whole, like a member
+	// policy. An override without tools keeps the replaced definition's policy.
+	for _, key := range []string{"types", "subagents"} {
+		overlayEntries, _ := overlayReview[key].(map[string]any)
+		repoEntries, _ := repoReview[key].(map[string]any)
+		globalEntries, _ := globalReview[key].(map[string]any)
+		for name, entryOverlay := range overlayEntries {
+			base, exists := repoEntries[name]
+			if !exists {
+				base = globalEntries[name]
+			}
+			baseMap, _ := base.(map[string]any)
+			overlayMap, _ := entryOverlay.(map[string]any)
+			tools, ok := overlayMap["tools"]
+			if !ok {
+				tools, ok = baseMap["tools"]
+			}
+			entry, _ := effectiveReview[key].(map[string]any)[name].(map[string]any)
+			if ok && entry != nil {
+				entry["tools"] = cloneExperimentValue(tools)
+			}
 		}
 	}
 
@@ -722,7 +857,7 @@ func ExperimentOverridesCIFlatMatrix(repoCfg *RepoConfig) bool {
 // FingerprintExperimentConfig returns the canonical hash stored with an
 // assignment after the caller has resolved the complete review-unit plan.
 func FingerprintExperimentConfig(value any) (string, error) {
-	encoded, err := json.Marshal(value)
+	encoded, err := json.Marshal(value, json.Deterministic(true))
 	if err != nil {
 		return "", err
 	}
@@ -733,7 +868,7 @@ func FingerprintExperimentConfig(value any) (string, error) {
 // review plan. The JSON lets a later rerun restore the attributed plan after
 // execution-time failover mutates the job row.
 func EncodeExperimentConfig(value any) (string, string, error) {
-	encoded, err := json.Marshal(value)
+	encoded, err := json.Marshal(value, json.Deterministic(true))
 	if err != nil {
 		return "", "", err
 	}
@@ -794,7 +929,7 @@ func experimentDefinitionComplete(definition ExperimentDefinition) bool {
 }
 
 func experimentEnabledOnly(definition ExperimentDefinition) bool {
-	return definition.Enabled != nil && definition.Ratio == nil && len(definition.Workflows) == 0 && len(definition.Config) == 0
+	return definition.Enabled != nil && definition.Ratio == nil && len(definition.Workflows) == 0 && len(definition.Config) == 0 && definition.Success == nil
 }
 
 func experimentEnabled(definition ExperimentDefinition) bool {

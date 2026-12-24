@@ -22,16 +22,6 @@ func executeRenderJobLog(
 	return buf.String()
 }
 
-func assertLogContains(t *testing.T, got, want string) {
-	t.Helper()
-	assert.Contains(t, got, want)
-}
-
-func assertLogNotContains(t *testing.T, got, want string) {
-	t.Helper()
-	assert.NotContains(t, got, want)
-}
-
 func TestRenderJobLog_JSONL(t *testing.T) {
 	input := strings.Join([]string{
 		`{"type":"system","subtype":"init","session_id":"abc123"}`,
@@ -43,10 +33,10 @@ func TestRenderJobLog_JSONL(t *testing.T) {
 
 	out := StripANSI(executeRenderJobLog(t, input, true, "claude-code"))
 
-	assertLogContains(t, out, "Reviewing the code.")
-	assertLogContains(t, out, "Read")
-	assertLogContains(t, out, "main.go")
-	assertLogNotContains(t, out, `"type"`)
+	assert.Contains(t, out, "Reviewing the code.")
+	assert.Contains(t, out, "Read")
+	assert.Contains(t, out, "main.go")
+	assert.NotContains(t, out, `"type"`)
 }
 
 func TestRenderJobLog_Behaviors(t *testing.T) {
@@ -127,10 +117,10 @@ func TestRenderJobLog_Behaviors(t *testing.T) {
 				assert.Empty(t, out)
 			}
 			for _, want := range tt.wantContain {
-				assertLogContains(t, out, want)
+				assert.Contains(t, out, want)
 			}
 			for _, exclude := range tt.wantExclude {
-				assertLogNotContains(t, out, exclude)
+				assert.NotContains(t, out, exclude)
 			}
 		})
 	}
@@ -146,10 +136,10 @@ func TestRenderJobLog_MixedJSONAndPlainText(t *testing.T) {
 
 	out := executeRenderJobLog(t, input, false, "claude-code")
 
-	assertLogContains(t, out, "Hello")
-	assertLogContains(t, out, "stderr: warning something")
-	assertLogContains(t, out, "Done")
-	assertLogContains(t, out, "exit status 0")
+	assert.Contains(t, out, "Hello")
+	assert.Contains(t, out, "stderr: warning something")
+	assert.Contains(t, out, "Done")
+	assert.Contains(t, out, "exit status 0")
 
 	helloIdx := strings.Index(out, "Hello")
 	stderrIdx := strings.Index(out, "stderr: warning")
@@ -170,47 +160,31 @@ func TestRenderLogNonTTYPreservesLongStderr(t *testing.T) {
 	line := strings.Repeat("x", 120)
 	var out bytes.Buffer
 
-	require.NoError(t, RenderLog(
-		strings.NewReader(line+"\n"), &out, false,
+	require.NoError(t, RenderLogWith(
+		strings.NewReader(line+"\n"), New(&out, false, DecoderForAgent("")),
 	))
 	assert.Equal(t, line+"\n", out.String())
 }
 
 func TestRenderJobLog_OpenCodeEvents(t *testing.T) {
 	input := strings.Join([]string{
-		eventOpenCode("step_start", openCodePart{Type: "step-start"}),
-		eventOpenCode("text", openCodePart{
-			Type: "text",
-			Text: "Reviewing the code.",
-		}),
-		eventOpenCode("tool", openCodePart{
-			Type: "tool",
-			Tool: "Read",
-			ID:   "tc_1",
-			State: &openCodeState{
-				Status: "running",
-				Input:  filePathInput("main.go"),
-			},
-		}),
-		eventOpenCode("text", openCodePart{
-			Type: "text",
-			Text: "Looks good overall.",
-		}),
-		eventOpenCode("step_finish", openCodePart{
-			Type:   "step-finish",
-			Reason: "stop",
-		}),
+		`{"type":"step_start","part":{"type":"step-start"}}`,
+		`{"type":"text","part":{"type":"text","text":"Reviewing the code."}}`,
+		`{"type":"tool","part":{"type":"tool","tool":"Read","id":"tc_1","state":{"status":"running","input":{"file_path":"main.go"}}}}`,
+		`{"type":"text","part":{"type":"text","text":"Looks good overall."}}`,
+		`{"type":"step_finish","part":{"type":"step-finish","reason":"stop"}}`,
 	}, "\n")
 
 	out := StripANSI(executeRenderJobLog(t, input, true, "opencode"))
 
-	assertLogContains(t, out, "Reviewing the code.")
-	assertLogContains(t, out, "Read")
-	assertLogContains(t, out, "main.go")
-	assertLogContains(t, out, "Looks good overall.")
-	assertLogNotContains(t, out, "step_start")
-	assertLogNotContains(t, out, "step_finish")
-	assertLogNotContains(t, out, `"type"`)
+	assert := assert.New(t)
+	assert.Contains(out, "Reviewing the code.")
+	assert.Contains(out, "Read")
+	assert.Contains(out, "main.go")
+	assert.Contains(out, "Looks good overall.")
+	assert.NotContains(out, "step_start")
+	assert.NotContains(out, "step_finish")
+	assert.NotContains(out, `"type"`)
 }
 
 func TestStripTrailingPadding(t *testing.T) {

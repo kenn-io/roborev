@@ -1,20 +1,36 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 func streamCmd() *cobra.Command {
+	return streamCmdWithWait(waitForStreamReconnect)
+}
+
+func waitForStreamReconnect(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func streamCmdWithWait(wait func(context.Context, time.Duration) error) *cobra.Command {
 	var repoFilter string
 
 	cmd := &cobra.Command{
@@ -29,10 +45,13 @@ Examples:
   roborev stream --repo .     # Stream events for current repo only
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if repoFilter != "" && getDaemonEndpoint().IsRemote() {
+				return usageErr(cmd, fmt.Errorf("remote stream uses server repository grants; local path filters are unavailable"))
+			}
 			ctx := cmd.Context()
 			// Ensure daemon is running
 			if err := ensureDaemon(); err != nil {
-				return fmt.Errorf("daemon not running: %w", err)
+				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
 			// Resolve repo filter if set - use main repo root for worktree compatibility
@@ -44,60 +63,68 @@ Examples:
 				repoFilter = root
 			}
 
-			// Build URL with optional repo filter
 			ep := getDaemonEndpoint()
-			streamURL := ep.BaseURL() + "/api/stream/events"
+			options := &generated.StreamEventsRequestOptions{}
 			if repoFilter != "" {
-				streamURL += "?" + url.Values{"repo": {repoFilter}}.Encode()
+				options.Query = &generated.StreamEventsQuery{Repo: &repoFilter}
 			}
-
-			// Create request
-			req, err := http.NewRequest("GET", streamURL, nil)
-			if err != nil {
-				return fmt.Errorf("create request: %w", err)
-			}
-
-			// Set up context for Ctrl+C handling
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := signal.NotifyContext(ctx, os.Interrupt)
 			defer cancel()
-			req = req.WithContext(ctx)
-
-			// Handle Ctrl+C
-			sigCh := make(chan os.Signal, 1)
-			signal.Notify(sigCh, os.Interrupt)
-			go func() {
-				<-sigCh
-				cancel()
-			}()
-
-			// Make request
-			client := ep.HTTPClient(0) // No timeout for streaming
-			resp, err := client.Do(req)
-			if err != nil {
-				return fmt.Errorf("connect to daemon: %w", err)
-			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != http.StatusOK {
-				body, _ := io.ReadAll(resp.Body)
-				return fmt.Errorf("stream failed: %s", body)
-			}
-
-			// Stream events - pass through lines directly to preserve all fields.
-			// Use a 1MB buffer because review.completed events can include
-			// large findings payloads that exceed the default 64KB limit.
-			scanner := bufio.NewScanner(resp.Body)
-			scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-			for scanner.Scan() {
+			api := ep.APIClient(0)
+			// Empty remote streams back off from 1s to 5s. Receiving events resets the delay.
+			delay := pollStartInterval
+			warnedReconnect := false
+			for {
+				resp, err := api.StreamEventsRaw(ctx, options)
+				if ctx.Err() != nil {
+					if resp != nil {
+						_ = resp.Body.Close()
+					}
+					return nil
+				}
+				if err != nil {
+					return fmt.Errorf("connect to daemon: %w", err)
+				}
+				if resp.StatusCode != http.StatusOK {
+					if resp.StatusCode == http.StatusUnauthorized {
+						_ = resp.Body.Close()
+						return fmt.Errorf("stream failed: HTTP %d: %s", resp.StatusCode, ep.AuthKeyHint())
+					}
+					if ep.IsRemote() {
+						_ = resp.Body.Close()
+						return fmt.Errorf("remote stream failed: HTTP %d", resp.StatusCode)
+					}
+					body, _ := io.ReadAll(resp.Body)
+					_ = resp.Body.Close()
+					return fmt.Errorf("stream failed: %s", body)
+				}
+				// Forward complete NDJSON bytes without a scanner ceiling.
+				n, err := io.Copy(cmd.OutOrStdout(), resp.Body)
+				_ = resp.Body.Close()
 				if ctx.Err() != nil {
 					return nil
 				}
-				fmt.Println(scanner.Text())
+				if err != nil {
+					return fmt.Errorf("read stream: %w", err)
+				}
+				if !ep.IsRemote() {
+					return &exitError{code: 1, noHelp: true, cause: fmt.Errorf("the daemon closed the event stream; run the same command again (you will miss events sent before it reconnects)")}
+				}
+				if n > 0 {
+					delay = pollStartInterval
+				}
+				if !warnedReconnect {
+					cmd.PrintErrln("Remote event streams reconnect periodically; events between connections may be missed.")
+					warnedReconnect = true
+				}
+				if err := wait(ctx, delay); err != nil {
+					if ctx.Err() != nil {
+						return nil
+					}
+					return err
+				}
+				delay = min(delay*2, pollMaxInterval)
 			}
-			if err := scanner.Err(); err != nil && ctx.Err() == nil {
-				return fmt.Errorf("read stream: %w", err)
-			}
-			return nil
 		},
 	}
 

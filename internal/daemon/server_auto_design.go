@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -28,6 +29,9 @@ type AutoDesignMetrics struct {
 
 // autoDesignMetrics is the process-global instance.
 var autoDesignMetrics = &AutoDesignMetrics{}
+
+// Repo config has no watcher, and scanning worktrees can spawn git per repo.
+const autoDesignRepoScanTTL = 30 * time.Second
 
 const (
 	autoDesignHookSource           = "post_commit"
@@ -77,11 +81,6 @@ func (m *AutoDesignMetrics) Snapshot() storage.AutoDesignStatus {
 	}
 }
 
-// AutoDesignMetricsSnapshot returns the package-global metrics snapshot.
-func AutoDesignMetricsSnapshot() storage.AutoDesignStatus {
-	return autoDesignMetrics.Snapshot()
-}
-
 // autoDesignStatusForResponse returns a populated AutoDesignStatus when
 // auto-design is effectively enabled (globally, or by at least one
 // registered repo). Returns nil otherwise so the JSON omits the field.
@@ -90,17 +89,10 @@ func (s *Server) autoDesignStatusForResponse() *storage.AutoDesignStatus {
 	enabled := cfg != nil && (cfg.AutoDesignReview.Enabled || cfg.AutoDesignReview.HookEnabled)
 
 	if !enabled {
-		repos, err := s.db.ListRepos()
-		if err == nil {
-			for _, r := range repos {
-				repoCfg, _ := config.LoadRepoConfig(r.RootPath)
-				if config.AutoDesignEnabledFromConfig(repoCfg, cfg) ||
-					config.AutoDesignHookEnabledFromConfig(repoCfg, cfg) {
-					enabled = true
-					break
-				}
-			}
-		}
+		s.startAutoDesignRepoScan()
+		s.autoDesignScanMu.Lock()
+		enabled = s.autoDesignScanEnabled
+		s.autoDesignScanMu.Unlock()
 	}
 
 	if !enabled {
@@ -111,13 +103,47 @@ func (s *Server) autoDesignStatusForResponse() *storage.AutoDesignStatus {
 	return &snap
 }
 
-// ResetAutoDesignMetricsForTest zeroes the global counters. Tests only.
-func ResetAutoDesignMetricsForTest() {
-	autoDesignMetrics.triggeredHeuristic.Store(0)
-	autoDesignMetrics.skippedHeuristic.Store(0)
-	autoDesignMetrics.triggeredClassifier.Store(0)
-	autoDesignMetrics.skippedClassifier.Store(0)
-	autoDesignMetrics.classifierFailed.Store(0)
+func (s *Server) startAutoDesignRepoScan() {
+	s.autoDesignScanMu.Lock()
+	defer s.autoDesignScanMu.Unlock()
+	if !s.autoDesignScanStopped && !s.autoDesignScanRunning && (s.autoDesignScanAt.IsZero() || time.Since(s.autoDesignScanAt) >= autoDesignRepoScanTTL) {
+		s.autoDesignScanRunning = true
+		s.autoDesignScanDBWG.Add(1)
+		go s.refreshAutoDesignRepoScan()
+	}
+}
+
+func (s *Server) stopAutoDesignRepoScan() {
+	s.autoDesignScanMu.Lock()
+	s.autoDesignScanStopped = true
+	s.autoDesignScanMu.Unlock()
+	// Join database access before its owner closes SQLite. Repo config can
+	// stall in git, so the remaining filesystem scan stays detached.
+	s.autoDesignScanDBWG.Wait()
+}
+
+func (s *Server) refreshAutoDesignRepoScan() {
+	repos, err := s.db.ListRepos()
+	s.autoDesignScanDBWG.Done()
+	enabled := err == nil && anyRepoEnablesAutoDesign(repos)
+	s.autoDesignScanMu.Lock()
+	defer s.autoDesignScanMu.Unlock()
+	s.autoDesignScanRunning = false
+	if err == nil {
+		s.autoDesignScanEnabled = enabled
+		s.autoDesignScanAt = time.Now()
+	}
+}
+
+func anyRepoEnablesAutoDesign(repos []storage.Repo) bool {
+	for _, r := range repos {
+		repoCfg, _ := config.LoadRepoConfig(r.RootPath)
+		if config.AutoDesignEnabledFromConfig(repoCfg, nil) ||
+			config.AutoDesignHookEnabledFromConfig(repoCfg, nil) {
+			return true
+		}
+	}
+	return false
 }
 
 // maybeDispatchAutoDesign decides whether to enqueue a follow-up design
@@ -126,7 +152,8 @@ func ResetAutoDesignMetricsForTest() {
 // response.
 func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.ReviewJob) error {
 	cfg := s.autoDesignConfig()
-	if !autoDesignEnabledForSource(parent.RepoPath, parent.Source, cfg) {
+	configPath := GoalReviewConfigRepoPath(parent)
+	if !autoDesignEnabledForSource(configPath, parent.Source, cfg) {
 		return nil
 	}
 
@@ -139,19 +166,10 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 		}
 	}
 
-	h := config.ResolveAutoDesignHeuristics(parent.RepoPath, cfg)
+	h := config.ResolveAutoDesignHeuristics(configPath, cfg)
 	if err := h.Validate(); err != nil {
-		log.Printf("auto-design: invalid heuristics config for %s, skipping dispatch: %v", parent.RepoPath, err)
+		log.Printf("auto-design: invalid heuristics config for %s, skipping dispatch: %v", configPath, err)
 		return nil
-	}
-	hh := autotype.Heuristics{
-		MinDiffLines:           h.MinDiffLines,
-		LargeDiffLines:         h.LargeDiffLines,
-		LargeFileCount:         h.LargeFileCount,
-		TriggerPaths:           h.TriggerPaths,
-		SkipPaths:              h.SkipPaths,
-		TriggerMessagePatterns: h.TriggerMessagePatterns,
-		SkipMessagePatterns:    h.SkipMessagePatterns,
 	}
 
 	// Resolve heuristic inputs. Per spec policy, git-lookup failures
@@ -167,14 +185,14 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 	if diff == "" && parent.JobType == storage.JobTypeReview && parent.GitRef != "" && parent.GitRef != "dirty" {
 		inputsIncomplete := false
 		var err error
-		diff, err = git.GetDiff(parent.RepoPath, parent.GitRef)
+		diff, err = git.GetDiffCtx(ctx, parent.RepoPath, parent.GitRef)
 		if err != nil {
 			log.Printf("auto-design: git.GetDiff(%s) failed, deferring to classifier: %v", parent.GitRef, err)
 			inputsIncomplete = true
 			diff = ""
 		}
 		if !inputsIncomplete {
-			files, err = git.GetFilesChanged(parent.RepoPath, parent.GitRef)
+			files, err = git.GetFilesChangedCtx(ctx, parent.RepoPath, parent.GitRef)
 			if err != nil {
 				log.Printf("auto-design: git.GetFilesChanged(%s) failed, deferring to classifier: %v", parent.GitRef, err)
 				inputsIncomplete = true
@@ -190,16 +208,16 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 		RepoPath:     parent.RepoPath,
 		GitRef:       parent.GitRef,
 		Diff:         diff,
-		Message:      classifierCommitMessage(parent.RepoPath, parent.GitRef, parent.CommitSubject),
+		Message:      classifierCommitMessage(ctx, parent.RepoPath, parent.GitRef, parent.CommitSubject),
 		ChangedFiles: files,
 	}
 
-	d, err := autotype.Classify(ctx, in, hh, autotype.ErrOnClassifier{})
+	d, err := autotype.Classify(ctx, in, h, autotype.ErrOnClassifier{})
 	switch {
 	case err == nil && d.Method == autotype.MethodHeuristic:
 		autoDesignMetrics.RecordHeuristic(d.Run)
 		if d.Run {
-			return s.enqueueDesignFollowUp(parent)
+			return s.enqueueDesignFollowUp(parent, configPath)
 		}
 		return s.insertSkippedDesign(parent, d.Reason)
 	case errors.Is(err, autotype.ErrNeedsClassifier):
@@ -223,28 +241,30 @@ func autoDesignEnabledForSource(repoPath, source string, cfg *config.Config) boo
 
 func (s *Server) enqueueClassifyJob(parent *storage.ReviewJob) error {
 	_, err := s.db.EnqueueAutoDesignJob(storage.EnqueueOpts{
-		RepoID:     parent.RepoID,
-		CommitID:   parent.CommitIDValue(),
-		GitRef:     parent.GitRef,
-		Branch:     parent.Branch,
-		JobType:    storage.JobTypeClassify,
-		ReviewType: "design",
+		RepoID:       parent.RepoID,
+		CommitID:     parent.CommitIDValue(),
+		GitRef:       parent.GitRef,
+		Branch:       parent.Branch,
+		WorktreePath: parent.WorktreePath,
+		JobType:      storage.JobTypeClassify,
+		ReviewType:   "design",
 	})
 	return err
 }
 
-func (s *Server) enqueueDesignFollowUp(parent *storage.ReviewJob) error {
+func (s *Server) enqueueDesignFollowUp(parent *storage.ReviewJob, configPath string) error {
 	cfg := s.autoDesignConfig()
-	designAgent, designModel := resolveDesignAgent(parent.RepoPath, cfg)
+	designAgent, designModel := resolveDesignAgent(configPath, cfg)
 	_, err := s.db.EnqueueAutoDesignJob(storage.EnqueueOpts{
-		RepoID:     parent.RepoID,
-		CommitID:   parent.CommitIDValue(),
-		GitRef:     parent.GitRef,
-		Branch:     parent.Branch,
-		Agent:      designAgent,
-		Model:      designModel,
-		JobType:    storage.JobTypeReview,
-		ReviewType: "design",
+		RepoID:       parent.RepoID,
+		CommitID:     parent.CommitIDValue(),
+		GitRef:       parent.GitRef,
+		Branch:       parent.Branch,
+		WorktreePath: parent.WorktreePath,
+		Agent:        designAgent,
+		Model:        designModel,
+		JobType:      storage.JobTypeReview,
+		ReviewType:   "design",
 	})
 	return err
 }
@@ -301,10 +321,11 @@ func resolveDesignFollowUpAgentFromConfig(
 
 func (s *Server) insertSkippedDesign(parent *storage.ReviewJob, reason string) error {
 	return s.db.InsertSkippedDesignJob(storage.InsertSkippedDesignJobParams{
-		RepoID:     parent.RepoID,
-		CommitID:   parent.CommitIDValue(),
-		GitRef:     parent.GitRef,
-		Branch:     parent.Branch,
-		SkipReason: reason,
+		RepoID:       parent.RepoID,
+		CommitID:     parent.CommitIDValue(),
+		GitRef:       parent.GitRef,
+		Branch:       parent.Branch,
+		SkipReason:   reason,
+		WorktreePath: parent.WorktreePath,
 	})
 }

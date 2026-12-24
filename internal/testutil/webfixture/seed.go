@@ -2,13 +2,20 @@
 package webfixture
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
+	"uuid"
+
+	"github.com/go-git/go-git/v5"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 const (
@@ -29,12 +36,14 @@ type fixtureJob struct {
 	jobType     string
 	agent       string
 	model       string
+	reasoning   string
+	commandLine string
 	branch      string
 	source      string
 	panelRole   string
 	panelMember string
 	panelIndex  *int
-	panelRun    string
+	panelRun    *uuid.UUID
 	closed      bool
 	verdict     *bool
 	output      string
@@ -44,7 +53,7 @@ type fixtureJob struct {
 
 // Seed initializes path with the production storage schema and representative
 // review data. It refuses to add fixtures to a database that already has rows.
-func Seed(path string) (returnErr error) {
+func Seed(ctx context.Context, path string) (returnErr error) {
 	db, err := storage.Open(path)
 	if err != nil {
 		return fmt.Errorf("open fixture database: %w", err)
@@ -56,37 +65,42 @@ func Seed(path string) (returnErr error) {
 	}()
 
 	var existing int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM repos`).Scan(&existing); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM repos`).Scan(&existing); err != nil {
 		return fmt.Errorf("check fixture database: %w", err)
 	}
 	if existing != 0 {
 		return errors.New("database already contains fixture data")
 	}
 
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin fixture transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := insertRepos(tx); err != nil {
+	// The local rerun test needs a checkout for failed job 48.
+	betaRoot := filepath.Join(filepath.Dir(path), "project-beta")
+	if _, err := git.PlainInit(betaRoot, false); err != nil {
+		return fmt.Errorf("initialize project-beta: %w", err)
+	}
+	if err := insertRepos(ctx, tx, betaRoot); err != nil {
 		return err
 	}
 	jobs := fixtureJobs()
-	if err := insertCommits(tx, jobs); err != nil {
+	if err := insertCommits(ctx, tx, jobs); err != nil {
 		return err
 	}
 	for _, job := range jobs {
-		if err := insertJob(tx, job); err != nil {
+		if err := insertJob(ctx, tx, job); err != nil {
 			return err
 		}
 		if job.verdict != nil {
-			if err := insertReview(tx, job); err != nil {
+			if err := insertReview(ctx, tx, job); err != nil {
 				return err
 			}
 		}
 	}
-	if err := insertComments(tx); err != nil {
+	if err := insertComments(ctx, tx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -95,17 +109,17 @@ func Seed(path string) (returnErr error) {
 	return nil
 }
 
-func insertRepos(tx *sql.Tx) error {
+func insertRepos(ctx context.Context, tx *sql.Tx, betaRoot string) error {
 	repos := []struct {
 		id   int
 		root string
 		name string
 	}{
 		{1, "/workspace/project-alpha", "project-alpha"},
-		{2, "/workspace/project-beta", "project-beta"},
+		{2, betaRoot, "project-beta"},
 	}
 	for _, repo := range repos {
-		_, err := tx.Exec(`
+		_, err := tx.ExecContext(ctx, `
 			INSERT INTO repos (id, root_path, name, identity, created_at)
 			VALUES (?, ?, ?, ?, ?)`,
 			repo.id, repo.root, repo.name, "fixture:"+repo.name,
@@ -118,10 +132,10 @@ func insertRepos(tx *sql.Tx) error {
 	return nil
 }
 
-func insertCommits(tx *sql.Tx, jobs []fixtureJob) error {
+func insertCommits(ctx context.Context, tx *sql.Tx, jobs []fixtureJob) error {
 	for _, job := range jobs {
 		stamp := jobTime(job.id)
-		_, err := tx.Exec(`
+		_, err := tx.ExecContext(ctx, `
 			INSERT INTO commits
 				(id, repo_id, sha, author, subject, timestamp, created_at)
 			VALUES (?, ?, ?, 'Fixture Author', ?, ?, ?)`,
@@ -136,7 +150,7 @@ func insertCommits(tx *sql.Tx, jobs []fixtureJob) error {
 	return nil
 }
 
-func insertJob(tx *sql.Tx, job fixtureJob) error {
+func insertJob(ctx context.Context, tx *sql.Tx, job fixtureJob) error {
 	enqueued := jobTime(job.id)
 	var started, finished, failure any
 	switch job.status {
@@ -173,23 +187,24 @@ func insertJob(tx *sql.Tx, job fixtureJob) error {
 		panelIndex = *job.panelIndex
 	}
 
-	_, err := tx.Exec(`
+	_, err := tx.ExecContext(ctx, `
 		INSERT INTO review_jobs (
 			id, repo_id, commit_id, git_ref, branch, agent, model,
 			status, enqueued_at, started_at, finished_at, error,
 			job_type, source, token_usage, agent_invoked, uuid,
 			panel_run_uuid, panel_role, panel_name, panel_member_name,
-			panel_member_index, panel_member_config_json, claim_blocked
+			panel_member_index, panel_member_config_json, claim_blocked,
+			reasoning, command_line
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?, 0
+			?, ?, ?, ?, ?, ?, 0, ?, ?
 		)`,
 		job.id, job.repoID, job.id, jobRef(job), job.branch, job.agent,
 		job.model, job.status, enqueued.Format(sqliteTime), started, finished,
 		failure, job.jobType, source, tokenUsage, job.invoked,
 		fmt.Sprintf("00000000-0000-4000-8000-%012d", job.id),
 		panelRun, panelRole, panelName(job), panelMember, panelIndex,
-		panelConfig(job),
+		panelConfig(job), job.reasoning, job.commandLine,
 	)
 	if err != nil {
 		return fmt.Errorf("insert job %d: %w", job.id, err)
@@ -197,7 +212,7 @@ func insertJob(tx *sql.Tx, job fixtureJob) error {
 	return nil
 }
 
-func insertReview(tx *sql.Tx, job fixtureJob) error {
+func insertReview(ctx context.Context, tx *sql.Tx, job fixtureJob) error {
 	closed := 0
 	if job.closed {
 		closed = 1
@@ -206,21 +221,45 @@ func insertReview(tx *sql.Tx, job fixtureJob) error {
 	if *job.verdict {
 		verdict = 1
 	}
-	output := job.output
-	if output == "" {
-		if verdict == 1 {
-			output = "No issues found. The change follows project conventions."
-		} else {
-			output = findingOutput(job.id)
+	doc := structuredreview.Document{
+		SchemaVersion: structuredreview.SchemaVersion,
+		Summary:       "No issues found. The change follows project conventions.",
+		Verdict:       structuredreview.VerdictPass,
+		Findings:      []structuredreview.Finding{},
+	}
+	if verdict == 0 {
+		problem := job.output
+		if problem == "" {
+			problem = findingOutput(job.id)
 		}
+		doc.Summary = "The change needs an error-handling correction."
+		doc.Verdict = structuredreview.VerdictFail
+		doc.Findings = []structuredreview.Finding{{
+			Severity: "medium", Kind: structuredreview.KindDefect, Confidence: 0.8,
+			Problem: problem, Fix: "Return the error to the caller.",
+		}}
+		if job.jobType == storage.JobTypeSynthesis {
+			doc.SourceLabels = []string{"codex"}
+			doc.Findings[0].Sources = []int{1}
+		}
+	} else if job.output != "" {
+		doc.Summary = job.output
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("encode review for job %d: %w", job.id, err)
 	}
 	created := jobTime(job.id).Add(10 * time.Minute).Format(sqliteTime)
-	_, err := tx.Exec(`
+	_, err = tx.ExecContext(ctx, `INSERT INTO job_content (job_id, prompt) VALUES (?, zstd_compress('Review the fixture change'))`, job.id)
+	if err != nil {
+		return fmt.Errorf("insert prompt for job %d: %w", job.id, err)
+	}
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO reviews
-			(job_id, agent, prompt, output, created_at, closed,
+			(job_id, agent, structured_output, output, created_at, closed,
 			 verdict_bool, uuid, updated_at)
-		VALUES (?, ?, 'Review the fixture change', ?, ?, ?, ?, ?, ?)`,
-		job.id, job.agent, output, created, closed, verdict,
+		VALUES (?, ?, ?, '', ?, ?, ?, ?, ?)`,
+		job.id, job.agent, string(raw), created, closed, verdict,
 		fmt.Sprintf("10000000-0000-4000-8000-%012d", job.id), created,
 	)
 	if err != nil {
@@ -229,7 +268,7 @@ func insertReview(tx *sql.Tx, job fixtureJob) error {
 	return nil
 }
 
-func insertComments(tx *sql.Tx) error {
+func insertComments(ctx context.Context, tx *sql.Tx) error {
 	comments := []struct {
 		responder string
 		body      string
@@ -239,7 +278,7 @@ func insertComments(tx *sql.Tx) error {
 	}
 	for index, comment := range comments {
 		created := jobTime(int(CommentJobID)).Add(time.Duration(12+index) * time.Minute)
-		_, err := tx.Exec(`
+		_, err := tx.ExecContext(ctx, `
 			INSERT INTO responses
 				(job_id, responder, response, created_at, uuid)
 			VALUES (?, ?, ?, ?, ?)`,
@@ -313,20 +352,21 @@ func fixtureJobs() []fixtureJob {
 	passVerdict := true
 	memberZero := 0
 	memberOne := 1
+	panelRun := uuid.UUID{0x30, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 1}
 	jobs = append(jobs,
 		fixtureJob{id: 50, repoID: 1, status: storage.JobStatusQueued, jobType: storage.JobTypeReview, agent: "codex", model: "fixture-large", branch: "main"},
 		fixtureJob{id: 51, repoID: 1, status: storage.JobStatusDone, jobType: storage.JobTypeReview, agent: "claude", model: "fixture-medium", branch: "feature/parser", verdict: &failedVerdict},
 		fixtureJob{id: 52, repoID: 1, status: storage.JobStatusDone, jobType: storage.JobTypeReview, agent: "gemini", model: "fixture-fast", branch: "fix/streaming", verdict: &failedVerdict, output: richFindingOutput()},
 		fixtureJob{id: 53, repoID: 2, status: storage.JobStatusDone, jobType: storage.JobTypeCompact, agent: "codex", model: "fixture-large", branch: "main", verdict: &passVerdict, output: "No issues found after consolidated review."},
-		fixtureJob{id: 54, repoID: 1, status: storage.JobStatusDone, jobType: storage.JobTypeReview, agent: "codex", model: "fixture-large", branch: "main", panelRole: storage.PanelRoleMember, panelMember: "correctness", panelIndex: &memberZero, panelRun: "fixture-panel-run", verdict: &failedVerdict},
-		fixtureJob{id: 55, repoID: 1, status: storage.JobStatusFailed, jobType: storage.JobTypeReview, agent: "claude", model: "fixture-medium", branch: "main", panelRole: storage.PanelRoleMember, panelMember: "security", panelIndex: &memberOne, panelRun: "fixture-panel-run"},
-		fixtureJob{id: 56, repoID: 1, status: storage.JobStatusDone, jobType: storage.JobTypeSynthesis, agent: "codex", model: "fixture-large", branch: "main", panelRole: storage.PanelRoleSynthesis, panelRun: "fixture-panel-run", verdict: &failedVerdict, output: "## Panel synthesis\n\nThe panel found one error-handling issue."},
+		fixtureJob{id: 54, repoID: 1, status: storage.JobStatusDone, jobType: storage.JobTypeReview, agent: "codex", model: "fixture-large", reasoning: "thorough", commandLine: "codex exec --model fixture-large -c model_reasoning_effort=high", branch: "main", panelRole: storage.PanelRoleMember, panelMember: "correctness", panelIndex: &memberZero, panelRun: &panelRun, verdict: &failedVerdict},
+		fixtureJob{id: 55, repoID: 1, status: storage.JobStatusFailed, jobType: storage.JobTypeReview, agent: "claude", model: "fixture-medium", branch: "main", panelRole: storage.PanelRoleMember, panelMember: "security", panelIndex: &memberOne, panelRun: &panelRun},
+		fixtureJob{id: 56, repoID: 1, status: storage.JobStatusDone, jobType: storage.JobTypeSynthesis, agent: "codex", model: "fixture-large", branch: "main", panelRole: storage.PanelRoleSynthesis, panelRun: &panelRun, verdict: &failedVerdict, output: "## Panel synthesis\n\nThe panel found one error-handling issue."},
 	)
 	return jobs
 }
 
 func jobRef(job fixtureJob) string {
-	if job.panelRun != "" {
+	if job.panelRun != nil {
 		return "panel-fixture-ref"
 	}
 	if job.jobType == storage.JobTypeRange {
@@ -339,7 +379,7 @@ func jobRef(job fixtureJob) string {
 }
 
 func panelName(job fixtureJob) any {
-	if job.panelRun == "" {
+	if job.panelRun == nil {
 		return nil
 	}
 	return "fixture panel"

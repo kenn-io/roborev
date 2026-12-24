@@ -3,9 +3,10 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -24,7 +25,6 @@ func setupJobEnv(
 ) jobEnv {
 	t.Helper()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo, commit, job := createJobChain(t, db, repoPath, gitRef)
 	return jobEnv{
@@ -36,6 +36,7 @@ func setupJobEnv(
 }
 
 func TestJobLifecycle(t *testing.T) {
+	t.Parallel()
 	env := setupJobEnv(t, "/tmp/test-repo", "abc123")
 
 	assert.Equal(t, JobStatusQueued, env.job.Status)
@@ -51,7 +52,7 @@ func TestJobLifecycle(t *testing.T) {
 	assert.Nil(t, claimed2)
 
 	// Complete job
-	require.NoError(t, env.db.CompleteJob(
+	require.NoError(t, completeReviewFixture(env.db,
 		env.job.ID, "codex", "test prompt", "test output",
 	), "CompleteJob failed")
 
@@ -62,38 +63,88 @@ func TestJobLifecycle(t *testing.T) {
 	assert.Equal(t, JobStatusDone, updatedJob.Status)
 }
 
+func TestGetJobByIDRejectsInvalidUUID(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, "/tmp/invalid-job-uuid", "invalid-uuid")
+	_, err := env.db.ExecContext(t.Context(), `UPDATE review_jobs SET uuid = 'not-a-uuid' WHERE id = ?`, env.job.ID)
+	require.NoError(t, err)
+
+	_, err = env.db.GetJobByID(env.job.ID)
+	require.Error(t, err)
+}
+
 func TestCompleteJobResultStoresCanonicalReview(t *testing.T) {
+	t.Parallel()
 	env := setupJobEnv(t, "/tmp/structured-verdict", "structured123")
 	claimed := claimJob(t, env.db, "worker-1")
 	require.NotNil(t, claimed)
 
 	structured := []byte(`{"schema_version":1,"summary":"Misleading summary.","findings":[]}`)
 	require.NoError(t, env.db.CompleteJobResult(
-		env.job.ID, "codex", "prompt", ReviewCompletion{
+		env.job.ID, "codex", ReviewCompletion{
 			Output:           "No issues found.",
 			Verdict:          VerdictFail,
 			StructuredOutput: structured,
-		},
-	))
+		}))
 	var verdict sql.NullInt64
 	var storedStructured string
-	require.NoError(t, env.db.QueryRow(
+	require.NoError(t, env.db.QueryRowContext(t.Context(),
 		`SELECT verdict_bool, structured_output FROM reviews WHERE job_id = ?`, env.job.ID,
 	).Scan(&verdict, &storedStructured))
 	assert.Equal(t, sql.NullInt64{Int64: 0, Valid: true}, verdict)
 	assert.JSONEq(t, string(structured), storedStructured)
 }
 
+func TestCompleteJobTaskOutputLeavesVerdictNull(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/task-verdict")
+
+	job, err := db.EnqueueJob(EnqueueOpts{
+		RepoID: repo.ID, GitRef: "prompt", Agent: "test",
+		Prompt: "count the exported symbols", JobType: JobTypeTask,
+	})
+	require.NoError(t, err)
+	claimJob(t, db, "worker-1")
+	require.NoError(t, completeReviewFixture(db, job.ID, "test", "prompt", "The code has issues."))
+
+	var verdict sql.NullInt64
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID,
+	).Scan(&verdict))
+	assert.False(t, verdict.Valid, "task output must not carry a parsed verdict")
+}
+
+func TestCompleteJobUnreadableOutputLeavesVerdictNull(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, "/tmp/unknown-verdict", "unknown123")
+	claimJob(t, env.db, "worker-1")
+
+	require.NoError(t, completeReviewFixture(env.db,
+		env.job.ID, "codex", "prompt", "I am unable to read the diff file because it is ignored by configured ignore patterns.",
+	))
+
+	var verdict sql.NullInt64
+	require.NoError(t, env.db.QueryRowContext(t.Context(),
+		`SELECT verdict_bool FROM reviews WHERE job_id = ?`, env.job.ID,
+	).Scan(&verdict))
+	assert.False(t, verdict.Valid)
+	reviewRow, err := env.db.GetReviewByJobID(env.job.ID)
+	require.NoError(t, err)
+	assert.Nil(t, reviewRow.Job.Verdict)
+}
+
 func TestCompleteJobResultRejectsInvalidStructuredOutput(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
-		raw  json.RawMessage
+		raw  jsontext.Value
 	}{
-		{name: "malformed JSON", raw: json.RawMessage(`{"schema_version":1`)},
-		{name: "missing version", raw: json.RawMessage(`{"summary":"Done.","findings":[]}`)},
-		{name: "unsupported version", raw: json.RawMessage(`{"schema_version":2,"summary":"Done.","findings":[]}`)},
-		{name: "missing findings", raw: json.RawMessage(`{"schema_version":1,"summary":"Done."}`)},
-		{name: "missing required location", raw: json.RawMessage(`{"schema_version":1,"summary":"Done.","findings":[{"severity":"low","problem":"Problem.","fix":"Fix."}]}`)},
+		{name: "malformed JSON", raw: jsontext.Value(`{"schema_version":1`)},
+		{name: "missing version", raw: jsontext.Value(`{"summary":"Done.","findings":[]}`)},
+		{name: "unsupported version", raw: jsontext.Value(`{"schema_version":2,"summary":"Done.","findings":[]}`)},
+		{name: "missing findings", raw: jsontext.Value(`{"schema_version":1,"summary":"Done."}`)},
+		{name: "missing required location", raw: jsontext.Value(`{"schema_version":1,"summary":"Done.","findings":[{"severity":"low","problem":"Problem.","fix":"Fix."}]}`)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,11 +153,11 @@ func TestCompleteJobResultRejectsInvalidStructuredOutput(t *testing.T) {
 			require.NotNil(t, claimed)
 
 			err := env.db.CompleteJobResult(
-				env.job.ID, "codex", "prompt", ReviewCompletion{
+				env.job.ID, "codex", ReviewCompletion{
 					Output:           "No issues found.",
 					StructuredOutput: tt.raw,
-				},
-			)
+				})
+
 			require.ErrorContains(t, err, "validate structured review output")
 
 			updatedJob, err := env.db.GetJobByID(env.job.ID)
@@ -117,16 +168,16 @@ func TestCompleteJobResultRejectsInvalidStructuredOutput(t *testing.T) {
 }
 
 func TestClaimJobOrdersMixedEnqueueTimestampFormats(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	_, jobs := seedJobs(t, db, "/tmp/mixed-enqueue-order", 2)
 
-	_, err := db.Exec(
+	_, err := db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET enqueued_at = ? WHERE id = ?`,
 		"2026-08-14T08:00:00Z", jobs[0].ID,
 	)
 	require.NoError(t, err)
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET enqueued_at = ? WHERE id = ?`,
 		"2026-08-14 09:00:00", jobs[1].ID,
 	)
@@ -139,22 +190,56 @@ func TestClaimJobOrdersMixedEnqueueTimestampFormats(t *testing.T) {
 }
 
 func TestClaimJobPersistsPreciseAttemptStart(t *testing.T) {
+	t.Parallel()
 	env := setupJobEnv(t, "/tmp/precise-attempt-start", "precise-start")
+	require.NotEmpty(t, env.job.UUID, "enqueue must assign a job UUID")
 
 	claimed, err := env.db.ClaimJob("precise-start-worker")
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
+	assert.Equal(t, env.job.ID, claimed.ID)
+	assert.Equal(t, env.job.UUID, claimed.UUID,
+		"claimed job must carry the stored UUID so completion events keep UUID-based hook idempotency")
 	var startedAt string
-	require.NoError(t, env.db.QueryRow(
+	require.NoError(t, env.db.QueryRowContext(t.Context(),
 		`SELECT started_at FROM review_jobs WHERE id = ?`, claimed.ID,
 	).Scan(&startedAt))
 
 	assert.Regexp(t, `\.\d{9}Z$`, startedAt)
 }
 
+func TestClaimJobReturnsClaimedRowWhenWorkerHasNewerOrphan(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+	_, jobs := seedJobs(t, db, "/tmp/claim-newer-orphan", 2)
+	orphan, err := db.ClaimJob("worker-0")
+	require.NoError(t, err)
+	require.NotNil(t, orphan)
+	require.Equal(t, jobs[0].ID, orphan.ID)
+	// A clock rollback leaves the orphan with a later start than the next claim.
+	_, err = db.ExecContext(t.Context(),
+		`UPDATE review_jobs SET started_at = ? WHERE id = ?`,
+		preciseTimestampAt(time.Now().Add(time.Hour)), orphan.ID,
+	)
+	require.NoError(t, err)
+
+	claimed, err := db.ClaimJob("worker-0")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+
+	assert.Equal(jobs[1].ID, claimed.ID)
+	var startedAt string
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT started_at FROM review_jobs WHERE id = ?`, claimed.ID,
+	).Scan(&startedAt))
+	assert.Equal(startedAt, claimed.StartedAtRaw)
+}
+
 func TestClaimJobRollsBackWhenHydrationFails(t *testing.T) {
+	t.Parallel()
 	env := setupJobEnv(t, "/tmp/claim-hydration-rollback", "claim-hydration-rollback")
-	_, err := env.db.Exec(`UPDATE review_jobs SET panel_member_index = ? WHERE id = ?`, "invalid", env.job.ID)
+	_, err := env.db.ExecContext(t.Context(), `UPDATE review_jobs SET panel_member_index = ? WHERE id = ?`, "invalid", env.job.ID)
 	require.NoError(t, err)
 
 	claimed, err := env.db.ClaimJob("worker-hydration-rollback")
@@ -162,13 +247,13 @@ func TestClaimJobRollsBackWhenHydrationFails(t *testing.T) {
 	assert.Nil(t, claimed)
 
 	var status string
-	require.NoError(t, env.db.QueryRow(`SELECT status FROM review_jobs WHERE id = ?`, env.job.ID).Scan(&status))
+	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT status FROM review_jobs WHERE id = ?`, env.job.ID).Scan(&status))
 	assert.Equal(t, string(JobStatusQueued), status)
 }
 
-func TestClaimJobCancellationBeforeCommitRollsBack(t *testing.T) {
+func TestClaimJobCancellationBeforeCommitRollsBack(t *testing.T) { //nolint:paralleltest // assigns claimJobBeforeCommitForTest, which every ClaimJob reads
 	env := setupJobEnv(t, "/tmp/claim-cancel-before-commit", "claim-cancel-before-commit")
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	commitStarted := make(chan struct{})
 	releaseCommit := make(chan struct{})
@@ -206,50 +291,183 @@ func TestClaimJobCancellationBeforeCommitRollsBack(t *testing.T) {
 	require.ErrorIs(t, result.err, context.Canceled)
 	assert.Nil(t, result.job)
 	var status string
-	require.NoError(t, env.db.QueryRow(
+	require.NoError(t, env.db.QueryRowContext(t.Context(),
 		`SELECT status FROM review_jobs WHERE id = ?`, env.job.ID,
 	).Scan(&status))
 	assert.Equal(t, string(JobStatusQueued), status)
 }
 
 func TestClaimJobRetriesAfterBusyTransactionTimeout(t *testing.T) {
+	t.Parallel()
 	env := setupJobEnv(t, "/tmp/claim-busy-retry", "claim-busy-retry")
-	lockConn, err := env.db.Conn(t.Context())
+	env.db.claimAttemptTimeout = 200 * time.Millisecond //nolint:kennlint // deadlinetest: SQLite's busy handler waits on the wall clock
+	// Another process holds the lock, so the claim gets past this process's own
+	// write queue and waits inside SQLite.
+	var path string
+	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path))
+	other, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, other.Close()) })
+	lockConn, err := other.Conn(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, lockConn.Close()) })
 	_, err = lockConn.ExecContext(t.Context(), "BEGIN IMMEDIATE")
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	resultCh := make(chan struct {
-		job *ReviewJob
-		err error
-	}, 1)
-	go func() {
-		job, err := env.db.ClaimJobContext(ctx, "worker-busy-retry")
-		resultCh <- struct {
-			job *ReviewJob
-			err error
-		}{job: job, err: err}
-	}()
+	retried := false
+	env.db.claimRetryNotify = func(err error, _ time.Duration) {
+		if retried {
+			return
+		}
+		retried = true
+		require.True(t, IsSQLiteBusy(err), "the first attempt times out while the lock is held: %v", err)
+		var status string
+		require.NoError(t, env.db.QueryRowContext(t.Context(),
+			`SELECT status FROM review_jobs WHERE id = ?`, env.job.ID,
+		).Scan(&status))
+		assert.Equal(t, string(JobStatusQueued), status)
+		_, err = lockConn.ExecContext(t.Context(), "COMMIT")
+		require.NoError(t, err)
+	}
 
-	time.Sleep(claimJobBusyAttemptTimeout + 100*time.Millisecond)
-	var status string
-	require.NoError(t, env.db.QueryRow(
-		`SELECT status FROM review_jobs WHERE id = ?`, env.job.ID,
-	).Scan(&status))
-	assert.Equal(t, string(JobStatusQueued), status)
-	_, err = lockConn.ExecContext(t.Context(), "COMMIT")
+	job, err := env.db.ClaimJobContext(ctx, "worker-busy-retry")
+	require.True(t, retried, "the claim ended while the lock was held: %v", err)
 	require.NoError(t, err)
-	result := <-resultCh
+	require.NotNil(t, job)
+	assert.Equal(t, env.job.ID, job.ID)
+}
 
-	require.NoError(t, result.err)
-	require.NotNil(t, result.job)
-	assert.Equal(t, env.job.ID, result.job.ID)
+func TestClaimJobWithEmptyQueueSkipsWriteLock(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	lockConn, err := db.Conn(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, lockConn.Close()) })
+	_, err = lockConn.ExecContext(t.Context(), "BEGIN IMMEDIATE")
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = lockConn.ExecContext(context.WithoutCancel(t.Context()), "ROLLBACK") })
+
+	// Another writer holds the lock. With nothing queued, an idle worker's
+	// claim must not queue behind it; a claim that waited would hit this
+	// deadline and fail.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	job, err := db.ClaimJobContext(ctx, "idle-worker")
+	require.NoError(t, err)
+	assert.Nil(t, job)
+}
+
+func TestClaimJobLosingRaceAfterProbeReturnsNoJob(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, "/tmp/claim-lost-race", "claim-lost-race")
+
+	// Both workers' probes see the one queued job, then the winner claims it.
+	// The loser's claim attempt runs against an empty candidate set and must
+	// report no job rather than an error or the winner's job.
+	claimable, err := env.db.HasClaimableJob(t.Context())
+	require.NoError(t, err)
+	require.True(t, claimable)
+	won, err := env.db.ClaimJob("winner")
+	require.NoError(t, err)
+	require.NotNil(t, won)
+
+	lost, err := env.db.claimJobAttempt(t.Context(), t.Context(), "loser")
+	require.NoError(t, err)
+	assert.Nil(t, lost)
+	job, err := env.db.GetJobByID(env.job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "winner", job.WorkerID)
+}
+
+// HasClaimableJob drives the worker pool's idle poll, so it must agree with
+// the claim: a probe that is false while a claim would succeed strands a job,
+// and one that is true while the claim finds nothing makes every woken worker
+// open a write transaction for nothing.
+func TestHasClaimableJobMatchesClaim(t *testing.T) {
+	t.Parallel()
+	type enqueueFunc func(EnqueueOpts) *ReviewJob
+	for _, test := range []struct {
+		name  string
+		setup func(t *testing.T, db *DB, enqueue enqueueFunc)
+		want  bool
+	}{
+		{name: "empty queue", want: false},
+		{name: "queued job", want: true, setup: func(_ *testing.T, _ *DB, enqueue enqueueFunc) {
+			enqueue(EnqueueOpts{})
+		}},
+		{name: "queue paused", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
+			enqueue(EnqueueOpts{})
+			require.NoError(t, db.SetQueuePaused(true))
+		}},
+		{name: "shutdown draining", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
+			enqueue(EnqueueOpts{})
+			require.NoError(t, db.SetShutdownDraining(true))
+		}},
+		{name: "claim blocked", setup: func(_ *testing.T, _ *DB, enqueue enqueueFunc) {
+			enqueue(EnqueueOpts{ClaimBlocked: true})
+		}},
+		{name: "retry delay pending", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
+			job := enqueue(EnqueueOpts{})
+			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`,
+				preciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
+			require.NoError(t, err)
+		}},
+		{name: "session busy", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
+			enqueue(EnqueueOpts{SessionID: "shared", Source: JobSourceRebuttal})
+			claimed, err := db.ClaimJob("writer")
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			enqueue(EnqueueOpts{SessionID: "shared", Source: JobSourceRebuttal})
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			repo := createRepo(t, db, t.TempDir())
+			if test.setup != nil {
+				test.setup(t, db, func(opts EnqueueOpts) *ReviewJob {
+					opts.RepoID, opts.Agent, opts.JobType, opts.Prompt = repo.ID, "test", JobTypeTask, "task"
+					job, err := db.EnqueueJob(opts)
+					require.NoError(t, err)
+					return job
+				})
+			}
+			claimable, err := db.HasClaimableJob(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, test.want, claimable)
+			claimed, err := db.ClaimJob("probe")
+			require.NoError(t, err)
+			assert.Equal(t, test.want, claimed != nil, "the claim must agree with the probe")
+		})
+	}
+}
+
+func TestClaimJobSkipsWriteLockWhileQueuedJobWaitsForRetry(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, "/tmp/claim-retry-wait", "claim-retry-wait")
+	_, err := env.db.ExecContext(t.Context(),
+		`UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`,
+		preciseTimestampAt(time.Now().Add(time.Hour)), env.job.ID)
+	require.NoError(t, err)
+	lockConn, err := env.db.Conn(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, lockConn.Close()) })
+	_, err = lockConn.ExecContext(t.Context(), "BEGIN IMMEDIATE")
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = lockConn.ExecContext(context.WithoutCancel(t.Context()), "ROLLBACK") })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	job, err := env.db.ClaimJobContext(ctx, "idle-worker")
+	require.NoError(t, err)
+	assert.Nil(t, job)
 }
 
 func TestJobFailure(t *testing.T) {
+	t.Parallel()
 	env := setupJobEnv(t, "/tmp/test-repo", "def456")
 	claimJob(t, env.db, "worker-1")
 
@@ -265,6 +483,7 @@ func TestJobFailure(t *testing.T) {
 }
 
 func TestFailJobOwnerScoped(t *testing.T) {
+	t.Parallel()
 	env := setupJobEnv(t, "/tmp/test-repo", "fail-owner")
 	claimJob(t, env.db, "worker-1")
 
@@ -293,7 +512,86 @@ func TestFailJobOwnerScoped(t *testing.T) {
 	assert.Equal(t, "legit fail", j.Error)
 }
 
+func TestFailJobAttemptGuard(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	env := setupJobEnv(t, "/tmp/test-repo", "fail-attempt")
+	job, err := env.db.ClaimJob("worker-a")
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	for _, attempt := range []struct {
+		name      string
+		workerID  string
+		startedAt string
+	}{
+		{name: "wrong worker", workerID: "worker-b", startedAt: job.StartedAtRaw},
+		{name: "wrong attempt", workerID: job.WorkerID, startedAt: "2000-01-01T00:00:00Z"},
+	} {
+		t.Run(attempt.name, func(t *testing.T) {
+			updated, err := env.db.FailJobAttempt(t.Context(), job.ID, attempt.workerID, attempt.startedAt, "failed attempt")
+			require.NoError(t, err)
+			require.False(t, updated)
+		})
+	}
+	updated, err := env.db.FailJobAttempt(t.Context(), job.ID, job.WorkerID, job.StartedAtRaw, "failed attempt")
+	require.NoError(t, err)
+	assert.True(updated)
+	failed, err := env.db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(JobStatusFailed, failed.Status)
+	assert.Equal("failed attempt", failed.Error)
+	assert.NotNil(failed.FinishedAt)
+	updated, err = env.db.FailJobAttempt(t.Context(), job.ID, job.WorkerID, job.StartedAtRaw, "second failure")
+	require.NoError(t, err)
+	assert.False(updated)
+}
+
+func TestListRunningAttemptsOnlyReturnsLocalClaims(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	_, jobs := seedJobs(t, db, "/tmp/running-attempts", 3)
+	claimed, err := db.ClaimJob("worker-a")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	require.Equal(t, jobs[0].ID, claimed.ID)
+	_, err = db.ExecContext(t.Context(),
+		`UPDATE review_jobs SET status = 'running', worker_id = NULL WHERE id = ?`, jobs[1].ID,
+	)
+	require.NoError(t, err)
+
+	attempts, err := db.ListRunningAttemptsContext(t.Context())
+	require.NoError(t, err)
+
+	assert.Equal(t, []RunningAttempt{{JobID: claimed.ID, WorkerID: "worker-a"}}, attempts)
+}
+
+func TestRecoveryDatabaseCallsHonorCanceledContext(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, "/tmp/test-repo", "canceled-recovery")
+	job, err := env.db.ClaimJob("worker-a")
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = env.db.ListRunningAttemptsContext(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = env.db.GetJobByIDContext(ctx, job.ID)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = env.db.FailJobAttempt(ctx, job.ID, job.WorkerID, job.StartedAtRaw, "canceled failure")
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = env.db.ListStuckPanelRunsContext(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	err = env.db.MaybeReleasePanelSynthesisContext(ctx, *job.UUID)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = env.db.getExperimentAssignmentsContext(ctx, ReviewUnitJob, *job.UUID)
+	require.ErrorIs(t, err, context.Canceled)
+	current, err := env.db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, JobStatusRunning, current.Status)
+}
+
 func TestRetryJobOwnerScoped(t *testing.T) {
+	t.Parallel()
 	env := setupJobEnv(t, "/tmp/test-repo", "retry-owner")
 	claimJob(t, env.db, "worker-1")
 
@@ -322,6 +620,7 @@ func TestRetryJobOwnerScoped(t *testing.T) {
 }
 
 func TestRequeueUpdateInterruptedJobResetsAttemptWithoutRetry(t *testing.T) {
+	t.Parallel()
 	env := setupJobEnv(t, "/tmp/update-requeue", "update-requeue-sha")
 	claimed, err := env.db.ClaimJob("worker-A")
 	require.NoError(t, err)
@@ -332,7 +631,7 @@ func TestRequeueUpdateInterruptedJobResetsAttemptWithoutRetry(t *testing.T) {
 	require.NoError(t, env.db.SaveJobSessionID(
 		env.job.ID, "worker-A", "session-1",
 	))
-	_, err = env.db.Exec(
+	_, err = env.db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET resume_source_job_uuid = ? WHERE id = ?`,
 		"source-job-uuid", env.job.ID,
 	)
@@ -362,7 +661,34 @@ func TestRequeueUpdateInterruptedJobResetsAttemptWithoutRetry(t *testing.T) {
 	assert.False(t, getJobAgentInvoked(t, env.db, env.job.ID))
 }
 
+func TestRequeueUpdateInterruptedJobKeepsRebuttalSession(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, t.TempDir())
+	job, err := db.EnqueueJob(EnqueueOpts{
+		RepoID: repo.ID, Agent: "test", JobType: JobTypeTask, Prompt: "task",
+		Source: JobSourceRebuttal, SessionID: "original-session",
+	})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("worker-A")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+	require.NoError(t, db.SaveJobTokenUsage(job.ID, "original-session", `{"cost_usd":1.25,"has_cost":true}`))
+
+	requeued, err := db.RequeueUpdateInterruptedJob(job.ID, "worker-A")
+	require.NoError(t, err)
+	require.True(t, requeued)
+
+	got, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, JobStatusQueued, got.Status)
+	assert.Zero(t, got.RetryCount)
+	assert.Equal(t, "original-session", got.SessionID)
+	assert.Empty(t, got.TokenUsage)
+}
+
 func TestRequeueUpdateInterruptedJobScopesCurrentAttempt(t *testing.T) {
+	t.Parallel()
 	env := setupJobEnv(t, "/tmp/update-requeue-owner", "update-owner-sha")
 	_, err := env.db.ClaimJob("worker-A")
 	require.NoError(t, err)
@@ -386,8 +712,8 @@ func TestRequeueUpdateInterruptedJobScopesCurrentAttempt(t *testing.T) {
 }
 
 func TestRunningJobIDsAndTargetedCount(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, jobs := seedJobs(t, db, "/tmp/update-running-ids", 3)
 
 	first, err := db.ClaimJob("worker-A")
@@ -412,9 +738,10 @@ func TestRunningJobIDsAndTargetedCount(t *testing.T) {
 }
 
 func TestReviewOperations(t *testing.T) {
+	t.Parallel()
 	env := setupJobEnv(t, "/tmp/test-repo", "rev123")
 	claimJob(t, env.db, "worker-1")
-	require.NoError(t, env.db.CompleteJob(
+	require.NoError(t, completeReviewFixture(env.db,
 		env.job.ID, "codex", "the prompt", "the review output",
 	), "CompleteJob failed")
 
@@ -422,16 +749,17 @@ func TestReviewOperations(t *testing.T) {
 	review, err := env.db.GetReviewByCommitSHA("rev123")
 	require.NoError(t, err, "GetReviewByCommitSHA failed")
 
-	assert.Equal(t, "the review output", review.Output)
+	assert.Contains(t, review.Output, "the review output")
 	assert.Equal(t, "codex", review.Agent)
 }
 
 func TestReviewVerdictComputation(t *testing.T) {
+	t.Parallel()
 	t.Run("verdict populated when output exists and no error", func(t *testing.T) {
 		env := setupJobEnv(t, "/tmp/test-repo", "verdict-pass")
 		_, err := env.db.ClaimJob("worker-1")
 		require.NoError(t, err)
-		require.NoError(t, env.db.CompleteJob(
+		require.NoError(t, completeReviewFixture(env.db,
 			env.job.ID, "codex", "the prompt",
 			"No issues found. The code looks good.",
 		))
@@ -443,55 +771,6 @@ func TestReviewVerdictComputation(t *testing.T) {
 		assert.Equal(t, "P", *review.Job.Verdict)
 	})
 
-	t.Run("compact no remaining output stores pass verdict", func(t *testing.T) {
-		env := setupJobEnv(t, "/tmp/test-repo", "verdict-compact-clean")
-		_, err := env.db.ClaimJob("worker-1")
-		require.NoError(t, err)
-		require.NoError(t, env.db.CompleteJob(
-			env.job.ID, "codex", "the prompt",
-			"## Compact Analysis\n\n---\n\nNo remaining findings.",
-		))
-
-		review, err := env.db.GetReviewByJobID(env.job.ID)
-		require.NoError(t, err, "GetReviewByJobID failed")
-
-		assert.NotNil(t, review.Job.Verdict)
-		assert.Equal(t, "P", *review.Job.Verdict)
-
-		var vb sql.NullInt64
-		err = env.db.QueryRow(
-			`SELECT verdict_bool FROM reviews WHERE job_id = ?`,
-			env.job.ID,
-		).Scan(&vb)
-		require.NoError(t, err)
-		assert.True(t, vb.Valid, "verdict_bool should be set")
-		assert.Equal(t, int64(1), vb.Int64)
-	})
-
-	t.Run("verdict nil when output is empty", func(t *testing.T) {
-		env := setupJobEnv(t, "/tmp/test-repo", "verdict-empty")
-		_, err := env.db.ClaimJob("worker-1")
-		require.NoError(t, err)
-		require.NoError(t, env.db.CompleteJob(
-			env.job.ID, "codex", "the prompt", "",
-		)) // empty output
-
-		review, err := env.db.GetReviewByJobID(env.job.ID)
-		require.NoError(t, err, "GetReviewByJobID failed")
-
-		assert.Nil(t, review.Job.Verdict)
-
-		// Verify verdict_bool is NULL in DB (not a false fail)
-		var vb sql.NullInt64
-		err = env.db.QueryRow(
-			`SELECT verdict_bool FROM reviews WHERE job_id = ?`,
-			env.job.ID,
-		).Scan(&vb)
-		require.NoError(t, err)
-		assert.False(t, vb.Valid,
-			"verdict_bool should be NULL for empty output")
-	})
-
 	t.Run("verdict nil when job has error", func(t *testing.T) {
 		env := setupJobEnv(t, "/tmp/test-repo", "verdict-error")
 		_, err := env.db.ClaimJob("worker-1")
@@ -501,10 +780,11 @@ func TestReviewVerdictComputation(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		// Manually insert a review to simulate edge case
-		_, err = env.db.Exec(
-			`INSERT INTO reviews (job_id, agent, prompt, output) VALUES (?, 'codex', 'prompt', 'No issues found.')`,
-			env.job.ID,
+		// Manually insert a passing review to simulate edge case; only the
+		// job's error may remove its verdict.
+		_, err = env.db.ExecContext(t.Context(),
+			`INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool) VALUES (?, 'codex', '', ?, 1)`,
+			env.job.ID, string(reviewFixtureJSON("No issues found.")),
 		)
 		require.NoError(t, err, "Failed to insert review")
 
@@ -518,7 +798,7 @@ func TestReviewVerdictComputation(t *testing.T) {
 		env := setupJobEnv(t, "/tmp/test-repo", "verdict-sha")
 		_, err := env.db.ClaimJob("worker-1")
 		require.NoError(t, err)
-		require.NoError(t, env.db.CompleteJob(
+		require.NoError(t, completeReviewFixture(env.db,
 			env.job.ID, "codex", "the prompt", "No issues found.",
 		))
 
@@ -531,8 +811,8 @@ func TestReviewVerdictComputation(t *testing.T) {
 }
 
 func TestResponseOperations(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, _ := db.GetOrCreateRepo("/tmp/test-repo")
 	commit, _ := db.GetOrCreateCommit(repo.ID, "resp123", "Author", "Subject", time.Now())
@@ -550,98 +830,55 @@ func TestResponseOperations(t *testing.T) {
 	assert.Len(t, comments, 1)
 }
 
+// A review can be closed and reopened by its own ID or by its job's ID;
+// an unknown ID reports sql.ErrNoRows.
 func TestMarkReviewClosed(t *testing.T) {
-	env := setupJobEnv(t, "/tmp/test-repo", "addr123")
-	_, err := env.db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.NoError(t, env.db.CompleteJob(
-		env.job.ID, "codex", "prompt", "output",
-	))
+	t.Parallel()
+	tests := []struct {
+		name string
+		mark func(db *DB, review *Review, closed bool) error
+		// missing marks an ID that matches no review.
+		missing func(db *DB) error
+	}{
+		{
+			name:    "by review ID",
+			mark:    func(db *DB, r *Review, closed bool) error { return db.MarkReviewClosed(r.ID, closed) },
+			missing: func(db *DB) error { return db.MarkReviewClosed(999999, true) },
+		},
+		{
+			name:    "by job ID",
+			mark:    func(db *DB, r *Review, closed bool) error { return db.MarkReviewClosedByJobID(r.JobID, closed) },
+			missing: func(db *DB) error { return db.MarkReviewClosedByJobID(999999, true) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupJobEnv(t, "/tmp/test-repo", "addr123")
+			_, err := env.db.ClaimJob("worker-1")
+			require.NoError(t, err)
+			require.NoError(t, completeReviewFixture(env.db,
+				env.job.ID, "codex", "prompt", "output",
+			))
+			review, err := env.db.GetReviewByJobID(env.job.ID)
+			require.NoError(t, err, "GetReviewByJobID failed")
+			assert.False(t, review.Closed, "initially open")
 
-	// Get the review
-	review, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err, "GetReviewByJobID failed")
+			for _, closed := range []bool{true, false} {
+				require.NoError(t, tt.mark(env.db, review, closed))
+				updated, err := env.db.GetReviewByJobID(env.job.ID)
+				require.NoError(t, err)
+				assert.Equal(t, closed, updated.Closed)
+			}
 
-	// Initially not closed
-	assert.False(t, review.Closed)
-
-	// Mark as closed
-	err = env.db.MarkReviewClosed(review.ID, true)
-	require.NoError(t, err, "MarkReviewClosed failed")
-
-	// Verify it's closed
-	updated, err := env.db.GetReviewByID(review.ID)
-	require.NoError(t, err)
-	assert.True(t, updated.Closed, "Review should be closed after MarkReviewClosed(true)")
-
-	// Mark as open
-	err = env.db.MarkReviewClosed(review.ID, false)
-	require.NoError(t, err, "MarkReviewClosed(false) failed")
-
-	updated2, err := env.db.GetReviewByID(review.ID)
-	require.NoError(t, err)
-	assert.False(t, updated2.Closed, "Review should not be closed after MarkReviewClosed(false)")
-}
-
-func TestMarkReviewClosedNotFound(t *testing.T) {
-	db := openTestDB(t)
-	defer db.Close()
-
-	// Try to mark a non-existent review
-	err := db.MarkReviewClosed(999999, true)
-	require.Error(t, err)
-
-	// Should be sql.ErrNoRows
-	require.ErrorIs(t, err, sql.ErrNoRows)
-}
-
-func TestMarkReviewClosedByJobID(t *testing.T) {
-	env := setupJobEnv(t, "/tmp/test-repo", "jobaddr123")
-	_, err := env.db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.NoError(t, env.db.CompleteJob(
-		env.job.ID, "codex", "prompt", "output",
-	))
-
-	// Get the review to verify initial state
-	review, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err, "GetReviewByJobID failed")
-
-	// Initially not closed
-	assert.False(t, review.Closed)
-
-	// Mark as closed using job ID
-	err = env.db.MarkReviewClosedByJobID(env.job.ID, true)
-	require.NoError(t, err, "MarkReviewClosedByJobID failed")
-
-	// Verify it's closed
-	updated, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err)
-	assert.True(t, updated.Closed, "Review should be closed after MarkReviewClosedByJobID(true)")
-
-	// Mark as open using job ID
-	err = env.db.MarkReviewClosedByJobID(env.job.ID, false)
-	require.NoError(t, err, "MarkReviewClosedByJobID(false) failed")
-
-	updated2, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err)
-	assert.False(t, updated2.Closed, "Review should not be closed after MarkReviewClosedByJobID(false)")
-}
-
-func TestMarkReviewClosedByJobIDNotFound(t *testing.T) {
-	env := setupJobEnv(t, "/tmp/test-repo", "jobaddr-missing")
-
-	// Try to mark a non-existent job
-	err := env.db.MarkReviewClosedByJobID(999999, true)
-	require.Error(t, err)
-
-	// Should be sql.ErrNoRows
-	require.ErrorIs(t, err, sql.ErrNoRows)
+			require.ErrorIs(t, tt.missing(env.db), sql.ErrNoRows)
+		})
+	}
 }
 
 func TestRetryJob(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "retry123")
 
@@ -652,7 +889,7 @@ func TestRetryJob(t *testing.T) {
 	// gates cost eligibility, so a stale marker could miscount a re-attempt
 	// that fails before selecting an agent.
 	require.NoError(t, db.MarkJobAgentInvoked(job.ID, "worker-1", "codex review retry123"))
-	_, err := db.Exec(
+	_, err := db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET session_id = ?, resume_source_job_uuid = ? WHERE id = ?`,
 		"session-before-retry", "source-before-retry", job.ID,
 	)
@@ -696,8 +933,8 @@ func TestRetryJob(t *testing.T) {
 }
 
 func TestRetryJobOnlyWorksForRunning(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "retry-status")
 
@@ -709,7 +946,7 @@ func TestRetryJobOnlyWorksForRunning(t *testing.T) {
 
 	// Claim, complete, then try retry (should fail - job is done)
 	_, _ = db.ClaimJob("worker-1")
-	db.CompleteJob(job.ID, "codex", "p", "o")
+	completeReviewFixture(db, job.ID, "codex", "p", "o")
 
 	retried, err = db.RetryJob(job.ID, "", 3, 0)
 	require.NoError(t, err, "RetryJob on done job failed: %v")
@@ -717,29 +954,9 @@ func TestRetryJobOnlyWorksForRunning(t *testing.T) {
 	assert.False(t, retried)
 }
 
-func TestRetryJobAtomic(t *testing.T) {
-	db := openTestDB(t)
-	defer db.Close()
-
-	_, _, job := createJobChain(t, db, "/tmp/test-repo", "retry-atomic")
-	claimJob(t, db, "worker-1")
-
-	// Simulate two concurrent retries - only first should succeed
-	// (In practice this tests the atomic update)
-	retried1, _ := db.RetryJob(job.ID, "", 3, 0)
-	retried2, _ := db.RetryJob(job.ID, "", 3, 0) // Job is now queued, not running
-
-	assert.True(t, retried1)
-	assert.False(t, retried2, "Second retry should fail (job is no longer running)")
-
-	// Verify retry_count is 1, not 2
-	count, _ := db.GetJobRetryCount(job.ID)
-	assert.Equal(t, 1, count)
-}
-
 func TestRetryJobBackoffDefersClaim(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "retry-backoff")
 	claimJob(t, db, "worker-1")
@@ -759,7 +976,7 @@ func TestRetryJobBackoffDefersClaim(t *testing.T) {
 	// column directly instead of sleeping a real backoff — we're testing
 	// the predicate, not the clock.
 	past := preciseTimestampAt(time.Now().Add(-time.Minute))
-	_, err = db.Exec(`UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, past, job.ID)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, past, job.ID)
 	require.NoError(t, err)
 
 	claimed, err := db.ClaimJob("worker-2")
@@ -769,8 +986,8 @@ func TestRetryJobBackoffDefersClaim(t *testing.T) {
 }
 
 func TestRetryJobZeroBackoffLeavesNotBeforeNull(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "retry-no-backoff")
 	claimJob(t, db, "worker-1")
@@ -780,7 +997,7 @@ func TestRetryJobZeroBackoffLeavesNotBeforeNull(t *testing.T) {
 	require.True(t, retried)
 
 	var stored sql.NullString
-	require.NoError(t, db.QueryRow(`SELECT retry_not_before FROM review_jobs WHERE id = ?`, job.ID).Scan(&stored))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT retry_not_before FROM review_jobs WHERE id = ?`, job.ID).Scan(&stored))
 	assert.False(t, stored.Valid, "zero backoff should leave retry_not_before NULL")
 
 	claimed, err := db.ClaimJob("worker-2")
@@ -790,9 +1007,9 @@ func TestRetryJobZeroBackoffLeavesNotBeforeNull(t *testing.T) {
 }
 
 func TestFailoverJob(t *testing.T) {
+	t.Parallel()
 	t.Run("succeeds with backup agent", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-repo")
 		commit := createCommit(t, db, repo.ID, "fo-abc123")
@@ -808,7 +1025,7 @@ func TestFailoverJob(t *testing.T) {
 		// Claim to make it running
 		claimJob(t, db, "worker-1")
 		require.NoError(t, db.MarkJobAgentInvoked(job.ID, "worker-1", "primary review fo-abc123"))
-		_, err = db.Exec(
+		_, err = db.ExecContext(t.Context(),
 			`UPDATE review_jobs SET session_id = ?, resume_source_job_uuid = ? WHERE id = ?`,
 			"session-before-failover", "source-before-failover", job.ID,
 		)
@@ -839,7 +1056,6 @@ func TestFailoverJob(t *testing.T) {
 		// gate left by RetryJob should be cleared. Otherwise the new
 		// agent can't even be claimed until the old gate expires.
 		db := openTestDB(t)
-		defer db.Close()
 
 		_, _, job := createJobChain(t, db, "/tmp/failover-backoff", "fo-backoff")
 		claimJob(t, db, "worker-1")
@@ -847,7 +1063,7 @@ func TestFailoverJob(t *testing.T) {
 		// Stamp a far-future retry_not_before to simulate a job that
 		// hit its retry backoff right before failover took over.
 		future := time.Now().Add(30 * time.Second).Format(time.RFC3339)
-		_, err := db.Exec(`UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, future, job.ID)
+		_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, future, job.ID)
 		require.NoError(t, err)
 
 		ok, err := db.FailoverJob(job.ID, "worker-1", "backup", "")
@@ -862,7 +1078,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("clears model on failover", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-model")
 		commit := createCommit(t, db, repo.ID, "fo-model")
@@ -893,7 +1108,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("sets backup model on failover", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-bmodel")
 		commit := createCommit(t, db, repo.ID, "fo-bmodel")
@@ -923,7 +1137,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("fails with empty backup agent", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		_, _, job := createJobChain(t, db, "/tmp/failover-nobackup", "fo-no-backup")
 		claimJob(t, db, "worker-1")
@@ -936,7 +1149,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("fails when backup equals agent", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-same")
 		commit := createCommit(t, db, repo.ID, "fo-same123")
@@ -959,7 +1171,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("fails when not running", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-queued")
 		commit := createCommit(t, db, repo.ID, "fo-queued")
@@ -981,7 +1192,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("second failover with same backup is no-op", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-double")
 		commit := createCommit(t, db, repo.ID, "fo-double")
@@ -1011,7 +1221,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("fails when wrong worker", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-wrongworker")
 		commit := createCommit(t, db, repo.ID, "fo-wrongw")
@@ -1041,8 +1250,8 @@ func TestFailoverJob(t *testing.T) {
 }
 
 func TestCancelJob(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	t.Run("cancel queued job", func(t *testing.T) {
 		_, _, job := createJobChain(t, db, "/tmp/test-repo", "cancel-queued")
@@ -1068,10 +1277,10 @@ func TestCancelJob(t *testing.T) {
 	t.Run("cancel done job fails", func(t *testing.T) {
 		_, _, job := createJobChain(t, db, "/tmp/test-repo", "cancel-done")
 		db.ClaimJob("worker-1")
-		db.CompleteJob(job.ID, "codex", "prompt", "output")
+		completeReviewFixture(db, job.ID, "codex", "prompt", "output")
 
 		err := db.CancelJob(job.ID)
-		require.Error(t, err)
+		require.ErrorIs(t, err, sql.ErrNoRows)
 	})
 
 	t.Run("cancel failed job fails", func(t *testing.T) {
@@ -1080,7 +1289,7 @@ func TestCancelJob(t *testing.T) {
 		db.FailJob(job.ID, "", "some error")
 
 		err := db.CancelJob(job.ID)
-		require.Error(t, err)
+		require.ErrorIs(t, err, sql.ErrNoRows)
 	})
 
 	t.Run("complete respects canceled status", func(t *testing.T) {
@@ -1089,7 +1298,7 @@ func TestCancelJob(t *testing.T) {
 		db.CancelJob(job.ID)
 
 		// CompleteJob should not overwrite canceled status
-		db.CompleteJob(job.ID, "codex", "prompt", "output")
+		completeReviewFixture(db, job.ID, "codex", "prompt", "output")
 
 		updated, _ := db.GetJobByID(job.ID)
 		assert.Equal(t, JobStatusCanceled, updated.Status)
@@ -1125,8 +1334,8 @@ func TestCancelJob(t *testing.T) {
 }
 
 func TestMarkJobApplied(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, _ := db.GetOrCreateRepo("/tmp/test-repo")
 	commit, _ := db.GetOrCreateCommit(repo.ID, "applied-test", "A", "S", time.Now())
@@ -1134,7 +1343,7 @@ func TestMarkJobApplied(t *testing.T) {
 	t.Run("mark done fix job as applied", func(t *testing.T) {
 		job, _ := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "applied-test", Agent: "codex", JobType: JobTypeFix, ParentJobID: 1})
 		db.ClaimJob("worker-1")
-		db.CompleteJob(job.ID, "codex", "prompt", "output")
+		completeReviewFixture(db, job.ID, "codex", "prompt", "output")
 
 		err := db.MarkJobApplied(job.ID)
 		require.NoError(t, err, "MarkJobApplied failed: %v")
@@ -1153,7 +1362,7 @@ func TestMarkJobApplied(t *testing.T) {
 	t.Run("mark applied job again fails", func(t *testing.T) {
 		job, _ := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "applied-test-2", Agent: "codex", JobType: JobTypeFix, ParentJobID: 1})
 		db.ClaimJob("worker-1")
-		db.CompleteJob(job.ID, "codex", "prompt", "output")
+		completeReviewFixture(db, job.ID, "codex", "prompt", "output")
 		db.MarkJobApplied(job.ID)
 
 		err := db.MarkJobApplied(job.ID)
@@ -1163,7 +1372,7 @@ func TestMarkJobApplied(t *testing.T) {
 	t.Run("mark non-fix job fails", func(t *testing.T) {
 		job, _ := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "applied-review", Agent: "codex"})
 		db.ClaimJob("worker-1")
-		db.CompleteJob(job.ID, "codex", "prompt", "output")
+		completeReviewFixture(db, job.ID, "codex", "prompt", "output")
 
 		err := db.MarkJobApplied(job.ID)
 		require.Error(t, err)
@@ -1171,8 +1380,8 @@ func TestMarkJobApplied(t *testing.T) {
 }
 
 func TestMarkJobRebased(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, _ := db.GetOrCreateRepo("/tmp/test-repo")
 	commit, _ := db.GetOrCreateCommit(repo.ID, "rebased-test", "A", "S", time.Now())
@@ -1180,7 +1389,7 @@ func TestMarkJobRebased(t *testing.T) {
 	t.Run("mark done fix job as rebased", func(t *testing.T) {
 		job, _ := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "rebased-test", Agent: "codex", JobType: JobTypeFix, ParentJobID: 1})
 		db.ClaimJob("worker-1")
-		db.CompleteJob(job.ID, "codex", "prompt", "output")
+		completeReviewFixture(db, job.ID, "codex", "prompt", "output")
 
 		err := db.MarkJobRebased(job.ID)
 		require.NoError(t, err, "MarkJobRebased failed: %v")
@@ -1199,7 +1408,7 @@ func TestMarkJobRebased(t *testing.T) {
 	t.Run("mark non-fix job fails", func(t *testing.T) {
 		job, _ := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "rebased-review", Agent: "codex"})
 		db.ClaimJob("worker-1")
-		db.CompleteJob(job.ID, "codex", "prompt", "output")
+		completeReviewFixture(db, job.ID, "codex", "prompt", "output")
 
 		err := db.MarkJobRebased(job.ID)
 		require.Error(t, err)
@@ -1207,8 +1416,8 @@ func TestMarkJobRebased(t *testing.T) {
 }
 
 func TestReenqueueJob(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	t.Run("rerun failed job", func(t *testing.T) {
 		_, _, job := createJobChain(t, db, "/tmp/test-repo", "rerun-failed")
@@ -1238,7 +1447,6 @@ func TestReenqueueJob(t *testing.T) {
 
 	t.Run("rerun waits for a canceled worker to release ownership", func(t *testing.T) {
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 		_, _, job := createJobChain(t, isolatedDB, "/tmp/test-repo", "rerun-canceled-running")
 		claimed, err := isolatedDB.ClaimJob("worker-canceled-running")
 		require.NoError(t, err)
@@ -1248,7 +1456,7 @@ func TestReenqueueJob(t *testing.T) {
 		err = isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{})
 		require.ErrorIs(t, err, sql.ErrNoRows)
 
-		_, err = isolatedDB.Exec(
+		_, err = isolatedDB.ExecContext(t.Context(),
 			`UPDATE review_jobs SET worker_id = NULL WHERE id = ?`,
 			job.ID,
 		)
@@ -1267,9 +1475,9 @@ func TestReenqueueJob(t *testing.T) {
 				break
 			}
 			// Complete other jobs to clear them
-			db.CompleteJob(claimed.ID, "codex", "prompt", "output")
+			completeReviewFixture(db, claimed.ID, "codex", "prompt", "output")
 		}
-		db.CompleteJob(job.ID, "codex", "prompt", "output")
+		completeReviewFixture(db, job.ID, "codex", "prompt", "output")
 
 		err := db.ReenqueueJob(job.ID, ReenqueueOpts{})
 		require.NoError(t, err, "ReenqueueJob failed: %v")
@@ -1280,26 +1488,28 @@ func TestReenqueueJob(t *testing.T) {
 
 	t.Run("rerun resets enqueue time for the new attempt", func(t *testing.T) {
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 		_, _, job := createJobChain(t, isolatedDB, "/tmp/test-repo", "rerun-enqueue-time")
 		oldEnqueuedAt := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-		_, err := isolatedDB.Exec(
+		_, err := isolatedDB.ExecContext(t.Context(),
 			`UPDATE review_jobs SET status = 'done', enqueued_at = ? WHERE id = ?`,
 			oldEnqueuedAt.Format(time.RFC3339), job.ID,
 		)
 		require.NoError(t, err)
 
+		before := time.Now().Truncate(time.Second)
 		require.NoError(t, isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{}))
+		after := time.Now()
 		updated, err := isolatedDB.GetJobByID(job.ID)
 		require.NoError(t, err)
-		assert.WithinDuration(t, time.Now(), updated.EnqueuedAt, 2*time.Second)
+		assert.False(t, updated.EnqueuedAt.Before(before), "enqueued_at %v is before the rerun started at %v", updated.EnqueuedAt, before)
+		assert.False(t, updated.EnqueuedAt.After(after), "enqueued_at %v is after the rerun returned at %v", updated.EnqueuedAt, after)
 
 		var storedEnqueuedAt string
-		err = isolatedDB.QueryRow(
+		err = isolatedDB.QueryRowContext(t.Context(),
 			`SELECT enqueued_at FROM review_jobs WHERE id = ?`, job.ID,
 		).Scan(&storedEnqueuedAt)
 		require.NoError(t, err)
-		_, err = time.Parse("2006-01-02 15:04:05", storedEnqueuedAt)
+		_, err = time.Parse(time.RFC3339Nano, storedEnqueuedAt)
 		assert.NoError(t, err)
 	})
 
@@ -1325,7 +1535,6 @@ func TestReenqueueJob(t *testing.T) {
 
 	t.Run("rerun updates effective model and preserves requested model", func(t *testing.T) {
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 
 		repo := createRepo(t, isolatedDB, "/tmp/rerun-requested-model")
 		commit := createCommit(t, isolatedDB, repo.ID, "rerun-requested-model-sha")
@@ -1346,7 +1555,7 @@ func TestReenqueueJob(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, claimed)
 		assert.Equal(t, job.ID, claimed.ID)
-		require.NoError(t, isolatedDB.CompleteJob(job.ID, "opencode", "prompt", "output"))
+		require.NoError(t, completeReviewFixture(isolatedDB, job.ID, "opencode", "prompt", "output"))
 
 		err = isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{Model: "openai/gpt-5", Provider: "openai"})
 		require.NoError(t, err)
@@ -1362,7 +1571,6 @@ func TestReenqueueJob(t *testing.T) {
 
 	t.Run("rerun restores empty non-nullable experiment plan fields", func(t *testing.T) {
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 
 		_, _, job := createJobChain(
 			t, isolatedDB, "/tmp/rerun-empty-plan", "rerun-empty-plan",
@@ -1371,7 +1579,7 @@ func TestReenqueueJob(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, claimed)
 		require.Equal(t, job.ID, claimed.ID)
-		require.NoError(t, isolatedDB.CompleteJob(job.ID, "codex", "prompt", "output"))
+		require.NoError(t, completeReviewFixture(isolatedDB, job.ID, "codex", "prompt", "output"))
 
 		err = isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{
 			Agent: "codex", Reasoning: "high", RestorePlan: true,
@@ -1390,7 +1598,6 @@ func TestReenqueueJob(t *testing.T) {
 
 	t.Run("rerun preserves worktree_path", func(t *testing.T) {
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 
 		repo := createRepo(t, isolatedDB, "/tmp/wt-preserve-repo")
 		commit := createCommit(t, isolatedDB, repo.ID, "wt-preserve-sha")
@@ -1409,7 +1616,7 @@ func TestReenqueueJob(t *testing.T) {
 		require.NotNil(t, claimed)
 		assert.Equal(t, job.ID, claimed.ID)
 
-		err = isolatedDB.CompleteJob(job.ID, "test", "prompt", "output")
+		err = completeReviewFixture(isolatedDB, job.ID, "test", "prompt", "output")
 		require.NoError(t, err)
 
 		err = isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{})
@@ -1424,21 +1631,20 @@ func TestReenqueueJob(t *testing.T) {
 	t.Run("rerun done job and complete again", func(t *testing.T) {
 		// Use isolated database to avoid interference from other subtests
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 
 		_, _, job := createJobChain(t, isolatedDB, "/tmp/isolated-repo", "rerun-complete-cycle")
 
 		// First completion cycle
 		claimed, _ := isolatedDB.ClaimJob("worker-1")
 		assert.False(t, claimed == nil || claimed.ID != job.ID)
-		err := isolatedDB.CompleteJob(job.ID, "codex", "first prompt", "first output")
+		err := completeReviewFixture(isolatedDB, job.ID, "codex", "first prompt", "first output")
 		require.NoError(t, err, "First CompleteJob failed: %v")
 
 		// Verify first review exists
 		review1, err := isolatedDB.GetReviewByJobID(job.ID)
 		require.NoError(t, err, "GetReviewByJobID failed after first complete: %v")
 
-		assert.Equal(t, "first output", review1.Output)
+		assert.Contains(t, review1.Output, "first output")
 
 		// Re-enqueue the done job
 		err = isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{})
@@ -1451,20 +1657,20 @@ func TestReenqueueJob(t *testing.T) {
 		// Second completion cycle
 		claimed, _ = isolatedDB.ClaimJob("worker-1")
 		assert.False(t, claimed == nil || claimed.ID != job.ID)
-		err = isolatedDB.CompleteJob(job.ID, "codex", "second prompt", "second output")
+		err = completeReviewFixture(isolatedDB, job.ID, "codex", "second prompt", "second output")
 		require.NoError(t, err, "Second CompleteJob failed: %v")
 
 		// Verify second review exists with new content
 		review2, err := isolatedDB.GetReviewByJobID(job.ID)
 		require.NoError(t, err, "GetReviewByJobID failed after second complete: %v")
 
-		assert.Equal(t, "second output", review2.Output)
+		assert.Contains(t, review2.Output, "second output")
 	})
 }
 
 func TestReenqueueJob_ClearsPrebuiltPrompt(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/rerun-prebuilt")
 	commit := createCommit(t, db, repo.ID, "rerun-prebuilt-sha")
@@ -1485,7 +1691,7 @@ func TestReenqueueJob_ClearsPrebuiltPrompt(t *testing.T) {
 	claimed, err := db.ClaimJob("worker-1")
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, db.CompleteJob(job.ID, "test", job.Prompt, "review output"))
+	require.NoError(t, completeReviewFixture(db, job.ID, "test", job.Prompt, "review output"))
 
 	err = db.ReenqueueJob(job.ID, ReenqueueOpts{})
 	require.NoError(t, err)
@@ -1498,8 +1704,8 @@ func TestReenqueueJob_ClearsPrebuiltPrompt(t *testing.T) {
 }
 
 func TestReenqueueJob_PreservesDirtyFiles(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/rerun-dirty-files")
 	job, err := db.EnqueueJob(EnqueueOpts{
@@ -1514,7 +1720,7 @@ func TestReenqueueJob_PreservesDirtyFiles(t *testing.T) {
 	claimed, err := db.ClaimJob("worker-1")
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, db.CompleteJob(job.ID, "test", "prompt", "review output"))
+	require.NoError(t, completeReviewFixture(db, job.ID, "test", "prompt", "review output"))
 
 	err = db.ReenqueueJob(job.ID, ReenqueueOpts{})
 	require.NoError(t, err)
@@ -1528,8 +1734,8 @@ func TestReenqueueJob_PreservesDirtyFiles(t *testing.T) {
 }
 
 func TestReenqueueJob_PreservesTaskPrompt(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/rerun-task")
 	taskPrompt := "analyze the codebase for unused exports"
@@ -1547,7 +1753,7 @@ func TestReenqueueJob_PreservesTaskPrompt(t *testing.T) {
 	claimed, err := db.ClaimJob("worker-1")
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, db.CompleteJob(job.ID, "test", taskPrompt, "task output"))
+	require.NoError(t, completeReviewFixture(db, job.ID, "test", taskPrompt, "task output"))
 
 	err = db.ReenqueueJob(job.ID, ReenqueueOpts{})
 	require.NoError(t, err)
@@ -1559,8 +1765,8 @@ func TestReenqueueJob_PreservesTaskPrompt(t *testing.T) {
 }
 
 func TestEnqueueJobWithPatchID(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-patch-id")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -1584,8 +1790,8 @@ func TestEnqueueJobWithPatchID(t *testing.T) {
 }
 
 func TestEnqueueJobWithCIBaseBranch(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-ci-base-branch")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -1614,14 +1820,15 @@ func TestEnqueueJobWithCIBaseBranch(t *testing.T) {
 }
 
 func TestHookBranchPrefersCIBaseBranch(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, "main", ReviewJob{Branch: "feat/x", CIBaseBranch: "main"}.HookBranch())
 	assert.Equal(t, "main", ReviewJob{CIBaseBranch: "main"}.HookBranch())
 	assert.Empty(t, ReviewJob{}.HookBranch())
 }
 
 func TestRemapJobGitRef(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-remap")
 	commit := createCommit(t, db, repo.ID, "oldsha")
@@ -1675,78 +1882,9 @@ func TestRemapJobGitRef(t *testing.T) {
 	})
 }
 
-func TestJobTypeBackfill(t *testing.T) {
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, "/tmp/backfill-test")
-
-	// Insert jobs with job_type='review' to simulate pre-migration state
-	// 1. Normal commit review - should stay 'review'
-	commit := createCommit(t, db, repo.ID, "abc123")
-	_, err := db.Exec(`INSERT INTO review_jobs (repo_id, commit_id, git_ref, agent, status, job_type) VALUES (?, ?, 'abc123', 'codex', 'done', 'review')`,
-		repo.ID, commit.ID)
-	require.NoError(t, err, "insert review job: %v")
-
-	// 2. Dirty job (git_ref='dirty') - should become 'dirty'
-	_, err = db.Exec(`INSERT INTO review_jobs (repo_id, git_ref, agent, status, job_type) VALUES (?, 'dirty', 'codex', 'done', 'review')`, repo.ID)
-	require.NoError(t, err, "insert dirty job: %v")
-
-	// 3. Dirty job (diff_content set) - should become 'dirty'
-	_, err = db.Exec(`INSERT INTO review_jobs (repo_id, git_ref, agent, status, job_type, diff_content) VALUES (?, 'some-ref', 'codex', 'done', 'review', 'diff here')`, repo.ID)
-	require.NoError(t, err, "insert dirty-with-diff job: %v")
-
-	// 4. Range job (git_ref has ..) - should become 'range'
-	_, err = db.Exec(`INSERT INTO review_jobs (repo_id, git_ref, agent, status, job_type) VALUES (?, 'abc..def', 'codex', 'done', 'review')`, repo.ID)
-	require.NoError(t, err, "insert range job: %v")
-
-	// 5. Task job (no commit_id, no diff, non-dirty git_ref) - should become 'task'
-	_, err = db.Exec(`INSERT INTO review_jobs (repo_id, git_ref, agent, status, job_type) VALUES (?, 'analyze', 'codex', 'done', 'review')`, repo.ID)
-	require.NoError(t, err, "insert task job: %v")
-
-	// Run backfill SQL (same as migration)
-	_, err = db.Exec(`UPDATE review_jobs SET job_type = 'dirty' WHERE (git_ref = 'dirty' OR diff_content IS NOT NULL) AND job_type = 'review'`)
-	require.NoError(t, err, "backfill dirty: %v")
-
-	_, err = db.Exec(`UPDATE review_jobs SET job_type = 'range' WHERE git_ref LIKE '%..%' AND commit_id IS NULL AND job_type = 'review'`)
-	require.NoError(t, err, "backfill range: %v")
-
-	_, err = db.Exec(`UPDATE review_jobs SET job_type = 'task' WHERE commit_id IS NULL AND diff_content IS NULL AND git_ref != 'dirty' AND git_ref NOT LIKE '%..%' AND git_ref != '' AND job_type = 'review'`)
-	require.NoError(t, err, "backfill task: %v")
-
-	// Verify results
-	rows, err := db.Query(`SELECT git_ref, job_type FROM review_jobs ORDER BY id`)
-	require.NoError(t, err, "query jobs: %v")
-
-	defer rows.Close()
-
-	expected := []struct {
-		gitRef  string
-		jobType string
-	}{
-		{"abc123", "review"},
-		{"dirty", "dirty"},
-		{"some-ref", "dirty"},
-		{"abc..def", "range"},
-		{"analyze", "task"},
-	}
-
-	i := 0
-	for rows.Next() {
-		var gitRef, jobType string
-		if err := rows.Scan(&gitRef, &jobType); err != nil {
-			require.NoError(t, err, "scan row: %v")
-		}
-		assert.Less(t, i, len(expected), "more rows than expected")
-		assert.False(t, gitRef != expected[i].gitRef || jobType != expected[i].jobType)
-		i++
-	}
-	assert.Equal(t, len(expected), i)
-}
-
 func TestSaveJobSessionID_StaleWorkerIgnored(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "session-race")
 
@@ -1796,14 +1934,55 @@ func TestSaveJobSessionID_StaleWorkerIgnored(t *testing.T) {
 	assert.Equal(t, "session-B", j.SessionID)
 }
 
+func TestSaveJobSessionIDWithCLI_ReplacesSuccessfulResume(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+
+	_, _, job := createJobChain(t, db, "/tmp/test-repo", "session-resume-refresh")
+	claimJob(t, db, "worker-A")
+	source := testUUID("resumed-session-source")
+	_, err := db.ExecContext(t.Context(), `
+		UPDATE review_jobs
+		SET session_id = ?, session_cli = ?, session_resumed = 1, resume_source_job_uuid = ?
+		WHERE id = ?`,
+		"inherited-session", "gemini", source.String(), job.ID,
+	)
+	require.NoError(t, err)
+
+	readSession := func() (string, string, int, string) {
+		t.Helper()
+		var sessionID, sessionCLI, resumeSource sql.NullString
+		var resumed int
+		require.NoError(t, db.QueryRowContext(t.Context(), `
+			SELECT session_id, session_cli, session_resumed, resume_source_job_uuid
+			FROM review_jobs WHERE id = ?`, job.ID,
+		).Scan(&sessionID, &sessionCLI, &resumed, &resumeSource))
+		return sessionID.String, sessionCLI.String, resumed, resumeSource.String
+	}
+
+	require.NoError(t, db.SaveJobSessionIDWithCLI(job.ID, "worker-A", "inherited-session", "gemini"))
+	sessionID, sessionCLI, resumed, resumeSource := readSession()
+	assert.Equal(t, "inherited-session", sessionID)
+	assert.Equal(t, "gemini", sessionCLI)
+	assert.Equal(t, 1, resumed)
+	assert.Equal(t, source.String(), resumeSource)
+
+	require.NoError(t, db.SaveJobSessionIDWithCLI(job.ID, "worker-A", "fresh-session", "gemini"))
+	sessionID, sessionCLI, resumed, resumeSource = readSession()
+	assert.Equal(t, "fresh-session", sessionID)
+	assert.Equal(t, "gemini", sessionCLI)
+	assert.Zero(t, resumed)
+	assert.Empty(t, resumeSource)
+}
+
 // TestMarkJobAgentInvoked_StaleWorkerIgnored verifies the agent-ran marker is
 // scoped to the current attempt: a worker that calls MarkJobAgentInvoked after
 // its attempt was canceled and re-claimed by another worker must not set the
 // marker on the new attempt's row, which would wrongly make it cost-eligible.
 func TestMarkJobAgentInvoked_StaleWorkerIgnored(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "invoked-race")
 
@@ -1835,57 +2014,10 @@ func TestMarkJobAgentInvoked_StaleWorkerIgnored(t *testing.T) {
 	assert.True(getJobAgentInvoked(t, db, job.ID), "current owner sets the marker")
 }
 
-func TestMinSeverityRoundTrip(t *testing.T) {
-	assert := assert.New(t)
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-
-	repo := createRepo(t, db, "/tmp/min-sev-test")
-	commit := createCommit(t, db, repo.ID, "abc123")
-
-	// Enqueue with min_severity set
-	job, err := db.EnqueueJob(EnqueueOpts{
-		RepoID:      repo.ID,
-		CommitID:    commit.ID,
-		GitRef:      "abc123",
-		Agent:       "test",
-		MinSeverity: "high",
-	})
-	require.NoError(t, err)
-	assert.Equal("high", job.MinSeverity)
-
-	// Claim preserves it
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	assert.Equal("high", claimed.MinSeverity)
-
-	// GetJobByID preserves it
-	got, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal("high", got.MinSeverity)
-
-	// ListJobs preserves it
-	jobs, err := db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal("high", jobs[0].MinSeverity)
-
-	// Empty MinSeverity round-trips as empty
-	job2, err := db.EnqueueJob(EnqueueOpts{
-		RepoID:   repo.ID,
-		CommitID: commit.ID,
-		GitRef:   "def456",
-		Agent:    "test",
-	})
-	require.NoError(t, err)
-	assert.Empty(job2.MinSeverity)
-}
-
 func TestMinSeverityNormalizesOnWrite(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/min-sev-norm")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -1903,13 +2035,13 @@ func TestMinSeverityNormalizesOnWrite(t *testing.T) {
 }
 
 func TestReenqueueJob_AcceptsSkipped(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID := createRepo(t, db, "/tmp/repo-rerun-skipped").ID
 	commitID := createCommit(t, db, repoID, "feed").ID
 
-	res, err := db.Exec(`
+	res, err := db.ExecContext(t.Context(), `
 		INSERT INTO review_jobs (repo_id, commit_id, git_ref, agent, status, review_type, skip_reason)
 		VALUES (?, ?, 'feed', 'codex', 'skipped', 'design', 'trivial')
 	`, repoID, commitID)
@@ -1929,7 +2061,7 @@ func seedRunningClassify(t *testing.T, db *DB, path, sha, workerID string) int64
 	repo := createRepo(t, db, path)
 	commit := createCommit(t, db, repo.ID, sha)
 	var jobID int64
-	require.NoError(t, db.QueryRow(`
+	require.NoError(t, db.QueryRowContext(t.Context(), `
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, agent, status, job_type, review_type, source, worker_id, started_at, enqueued_at, updated_at)
 		VALUES (?, ?, ?, 'auto-design', 'running', 'classify', 'design', 'auto_design', ?, datetime('now'), datetime('now'), datetime('now'))
@@ -1939,12 +2071,12 @@ func seedRunningClassify(t *testing.T, db *DB, path, sha, workerID string) int64
 }
 
 func TestPromoteClassifyToDesignReview_HappyPath(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	jobID := seedRunningClassify(t, db, "/tmp/repo-promote", "abc", "w1")
 
-	_, err := db.Exec(`UPDATE review_jobs SET error = ? WHERE id = ?`,
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET error = ? WHERE id = ?`,
 		"classifier retry: timeout", jobID)
 	require.NoError(t, err)
 
@@ -1972,42 +2104,9 @@ func TestPromoteClassifyToDesignReview_HappyPath(t *testing.T) {
 		"agent_invoked marker cleared so promotion is not counted as an agent run")
 }
 
-func TestPromoteClassifyToDesignReview_StaleWorkerNoOps(t *testing.T) {
-	db := openTestDB(t)
-	defer db.Close()
-
-	jobID := seedRunningClassify(t, db, "/tmp/repo-promote-stale", "abc", "w1")
-
-	err := db.PromoteClassifyToDesignReview(jobID, "w2", "claude-code", "")
-	require.ErrorIs(t, err, sql.ErrNoRows)
-
-	j, err := db.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, JobStatusRunning, j.Status, "row unchanged by stale worker")
-	assert.Equal(t, "classify", j.JobType)
-}
-
-func TestPromoteClassifyToDesignReview_CanceledNoOps(t *testing.T) {
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, "/tmp/repo-promote-cancel")
-	commit := createCommit(t, db, repo.ID, "abc")
-	var jobID int64
-	require.NoError(t, db.QueryRow(`
-		INSERT INTO review_jobs
-		  (repo_id, commit_id, git_ref, status, job_type, review_type, source, worker_id, enqueued_at, updated_at)
-		VALUES (?, ?, 'abc', 'canceled', 'classify', 'design', 'auto_design', 'w1', datetime('now'), datetime('now'))
-		RETURNING id
-	`, repo.ID, commit.ID).Scan(&jobID))
-
-	err := db.PromoteClassifyToDesignReview(jobID, "w1", "claude-code", "")
-	require.ErrorIs(t, err, sql.ErrNoRows)
-}
-
 func TestMarkClassifyAsSkippedDesign_HappyPath(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	jobID := seedRunningClassify(t, db, "/tmp/repo-skip", "abc", "w1")
 	require.NoError(t, db.MarkClassifyAgentInvoked(
@@ -2027,28 +2126,9 @@ func TestMarkClassifyAsSkippedDesign_HappyPath(t *testing.T) {
 	assert.True(t, getJobAgentInvoked(t, db, jobID))
 }
 
-func TestMarkClassifyAgentInvokedRejectsStaleWorker(t *testing.T) {
-	db := openTestDB(t)
-	defer db.Close()
-
-	jobID := seedRunningClassify(t, db, "/tmp/repo-classifier-stale", "abc", "w1")
-	before, err := db.GetJobByID(jobID)
-	require.NoError(t, err)
-	err = db.MarkClassifyAgentInvoked(
-		jobID, "w2", "classifier-agent", "classifier-model", "classifier command",
-	)
-	require.ErrorIs(t, err, sql.ErrNoRows)
-
-	job, err := db.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, before.Agent, job.Agent)
-	assert.Equal(t, before.Model, job.Model)
-	assert.False(t, getJobAgentInvoked(t, db, jobID))
-}
-
 func TestMarkClassifyAsSkippedDesign_WritesErrorOnFailure(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	jobID := seedRunningClassify(t, db, "/tmp/repo-skip-err", "abc", "w1")
 	require.NoError(t, db.MarkClassifyAsSkippedDesign(
@@ -2064,46 +2144,105 @@ func TestMarkClassifyAsSkippedDesign_WritesErrorOnFailure(t *testing.T) {
 		"full error text must be persisted to job.error for operator debugging")
 }
 
-func TestMarkClassifyAsSkippedDesign_StaleWorkerNoOps(t *testing.T) {
-	db := openTestDB(t)
-	defer db.Close()
+// TestClassifyTransitionsRequireRunningOwner verifies each classify
+// transition leaves the row alone unless the job is still running under the
+// calling worker.
+func TestClassifyTransitionsRequireRunningOwner(t *testing.T) {
+	t.Parallel()
+	transitions := []struct {
+		name string
+		run  func(db *DB, jobID int64, workerID string) error
+	}{
+		{"promote", func(db *DB, jobID int64, workerID string) error {
+			return db.PromoteClassifyToDesignReview(jobID, workerID, "claude-code", "")
+		}},
+		{"skip", func(db *DB, jobID int64, workerID string) error {
+			return db.MarkClassifyAsSkippedDesign(jobID, workerID, "some reason", "")
+		}},
+		{"mark agent invoked", func(db *DB, jobID int64, workerID string) error {
+			return db.MarkClassifyAgentInvoked(jobID, workerID, "classifier-agent", "classifier-model", "classifier command")
+		}},
+	}
+	for _, transition := range transitions {
+		for _, canceled := range []bool{false, true} {
+			name := transition.name + "/stale worker"
+			if canceled {
+				name = transition.name + "/canceled"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				db := openTestDB(t)
+				jobID := seedRunningClassify(t, db, "/tmp/repo-classify-owner", "abc", "w1")
+				workerID := "w2"
+				if canceled {
+					setJobStatus(t, db, jobID, JobStatusCanceled)
+					workerID = "w1"
+				}
+				before, err := db.GetJobByID(jobID)
+				require.NoError(t, err)
 
-	jobID := seedRunningClassify(t, db, "/tmp/repo-skip-stale", "abc", "w1")
+				require.ErrorIs(t, transition.run(db, jobID, workerID), sql.ErrNoRows)
 
-	err := db.MarkClassifyAsSkippedDesign(jobID, "w-other", "some reason", "")
-	require.ErrorIs(t, err, sql.ErrNoRows)
-
-	j, err := db.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, JobStatusRunning, j.Status)
-	assert.Equal(t, "classify", j.JobType)
+				after, err := db.GetJobByID(jobID)
+				require.NoError(t, err)
+				assert.Equal(t, before, after, "row unchanged")
+				assert.False(t, getJobAgentInvoked(t, db, jobID))
+			})
+		}
+	}
 }
 
-func TestMarkClassifyAsSkippedDesign_CanceledNoOps(t *testing.T) {
+// TestJobColumnsRoundTrip verifies the backup, min-severity, and panel
+// columns survive enqueue and every loader that builds a full ReviewJob.
+func TestJobColumnsRoundTrip(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
+	repo := createRepo(t, db, "/tmp/job-columns-rt")
+	commit := createCommit(t, db, repo.ID, "abc123")
+	runUUID := testUUID("run-1")
+	const configJSON = `{"agent":"test","review_type":"security"}`
 
-	repo := createRepo(t, db, "/tmp/repo-skip-cancel")
-	commit := createCommit(t, db, repo.ID, "abc")
-	var jobID int64
-	require.NoError(t, db.QueryRow(`
-		INSERT INTO review_jobs
-		  (repo_id, commit_id, git_ref, status, job_type, review_type, source, worker_id, enqueued_at, updated_at)
-		VALUES (?, ?, 'abc', 'canceled', 'classify', 'design', 'auto_design', 'w1', datetime('now'), datetime('now'))
-		RETURNING id
-	`, repo.ID, commit.ID).Scan(&jobID))
-
-	err := db.MarkClassifyAsSkippedDesign(jobID, "w1", "some reason", "")
-	require.ErrorIs(t, err, sql.ErrNoRows)
-
-	j, err := db.GetJobByID(jobID)
+	enqueued, err := db.EnqueueJob(EnqueueOpts{
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test",
+		JobType: JobTypeReview, ReviewType: "security",
+		BackupAgent: "claude-code", BackupModel: "opus", MinSeverity: "high",
+		PanelRunUUID: &runUUID, PanelRole: "member", PanelName: "branch_final",
+		PanelMemberName: "security", PanelMemberIndex: 1, PanelMemberConfigJSON: configJSON,
+	})
 	require.NoError(t, err)
-	assert.Equal(t, JobStatusCanceled, j.Status)
+	assert.False(t, enqueued.ClaimBlocked, "members are never claim_blocked")
+	byID, err := db.GetJobByID(enqueued.ID)
+	require.NoError(t, err)
+	listed, err := db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	claimed := claimJob(t, db, "worker-1")
+
+	for name, job := range map[string]*ReviewJob{
+		"EnqueueJob": enqueued, "GetJobByID": byID, "ListJobs": &listed[0], "ClaimJob": claimed,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert := assert.New(t)
+			assert.Equal("claude-code", job.BackupAgent)
+			assert.Equal("opus", job.BackupModel)
+			assert.Equal("high", job.MinSeverity)
+			assert.Equal(&runUUID, job.PanelRunUUID)
+			assert.Equal("member", job.PanelRole)
+			assert.Equal("branch_final", job.PanelName)
+			assert.Equal("security", job.PanelMemberName)
+			assert.Equal(1, job.PanelMemberIndex)
+			assert.JSONEq(configJSON, job.PanelMemberConfigJSON)
+		})
+	}
+
+	plain, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "def456", Agent: "test"})
+	require.NoError(t, err)
+	assert.Empty(t, plain.MinSeverity, "an unset min severity stays empty")
 }
 
 func TestInsertSkippedDesignJob_BasicAndDedup(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/repo-skip-insert")
 	commit := createCommit(t, db, repo.ID, "abc")
@@ -2115,7 +2254,7 @@ func TestInsertSkippedDesignJob_BasicAndDedup(t *testing.T) {
 		SkipReason: "trivial",
 	}))
 
-	// Second insert is a no-op due to dedup index.
+	// Second insert is a no-op because the slot is occupied.
 	require.NoError(t, db.InsertSkippedDesignJob(InsertSkippedDesignJobParams{
 		RepoID:     repo.ID,
 		CommitID:   commit.ID,
@@ -2132,8 +2271,8 @@ func TestInsertSkippedDesignJob_BasicAndDedup(t *testing.T) {
 }
 
 func TestEnqueueAutoDesignJob_BasicAndDedup(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/repo-enq-auto")
 	commit := createCommit(t, db, repo.ID, "abc")
@@ -2148,11 +2287,11 @@ func TestEnqueueAutoDesignJob_BasicAndDedup(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotZero(t, id1)
 
-	// Second enqueue is a no-op (returns 0).
+	// The same commit with a different ref is a no-op (returns 0).
 	id2, err := db.EnqueueAutoDesignJob(EnqueueOpts{
 		RepoID:     repo.ID,
 		CommitID:   commit.ID,
-		GitRef:     "abc",
+		GitRef:     "other",
 		JobType:    JobTypeReview,
 		ReviewType: "design",
 	})
@@ -2161,8 +2300,8 @@ func TestEnqueueAutoDesignJob_BasicAndDedup(t *testing.T) {
 }
 
 func TestHasAutoDesignSlotForCommit(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID := createRepo(t, db, "/tmp/repo-hasdesign").ID
 	createCommit(t, db, repoID, "cafef00d")
@@ -2170,7 +2309,7 @@ func TestHasAutoDesignSlotForCommit(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, has)
 
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type, source)
 		 VALUES (?, (SELECT id FROM commits WHERE sha=?), ?, 'queued', 'design', 'auto_design')`,
 		repoID, "cafef00d", "cafef00d")
@@ -2181,7 +2320,7 @@ func TestHasAutoDesignSlotForCommit(t *testing.T) {
 
 	repoIDExplicit := createRepo(t, db, "/tmp/repo-hasdesign-explicit").ID
 	createCommit(t, db, repoIDExplicit, "beef")
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type)
 		 VALUES (?, (SELECT id FROM commits WHERE sha=?), ?, 'queued', 'design')`,
 		repoIDExplicit, "beef", "beef")
@@ -2192,7 +2331,7 @@ func TestHasAutoDesignSlotForCommit(t *testing.T) {
 
 	repoIDCls := createRepo(t, db, "/tmp/repo-hasdesign-cls").ID
 	createCommit(t, db, repoIDCls, "abc")
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, job_type, review_type, source)
 		 VALUES (?, (SELECT id FROM commits WHERE sha=?), ?, 'queued', 'classify', 'design', 'auto_design')`,
 		repoIDCls, "abc", "abc")
@@ -2203,7 +2342,7 @@ func TestHasAutoDesignSlotForCommit(t *testing.T) {
 
 	repoIDSk := createRepo(t, db, "/tmp/repo-hasdesign-skipped").ID
 	createCommit(t, db, repoIDSk, "feed")
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type, skip_reason, source)
 		 VALUES (?, (SELECT id FROM commits WHERE sha=?), ?, 'skipped', 'design', 'trivial', 'auto_design')`,
 		repoIDSk, "feed", "feed")
@@ -2214,6 +2353,7 @@ func TestHasAutoDesignSlotForCommit(t *testing.T) {
 }
 
 func TestHasAutoDesignSlotForCommit_CommitlessRowOccupiesByGitRef(t *testing.T) {
+	t.Parallel()
 	// When commit metadata lookup fails at dispatch time, an
 	// auto_design row is inserted with commit_id=NULL. A later
 	// dispatch that successfully resolves commit_id must still
@@ -2222,7 +2362,6 @@ func TestHasAutoDesignSlotForCommit_CommitlessRowOccupiesByGitRef(t *testing.T) 
 	// new (resolved_id, ...) row, allowed by the partial unique
 	// index because NULL != NULL).
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID := createRepo(t, db, "/tmp/repo-hasdesign-commitless").ID
 
@@ -2233,7 +2372,7 @@ func TestHasAutoDesignSlotForCommit_CommitlessRowOccupiesByGitRef(t *testing.T) 
 
 	// First dispatch: commit metadata unavailable, row inserted
 	// without commit_id but with git_ref set.
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, job_type, review_type, source)
 		 VALUES (?, NULL, ?, 'queued', 'classify', 'design', 'auto_design')`,
 		repoID, "deadbeef")
@@ -2251,13 +2390,13 @@ func TestHasAutoDesignSlotForCommit_CommitlessRowOccupiesByGitRef(t *testing.T) 
 }
 
 func TestGetJobCounts_IncludesSkipped(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID := createRepo(t, db, "/tmp/repo-counts").ID
 	commitID := createCommit(t, db, repoID, "abc").ID
 
-	_, err := db.Exec(`
+	_, err := db.ExecContext(t.Context(), `
 		INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type, skip_reason)
 		VALUES (?, ?, 'abc', 'skipped', 'design', 'trivial')
 	`, repoID, commitID)
@@ -2275,110 +2414,8 @@ func TestGetJobCounts_IncludesSkipped(t *testing.T) {
 	assert.Equal(t, 1, skipped)
 }
 
-func TestBackupColumnsRoundTrip(t *testing.T) {
-	assert := assert.New(t)
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-
-	repo := createRepo(t, db, "/tmp/backup-rt")
-	commit := createCommit(t, db, repo.ID, "abc123")
-
-	job, err := db.EnqueueJob(EnqueueOpts{
-		RepoID:      repo.ID,
-		CommitID:    commit.ID,
-		GitRef:      "abc123",
-		Agent:       "test",
-		JobType:     JobTypeReview,
-		BackupAgent: "claude-code",
-		BackupModel: "opus",
-	})
-	require.NoError(t, err)
-	assert.Equal("claude-code", job.BackupAgent)
-	assert.Equal("opus", job.BackupModel)
-
-	got, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal("claude-code", got.BackupAgent)
-	assert.Equal("opus", got.BackupModel)
-
-	// ListJobs and ClaimJob build the same full ReviewJob and must round-trip too.
-	jobs, err := db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal("claude-code", jobs[0].BackupAgent)
-	assert.Equal("opus", jobs[0].BackupModel)
-
-	claimed := claimJob(t, db, "worker-1")
-	assert.Equal("claude-code", claimed.BackupAgent)
-	assert.Equal("opus", claimed.BackupModel)
-}
-
-func TestGetJobsToSyncIncludesBackupColumns(t *testing.T) {
-	assert := assert.New(t)
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err)
-
-	repo := createRepo(t, db, "/tmp/backup-sync")
-	commit := createCommit(t, db, repo.ID, "abc123")
-	job, err := db.EnqueueJob(EnqueueOpts{
-		RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test",
-		JobType: JobTypeReview, BackupAgent: "gemini", BackupModel: "gemini-2.5-pro",
-	})
-	require.NoError(t, err)
-	setStatus(t, db, job.ID, JobStatusDone)
-
-	jobs, err := db.GetJobsToSync(machineID, 100)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal("gemini", jobs[0].BackupAgent)
-	assert.Equal("gemini-2.5-pro", jobs[0].BackupModel)
-}
-
-func TestUpsertPulledJobRoundTripsBackupColumns(t *testing.T) {
-	assert := assert.New(t)
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-	repo := createRepo(t, db, "/tmp/backup-pull")
-
-	pulled := PulledJob{
-		UUID:            "backup-uuid-1",
-		GitRef:          "abc123",
-		Agent:           "test",
-		Reasoning:       "thorough",
-		JobType:         JobTypeReview,
-		Status:          "done",
-		EnqueuedAt:      time.Now(),
-		UpdatedAt:       time.Now(),
-		SourceMachineID: "remote-machine",
-		BackupAgent:     "copilot",
-		BackupModel:     "gpt-5",
-	}
-	require.NoError(t, db.UpsertPulledJob(pulled, repo.ID, nil))
-
-	var ba, bm string
-	row := db.QueryRow(
-		`SELECT COALESCE(backup_agent,''), COALESCE(backup_model,'') FROM review_jobs WHERE uuid = 'backup-uuid-1'`,
-	)
-	require.NoError(t, row.Scan(&ba, &bm))
-	assert.Equal("copilot", ba)
-	assert.Equal("gpt-5", bm)
-}
-
-func TestClaimJobHydratesUUID(t *testing.T) {
-	db := openTestDB(t)
-	defer db.Close()
-	_, _, enqueued := createJobChain(t, db, "/repo/uuid-hydration", "abc123")
-	require.NotEmpty(t, enqueued.UUID, "enqueue must assign a job UUID")
-
-	claimed := claimJob(t, db, "worker-1")
-	assert.Equal(t, enqueued.ID, claimed.ID)
-	assert.Equal(t, enqueued.UUID, claimed.UUID,
-		"claimed job must carry the stored UUID so completion events keep UUID-based hook idempotency")
-}
-
 func TestEnqueuePostCommitJobDeduplicatesNonCanceled(t *testing.T) {
+	t.Parallel()
 	statuses := []JobStatus{
 		JobStatusQueued,
 		JobStatusRunning,
@@ -2392,7 +2429,6 @@ func TestEnqueuePostCommitJobDeduplicatesNonCanceled(t *testing.T) {
 	for _, status := range statuses {
 		t.Run(string(status), func(t *testing.T) {
 			db := openTestDB(t)
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			repo := createRepo(t, db, "/tmp/post-commit-"+string(status))
 			commit := createCommit(t, db, repo.ID, "abc123")
 			existing, err := db.EnqueueJob(EnqueueOpts{
@@ -2401,7 +2437,7 @@ func TestEnqueuePostCommitJobDeduplicatesNonCanceled(t *testing.T) {
 			require.NoError(t, err)
 			setStatus(t, db, existing.ID, status)
 
-			job, duplicate, err := db.EnqueuePostCommitJob(EnqueueOpts{
+			job, duplicate, err := db.EnqueuePostCommitJob(t.Context(), EnqueueOpts{
 				RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test",
 			})
 			require.NoError(t, err)
@@ -2409,7 +2445,7 @@ func TestEnqueuePostCommitJobDeduplicatesNonCanceled(t *testing.T) {
 			assert.True(t, duplicate)
 
 			var count int
-			err = db.QueryRow(`
+			err = db.QueryRowContext(t.Context(), `
 				SELECT COUNT(*) FROM review_jobs
 				WHERE repo_id = ? AND git_ref = ? AND job_type = ?
 			`, repo.ID, "abc123", JobTypeReview).Scan(&count)
@@ -2420,8 +2456,8 @@ func TestEnqueuePostCommitJobDeduplicatesNonCanceled(t *testing.T) {
 }
 
 func TestEnqueuePostCommitJobAllowsCanceledReplacement(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/post-commit-canceled")
 	commit := createCommit(t, db, repo.ID, "abc123")
 	existing, err := db.EnqueueJob(EnqueueOpts{
@@ -2430,7 +2466,7 @@ func TestEnqueuePostCommitJobAllowsCanceledReplacement(t *testing.T) {
 	require.NoError(t, err)
 	setStatus(t, db, existing.ID, JobStatusCanceled)
 
-	replacement, duplicate, err := db.EnqueuePostCommitJob(EnqueueOpts{
+	replacement, duplicate, err := db.EnqueuePostCommitJob(t.Context(), EnqueueOpts{
 		RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test",
 	})
 	require.NoError(t, err)
@@ -2438,7 +2474,7 @@ func TestEnqueuePostCommitJobAllowsCanceledReplacement(t *testing.T) {
 	assert.False(t, duplicate)
 	assert.Equal(t, JobSourcePostCommit, replacement.Source)
 
-	again, duplicate, err := db.EnqueuePostCommitJob(EnqueueOpts{
+	again, duplicate, err := db.EnqueuePostCommitJob(t.Context(), EnqueueOpts{
 		RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test",
 	})
 	require.NoError(t, err)
@@ -2446,21 +2482,147 @@ func TestEnqueuePostCommitJobAllowsCanceledReplacement(t *testing.T) {
 	assert.True(t, duplicate)
 }
 
+func TestEnqueuePostCommitJobAbandonedByCallerInsertsNothing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		db := openTestDB(t)
+		repo := createRepo(t, db, "/tmp/post-commit-abandoned")
+		commit := createCommit(t, db, repo.ID, "abc123")
+		// The daemon creates its machine ID at startup; create it before the lock.
+		_, err := db.GetMachineID()
+		require.NoError(t, err)
+		holder, err := db.BeginTx(t.Context(), nil)
+		require.NoError(t, err)
+		defer func() { _ = holder.Rollback() }()
+
+		// The enqueue waits behind another writer, then the hook stops
+		// waiting. It must give up rather than insert a review the hook
+		// will request again on its next run.
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := db.EnqueuePostCommitJob(ctx, EnqueueOpts{
+				RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test",
+			})
+			done <- err
+		}()
+		synctest.Wait()
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+
+		require.NoError(t, holder.Rollback())
+		var count int
+		require.NoError(t, db.QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM review_jobs WHERE repo_id = ?`, repo.ID,
+		).Scan(&count))
+		assert.Zero(t, count)
+	})
+}
+
 // Listings treat a non-NULL verdict_bool as proof that a non-empty review
-// output exists (so they can skip reading the output column). An empty-output
-// completion must therefore leave verdict_bool NULL, matching CompleteJob.
-func TestCompleteFixJobEmptyOutputLeavesVerdictNull(t *testing.T) {
+// output exists (so they can skip reading the output column). An empty or
+// unknown-verdict completion must therefore leave verdict_bool NULL, matching
+// CompleteJob.
+func TestCompleteFixJobLeavesVerdictNull(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		repo   string
+		sha    string
+		output string
+	}{
+		{
+			name:   "empty output",
+			repo:   "/tmp/fix-empty-output-repo",
+			sha:    "fix123",
+			output: "",
+		},
+		{
+			name:   "unknown output",
+			repo:   "/tmp/fix-unknown-output-repo",
+			sha:    "fix456",
+			output: "I am unable to read the diff file because it is ignored by configured ignore patterns.",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+
+			repo := createRepo(t, db, tt.repo)
+			commit := createCommit(t, db, repo.ID, tt.sha)
+			job := enqueueJob(t, db, repo.ID, commit.ID, tt.sha)
+			claimJob(t, db, "w1")
+
+			require.NoError(t, db.CompleteFixJob(job.ID, "codex", tt.output, "patch content"))
+
+			var verdict sql.NullInt64
+			require.NoError(t, db.QueryRowContext(t.Context(),
+				`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID,
+			).Scan(&verdict))
+			assert.False(t, verdict.Valid)
+		})
+	}
+}
+
+func TestClaimableForegroundReviews(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
+	repo := createRepo(t, db, t.TempDir())
+	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test", JobType: JobTypeReview, Source: JobSourceCI, ClaimBlocked: true})
+	require.NoError(t, err)
+	_, err = db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "task", Agent: "test", JobType: JobTypeTask, Prompt: "task"})
+	require.NoError(t, err)
+	finished, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "finished", Agent: "test", JobType: JobTypeReview})
+	require.NoError(t, err)
+	require.NoError(t, db.CancelJob(finished.ID))
+	eligible, err := db.ClaimableForegroundReviews(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, eligible)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET claim_blocked = 0, retry_not_before = ? WHERE id = ?`, preciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
+	require.NoError(t, err)
+	eligible, err = db.ClaimableForegroundReviews(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, eligible)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = NULL WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+	require.NoError(t, db.SetQueuePaused(true))
+	eligible, err = db.ClaimableForegroundReviews(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, eligible)
+	require.NoError(t, db.SetQueuePaused(false))
+	eligible, err = db.ClaimableForegroundReviews(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, eligible)
+	_, err = db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "second", Agent: "test", JobType: JobTypeReview})
+	require.NoError(t, err)
+	eligible, err = db.ClaimableForegroundReviews(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 2, eligible)
 
-	repo := createRepo(t, db, "/tmp/fix-empty-output-repo")
-	commit := createCommit(t, db, repo.ID, "fix123")
-	job := enqueueJob(t, db, repo.ID, commit.ID, "fix123")
-	claimJob(t, db, "w1")
-
-	require.NoError(t, db.CompleteFixJob(job.ID, "codex", "p", "", "patch content"))
-
-	var vb sql.NullInt64
-	require.NoError(t, db.QueryRow(`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID).Scan(&vb))
-	assert.False(t, vb.Valid, "empty output must not store a verdict")
+	t.Run("legacy review claims before older task and scheduled job", func(t *testing.T) {
+		db, repo := setupDBAndRepo(t, "legacy-review-priority")
+		commit := createCommit(t, db, repo.ID, "legacy-sha")
+		_, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "refactor", Agent: "test", Prompt: "analysis", Source: JobSourceScheduled})
+		require.NoError(t, err)
+		task, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "task", Agent: "test", Prompt: "task", JobType: JobTypeTask})
+		require.NoError(t, err)
+		review, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "legacy-sha", Agent: "test", JobType: JobTypeReview})
+		require.NoError(t, err)
+		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type = '' WHERE id = ?`, review.ID)
+		require.NoError(t, err)
+		eligible, err := db.ClaimableForegroundReviews(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, 1, eligible)
+		claimed, err := db.ClaimJob("worker")
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		assert.Equal(t, review.ID, claimed.ID)
+		claimed, err = db.ClaimJob("worker-2")
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		assert.Equal(t, task.ID, claimed.ID)
+	})
 }

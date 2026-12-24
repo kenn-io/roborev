@@ -76,76 +76,51 @@ func TestDefaultSocketPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix sockets not supported on Windows")
 	}
+	tempFallback := fmt.Sprintf("roborev-%d", os.Getuid())
 
 	t.Run("UsesXDGRuntimeDirWhenSet", func(t *testing.T) {
-		// Use a short path so the socket path stays under MaxUnixPathLen
-		// (104 on macOS). t.TempDir() paths are too long on macOS.
+		// t.TempDir() paths are too long for MaxUnixPathLen (104) on macOS.
 		dir, err := os.MkdirTemp("/tmp", "rr-xdg-*")
 		require.NoError(t, err)
 		t.Cleanup(func() { os.RemoveAll(dir) })
 		t.Setenv("XDG_RUNTIME_DIR", dir)
-		path := DefaultSocketPath()
-		assert.Less(t, len(path), MaxUnixPathLen,
-			"default socket path %q (%d bytes) exceeds limit %d",
-			path, len(path), MaxUnixPathLen)
-		assert.Equal(t, filepath.Join(dir, "roborev", "daemon.sock"), path)
+		assert.Equal(t, filepath.Join(dir, "roborev", "daemon.sock"), DefaultSocketPath())
 	})
 
-	t.Run("FallsBackWhenXDGIsRelative", func(t *testing.T) {
-		t.Setenv("XDG_RUNTIME_DIR", "relative/path")
-		path := DefaultSocketPath()
-		assert.NotContains(t, path, "relative/path",
-			"should fall back to tempdir for relative XDG_RUNTIME_DIR")
-		assert.Contains(t, path, fmt.Sprintf("roborev-%d", os.Getuid()))
-	})
-
-	t.Run("FallsBackWhenXDGDoesNotExist", func(t *testing.T) {
-		t.Setenv("XDG_RUNTIME_DIR", "/nonexistent-roborev-test-dir")
-		path := DefaultSocketPath()
-		assert.NotContains(t, path, "nonexistent-roborev-test-dir",
-			"should fall back to tempdir for missing XDG_RUNTIME_DIR")
-		assert.Contains(t, path, fmt.Sprintf("roborev-%d", os.Getuid()))
-	})
-
-	t.Run("FallsBackWhenXDGIsAFile", func(t *testing.T) {
-		f := filepath.Join(t.TempDir(), "not-a-dir")
-		require.NoError(t, os.WriteFile(f, nil, 0o600))
-		t.Setenv("XDG_RUNTIME_DIR", f)
-		path := DefaultSocketPath()
-		assert.NotContains(t, path, "not-a-dir",
-			"should fall back to tempdir when XDG_RUNTIME_DIR is a file")
-		assert.Contains(t, path, fmt.Sprintf("roborev-%d", os.Getuid()))
-	})
-
-	t.Run("FallsBackWhenXDGPathTooLong", func(t *testing.T) {
-		// Build a real, deeply nested directory whose joined socket
-		// path exceeds MaxUnixPathLen so the length check is the
-		// branch that triggers the fallback, not os.Stat.
-		base := t.TempDir()
-		deep := base
-		for len(filepath.Join(deep, "roborev", "daemon.sock")) < MaxUnixPathLen {
-			deep = filepath.Join(deep, "d")
-		}
-		require.NoError(t, os.MkdirAll(deep, 0o700))
-		t.Setenv("XDG_RUNTIME_DIR", deep)
-		path := DefaultSocketPath()
-		assert.Less(t, len(path), MaxUnixPathLen,
-			"default socket path %q (%d bytes) exceeds limit %d",
-			path, len(path), MaxUnixPathLen)
-		assert.NotContains(t, path, deep,
-			"should fall back to tempdir, not use overlong XDG path")
-		assert.Contains(t, path, fmt.Sprintf("roborev-%d", os.Getuid()))
-	})
-
-	t.Run("UsesTempdirOtherwise", func(t *testing.T) {
-		t.Setenv("XDG_RUNTIME_DIR", "")
-		path := DefaultSocketPath()
-		assert.Less(t, len(path), MaxUnixPathLen,
-			"default socket path %q (%d bytes) exceeds limit %d",
-			path, len(path), MaxUnixPathLen)
-		assert.Contains(t, path, fmt.Sprintf("roborev-%d", os.Getuid()))
-		assert.True(t, strings.HasSuffix(path, "daemon.sock"))
-	})
+	for _, tc := range []struct {
+		name string
+		xdg  func(t *testing.T) string
+	}{
+		{"FallsBackWhenXDGIsRelative", func(*testing.T) string { return "relative/path" }},
+		{"FallsBackWhenXDGDoesNotExist", func(*testing.T) string { return "/nonexistent-roborev-test-dir" }},
+		{"FallsBackWhenXDGIsAFile", func(t *testing.T) string {
+			f := filepath.Join(t.TempDir(), "not-a-dir")
+			require.NoError(t, os.WriteFile(f, nil, 0o600))
+			return f
+		}},
+		{"FallsBackWhenXDGPathTooLong", func(t *testing.T) string {
+			// A real directory, so the length check decides and not os.Stat.
+			deep := t.TempDir()
+			for len(filepath.Join(deep, "roborev", "daemon.sock")) < MaxUnixPathLen {
+				deep = filepath.Join(deep, "d")
+			}
+			require.NoError(t, os.MkdirAll(deep, 0o700))
+			return deep
+		}},
+		{"UsesTempdirOtherwise", func(*testing.T) string { return "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			xdg := tc.xdg(t)
+			t.Setenv("XDG_RUNTIME_DIR", xdg)
+			path := DefaultSocketPath()
+			assert.Less(t, len(path), MaxUnixPathLen, "socket path %q", path)
+			if xdg != "" {
+				assert.NotContains(t, path, xdg)
+			}
+			assert.Contains(t, path, tempFallback)
+			assert.True(t, strings.HasSuffix(path, "daemon.sock"))
+		})
+	}
 }
 
 func TestDaemonEndpoint_BaseURL(t *testing.T) {
@@ -156,16 +131,6 @@ func TestDaemonEndpoint_BaseURL(t *testing.T) {
 
 	unix := DaemonEndpoint{Network: "unix", Address: "/tmp/test.sock"}
 	assert.Equal("http://localhost", unix.BaseURL())
-}
-
-func TestDaemonEndpoint_String(t *testing.T) {
-	assert := assert.New(t)
-
-	tcp := DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
-	assert.Equal("tcp:127.0.0.1:7373", tcp.String())
-
-	unix := DaemonEndpoint{Network: "unix", Address: "/tmp/test.sock"}
-	assert.Equal("unix:/tmp/test.sock", unix.String())
 }
 
 func TestDaemonEndpoint_ConfigAddrRoundTrips(t *testing.T) {
@@ -206,31 +171,6 @@ func TestDaemonEndpoint_Listener_Unix(t *testing.T) {
 	assert.Equal(t, sockPath, ln.Addr().String())
 }
 
-func TestDaemonEndpoint_HTTPClient_UnixRoundTrip(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix sockets not supported on Windows")
-	}
-	sockPath := filepath.Join("/tmp", fmt.Sprintf("roborev-test-%d.sock", os.Getpid()))
-	t.Cleanup(func() { os.Remove(sockPath) })
-
-	ln, err := net.Listen("unix", sockPath)
-	require.NoError(t, err)
-	defer ln.Close()
-
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("ok"))
-	})}
-	go srv.Serve(ln)
-	defer srv.Close()
-
-	ep := DaemonEndpoint{Network: "unix", Address: sockPath}
-	client := ep.HTTPClient(2 * time.Second)
-	resp, err := client.Get(ep.BaseURL() + "/test")
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-}
-
 func TestDaemonEndpoint_HTTPClient_UnixIgnoresProxy(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix sockets not supported on Windows")
@@ -238,7 +178,7 @@ func TestDaemonEndpoint_HTTPClient_UnixIgnoresProxy(t *testing.T) {
 	sockPath := filepath.Join("/tmp", fmt.Sprintf("roborev-test-%d.sock", os.Getpid()))
 	t.Cleanup(func() { os.Remove(sockPath) })
 
-	ln, err := net.Listen("unix", sockPath)
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", sockPath)
 	require.NoError(t, err)
 	defer ln.Close()
 
@@ -254,7 +194,9 @@ func TestDaemonEndpoint_HTTPClient_UnixIgnoresProxy(t *testing.T) {
 
 	ep := DaemonEndpoint{Network: "unix", Address: sockPath}
 	client := ep.HTTPClient(2 * time.Second)
-	resp, err := client.Get(ep.BaseURL() + "/test")
+	getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/test", nil)
+	require.NoError(t, err)
+	resp, err := client.Do(getRequest)
 	require.NoError(t, err, "Unix socket client should bypass HTTP_PROXY")
 	defer resp.Body.Close()
 	assert.Equal(t, http.StatusOK, resp.StatusCode)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -22,7 +23,7 @@ type ReviewProjectionInput struct {
 
 type ReviewProjectionJob struct {
 	ID              int64                 `json:"id"`
-	UUID            string                `json:"uuid,omitempty"`
+	UUID            *uuid.UUID            `json:"uuid,omitempty"`
 	Project         string                `json:"project"`
 	GitRef          string                `json:"git_ref"`
 	Branch          string                `json:"branch,omitempty"`
@@ -39,6 +40,7 @@ type ReviewProjectionJob struct {
 	PanelRole       string                `json:"panel_role,omitempty"`
 	PanelName       string                `json:"panel_name,omitempty"`
 	PanelMemberName string                `json:"panel_member_name,omitempty"`
+	NonVoting       bool                  `json:"non_voting,omitempty"`
 	PanelSummary    *storage.PanelSummary `json:"panel_summary,omitempty"`
 }
 
@@ -80,7 +82,7 @@ func (s *Server) humaGetReviewProjection(
 	var job *storage.ReviewJob
 	var err error
 	if hasJob {
-		job, err = s.db.GetJobByID(input.JobID)
+		job, err = s.db.GetJobByIDContext(ctx, input.JobID)
 	} else {
 		job, err = s.db.GetLatestLogicalReviewJob(input.Repo, input.Branch)
 	}
@@ -120,8 +122,8 @@ func (s *Server) humaGetReviewProjection(
 			Response: response.Response, CreatedAt: response.CreatedAt,
 		})
 	}
-	if job.PanelRunUUID != "" {
-		members, membersErr := s.db.GetPanelMembers(job.PanelRunUUID)
+	if job.PanelRunUUID != nil {
+		members, membersErr := s.db.GetPanelMembers(*job.PanelRunUUID)
 		if membersErr != nil {
 			return nil, huma.Error500InternalServerError(fmt.Sprintf("get panel members: %v", membersErr))
 		}
@@ -144,6 +146,6 @@ func projectReviewJob(job storage.ReviewJob) ReviewProjectionJob {
 		ReviewType: job.ReviewType, Source: job.Source, EnqueuedAt: job.EnqueuedAt,
 		StartedAt: job.StartedAt, FinishedAt: job.FinishedAt,
 		PanelRole: job.PanelRole, PanelName: job.PanelName,
-		PanelMemberName: job.PanelMemberName, PanelSummary: job.PanelSummary,
+		PanelMemberName: job.PanelMemberName, NonVoting: job.NonVoting, PanelSummary: job.PanelSummary,
 	}
 }

@@ -1,8 +1,8 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
+	"context"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,16 +11,23 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+	"uuid"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+
+	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/telemetry"
+	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
 func commentCmd() *cobra.Command {
 	var (
-		commenter  string
-		message    string
-		forceJobID bool
+		commenter    string
+		message      string
+		forceJobID   bool
+		rebuttalOpts rebuttalOptions
 	)
 
 	cmd := &cobra.Command{
@@ -33,6 +40,7 @@ Using job IDs is recommended since they are displayed in the TUI.
 
 Examples:
   roborev comment 42 "Fixed the null pointer issue"
+  roborev comment 42 "Fixed in abc123" --close
   roborev comment 42 -m "Added missing error handling"
   roborev comment abc123 "Addressed by refactoring"
   roborev comment 42     # Opens editor for message
@@ -40,34 +48,50 @@ Examples:
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+			if err := rebuttalOpts.validate(); err != nil {
+				return usageErr(cmd, err)
+			}
 			ref := args[0]
 
 			// Check if ref is a job ID (numeric) or SHA
 			var jobID int64
 			var sha string
 
-			if forceJobID {
-				// --job flag: treat ref as job ID
+			if forceJobID || rebuttalOpts.enabled || rebuttalOpts.close {
 				id, err := strconv.ParseInt(ref, 10, 64)
 				if err != nil {
-					return usageErr(cmd, fmt.Errorf("--job requires numeric job ID, got %q", ref))
+					if rebuttalOpts.enabled {
+						return validationErr(cmd, fmt.Errorf("--rebuttal requires a numeric review job ID, got %q", ref))
+					}
+					if rebuttalOpts.close {
+						return validationErr(cmd, fmt.Errorf("--close requires a numeric review job ID, got %q", ref))
+					}
+					return validationErr(cmd, fmt.Errorf("--job requires numeric job ID, got %q", ref))
+				}
+				if id <= 0 {
+					if rebuttalOpts.enabled {
+						return validationErr(cmd, fmt.Errorf("--rebuttal requires a positive job ID"))
+					}
+					if rebuttalOpts.close {
+						return validationErr(cmd, fmt.Errorf("--close requires a positive job ID"))
+					}
+					return validationErr(cmd, fmt.Errorf("--job requires a positive job ID"))
 				}
 				jobID = id
 			} else {
-				// Auto-detect: try git object first, then job ID
-				// A numeric string could be either - check if it resolves as a git object first
+				// A numeric ref can also be a Git object.
 				if root, err := gitrepo.Root(ctx, "."); err == nil {
 					if resolved, err := gitrepo.Resolve(ctx, root, ref); err == nil {
 						sha = resolved
 					}
 				}
 
-				// If not a valid git object, try parsing as job ID
 				if sha == "" {
 					if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
 						jobID = id
+					} else if !utf8.ValidString(ref) {
+						return validationErr(cmd, fmt.Errorf("encode comment request: invalid UTF-8 in ref"))
 					} else {
-						// Not a valid git object or job ID - use ref as-is
 						sha = ref
 					}
 				}
@@ -75,7 +99,22 @@ Examples:
 
 			// Ensure daemon is running
 			if err := ensureDaemon(); err != nil {
-				return fmt.Errorf("daemon not running: %w", err)
+				return fmt.Errorf("connect to daemon: %w", err)
+			}
+			ep := getDaemonEndpoint()
+
+			// Pin the review before the editor opens so a rerun while the
+			// user types can't receive this comment or be closed by it.
+			var expectedReviewUUID *uuid.UUID
+			if rebuttalOpts.close && !rebuttalOpts.enabled {
+				review, err := daemon.NewHTTPClient(ep).GetReviewByJobID(ctx, jobID)
+				if err != nil {
+					return fmt.Errorf("look up review for job %d: %w", jobID, err)
+				}
+				if review == nil {
+					return fmt.Errorf("job %d has no review to close", jobID)
+				}
+				expectedReviewUUID = review.UUID
 			}
 
 			// Message can be positional argument or flag
@@ -97,7 +136,7 @@ Examples:
 				tmpfile.Close()
 				defer os.Remove(tmpfile.Name())
 
-				editorCmd := exec.Command(editor, tmpfile.Name())
+				editorCmd := exec.CommandContext(cmd.Context(), editor, tmpfile.Name())
 				editorCmd.Stdin = os.Stdin
 				editorCmd.Stdout = os.Stdout
 				editorCmd.Stderr = os.Stderr
@@ -123,33 +162,51 @@ Examples:
 				}
 			}
 
-			// Build request with either job_id or sha
-			reqData := map[string]any{
-				"commenter": commenter,
-				"comment":   message,
-			}
-			if jobID != 0 {
-				reqData["job_id"] = jobID
-			} else {
-				reqData["sha"] = sha
+			message = strings.ToValidUTF8(message, "\uFFFD")
+			commenter = strings.ToValidUTF8(commenter, "\uFFFD")
+			if rebuttalOpts.enabled {
+				rebuttalOpts.finding = strings.ToValidUTF8(rebuttalOpts.finding, "\uFFFD")
+				return runCommentRebuttal(cmd, jobID, commenter, message, rebuttalOpts)
 			}
 
-			reqBody, _ := json.Marshal(reqData)
-
-			ep := getDaemonEndpoint()
-			addr := ep.BaseURL()
-			resp, err := ep.HTTPClient(5*time.Second).Post(addr+"/api/comment", "application/json", bytes.NewReader(reqBody))
+			reqBody, err := json.Marshal(daemon.AddCommentRequest{
+				JobID: jobID, SHA: sha, Commenter: commenter, Comment: message,
+				ExpectedReviewUUID: expectedReviewUUID,
+			})
+			if err != nil {
+				return fmt.Errorf("encode comment request: %w", err)
+			}
+			resp, err := ep.APIClient(5*time.Second).AddCommentRaw(ctx, nil, roborevclient.WithBody(reqBody))
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)
 			}
 			defer resp.Body.Close()
 
+			if resp.StatusCode == http.StatusConflict {
+				return fmt.Errorf("review for job %d changed; neither the comment nor the close was applied", jobID)
+			}
 			if resp.StatusCode != http.StatusCreated {
 				body, _ := io.ReadAll(resp.Body)
 				return fmt.Errorf("failed to add comment: %s", body)
 			}
 
 			fmt.Println("Comment added successfully")
+			if rebuttalOpts.close {
+				status, body, err := postCloseReview(ctx, daemon.CloseReviewRequest{
+					JobID: jobID, Closed: true, ExpectedReviewUUID: expectedReviewUUID,
+				})
+				if err == nil && status == http.StatusConflict {
+					return fmt.Errorf("comment recorded on job %d but the review changed before close; the new review was left open", jobID)
+				}
+				if err == nil && status != http.StatusOK {
+					err = fmt.Errorf("%s", body)
+				}
+				if err != nil {
+					return fmt.Errorf("comment recorded on job %d but close failed: %w", jobID, err)
+				}
+				fmt.Printf("Job %d closed\n", jobID)
+				reportCLIActionOutput(os.Stdout, telemetry.EventReviewClosed)
+			}
 			return nil
 		},
 	}
@@ -157,6 +214,10 @@ Examples:
 	cmd.Flags().StringVar(&commenter, "commenter", "", "commenter name (default: $USER)")
 	cmd.Flags().StringVarP(&message, "message", "m", "", "comment message (opens editor if not provided)")
 	cmd.Flags().BoolVar(&forceJobID, "job", false, "force argument to be treated as job ID (not SHA)")
+
+	cmd.Flags().BoolVar(&rebuttalOpts.enabled, "rebuttal", false, "re-evaluate one finding in the original agent session and wait")
+	cmd.Flags().StringVar(&rebuttalOpts.finding, "finding", "", "original review excerpt to re-evaluate (requires --rebuttal)")
+	cmd.Flags().BoolVar(&rebuttalOpts.close, "close", false, "close the review after recording the comment or rebuttal assessment (requires a numeric job ID, not a SHA)")
 
 	return cmd
 }
@@ -179,36 +240,27 @@ func closeCmd() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Ensure daemon is running
-			if err := ensureDaemon(); err != nil {
-				return fmt.Errorf("daemon not running: %w", err)
-			}
-
 			jobID, err := strconv.ParseInt(args[0], 10, 64)
 			if err != nil || jobID <= 0 {
-				return fmt.Errorf("invalid job_id: %s", args[0])
+				return withHint(invalidValue(fmt.Errorf("invalid job_id: %s", args[0])), "use a positive job ID from 'roborev list'")
+			}
+
+			if err := ensureDaemon(); err != nil {
+				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
 			closed := !reopen
-			reqBody, _ := json.Marshal(map[string]any{
-				"job_id": jobID,
-				"closed": closed,
-			})
-
-			ep := getDaemonEndpoint()
-			addr := ep.BaseURL()
-			resp, err := ep.HTTPClient(5*time.Second).Post(addr+"/api/review/close", "application/json", bytes.NewReader(reqBody))
+			status, body, err := postCloseReview(cmd.Context(), daemon.CloseReviewRequest{JobID: jobID, Closed: closed})
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)
 			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != http.StatusOK {
-				body, _ := io.ReadAll(resp.Body)
+			if status != http.StatusOK {
 				return fmt.Errorf("failed to mark review: %s", body)
 			}
 
 			if closed {
 				fmt.Printf("Job %d closed\n", jobID)
+				reportCLIActionOutput(os.Stdout, telemetry.EventReviewClosed)
 			} else {
 				fmt.Printf("Job %d reopened\n", jobID)
 			}
@@ -222,4 +274,17 @@ func closeCmd() *cobra.Command {
 	_ = cmd.Flags().MarkHidden("unaddress")
 
 	return cmd
+}
+
+// postCloseReview sends a close or reopen request to the daemon and returns
+// the response status with its body.
+func postCloseReview(ctx context.Context, req daemon.CloseReviewRequest) (int, string, error) {
+	reqBody, _ := json.Marshal(req)
+	resp, err := getDaemonEndpoint().APIClient(5*time.Second).CloseReviewRaw(ctx, nil, roborevclient.WithBody(reqBody))
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body), nil
 }

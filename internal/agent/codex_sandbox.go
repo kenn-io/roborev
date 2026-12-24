@@ -1,0 +1,138 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/sandbox"
+)
+
+// CodexSandbox connects an isolated job to the nono credential route.
+type CodexSandbox struct {
+	Job      sandbox.Job
+	Upstream string
+	LogDir   string
+	Label    string
+}
+
+// WithSandbox returns a copy configured to run inside the job's nono sandbox.
+func (a *CodexAgent) WithSandbox(s *CodexSandbox) *CodexAgent {
+	return cloneAgent(a, func(c *CodexAgent) {
+		c.sandbox = s
+		c.omitThreadSource = true
+	})
+}
+
+// schemaDir places the review schema where a sandboxed Codex can read it.
+func (a *CodexAgent) schemaDir() string {
+	if a.sandbox == nil {
+		return ""
+	}
+	return a.sandbox.Job.WorkDir
+}
+
+func (s *CodexSandbox) prepare(repoPath string) (sandbox.Job, func(), error) {
+	job := s.Job
+	workDir, err := sandbox.ResolvePath(job.WorkDir)
+	if err != nil {
+		return job, nil, fmt.Errorf("resolve sandbox work dir: %w", err)
+	}
+	repo, err := sandbox.ResolvePath(repoPath)
+	if err != nil {
+		return job, nil, fmt.Errorf("resolve sandbox repo: %w", err)
+	}
+	rel, err := filepath.Rel(workDir, repo)
+	allowed := err == nil && filepath.IsLocal(rel)
+	for _, path := range job.ReadPaths {
+		readPath, err := sandbox.ResolvePath(path)
+		if err != nil {
+			return job, nil, fmt.Errorf("resolve sandbox read path: %w", err)
+		}
+		rel, err := filepath.Rel(readPath, repo)
+		if err == nil && filepath.IsLocal(rel) {
+			allowed = true
+		}
+	}
+	if !allowed {
+		return job, nil, fmt.Errorf("sandbox repo must be inside job work dir or a read path")
+	}
+	job.WorkDir = workDir
+	if _, err := os.Stat("/etc/codex"); err == nil {
+		job.ReadPaths = append(append([]string{}, job.ReadPaths...), "/etc/codex")
+	} else if !os.IsNotExist(err) {
+		return job, nil, fmt.Errorf("stat Codex system config: %w", err)
+	}
+	hostHome, err := config.CodexHomeDir()
+	if err != nil {
+		return job, nil, err
+	}
+	hostHome, err = sandbox.ResolvePath(hostHome)
+	if err != nil {
+		return job, nil, fmt.Errorf("resolve Codex login path: %w", err)
+	}
+	job.DenyReadPaths = append(append([]string{}, job.DenyReadPaths...), filepath.Join(hostHome, "auth.json"))
+	upstream := s.Upstream
+	if upstream == "" {
+		upstream = "https://chatgpt.com/backend-api/codex"
+	}
+	job.Route = sandbox.Route{
+		Name: "codex", Upstream: upstream, Path: "/responses", EnvVar: "CODEX_PHANTOM",
+		Capture: []string{"/usr/bin/python3", "-I", "-c", `import json,sys; print(json.load(open(sys.argv[1]))["tokens"]["access_token"])`, filepath.Join(hostHome, "auth.json")},
+	}
+	homeDir, prefix := job.WorkDir, ".codex-home-"
+	if s.LogDir != "" {
+		label := filepath.Clean(s.Label)
+		if !filepath.IsAbs(s.LogDir) || !filepath.IsLocal(s.Label) || strings.TrimSpace(s.Label) != s.Label || strings.TrimSpace(label) != label {
+			return job, nil, fmt.Errorf("sandbox log directory must be absolute and label must be trimmed and local")
+		}
+		for component := range strings.SplitSeq(label, string(filepath.Separator)) {
+			if strings.HasPrefix(component, ".codex-run-v1-") {
+				return job, nil, fmt.Errorf("sandbox log label uses reserved prefix .codex-run-v1-")
+			}
+		}
+		homeDir, prefix = filepath.Join(s.LogDir, s.Label), ".codex-run-v1-"
+		if err := os.MkdirAll(homeDir, 0o700); err != nil {
+			return job, nil, fmt.Errorf("create sandbox log directory: %w", err)
+		}
+	}
+	home, err := os.MkdirTemp(homeDir, prefix)
+	if err != nil {
+		return job, nil, fmt.Errorf("create sandbox Codex home: %w", err)
+	}
+	cleanup := func() { _ = os.RemoveAll(home) }
+	if s.LogDir != "" {
+		job.WritePaths = append(append([]string{}, job.WritePaths...), home)
+		cleanup = func() {
+			if _, err := os.Stat(filepath.Join(home, "sessions")); os.IsNotExist(err) {
+				_ = os.RemoveAll(home)
+			}
+		}
+	}
+	const provider = `[model_providers.roborev-route]
+name = "roborev-route"
+env_key = "CODEX_PHANTOM"
+requires_openai_auth = false
+wire_api = "responses"
+`
+	err = os.WriteFile(filepath.Join(home, "config.toml"), []byte(provider), 0o600)
+	if err != nil {
+		cleanup()
+		return job, nil, err
+	}
+	if s.LogDir != "" {
+		// This string-only struct cannot produce a json.Marshal error.
+		metadata, _ := json.Marshal(struct {
+			Label string `json:"label"`
+		}{Label: filepath.ToSlash(filepath.Clean(s.Label))})
+		if err := os.WriteFile(filepath.Join(home, "roborev.json"), metadata, 0o600); err != nil {
+			cleanup()
+			return job, nil, err
+		}
+	}
+	job.Env = append(append([]string{}, job.Env...), "CODEX_HOME="+home)
+	return job, cleanup, nil
+}

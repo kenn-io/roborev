@@ -3,7 +3,7 @@ package tui
 import (
 	"bufio"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log"
@@ -22,7 +22,7 @@ const controlResponseTimeout = 3 * time.Second
 // socket from a previous crash and removes it. Returns an error if
 // the path exists but is not a socket (protecting regular files from
 // accidental deletion via a mistyped --control-socket).
-func removeStaleSocket(socketPath string) error {
+func removeStaleSocket(ctx context.Context, socketPath string) error {
 	fi, err := os.Lstat(socketPath)
 	if os.IsNotExist(err) {
 		return nil
@@ -36,7 +36,8 @@ func removeStaleSocket(socketPath string) error {
 		)
 	}
 	// It's a socket — try to connect to see if it's still live.
-	conn, dialErr := net.DialTimeout("unix", socketPath, 500*time.Millisecond)
+	dialer := net.Dialer{Timeout: 500 * time.Millisecond}
+	conn, dialErr := dialer.DialContext(ctx, "unix", socketPath)
 	if dialErr == nil {
 		conn.Close()
 		return fmt.Errorf(
@@ -87,7 +88,7 @@ func ensureSocketDir(dir string) error {
 }
 
 func startControlListener(
-	socketPath string, p *tea.Program,
+	ctx context.Context, socketPath string, p *tea.Program,
 ) (func(), error) {
 	// Ensure the parent directory exists for custom socket paths.
 	// Permission tightening is handled separately by ensureSocketDir
@@ -99,11 +100,11 @@ func startControlListener(
 	// Only remove an existing path if it is a stale Unix socket.
 	// Refusing to remove regular files prevents data loss from
 	// a mistyped --control-socket path.
-	if err := removeStaleSocket(socketPath); err != nil {
+	if err := removeStaleSocket(ctx, socketPath); err != nil {
 		return nil, err
 	}
 
-	ln, err := net.Listen("unix", socketPath)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("listen on %s: %w", socketPath, err)
 	}
@@ -114,7 +115,7 @@ func startControlListener(
 		return nil, fmt.Errorf("chmod socket: %w", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(ctx)
 
 	go acceptLoop(ctx, ln, p)
 
@@ -174,54 +175,18 @@ func handleControlConn(
 		return
 	}
 
-	resp := dispatchCommand(ctx, req, p)
-	writeResponse(conn, resp)
+	writeResponse(conn, sendViaProgram(ctx, p, req))
 }
 
-func dispatchCommand(
-	ctx context.Context, req controlRequest, p *tea.Program,
-) controlResponse {
-	isQuery, isMutation := isControlCommand(req.Command)
-
-	switch {
-	case isQuery:
-		return queryViaProgram(ctx, p, req)
-	case isMutation:
-		return mutateViaProgram(ctx, p, req)
-	default:
-		return controlResponse{
-			Error: fmt.Sprintf("unknown command: %s", req.Command),
-		}
-	}
-}
-
-// queryViaProgram sends a controlQueryMsg through the program and
-// waits for the Update handler to write the response. The control
-// listener is only started after the event loop is running (via the
-// ready channel in Run), so p.Send will not block here.
-func queryViaProgram(
+// sendViaProgram sends a controlMsg through the program and waits for the
+// Update handler to write the response. The control listener is only
+// started after the event loop is running (via the ready channel in Run),
+// so p.Send will not block here.
+func sendViaProgram(
 	ctx context.Context, p *tea.Program, req controlRequest,
 ) controlResponse {
 	respCh := make(chan controlResponse, 1)
-	p.Send(controlQueryMsg{req: req, respCh: respCh})
-
-	select {
-	case resp := <-respCh:
-		return resp
-	case <-ctx.Done():
-		return controlResponse{Error: "TUI is shutting down"}
-	case <-time.After(controlResponseTimeout):
-		return controlResponse{Error: "response timeout"}
-	}
-}
-
-// mutateViaProgram sends a controlMutationMsg through the program
-// and waits for the Update handler to write the response.
-func mutateViaProgram(
-	ctx context.Context, p *tea.Program, req controlRequest,
-) controlResponse {
-	respCh := make(chan controlResponse, 1)
-	p.Send(controlMutationMsg{req: req, respCh: respCh})
+	p.Send(controlMsg{req: req, respCh: respCh})
 
 	select {
 	case resp := <-respCh:

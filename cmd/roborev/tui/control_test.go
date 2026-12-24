@@ -15,13 +15,16 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/tui/helplayout"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // --- Unit tests for control types ---
 
 func TestViewKindString(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		v    viewKind
 		want string
@@ -32,6 +35,7 @@ func TestViewKindString(t *testing.T) {
 		{viewLog, "log"},
 		{viewFilter, "filter"},
 		{viewPatch, "patch"},
+		{viewRerunAgent, "rerun-agent"},
 		{viewKind(999), "unknown"},
 	}
 	for _, tt := range tests {
@@ -41,6 +45,7 @@ func TestViewKindString(t *testing.T) {
 }
 
 func TestParseViewKind(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		s    string
 		want viewKind
@@ -56,31 +61,10 @@ func TestParseViewKind(t *testing.T) {
 	}
 }
 
-func TestIsControlCommand(t *testing.T) {
-	tests := []struct {
-		cmd        string
-		wantQuery  bool
-		wantMutate bool
-	}{
-		{"get-state", true, false},
-		{"get-filter", true, false},
-		{"set-filter", false, true},
-		{"cancel-job", false, true},
-		{"quit", false, true},
-		{"bogus", false, false},
-	}
-	for _, tt := range tests {
-		isQ, isM := isControlCommand(tt.cmd)
-		assert.Equal(t, tt.wantQuery, isQ,
-			"isControlCommand(%q) query", tt.cmd)
-		assert.Equal(t, tt.wantMutate, isM,
-			"isControlCommand(%q) mutate", tt.cmd)
-	}
-}
-
 // --- Unit tests for query handlers ---
 
 func TestBuildStateResponse(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.jobs = []storage.ReviewJob{
 		makeJob(1, withRepoPath("/a")),
@@ -100,6 +84,7 @@ func TestBuildStateResponse(t *testing.T) {
 }
 
 func TestBuildFilterResponse(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.activeRepoFilter = []string{"/repo"}
 	m.activeBranchFilter = "main"
@@ -108,9 +93,26 @@ func TestBuildFilterResponse(t *testing.T) {
 
 	resp := m.buildFilterResponse()
 	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
+
+	raw, err := json.Marshal(resp.Data)
+	require.NoError(t, err)
+	var got struct {
+		RepoFilter   []string `json:"repo_filter"`
+		BranchFilter string   `json:"branch_filter"`
+		LockedRepo   bool     `json:"locked_repo"`
+		LockedBranch bool     `json:"locked_branch"`
+		FilterStack  []string `json:"filter_stack"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, []string{"/repo"}, got.RepoFilter)
+	assert.Equal(t, "main", got.BranchFilter)
+	assert.True(t, got.LockedRepo)
+	assert.False(t, got.LockedBranch)
+	assert.Equal(t, []string{"repo", "branch"}, got.FilterStack)
 }
 
 func TestBuildJobsResponse(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.jobs = []storage.ReviewJob{
 		makeJob(1, withAgent("claude-code"), withRepoPath("/r")),
@@ -127,6 +129,7 @@ func TestBuildJobsResponse(t *testing.T) {
 }
 
 func TestBuildSelectedResponse_NoSelection(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.selectedIdx = -1
 
@@ -137,6 +140,7 @@ func TestBuildSelectedResponse_NoSelection(t *testing.T) {
 }
 
 func TestBuildSelectedResponse_WithSelection(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.jobs = []storage.ReviewJob{
 		makeJob(42, withAgent("codex"), withClosed(new(false))),
@@ -155,6 +159,7 @@ func TestBuildSelectedResponse_WithSelection(t *testing.T) {
 // --- Unit tests for mutation handlers ---
 
 func TestHandleCtrlSetFilter(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	repo := "/test/repo"
 	branch := "feature"
@@ -170,68 +175,47 @@ func TestHandleCtrlSetFilter(t *testing.T) {
 	assert.Equal(t, -1, updated.selectedIdx)
 }
 
+// A repo filter given as a display name resolves through repoNames (from
+// /api/repos) to every root path with that name, even when no job on the
+// current page belongs to it.
 func TestHandleCtrlSetFilter_DisplayName(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.repoNames = map[string][]string{
-		"msgvault": {"/home/user/projects/msgvault"},
-		"roborev":  {"/home/user/projects/roborev"},
-	}
-
-	params, _ := json.Marshal(map[string]string{
-		"repo": "msgvault",
-	})
-	updated, resp, _ := m.handleCtrlSetFilter(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	assert.Equal(t, []string{"/home/user/projects/msgvault"},
-		updated.activeRepoFilter,
-		"display name should resolve to root path")
-}
-
-func TestHandleCtrlSetFilter_DisplayNameMultiplePaths(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.repoNames = map[string][]string{
-		"backend": {
-			"/home/user/work/backend",
-			"/home/user/oss/backend",
+	t.Parallel()
+	tests := []struct {
+		name string
+		jobs []storage.ReviewJob
+		repo string
+		want []string
+	}{
+		{name: "single path", repo: "msgvault", want: []string{"/home/user/projects/msgvault"}},
+		{name: "multiple paths", repo: "backend", want: []string{"/home/user/work/backend", "/home/user/oss/backend"}},
+		{
+			name: "not in current jobs",
+			jobs: []storage.ReviewJob{makeJob(1, withRepoPath("/home/user/projects/roborev"))},
+			repo: "msgvault",
+			want: []string{"/home/user/projects/msgvault"},
 		},
-		"roborev": {"/home/user/projects/roborev"},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(testEndpoint, withExternalIODisabled())
+			m.jobs = tt.jobs
+			m.repoNames = map[string][]string{
+				"msgvault": {"/home/user/projects/msgvault"},
+				"roborev":  {"/home/user/projects/roborev"},
+				"backend":  {"/home/user/work/backend", "/home/user/oss/backend"},
+			}
 
-	params, _ := json.Marshal(map[string]string{
-		"repo": "backend",
-	})
-	updated, resp, _ := m.handleCtrlSetFilter(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	assert.Len(t, updated.activeRepoFilter, 2,
-		"display name matching multiple repos should return all paths")
-	assert.ElementsMatch(t,
-		[]string{"/home/user/work/backend", "/home/user/oss/backend"},
-		updated.activeRepoFilter)
-}
-
-func TestHandleCtrlSetFilter_DisplayNameNotInJobs(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	// Simulate: jobs are loaded for "roborev" but "msgvault" has no
-	// visible jobs. repoNames (from /api/repos) knows about both.
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRepoPath("/home/user/projects/roborev")),
+			params, _ := json.Marshal(map[string]string{"repo": tt.repo})
+			updated, resp, _ := m.handleCtrlSetFilter(params)
+			require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
+			assert.ElementsMatch(t, tt.want, updated.activeRepoFilter)
+		})
 	}
-	m.repoNames = map[string][]string{
-		"msgvault": {"/home/user/projects/msgvault"},
-		"roborev":  {"/home/user/projects/roborev"},
-	}
-
-	params, _ := json.Marshal(map[string]string{
-		"repo": "msgvault",
-	})
-	updated, resp, _ := m.handleCtrlSetFilter(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	assert.Equal(t, []string{"/home/user/projects/msgvault"},
-		updated.activeRepoFilter,
-		"should resolve repos not in current job page")
 }
 
 func TestRepoNamesNotClobberedByBranchFilteredModal(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	// Simulate init fetch: repoNames knows both repos.
 	m.repoNames = map[string][]string{
@@ -267,6 +251,7 @@ func TestRepoNamesNotClobberedByBranchFilteredModal(t *testing.T) {
 }
 
 func TestFetchRepos_BranchNoneIsUnfiltered(t *testing.T) {
+	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
 			// Verify branch key is absent (not just empty).
@@ -295,6 +280,7 @@ func TestFetchRepos_BranchNoneIsUnfiltered(t *testing.T) {
 }
 
 func TestRepoNamesRefreshedByUnfilteredModal(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.repoNames = map[string][]string{
 		"roborev": {"/home/user/projects/roborev"},
@@ -318,6 +304,7 @@ func TestRepoNamesRefreshedByUnfilteredModal(t *testing.T) {
 }
 
 func TestSetFilterFallbackWhenRepoNamesEmpty(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	// Simulate startup fetch failure: repoNames is nil.
 	m.repoNames = nil
@@ -331,6 +318,7 @@ func TestSetFilterFallbackWhenRepoNamesEmpty(t *testing.T) {
 }
 
 func TestHandleCtrlSetFilter_LockedRepo(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.lockedRepoFilter = true
 
@@ -340,16 +328,8 @@ func TestHandleCtrlSetFilter_LockedRepo(t *testing.T) {
 	assert.NotEmpty(t, resp.Error)
 }
 
-func TestHandleCtrlSetFilter_LockedBranch(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.lockedBranchFilter = true
-
-	params, _ := json.Marshal(map[string]string{"branch": "main"})
-	_, resp, _ := m.handleCtrlSetFilter(params)
-	require.False(t, resp.OK, "expected error for locked branch filter")
-}
-
 func TestHandleCtrlSetFilter_LockedBranchNoRepoMutation(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.lockedBranchFilter = true
 	m.activeRepoFilter = []string{"/original"}
@@ -366,6 +346,7 @@ func TestHandleCtrlSetFilter_LockedBranchNoRepoMutation(t *testing.T) {
 }
 
 func TestHandleCtrlSetFilter_ClearRepo(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.activeRepoFilter = []string{"/old"}
 	m.filterStack = []string{"repo"}
@@ -378,6 +359,7 @@ func TestHandleCtrlSetFilter_ClearRepo(t *testing.T) {
 }
 
 func TestHandleCtrlClearFilter(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.activeRepoFilter = []string{"/repo"}
 	m.activeBranchFilter = "main"
@@ -393,6 +375,7 @@ func TestHandleCtrlClearFilter(t *testing.T) {
 }
 
 func TestHandleCtrlClearFilter_LockedBranchNoRepoMutation(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.lockedBranchFilter = true
 	m.activeRepoFilter = []string{"/repo"}
@@ -414,6 +397,7 @@ func TestHandleCtrlClearFilter_LockedBranchNoRepoMutation(t *testing.T) {
 }
 
 func TestHandleCtrlSetHideClosed(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.hideClosed = false
 
@@ -424,6 +408,7 @@ func TestHandleCtrlSetHideClosed(t *testing.T) {
 }
 
 func TestHandleCtrlSelectJob(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.jobs = []storage.ReviewJob{
 		makeJob(10), makeJob(20), makeJob(30),
@@ -437,6 +422,7 @@ func TestHandleCtrlSelectJob(t *testing.T) {
 }
 
 func TestHandleCtrlSelectJob_NotFound(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.jobs = []storage.ReviewJob{makeJob(1)}
 
@@ -446,6 +432,7 @@ func TestHandleCtrlSelectJob_NotFound(t *testing.T) {
 }
 
 func TestHandleCtrlSelectJob_HiddenByFilter(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.jobs = []storage.ReviewJob{
 		makeJob(10, withRepoPath("/visible")),
@@ -459,6 +446,7 @@ func TestHandleCtrlSelectJob_HiddenByFilter(t *testing.T) {
 }
 
 func TestHandleCtrlSelectJob_HiddenByClosed(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.hideClosed = true
 	m.jobs = []storage.ReviewJob{
@@ -472,8 +460,9 @@ func TestHandleCtrlSelectJob_HiddenByClosed(t *testing.T) {
 }
 
 func TestHandleCtrlSetView(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
+	m.currentView = viewTasks
 
 	params, _ := json.Marshal(map[string]string{"view": "queue"})
 	updated, resp, _ := m.handleCtrlSetView(params)
@@ -482,6 +471,7 @@ func TestHandleCtrlSetView(t *testing.T) {
 }
 
 func TestHandleCtrlSetView_Invalid(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 
 	params, _ := json.Marshal(map[string]string{"view": "review"})
@@ -490,6 +480,7 @@ func TestHandleCtrlSetView_Invalid(t *testing.T) {
 }
 
 func TestHandleCtrlSetView_TasksDisabled(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.tasksEnabled = false
 
@@ -500,6 +491,7 @@ func TestHandleCtrlSetView_TasksDisabled(t *testing.T) {
 }
 
 func TestHandleCtrlCloseReview(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	closed := false
 	m.jobs = []storage.ReviewJob{
@@ -516,32 +508,8 @@ func TestHandleCtrlCloseReview(t *testing.T) {
 	assert.NotNil(t, cmd, "expected non-nil cmd for close operation")
 }
 
-func TestHandleCtrlCloseReview_NonSelectedNoReflow(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.hideClosed = true
-	closed := false
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withClosed(new(false))),
-		makeJob(2, withClosed(&closed)),
-		makeJob(3, withClosed(new(false))),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-
-	// Close job 2, which is not the selected job
-	params, _ := json.Marshal(map[string]any{
-		"job_id": int64(2),
-		"closed": true,
-	})
-	updated, resp, _ := m.handleCtrlCloseReview(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	assert.EqualValues(t, 1, updated.selectedJobID,
-		"selection should remain on job 1")
-	assert.Equal(t, 0, updated.selectedIdx,
-		"selectedIdx should remain 0")
-}
-
 func TestHandleCtrlCloseReview_NoReview(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.jobs = []storage.ReviewJob{
 		makeJob(5, withStatus(storage.JobStatusRunning)),
@@ -552,58 +520,8 @@ func TestHandleCtrlCloseReview_NoReview(t *testing.T) {
 	require.False(t, resp.OK, "expected error for job without review")
 }
 
-func TestHandleCtrlCloseReview_ClearsSelectionWhenNoneVisible(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.hideClosed = true
-	// Only one visible job — closing it leaves no visible jobs.
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withClosed(new(false))),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-
-	params, _ := json.Marshal(map[string]any{
-		"job_id": int64(1),
-		"closed": true,
-	})
-	updated, resp, _ := m.handleCtrlCloseReview(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	assert.Equal(t, -1, updated.selectedIdx,
-		"selectedIdx should be cleared when no visible jobs remain")
-	assert.EqualValues(t, 0, updated.selectedJobID,
-		"selectedJobID should be cleared when no visible jobs remain")
-}
-
-func TestHandleCtrlCloseReview_RollbackRestoresSelection(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.hideClosed = true
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withClosed(new(false))),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-
-	params, _ := json.Marshal(map[string]any{
-		"job_id": int64(1),
-		"closed": true,
-	})
-	updated, resp, cmd := m.handleCtrlCloseReview(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	// Selection was cleared (no visible jobs remain).
-	require.Equal(t, -1, updated.selectedIdx)
-
-	// Simulate server failure — the result handler should
-	// restore job state and reselect the original job.
-	msg := cmd()
-	result, _ := updated.handleClosedResultMsg(msg.(closedResultMsg))
-	restored := result.(model)
-	assert.EqualValues(t, 1, restored.selectedJobID,
-		"selection should be restored to original job on rollback")
-	assert.Equal(t, 0, restored.selectedIdx,
-		"selectedIdx should point to the restored job")
-}
-
 func TestHandleCtrlCancelJob(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.jobs = []storage.ReviewJob{
 		makeJob(7, withStatus(storage.JobStatusRunning)),
@@ -616,74 +534,8 @@ func TestHandleCtrlCancelJob(t *testing.T) {
 	assert.Equal(t, storage.JobStatusCanceled, updated.jobs[0].Status)
 }
 
-func TestHandleCtrlCancelJob_NonSelectedNoReflow(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.hideClosed = true
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withClosed(new(false))),
-		makeJob(2, withStatus(storage.JobStatusRunning)),
-		makeJob(3, withClosed(new(false))),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-
-	// Cancel job 2, which is not the selected job
-	params, _ := json.Marshal(map[string]int64{"job_id": 2})
-	updated, resp, _ := m.handleCtrlCancelJob(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	assert.EqualValues(t, 1, updated.selectedJobID,
-		"selection should remain on job 1")
-	assert.Equal(t, 0, updated.selectedIdx,
-		"selectedIdx should remain 0")
-}
-
-func TestHandleCtrlCancelJob_ClearsSelectionWhenNoneVisible(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.hideClosed = true
-	// Only one visible job — canceling it hides it under hideClosed.
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withStatus(storage.JobStatusRunning)),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-
-	params, _ := json.Marshal(map[string]int64{"job_id": 1})
-	updated, resp, _ := m.handleCtrlCancelJob(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	assert.Equal(t, -1, updated.selectedIdx,
-		"selectedIdx should be cleared when no visible jobs remain")
-	assert.EqualValues(t, 0, updated.selectedJobID,
-		"selectedJobID should be cleared when no visible jobs remain")
-}
-
-func TestHandleCtrlCancelJob_RollbackRestoresSelection(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.hideClosed = true
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withStatus(storage.JobStatusRunning)),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-
-	params, _ := json.Marshal(map[string]int64{"job_id": 1})
-	updated, resp, cmd := m.handleCtrlCancelJob(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	require.Equal(t, -1, updated.selectedIdx)
-
-	// Simulate server failure — the result handler should
-	// restore status and reselect the original job.
-	msg := cmd()
-	result, _ := updated.handleCancelResultMsg(msg.(cancelResultMsg))
-	restored := result.(model)
-	assert.Equal(t, storage.JobStatusRunning, restored.jobs[0].Status,
-		"status should be rolled back")
-	assert.EqualValues(t, 1, restored.selectedJobID,
-		"selection should be restored on rollback")
-	assert.Equal(t, 0, restored.selectedIdx,
-		"selectedIdx should point to the restored job")
-}
-
 func TestHandleCtrlCancelJob_WrongStatus(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.jobs = []storage.ReviewJob{
 		makeJob(7, withStatus(storage.JobStatusDone)),
@@ -694,53 +546,143 @@ func TestHandleCtrlCancelJob_WrongStatus(t *testing.T) {
 	require.False(t, resp.OK, "expected error for non-cancellable job")
 }
 
-func TestHandleCancelKey_ClearsSelectionWhenNoneVisible(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.hideClosed = true
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withStatus(storage.JobStatusRunning)),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-
-	result, cmd := m.handleCancelKey()
-	updated := result.(model)
-	assert.Equal(t, storage.JobStatusCanceled, updated.jobs[0].Status)
-	assert.Equal(t, -1, updated.selectedIdx,
-		"selectedIdx should be cleared when no visible jobs remain")
-	assert.EqualValues(t, 0, updated.selectedJobID,
-		"selectedJobID should be cleared")
-	assert.NotNil(t, cmd, "expected non-nil cmd for cancel")
+// hideJobActions close or cancel a job, which hides it under hideClosed,
+// through the control socket and the cancel key.
+var hideJobActions = []struct {
+	name string
+	job  func(id int64) storage.ReviewJob // a job the action hides
+	// act hides jobID; selectedOnly actions act on the selection instead.
+	act          func(t *testing.T, m model, jobID int64) (model, tea.Cmd)
+	selectedOnly bool
+	rollback     func(m model, msg tea.Msg) model
+	// wantStatus is the job status after the action, before any rollback.
+	wantStatus storage.JobStatus
+}{
+	{
+		name: "control close",
+		job:  func(id int64) storage.ReviewJob { return makeJob(id, withClosed(new(false))) },
+		act: func(t *testing.T, m model, jobID int64) (model, tea.Cmd) {
+			params, err := json.Marshal(map[string]any{"job_id": jobID, "closed": true})
+			require.NoError(t, err)
+			updated, resp, cmd := m.handleCtrlCloseReview(params)
+			require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
+			return updated, cmd
+		},
+		rollback: func(m model, msg tea.Msg) model {
+			result, _ := m.handleClosedResultMsg(msg.(closedResultMsg))
+			return result.(model)
+		},
+	},
+	{
+		name: "control cancel",
+		job:  func(id int64) storage.ReviewJob { return makeJob(id, withStatus(storage.JobStatusRunning)) },
+		act: func(t *testing.T, m model, jobID int64) (model, tea.Cmd) {
+			params, err := json.Marshal(map[string]int64{"job_id": jobID})
+			require.NoError(t, err)
+			updated, resp, cmd := m.handleCtrlCancelJob(params)
+			require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
+			return updated, cmd
+		},
+		rollback: func(m model, msg tea.Msg) model {
+			result, _ := m.handleCancelResultMsg(msg.(cancelResultMsg))
+			return result.(model)
+		},
+		wantStatus: storage.JobStatusCanceled,
+	},
+	{
+		name: "cancel key",
+		job:  func(id int64) storage.ReviewJob { return makeJob(id, withStatus(storage.JobStatusRunning)) },
+		act: func(t *testing.T, m model, _ int64) (model, tea.Cmd) {
+			m.currentView = viewQueue
+			result, cmd := m.handleCancelKey()
+			return result.(model), cmd
+		},
+		selectedOnly: true,
+		rollback: func(m model, msg tea.Msg) model {
+			result, _ := m.handleCancelResultMsg(msg.(cancelResultMsg))
+			return result.(model)
+		},
+		wantStatus: storage.JobStatusCanceled,
+	},
 }
 
-func TestHandleCancelKey_RollbackRestoresSelection(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.hideClosed = true
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withStatus(storage.JobStatusRunning)),
+func TestHideJobActionNonSelectedNoReflow(t *testing.T) {
+	t.Parallel()
+	for _, action := range hideJobActions {
+		if action.selectedOnly {
+			continue
+		}
+		t.Run(action.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(testEndpoint, withExternalIODisabled())
+			m.hideClosed = true
+			m.jobs = []storage.ReviewJob{
+				makeJob(1, withClosed(new(false))),
+				action.job(2),
+				makeJob(3, withClosed(new(false))),
+			}
+			m.selectedIdx, m.selectedJobID = 0, 1
+
+			updated, _ := action.act(t, m, 2)
+			assert.EqualValues(t, 1, updated.selectedJobID, "selection should remain on job 1")
+			assert.Equal(t, 0, updated.selectedIdx, "selectedIdx should remain 0")
+		})
 	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
+}
 
-	result, cmd := m.handleCancelKey()
-	updated := result.(model)
-	require.Equal(t, -1, updated.selectedIdx)
+func TestHideJobActionClearsSelectionWhenNoneVisible(t *testing.T) {
+	t.Parallel()
+	for _, action := range hideJobActions {
+		t.Run(action.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(testEndpoint, withExternalIODisabled())
+			m.hideClosed = true
+			// Only one visible job: hiding it leaves no visible jobs.
+			m.jobs = []storage.ReviewJob{action.job(1)}
+			m.selectedIdx, m.selectedJobID = 0, 1
 
-	// Simulate server failure.
-	msg := cmd()
-	rollback, _ := updated.handleCancelResultMsg(msg.(cancelResultMsg))
-	restored := rollback.(model)
-	assert.Equal(t, storage.JobStatusRunning, restored.jobs[0].Status,
-		"status should be rolled back")
-	assert.EqualValues(t, 1, restored.selectedJobID,
-		"selection should be restored on rollback")
-	assert.Equal(t, 0, restored.selectedIdx,
-		"selectedIdx should point to the restored job")
+			updated, cmd := action.act(t, m, 1)
+			assert.NotNil(t, cmd)
+			if action.wantStatus != "" {
+				assert.Equal(t, action.wantStatus, updated.jobs[0].Status)
+			}
+			assert.Equal(t, -1, updated.selectedIdx,
+				"selectedIdx should be cleared when no visible jobs remain")
+			assert.EqualValues(t, 0, updated.selectedJobID,
+				"selectedJobID should be cleared when no visible jobs remain")
+		})
+	}
+}
+
+func TestHideJobActionRollbackRestoresSelection(t *testing.T) {
+	t.Parallel()
+	for _, action := range hideJobActions {
+		t.Run(action.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(testEndpoint, withExternalIODisabled())
+			m.hideClosed = true
+			original := action.job(1)
+			m.jobs = []storage.ReviewJob{original}
+			m.selectedIdx, m.selectedJobID = 0, 1
+
+			updated, cmd := action.act(t, m, 1)
+			require.Equal(t, -1, updated.selectedIdx)
+
+			// The daemon is unreachable, so the result handler rolls back
+			// the job state and reselects the original job.
+			restored := action.rollback(updated, cmd())
+			assert.Equal(t, original.Status, restored.jobs[0].Status,
+				"status should be rolled back")
+			assert.EqualValues(t, 1, restored.selectedJobID,
+				"selection should be restored on rollback")
+			assert.Equal(t, 0, restored.selectedIdx,
+				"selectedIdx should point to the restored job")
+		})
+	}
 }
 
 func TestHandleCtrlRerunJob(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.jobs = []storage.ReviewJob{
 		makeJob(8, withStatus(storage.JobStatusFailed)),
@@ -754,6 +696,7 @@ func TestHandleCtrlRerunJob(t *testing.T) {
 }
 
 func TestHandleCtrlRerunJob_ClearsClosedAndVerdict(t *testing.T) {
+	t.Parallel()
 	verdict := "FAIL"
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.hideClosed = true
@@ -781,6 +724,7 @@ func TestHandleCtrlRerunJob_ClearsClosedAndVerdict(t *testing.T) {
 }
 
 func TestHandleCtrlRerunJob_WrongStatus(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.jobs = []storage.ReviewJob{
 		makeJob(8, withStatus(storage.JobStatusRunning)),
@@ -792,6 +736,7 @@ func TestHandleCtrlRerunJob_WrongStatus(t *testing.T) {
 }
 
 func TestHandleRerunKey_ClearsClosedAndVerdict(t *testing.T) {
+	t.Parallel()
 	verdict := "FAIL"
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
@@ -817,7 +762,25 @@ func TestHandleRerunKey_ClearsClosedAndVerdict(t *testing.T) {
 		"rerun job should be visible with hideClosed")
 }
 
+// A skipped job had nothing to review. It has no review to close, so the
+// hide-closed view hides it, and r reruns it after the exclusions change.
+func TestSkippedJobHiddenAndRerunnable(t *testing.T) {
+	t.Parallel()
+	m := newModel(testEndpoint, withExternalIODisabled())
+	m.currentView = viewQueue
+	m.hideClosed = true
+	m.jobs = []storage.ReviewJob{makeJob(11, withStatus(storage.JobStatusSkipped))}
+	m.selectedIdx = 0
+	m.selectedJobID = 11
+	assert.False(t, m.isJobVisible(m.jobs[0]), "skipped jobs have no review to resolve")
+
+	result, _ := m.handleRerunKey()
+
+	assert.Equal(t, storage.JobStatusQueued, result.(model).jobs[0].Status)
+}
+
 func TestRerunResultMsg_RestoresClosedOnFailure(t *testing.T) {
+	t.Parallel()
 	verdict := "FAIL"
 	closed := true
 	m := newModel(testEndpoint, withExternalIODisabled())
@@ -846,15 +809,20 @@ func TestRerunResultMsg_RestoresClosedOnFailure(t *testing.T) {
 }
 
 func TestHandleCtrlQuit(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
+	respCh := make(chan controlResponse, 1)
 
-	updated, resp, cmd := m.handleCtrlQuit()
-	assert.True(t, resp.OK, "expected OK response")
-	assert.NotNil(t, cmd, "expected non-nil cmd (tea.Quit)")
-	_ = updated
+	_, cmd := m.handleControlMsg(controlMsg{
+		req: controlRequest{Command: "quit"}, respCh: respCh,
+	})
+	assert.True(t, (<-respCh).OK, "expected OK response")
+	require.NotNil(t, cmd, "expected tea.Quit")
+	assert.IsType(t, tea.QuitMsg{}, cmd())
 }
 
 func TestNoQuit_QKeyInQueueView(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled(), withNoQuit())
 	m.currentView = viewQueue
 
@@ -866,6 +834,7 @@ func TestNoQuit_QKeyInQueueView(t *testing.T) {
 }
 
 func TestNoQuit_CtrlCStillQuits(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled(), withNoQuit())
 	m.currentView = viewQueue
 
@@ -875,9 +844,12 @@ func TestNoQuit_CtrlCStillQuits(t *testing.T) {
 }
 
 func TestNoQuit_QStillClosesModal(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled(), withNoQuit())
 	m.currentView = viewReview
-	m.currentReview = &storage.Review{Agent: "test", Output: "test"}
+	m.currentReview = &storage.Review{
+		VerdictBool: testutil.ReviewFixtureVerdict("test"), Agent: "test", Output: "test",
+	}
 
 	result, _ := m.Update(keyPressMsg('q'))
 	updated := result.(model)
@@ -886,16 +858,17 @@ func TestNoQuit_QStillClosesModal(t *testing.T) {
 }
 
 func TestNoQuit_QueueHelpOmitsQuit(t *testing.T) {
+	t.Parallel()
 	normal := newModel(testEndpoint, withExternalIODisabled())
 	noQuit := newModel(testEndpoint, withExternalIODisabled(), withNoQuit())
 
 	normalRows := normal.queueHelpRows()
 	noQuitRows := noQuit.queueHelpRows()
 
-	hasQuit := func(rows [][]helpItem) bool {
+	hasQuit := func(rows [][]helplayout.HelpItem) bool {
 		for _, row := range rows {
 			for _, item := range row {
-				if item.key == "q" {
+				if item.Key == "q" {
 					return true
 				}
 			}
@@ -910,6 +883,7 @@ func TestNoQuit_QueueHelpOmitsQuit(t *testing.T) {
 }
 
 func TestNoQuit_HelpViewOmitsQuit(t *testing.T) {
+	t.Parallel()
 	normal := helpLines(true, false)
 	noQuit := helpLines(true, true)
 
@@ -929,6 +903,7 @@ func TestNoQuit_HelpViewOmitsQuit(t *testing.T) {
 }
 
 func TestNoQuit_TasksEmptyHelpOmitsQuit(t *testing.T) {
+	t.Parallel()
 	normal := newModel(testEndpoint, withExternalIODisabled())
 	normal.currentView = viewTasks
 	normal.tasksEnabled = true
@@ -939,8 +914,8 @@ func TestNoQuit_TasksEmptyHelpOmitsQuit(t *testing.T) {
 	noQuitM.tasksEnabled = true
 	noQuitM.fixJobs = nil
 
-	normalOut := stripTestANSI(normal.renderTasksView())
-	noQuitOut := stripTestANSI(noQuitM.renderTasksView())
+	normalOut := stripANSI(normal.renderTasksView())
+	noQuitOut := stripANSI(noQuitM.renderTasksView())
 
 	assert.Contains(t, normalOut, "quit",
 		"normal tasks empty view should show quit")
@@ -950,56 +925,48 @@ func TestNoQuit_TasksEmptyHelpOmitsQuit(t *testing.T) {
 
 // --- Control message routing through Update() ---
 
-func TestUpdateRoutesControlQuery(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.jobs = []storage.ReviewJob{makeJob(1)}
+func TestUpdateRoutesControlMsg(t *testing.T) {
+	t.Parallel()
+	params, err := json.Marshal(map[string]int64{"job_id": 2})
+	require.NoError(t, err)
 
-	respCh := make(chan controlResponse, 1)
-	msg := controlQueryMsg{
-		req:    controlRequest{Command: "get-state"},
-		respCh: respCh,
+	tests := []struct {
+		name         string
+		req          controlRequest
+		wantErr      string
+		wantSelected int64
+	}{
+		{"query", controlRequest{Command: "get-state"}, "", 0},
+		{"mutation", controlRequest{Command: "select-job", Params: params}, "", 2},
+		{"unknown", controlRequest{Command: "bogus"}, "unknown command: bogus", 0},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(testEndpoint, withExternalIODisabled())
+			m.jobs = []storage.ReviewJob{makeJob(1), makeJob(2)}
+			respCh := make(chan controlResponse, 1)
 
-	updated, _ := m.Update(msg)
-	_, ok := updated.(model)
-	require.True(t, ok, "Update returned %T, want model", updated)
+			updated, _ := m.Update(controlMsg{req: tt.req, respCh: respCh})
+			um, ok := updated.(model)
+			require.True(t, ok, "Update returned %T, want model", updated)
+			assert.Equal(t, tt.wantSelected, um.selectedJobID)
 
-	select {
-	case resp := <-respCh:
-		assert.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	default:
-		require.Fail(t, "no response received on channel")
-	}
-}
-
-func TestUpdateRoutesControlMutation(t *testing.T) {
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.jobs = []storage.ReviewJob{makeJob(1), makeJob(2)}
-
-	params, _ := json.Marshal(map[string]int64{"job_id": 2})
-	respCh := make(chan controlResponse, 1)
-	msg := controlMutationMsg{
-		req: controlRequest{
-			Command: "select-job", Params: params,
-		},
-		respCh: respCh,
-	}
-
-	updated, _ := m.Update(msg)
-	um := updated.(model)
-	assert.EqualValues(t, 2, um.selectedJobID)
-
-	select {
-	case resp := <-respCh:
-		assert.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	default:
-		require.Fail(t, "no response received on channel")
+			select {
+			case resp := <-respCh:
+				assert.Equal(t, tt.wantErr, resp.Error)
+				assert.Equal(t, tt.wantErr == "", resp.OK)
+			default:
+				require.Fail(t, "no response received on channel")
+			}
+		})
 	}
 }
 
 // --- Integration test with real Unix socket ---
 
 func TestControlSocketRoundtrip(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	socketPath := filepath.Join(tmpDir, "test.sock")
 
@@ -1007,32 +974,26 @@ func TestControlSocketRoundtrip(t *testing.T) {
 
 	m := newModel(testEndpointFromURL(ts.URL), withExternalIODisabled())
 
-	// Provide a pipe for stdin so the program doesn't block on TTY.
-	r, w, _ := os.Pipe()
+	// Commands arrive through the control socket, so no terminal reader is needed.
 	p := tea.NewProgram(m,
 		tea.WithoutRenderer(),
-		tea.WithInput(r),
+		tea.WithInput(nil),
 	)
 	runDone := make(chan struct{})
 	go func() { _, _ = p.Run(); close(runDone) }()
 	t.Cleanup(func() {
-		// Close the write end first so bubbletea's readLoop sees EOF,
-		// then Kill and wait for Run to return.
-		w.Close()
 		p.Kill()
 		<-runDone
-		// Deliberately do not close the read end. Bubbletea's input
-		// read goroutine (via cancelreader) may still call os.File.Fd()
-		// on r after Run returns, and on macOS the kqueue cancelreader
-		// races with os.File.Close(). The OS reclaims the fd at process
-		// exit; leaking it for this short-lived test is harmless.
 	})
 
-	// Give the program time to complete Init() and reach its
-	// steady-state event loop.
-	time.Sleep(500 * time.Millisecond)
+	// Wait for the first Update, the signal Run uses before it starts
+	// the control listener.
+	select {
+	case <-m.ready:
+	case <-runDone:
+	}
 
-	cleanup, err := startControlListener(socketPath, p)
+	cleanup, err := startControlListener(t.Context(), socketPath, p)
 	require.NoError(t, err, "startControlListener")
 	t.Cleanup(cleanup)
 
@@ -1062,6 +1023,7 @@ func TestControlSocketRoundtrip(t *testing.T) {
 	resp = sendControlCommand(t, socketPath,
 		`{"command":"nope"}`)
 	assert.False(t, resp.OK, "expected error for unknown command")
+	assert.Equal(t, "unknown command: nope", resp.Error)
 }
 
 // controlTestServer returns an httptest.Server that handles all
@@ -1094,12 +1056,13 @@ func controlTestServer(t *testing.T) *httptest.Server {
 }
 
 func TestControlSocketInvalidJSON(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	socketPath := filepath.Join(tmpDir, "test.sock")
 
 	// Invalid JSON is rejected at the socket handler level before
 	// Program.Send(), so no real HTTP server needed.
-	cleanup, err := startControlListener(
+	cleanup, err := startControlListener(t.Context(),
 		socketPath, newTestProgram(t),
 	)
 	require.NoError(t, err, "startControlListener")
@@ -1109,64 +1072,61 @@ func TestControlSocketInvalidJSON(t *testing.T) {
 	assert.False(t, resp.OK, "expected error for invalid JSON")
 }
 
-// newTestProgram creates a tea.Program backed by a mock HTTP server
-// so that Init() commands complete quickly.
+// newTestProgram creates a tea.Program for listener-only tests. Callers do
+// not wait for the event loop before sending input.
 func newTestProgram(t *testing.T) *tea.Program {
 	t.Helper()
-	ts := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			json.NewEncoder(w).Encode(map[string]any{})
-		},
-	))
-	t.Cleanup(ts.Close)
-	m := newModel(testEndpointFromURL(ts.URL), withExternalIODisabled())
-	p := tea.NewProgram(m, tea.WithoutRenderer())
-	go func() { _, _ = p.Run() }()
-	t.Cleanup(func() { p.Kill() })
-	time.Sleep(100 * time.Millisecond)
-	return p
+	return tea.NewProgram(
+		newModel(testEndpoint, withExternalIODisabled()),
+		tea.WithoutRenderer(),
+	)
 }
 
 // --- Stale socket safety tests ---
 
 func TestRemoveStaleSocket_NonexistentPath(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "nosuch.sock")
-	assert.NoError(t, removeStaleSocket(path))
+	assert.NoError(t, removeStaleSocket(t.Context(), path))
 }
 
 func TestRemoveStaleSocket_RegularFileRefused(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "file.txt")
 	require.NoError(t, os.WriteFile(path, []byte("data"), 0o600))
 
-	err := removeStaleSocket(path)
+	err := removeStaleSocket(t.Context(), path)
 	require.Error(t, err, "expected error for regular file")
 	assert.FileExists(t, path, "regular file should not be deleted")
 }
 
 func TestRemoveStaleSocket_StaleSocketRemoved(t *testing.T) {
+	t.Parallel()
 	// Use a short path to stay within the Unix socket length limit.
 	path := shortSocketPath(t, "stale")
-	ln, err := net.Listen("unix", path)
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", path)
 	require.NoError(t, err)
 	ln.Close()
 
-	require.NoError(t, removeStaleSocket(path),
+	require.NoError(t, removeStaleSocket(t.Context(), path),
 		"expected stale socket to be removed")
 	assert.NoFileExists(t, path, "stale socket should be removed")
 }
 
 func TestRemoveStaleSocket_LiveSocketRefused(t *testing.T) {
+	t.Parallel()
 	path := shortSocketPath(t, "live")
-	ln, err := net.Listen("unix", path)
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", path)
 	require.NoError(t, err)
 	defer ln.Close()
 
-	err = removeStaleSocket(path)
+	err = removeStaleSocket(t.Context(), path)
 	require.Error(t, err, "expected error for live socket")
 	assert.FileExists(t, path, "live socket should not be deleted")
 }
 
 func TestEnsureSocketDir_CreatesParentDir(t *testing.T) {
+	t.Parallel()
 	base := shortSocketPath(t, "dir")
 	// Remove the file shortSocketPath created, use it as a subdir.
 	os.Remove(base)
@@ -1184,12 +1144,13 @@ func TestEnsureSocketDir_CreatesParentDir(t *testing.T) {
 }
 
 func TestStartControlListener_CreatesCustomParentDir(t *testing.T) {
+	t.Parallel()
 	base := shortSocketPath(t, "cust")
 	os.Remove(base)
 	socketPath := filepath.Join(base, "sub", "t.sock")
 	t.Cleanup(func() { os.RemoveAll(base) })
 
-	cleanup, err := startControlListener(
+	cleanup, err := startControlListener(t.Context(),
 		socketPath, newTestProgram(t),
 	)
 	require.NoError(t, err,
@@ -1212,7 +1173,7 @@ func shortSocketPath(t *testing.T, prefix string) string {
 
 // --- Runtime metadata tests ---
 
-func TestTUIRuntimeWriteAndRead(t *testing.T) {
+func TestTUIRuntimeWriteAndRead(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1233,7 +1194,7 @@ func TestTUIRuntimeWriteAndRead(t *testing.T) {
 	assert.Equal(info.SocketPath, runtimes[0].SocketPath)
 }
 
-func TestCleanupStaleTUIRuntimes(t *testing.T) {
+func TestCleanupStaleTUIRuntimes(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1241,7 +1202,7 @@ func TestCleanupStaleTUIRuntimes(t *testing.T) {
 
 	// Create a real stale socket (listener closed, PID dead).
 	sockPath := shortSocketPath(t, "stale")
-	ln, err := net.Listen("unix", sockPath)
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", sockPath)
 	require.NoError(err)
 	ln.Close() // leave stale socket file behind
 
@@ -1252,7 +1213,7 @@ func TestCleanupStaleTUIRuntimes(t *testing.T) {
 	}
 	require.NoError(WriteTUIRuntime(info))
 
-	cleaned := CleanupStaleTUIRuntimes()
+	cleaned := CleanupStaleTUIRuntimes(t.Context())
 	assert.Equal(1, cleaned)
 
 	runtimes, _ := ListAllTUIRuntimes()
@@ -1261,7 +1222,7 @@ func TestCleanupStaleTUIRuntimes(t *testing.T) {
 		"stale socket file should be removed")
 }
 
-func TestCleanupStaleTUIRuntimes_NonSocketPreserved(t *testing.T) {
+func TestCleanupStaleTUIRuntimes_NonSocketPreserved(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1279,7 +1240,7 @@ func TestCleanupStaleTUIRuntimes_NonSocketPreserved(t *testing.T) {
 	}
 	require.NoError(WriteTUIRuntime(info))
 
-	cleaned := CleanupStaleTUIRuntimes()
+	cleaned := CleanupStaleTUIRuntimes(t.Context())
 	assert.Equal(1, cleaned)
 
 	// Metadata should be gone.
@@ -1297,8 +1258,9 @@ func sendControlCommand(
 ) controlResponse {
 	t.Helper()
 
-	conn, err := net.DialTimeout(
-		"unix", socketPath, 2*time.Second,
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(
+		t.Context(), "unix", socketPath,
 	)
 	require.NoError(t, err, "dial socket")
 	defer conn.Close()

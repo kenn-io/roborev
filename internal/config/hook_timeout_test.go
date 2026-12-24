@@ -1,7 +1,6 @@
 package config
 
 import (
-	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -15,14 +14,6 @@ func platformHookDefault() time.Duration {
 		return DefaultHookTimeoutWindows
 	}
 	return DefaultHookTimeout
-}
-
-func TestDefaultHookTimeoutForOS(t *testing.T) {
-	want := DefaultHookTimeout
-	if runtime.GOOS == "windows" {
-		want = DefaultHookTimeoutWindows
-	}
-	assert.Equal(t, want, DefaultHookTimeoutForOS())
 }
 
 func TestResolveHookTimeoutDefault(t *testing.T) {
@@ -66,21 +57,9 @@ func TestResolveHookTimeoutNonPositiveFallsBack(t *testing.T) {
 // inherit the main checkout's hook_timeout_seconds via LoadRepoConfig's git-backed
 // worktree fallback. It falls back to the global value instead.
 func TestResolveHookTimeoutWorktreeStaysFilesystemOnly(t *testing.T) {
-	main := t.TempDir()
-	execGit(t, main, "init")
-	execGit(t, main, "config", "user.email", "t@example.com")
-	execGit(t, main, "config", "user.name", "t")
-	writeTestFile(t, main, "base.txt", "base\n")
-	execGit(t, main, "add", ".")
-	execGit(t, main, "commit", "-m", "init")
-
 	// Main checkout carries a per-repo hook_timeout_seconds, gitignored so the
 	// git fallback in LoadRepoConfig would otherwise inherit it into a worktree.
-	writeTestFile(t, main, ".gitignore", ".roborev.toml\n")
-	writeRepoConfigStr(t, main, `hook_timeout_seconds = 90`)
-
-	wt := filepath.Join(t.TempDir(), "wt")
-	execGit(t, main, "worktree", "add", wt, "HEAD")
+	_, wt := newIgnoredConfigWorktree(t, `hook_timeout_seconds = 90`)
 
 	// Sanity: the git-backed loader DOES inherit the main value -- proving the
 	// fallback path exists and that ResolveHookTimeout must avoid it.

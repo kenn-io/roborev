@@ -1,36 +1,63 @@
 <script lang="ts">
-  import { TopBar, type TopBarTab } from "@kenn-io/kit-ui";
-  import { Effect } from "effect";
-  import { onDestroy } from "svelte";
+  import {
+    IconButton,
+    ThemeToggle,
+    TopBar,
+    type TopBarTab,
+  } from "@kenn-io/kit-ui";
+  import BookOpenIcon from "@lucide/svelte/icons/book-open";
+  import SettingsIcon from "@lucide/svelte/icons/settings";
+  import { onDestroy, onMount } from "svelte";
 
   import { appPath } from "../base-path";
-  import { createRoborevClient } from "../api/client";
+  import { executeRoborevRequest, isAbortError } from "../api/client";
+  import { listReleases } from "../api/generated/daemon/daemon";
+  import type { ReleaseNote } from "../api/generated/models";
   import type { SessionCapabilities } from "../api/session";
   import { createRouter } from "../router/router.svelte";
-  import { setAppRuntime, setRoborevClient } from "../runtime/context";
-  import { makeAppRuntime } from "../runtime/runtime";
-  import { createReviewStores } from "../stores/composition.svelte";
+  import {
+    createReviewStores,
+    getSelectedJob,
+  } from "../stores/composition.svelte";
   import { provideReviewStores } from "../stores/context";
+  import {
+    reportScreenViewed,
+    setupAppOpenedReporting,
+  } from "../utils/app-opened";
+  import { inHostTab } from "../utils/hosted";
+  import { tabTitle } from "../utils/tab-title";
   import AnalyticsView from "../views/AnalyticsView.svelte";
   import ReviewsView from "../views/ReviewsView.svelte";
+  import SettingsView from "../views/SettingsView.svelte";
+  import BrandMark from "./BrandMark.svelte";
+  import ReleaseNotesModal from "./ReleaseNotesModal.svelte";
+  import RepoTreePicker from "./reviews/RepoTreePicker.svelte";
 
   interface Props {
     capabilities: SessionCapabilities;
   }
   let { capabilities }: Props = $props();
 
-  const runtime = makeAppRuntime();
-  const client = createRoborevClient(appPath("/"));
   const router = createRouter();
   const route = $derived(router.getRoute());
+  const page = $derived(route.page);
   const navigationTabs: TopBarTab[] = [
     { id: "reviews", label: "Reviews" },
     { id: "analytics", label: "Analytics" },
   ];
+  const hosted = inHostTab();
   let actionError = $state<string | null>(null);
+  let releaseNotesOpen = $state(false);
+  let settingsVisited = $state(false);
+  $effect(() => {
+    if (page === "settings") settingsVisited = true;
+  });
+  let releaseNotes = $state<ReadonlyArray<ReleaseNote>>([]);
+  let releaseNotesLoading = $state(false);
+  let releaseNotesStale = $state(false);
+  let releaseNotesError = $state<string | null>(null);
+  let releaseNotesController: AbortController | undefined;
   const stores = createReviewStores({
-    runtime,
-    client,
     navigate: router.navigateToReview,
     getCapabilities: () => capabilities,
     daemonInitiallyAvailable: true,
@@ -38,21 +65,25 @@
       actionError = message;
     },
   });
-  setAppRuntime(runtime);
-  setRoborevClient(client);
   provideReviewStores(stores);
-
-  const polling = runtime.runCommand(stores.roborevDaemon.pollingEffect, {
-    operation: "poll Roborev daemon status",
-    safeContext: {},
-    onFailure: () => {},
+  onMount(setupAppOpenedReporting);
+  $effect(() => reportScreenViewed(page));
+  $effect(() => {
+    const jobId = route.page === "reviews" ? route.jobId : undefined;
+    const job = getSelectedJob(stores, jobId);
+    document.title = tabTitle(
+      route,
+      job?.id === jobId ? job?.commit_subject : undefined,
+    );
   });
 
+  const stopPolling = stores.roborevDaemon.startPolling();
+
   onDestroy(() => {
-    polling.interrupt();
-    stores.roborevJobs.dispose();
+    stopPolling();
+    releaseNotesController?.abort();
+    stores.dispose();
     router.dispose();
-    void Effect.runPromise(runtime.disposeEffect);
   });
 
   function navigateReviews(event: MouseEvent): void {
@@ -78,28 +109,89 @@
       !event.altKey
     );
   }
+
+  function openReleaseNotes(): void {
+    releaseNotesOpen = true;
+    if (!releaseNotesLoading) loadReleaseNotes();
+  }
+
+  function loadReleaseNotes(): void {
+    releaseNotesController?.abort();
+    const controller = new AbortController();
+    releaseNotesController = controller;
+    releaseNotesLoading = true;
+    releaseNotesError = null;
+    void executeRoborevRequest(
+      "list Roborev releases",
+      (signal) => listReleases({ signal }),
+      controller.signal,
+    )
+      .then(
+        (result) => {
+          if (controller.signal.aborted) return;
+          releaseNotes = result.releases ?? [];
+          releaseNotesStale = result.stale;
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted || isAbortError(error)) return;
+          releaseNotesError = "The daemon could not retrieve release notes.";
+        },
+      )
+      .finally(() => {
+        if (releaseNotesController === controller) {
+          releaseNotesLoading = false;
+        }
+      });
+  }
 </script>
 
 <div class="app-shell">
   <TopBar
-    class="app-header"
     tabs={navigationTabs}
     active={route.page}
     onchange={navigatePage}
     ariaLabel="Application"
+    noCurrentLabel="Settings"
   >
     {#snippet left()}
-      <a class="brand" href={appPath("/reviews")} onclick={navigateReviews}
-        >Roborev</a
+      {#if !hosted}
+        <a class="brand" href={appPath("/reviews")} onclick={navigateReviews}>
+          <BrandMark />
+          Roborev
+        </a>
+      {:else if page === "reviews" && (stores.roborevDaemon.isAvailable() || stores.roborevDaemon.getWasEverAvailable())}
+        <div
+          class="header-picker"
+          class:header-picker--disabled={!stores.roborevDaemon.isAvailable()}
+        >
+          <RepoTreePicker />
+        </div>
+      {/if}
+    {/snippet}
+    {#snippet right()}
+      <ThemeToggle />
+      <IconButton ariaLabel="Release notes" onclick={openReleaseNotes}>
+        <BookOpenIcon size="16" strokeWidth="2" aria-hidden="true" />
+      </IconButton>
+      <IconButton
+        ariaLabel="Settings"
+        onclick={() => router.navigateToSettings()}
       >
+        <SettingsIcon size="16" strokeWidth="2" aria-hidden="true" />
+      </IconButton>
     {/snippet}
   </TopBar>
 
   <div class="app-content">
     {#if route.page === "analytics"}
       <AnalyticsView />
-    {:else}
+    {:else if route.page === "reviews"}
       <ReviewsView jobId={route.jobId} />
+    {/if}
+    {#if settingsVisited}
+      <div class="settings-container" hidden={route.page !== "settings"}>
+        <SettingsView editable={capabilities.editSettings} />
+      </div>
     {/if}
   </div>
   {#if actionError}
@@ -112,10 +204,21 @@
       >
     </div>
   {/if}
+  <ReleaseNotesModal
+    open={releaseNotesOpen}
+    releases={releaseNotes}
+    loading={releaseNotesLoading}
+    stale={releaseNotesStale}
+    error={releaseNotesError}
+    onclose={() => (releaseNotesOpen = false)}
+    onretry={loadReleaseNotes}
+  />
 </div>
 
 <style>
   .app-shell {
+    --header-height: 48px;
+
     display: flex;
     width: 100%;
     min-height: 0;
@@ -126,19 +229,27 @@
     color: var(--text-primary);
   }
 
-  :global(.app-header) {
-    --header-height: 48px;
-  }
-
   .brand {
     display: inline-flex;
     align-items: center;
+    gap: var(--space-4);
+    margin-right: var(--space-4);
     color: var(--text-primary);
-    font-size: var(--font-size-md);
-    font-weight: 700;
-    letter-spacing: -0.01em;
+    font-size: var(--font-size-lg);
+    font-weight: 600;
     text-decoration: none;
     white-space: nowrap;
+  }
+
+  /* The top bar never shrinks this side, so a long repository name has to
+     be cut here or it pushes the tabs and buttons off a narrow window. */
+  .header-picker :global(.picker-button) {
+    max-width: min(20rem, max(8rem, 30vw));
+  }
+
+  .header-picker--disabled {
+    pointer-events: none;
+    opacity: 0.5;
   }
 
   .app-content {
@@ -146,6 +257,20 @@
     min-height: 0;
     min-width: 0;
     flex: 1;
+  }
+
+  .settings-container {
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
+  }
+
+  .settings-container:not([hidden]) {
+    display: flex;
+  }
+
+  :global(:root.dark) .settings-container :global(.kit-settings__sidebar) {
+    background: var(--bg-sidebar, var(--bg-surface));
   }
 
   .action-error {
@@ -170,5 +295,13 @@
     background: transparent;
     color: var(--text-secondary);
     cursor: pointer;
+  }
+
+  /* On a narrow screen the toast would cover the review's action footer. */
+  @media (max-width: 640px) {
+    .action-error {
+      top: 16px;
+      bottom: auto;
+    }
   }
 </style>

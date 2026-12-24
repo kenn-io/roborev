@@ -1,12 +1,9 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"strings"
 )
 
@@ -14,13 +11,6 @@ import (
 // CLI arguments. macOS ARG_MAX is ~1 MB; we leave headroom for
 // the command name, flags, and environment.
 const maxPromptArgLen = 512 * 1024
-
-// stripKiroOutput removes Kiro's UI chrome (logo, tip box, model line, timing footer)
-// and terminal control sequences, returning only the review text.
-func stripKiroOutput(raw string) string {
-	text, _ := stripKiroReview(raw)
-	return text
-}
 
 // stripKiroReview strips Kiro chrome and returns the cleaned text
 // plus a bool indicating whether a "> " review marker was found.
@@ -77,76 +67,32 @@ func stripKiroReview(raw string) (string, bool) {
 }
 
 // KiroAgent runs code reviews using the Kiro CLI (kiro-cli)
-type KiroAgent struct {
-	Command   string         // The kiro-cli command to run (default: "kiro-cli")
-	Reasoning ReasoningLevel // Reasoning level (stored; kiro-cli has no reasoning flag)
-	Agentic   bool           // Whether agentic mode is enabled (uses --trust-all-tools)
+var kiroDriver = &cliDriver{
+	name:           "kiro",
+	defaultCommand: "kiro-cli",
+	commandLine: func(a *cliAgent, agentic, _ bool) string {
+		return a.Command + " " + strings.Join(kiroBuildArgs(a, agentic), " ") + " -- <prompt>"
+	},
+	review: kiroReview,
 }
 
-// NewKiroAgent creates a new Kiro agent with standard reasoning
-func NewKiroAgent(command string) *KiroAgent {
-	if command == "" {
-		command = "kiro-cli"
-	}
-	return &KiroAgent{Command: command, Reasoning: ReasoningStandard}
+// NewKiroAgent creates a new Kiro agent with standard reasoning.
+func NewKiroAgent(command string) *cliAgent {
+	return newCLIAgent(kiroDriver, command)
 }
 
-func (a *KiroAgent) clone(opts ...agentCloneOption) *KiroAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		"",
-		a.Reasoning,
-		a.Agentic,
-		"",
-		opts...,
-	)
-	return &KiroAgent{
-		Command:   cfg.Command,
-		Reasoning: cfg.Reasoning,
-		Agentic:   cfg.Agentic,
-	}
-}
-
-// WithReasoning returns a copy with the reasoning level stored.
-// kiro-cli has no reasoning flag; callers can map reasoning to agent selection instead.
-func (a *KiroAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
-}
-
-// WithAgentic returns a copy of the agent configured for agentic mode.
-// In agentic mode, --trust-all-tools is passed so kiro can use tools without confirmation.
-func (a *KiroAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
-}
-
-// WithModel returns the agent unchanged; kiro-cli does not expose a --model CLI flag.
-func (a *KiroAgent) WithModel(model string) Agent {
-	return a
-}
-
-func (a *KiroAgent) Name() string {
-	return "kiro"
-}
-
-func (a *KiroAgent) CommandName() string {
-	return a.Command
-}
-
-func (a *KiroAgent) buildArgs(agenticMode bool) []string {
+func kiroBuildArgs(a *cliAgent, agenticMode bool) []string {
 	args := []string{"chat", "--no-interactive"}
+	if a.Model != "" {
+		args = append(args, "--model", a.Model)
+	}
 	if agenticMode {
 		args = append(args, "--trust-all-tools")
 	}
 	return args
 }
 
-func (a *KiroAgent) CommandLine() string {
-	agenticMode := a.Agentic || AllowUnsafeAgents()
-	args := a.buildArgs(agenticMode)
-	return a.Command + " " + strings.Join(args, " ") + " -- <prompt>"
-}
-
-func (a *KiroAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
+func kiroReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, output io.Writer) (string, error) {
 	if len(prompt) > maxPromptArgLen {
 		return "", fmt.Errorf(
 			"prompt too large for kiro-cli argv (%d bytes, max %d)",
@@ -154,35 +100,28 @@ func (a *KiroAgent) Review(ctx context.Context, repoPath, commitSHA, prompt stri
 		)
 	}
 
-	agenticMode := a.Agentic || AllowUnsafeAgents()
+	agenticMode := effectiveAgentic(ctx, a.Agentic)
 
 	// kiro-cli chat --no-interactive [--trust-all-tools] <prompt>
 	// The prompt is passed as a positional argument
 	// (kiro-cli does not support stdin).
-	args := a.buildArgs(agenticMode)
-	args = append(args, "--", prompt)
-
-	cmd := exec.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	cmd.Env = os.Environ()
-	// kiro-cli authenticates with a GitHub token, so it is exempt from
-	// the GitHub half of the forge credential strip (see forge_env.go).
-	tracker := configureSubprocess(cmd, withGitHubCredentials())
+	args := append(kiroBuildArgs(a, agenticMode), "--", prompt)
 
 	// kiro-cli emits ANSI terminal escape codes that are not
 	// suitable for streaming. Capture and return stripped text.
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return "", ctxErr
+	// Local Kiro launches retain legacy GitHub-token authentication. CI reviews
+	// reject Kiro because they strip those publishing tokens.
+	res := runBufferedCLI(ctx, bufferedCLISpec{
+		Command:        a.Command,
+		Args:           args,
+		Dir:            repoPath,
+		SubprocessOpts: []subprocessOption{withGitHubCredentials()},
+	})
+	if res.RunErr != nil {
+		if res.CtxErr != nil {
+			return "", res.CtxErr
 		}
-		return "", fmt.Errorf(
-			"kiro failed: %w\nstderr: %s",
-			err, stderr.String(),
-		)
+		return "", fmt.Errorf("kiro failed: %w\nstderr: %s", res.RunErr, res.Stderr)
 	}
 
 	// Prefer the stream that contains a "> " review marker.
@@ -190,9 +129,9 @@ func (a *KiroAgent) Review(ctx context.Context, repoPath, commitSHA, prompt stri
 	// - stdout empty or marker-only → try stderr
 	// - stdout has content but no marker → use stderr only
 	//   if stderr has a marker (otherwise keep stdout)
-	result, stdoutMarker := stripKiroReview(stdout.String())
+	result, stdoutMarker := stripKiroReview(res.Stdout)
 	if !stdoutMarker || len(result) == 0 {
-		alt, stderrMarker := stripKiroReview(stderr.String())
+		alt, stderrMarker := stripKiroReview(res.Stderr)
 		if len(alt) > 0 && (len(result) == 0 || stderrMarker) {
 			result = alt
 		}

@@ -1,0 +1,27 @@
+name: Save Go caches
+description: >-
+  Save the group's Go caches from a main push. Pull requests only restore, so
+  their runs cannot evict main's caches from the repository's cache quota.
+runs:
+  using: composite
+  steps:
+    # Each day starts from the previous day's cache, so without this the cache
+    # keeps every old build. Go refreshes an entry's modification time when it
+    # uses one older than an hour, so older entries went unused in this job.
+    - name: Drop unused build cache entries
+      if: >-
+        github.event_name == 'push' && env.GO_CACHE_HIT != 'true'
+      shell: bash
+      run: |
+        cache="$(go env GOCACHE)"
+        du -sh "$cache"
+        find "$cache" -type f -mmin +120 -delete
+        du -sh "$cache"
+
+    - name: Save caches
+      if: >-
+        github.event_name == 'push' && env.GO_CACHE_HIT != 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ${{ env.GO_CACHE_PATHS }}
+        key: ${{ env.GO_CACHE_KEY }}

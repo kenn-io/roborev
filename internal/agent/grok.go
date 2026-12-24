@@ -3,12 +3,13 @@ package agent
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
+	"log"
+	"slices"
 	"strings"
 )
 
@@ -16,18 +17,11 @@ const (
 	defaultGrokName    = "grok"
 	defaultGrokCommand = "grok"
 
-	// grokReviewTools is the positive built-in allowlist for non-agentic
-	// review (Claude Read/Glob/Grep analogue). Tool IDs are model-facing
-	// names from the default Grok Build toolset (xai-org/grok-build).
-	//
-	// This allowlist alone is not sufficient: Grok retains always-on MCP
-	// meta-tools (search_tool/use_tool) even when --tools is set. Pair it
-	// with grokMutatingDisallowedTools, --sandbox read-only, --no-subagents,
-	// and --disable-web-search (see appendGrokReviewSafetyArgs).
-	grokReviewTools = "read_file,grep,list_dir"
-
 	grokOutputFormatStreamingJSON = "streaming-json"
 	grokSandboxReadOnly           = "read-only"
+	grokSandboxWorkspace          = "workspace"
+	// grokDenyEditRule is a Grok permission rule; Edit also covers Write.
+	grokDenyEditRule = "Edit"
 )
 
 // Auditable pin for the Grok Build tool registry used by classification and
@@ -148,19 +142,57 @@ var grokDefaultToolNames = []string{
 var grokClassifyDisallowedTools = strings.Join(grokDefaultToolNames, ",")
 
 // grokMutatingDisallowedTools denies every default tool that is not in the
-// non-agentic review allowlist, plus MCP meta-tools that survive --tools.
+// non-agentic review allowlist (grokReviewToolNames), plus MCP meta-tools
+// that survive --tools.
 // Computed once from grokDefaultToolNames so names stay centralized.
 var grokMutatingDisallowedTools = strings.Join(grokMutatingToolNames(), ",")
 
-func grokMutatingToolNames() []string {
-	allowed := map[string]struct{}{
-		"read_file": {},
-		"grep":      {},
-		"list_dir":  {},
+// grokReviewToolNames is the positive built-in allowlist for non-agentic
+// review: file reads and search, plus the shell so reviews can run
+// read-only commands (git log, rg, build metadata) for better context.
+// Tool IDs are model-facing names from the default Grok Build toolset
+// (xai-org/grok-build).
+//
+// This allowlist alone is not sufficient: Grok retains always-on MCP
+// meta-tools (search_tool/use_tool) even when --tools is set. Pair it
+// with grokMutatingDisallowedTools, --sandbox, --deny Edit,
+// --no-subagents, and --disable-web-search (see appendGrokReviewSafetyArgs).
+var grokReviewToolNames = []string{
+	"read_file",
+	"grep",
+	"list_dir",
+	"run_terminal_cmd",
+	"run_terminal_command",
+	"bash",
+	"get_terminal_command_output",
+	"kill_terminal_command",
+}
+
+var grokReviewTools = strings.Join(grokReviewToolNames, ",")
+
+// Grok planning does not need a shell: the complete plan prompt carries the
+// requested context, and these tools can inspect files without writing them.
+var grokPlanningToolNames = []string{"read_file", "grep", "list_dir"}
+
+var grokPlanningTools = strings.Join(grokPlanningToolNames, ",")
+
+var grokPlanningDisallowedTools = strings.Join(grokPlanningDisallowedToolNames(), ",")
+
+func grokPlanningDisallowedToolNames() []string {
+	out := make([]string, 0, len(grokDefaultToolNames)-len(grokPlanningToolNames))
+	for _, name := range grokDefaultToolNames {
+		if slices.Contains(grokPlanningToolNames, name) {
+			continue
+		}
+		out = append(out, name)
 	}
+	return out
+}
+
+func grokMutatingToolNames() []string {
 	out := make([]string, 0, len(grokDefaultToolNames))
 	for _, name := range grokDefaultToolNames {
-		if _, ok := allowed[name]; ok {
+		if slices.Contains(grokReviewToolNames, name) {
 			continue
 		}
 		out = append(out, name)
@@ -177,7 +209,8 @@ var errNoGrokJSON = errors.New("no valid grok streaming-json events parsed from 
 // Non-agentic review safety layers (not absolute "all tools disabled"):
 //
 //	--sandbox read-only
-//	--tools read_file,grep,list_dir          (positive allowlist)
+//	--deny Edit                              (permission-layer edit denial)
+//	--tools read_file,grep,list_dir,<shell>  (positive allowlist)
 //	--disallowed-tools <mutating+MCP meta>   (closes MCP residual)
 //	--no-subagents
 //	--disable-web-search
@@ -198,6 +231,11 @@ type GrokAgent struct {
 	Reasoning ReasoningLevel // Mapped onto --reasoning-effort
 	Agentic   bool           // Whether agentic mode is enabled (allow file edits)
 	SessionID string         // Existing session ID to resume via --resume
+	// Sandbox is the configured [agent.grok] sandbox profile for non-agentic
+	// runs. Empty means read-only, retried under workspace if Grok refuses it.
+	Sandbox string
+
+	fallbackSandbox string // Profile used by a retry after a sandbox refusal
 }
 
 // NewGrokAgent creates a Grok Build agent with standard reasoning.
@@ -208,64 +246,27 @@ func NewGrokAgent(command string) *GrokAgent {
 	return &GrokAgent{Command: command, Reasoning: ReasoningStandard}
 }
 
-func (a *GrokAgent) clone(opts ...agentCloneOption) *GrokAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		a.SessionID,
-		opts...,
-	)
-	return &GrokAgent{
-		Command:   cfg.Command,
-		Model:     cfg.Model,
-		Reasoning: cfg.Reasoning,
-		Agentic:   cfg.Agentic,
-		SessionID: cfg.SessionID,
-	}
-}
-
-// WithReasoning returns a copy of the agent with the specified reasoning level.
 func (a *GrokAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
+	return cloneAgent(a, func(c *GrokAgent) { c.Reasoning = level })
 }
 
-// WithAgentic returns a copy of the agent configured for agentic mode.
 func (a *GrokAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
+	return cloneAgent(a, func(c *GrokAgent) { c.Agentic = agentic })
 }
 
-// WithModel returns a copy of the agent configured to use the specified model.
 func (a *GrokAgent) WithModel(model string) Agent {
 	if model == "" {
 		return a
 	}
-	return a.clone(withClonedModel(model))
+	return cloneAgent(a, func(c *GrokAgent) { c.Model = model })
 }
 
-// WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *GrokAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
+	return cloneAgent(a, func(c *GrokAgent) { c.SessionID = sessionID })
 }
 
-// grokReasoningEffort maps ReasoningLevel onto Grok's --reasoning-effort
-// values (none/minimal/low/medium/high/xhigh/max). Standard leaves Grok's default.
-func (a *GrokAgent) grokReasoningEffort() string {
-	switch a.Reasoning {
-	case ReasoningMaximum, ReasoningMax:
-		return "max"
-	case ReasoningXHigh:
-		return "xhigh"
-	case ReasoningThorough, ReasoningHigh:
-		return "high"
-	case ReasoningMedium:
-		return "medium"
-	case ReasoningFast, ReasoningLow:
-		return "low"
-	default:
-		return ""
-	}
+func (a *GrokAgent) WithCommand(command string) Agent {
+	return cloneAgent(a, func(c *GrokAgent) { c.Command = command })
 }
 
 func (a *GrokAgent) Name() string {
@@ -282,13 +283,109 @@ func (a *GrokAgent) CommandLine() string {
 	return a.Command + " " + strings.Join(args, " ")
 }
 
+// PlanningCommandLine returns Grok's representative read-only planning command.
+func (a *GrokAgent) PlanningCommandLine() string {
+	return a.Command + " " + strings.Join(a.buildPlanningArgs(""), " ")
+}
+
+// errGrokSandboxRefused marks a Grok run that exited before doing any
+// work because Grok could not apply the requested sandbox profile.
+var errGrokSandboxRefused = errors.New("grok refused to start its sandbox")
+
+// sandboxProfile returns the sandbox profile for non-agentic Grok runs:
+// the fallback profile on a retry, the configured [agent.grok] sandbox
+// profile, or read-only by default.
+func (a *GrokAgent) sandboxProfile() string {
+	if a.fallbackSandbox != "" {
+		return a.fallbackSandbox
+	}
+	if a.Sandbox != "" {
+		return a.Sandbox
+	}
+	return grokSandboxReadOnly
+}
+
+// planningSandboxProfile ignores configured writable profiles. Planning uses
+// read-only by default and only uses workspace after the read-only sandbox is
+// refused; the planning tool allowlist remains read-only on that retry.
+func (a *GrokAgent) planningSandboxProfile() string {
+	if a.fallbackSandbox != "" {
+		return a.fallbackSandbox
+	}
+	return grokSandboxReadOnly
+}
+
+// wrapSandboxRefusal marks err with errGrokSandboxRefused when stderr shows
+// Grok refusing to start because it cannot apply the sandbox profile. Grok's
+// read-only profile masks container runtime sockets and refuses a socket
+// that is a symlink (OrbStack publishes /var/run/docker.sock that way).
+// Agentic runs pass no --sandbox, so a refusal there is not ours to explain.
+func (a *GrokAgent) wrapSandboxRefusal(ctx context.Context, err error, stderr string) error {
+	if effectiveAgentic(ctx, a.Agentic) ||
+		!strings.Contains(stderr, "sandbox") || !strings.Contains(stderr, "Refusing to start") {
+		return err
+	}
+	profile := a.sandboxProfile()
+	if planningReadOnly(ctx) {
+		profile = a.planningSandboxProfile()
+		return fmt.Errorf(
+			"%w\n%w: could not apply the %q profile for read-only planning; check Grok sandbox support",
+			err, errGrokSandboxRefused, profile,
+		)
+	}
+	return fmt.Errorf(
+		"%w\n%w: could not apply the %q profile; set sandbox under [agent.grok] in "+
+			"~/.roborev/config.toml to \"workspace\", a custom ~/.grok/sandbox.toml profile, or \"off\"",
+		err, errGrokSandboxRefused, profile,
+	)
+}
+
+// sandboxFallback returns a copy of the agent that retries under the
+// workspace profile when a sandbox refusal is recoverable. Non-planning runs
+// keep explicit [agent.grok] profiles; planning retries keep their read-only
+// tool allowlist if the profile must change.
+func (a *GrokAgent) sandboxFallback(ctx context.Context, err error) (*GrokAgent, bool) {
+	if !errors.Is(err, errGrokSandboxRefused) ||
+		(!planningReadOnly(ctx) && a.Sandbox != "") || a.fallbackSandbox != "" {
+		return nil, false
+	}
+	profile := a.sandboxProfile()
+	if planningReadOnly(ctx) {
+		profile = a.planningSandboxProfile()
+	}
+	log.Printf(
+		"Warning: grok could not start its %q sandbox profile; retrying under %q: %v",
+		profile, grokSandboxWorkspace, err,
+	)
+	fallback := *a
+	fallback.fallbackSandbox = grokSandboxWorkspace
+	return &fallback, true
+}
+
 // appendGrokReviewSafetyArgs adds layered non-agentic review restrictions.
 // Do not call for agentic jobs (WithAgentic(true) / AllowUnsafeAgents).
-func appendGrokReviewSafetyArgs(args []string) []string {
-	args = append(args, "--sandbox", grokSandboxReadOnly)
+func appendGrokReviewSafetyArgs(args []string, sandbox string) []string {
+	args = append(args, "--sandbox", sandbox)
+	// Permission-layer edit denial; holds even when the sandbox profile
+	// permits writes to the repository (workspace, off).
+	args = append(args, "--deny", grokDenyEditRule)
 	args = append(args, "--tools", grokReviewTools)
 	// Deny MCP meta and all mutating defaults that can outlive the allowlist.
 	args = append(args, "--disallowed-tools", grokMutatingDisallowedTools)
+	args = append(args, "--no-subagents")
+	args = append(args, "--disable-web-search")
+	return args
+}
+
+// appendGrokPlanningSafetyArgs keeps plan sessions read-only even when the
+// fallback workspace sandbox is needed: shell and every mutating tool stay
+// outside the positive allowlist, while the denylist closes Grok's retained
+// MCP meta-tools.
+func appendGrokPlanningSafetyArgs(args []string, sandbox string) []string {
+	args = append(args, "--sandbox", sandbox)
+	args = append(args, "--deny", grokDenyEditRule)
+	args = append(args, "--tools", grokPlanningTools)
+	args = append(args, "--disallowed-tools", grokPlanningDisallowedTools)
 	args = append(args, "--no-subagents")
 	args = append(args, "--disable-web-search")
 	return args
@@ -299,8 +396,9 @@ func appendGrokReviewSafetyArgs(args []string) []string {
 // Empty --tools is NOT used (Grok treats it as no override / fail-open).
 // Instead: non-empty --tools seed, then --disallowed-tools covering the seed
 // plus every known default tool and MCP meta. Denylist wins on overlap.
-func appendGrokClassifySafetyArgs(args []string) []string {
-	args = append(args, "--sandbox", grokSandboxReadOnly)
+func appendGrokClassifySafetyArgs(args []string, sandbox string) []string {
+	args = append(args, "--sandbox", sandbox)
+	args = append(args, "--deny", grokDenyEditRule)
 	args = append(args, "--tools", grokClassifyToolsSeed)
 	args = append(args, "--disallowed-tools", grokClassifyDisallowedTools)
 	args = append(args, "--no-subagents")
@@ -318,6 +416,14 @@ func appendGrokClassifySafetyArgs(args []string) []string {
 // large prompts never hit OS argument limits (Grok headless does not read
 // the prompt from stdin).
 func (a *GrokAgent) buildArgs(agenticMode bool, promptFile string) []string {
+	return a.buildArgsWithSafety(agenticMode, false, promptFile)
+}
+
+func (a *GrokAgent) buildPlanningArgs(promptFile string) []string {
+	return a.buildArgsWithSafety(false, true, promptFile)
+}
+
+func (a *GrokAgent) buildArgsWithSafety(agenticMode, planning bool, promptFile string) []string {
 	args := []string{
 		"--no-auto-update",
 		"--output-format", grokOutputFormatStreamingJSON,
@@ -326,7 +432,7 @@ func (a *GrokAgent) buildArgs(agenticMode bool, promptFile string) []string {
 	if model := strings.TrimSpace(a.Model); model != "" {
 		args = append(args, "-m", model)
 	}
-	if effort := a.grokReasoningEffort(); effort != "" {
+	if effort := reasoningEffort(a.Reasoning); effort != "" {
 		args = append(args, "--reasoning-effort", effort)
 	}
 	if a.SessionID != "" {
@@ -336,8 +442,10 @@ func (a *GrokAgent) buildArgs(agenticMode bool, promptFile string) []string {
 	if agenticMode {
 		// Agentic mode: Grok auto-approves tools (Claude's --dangerously-skip-permissions analogue).
 		args = append(args, "--always-approve")
+	} else if planning {
+		args = appendGrokPlanningSafetyArgs(args, a.planningSandboxProfile())
 	} else {
-		args = appendGrokReviewSafetyArgs(args)
+		args = appendGrokReviewSafetyArgs(args, a.sandboxProfile())
 	}
 
 	if promptFile != "" {
@@ -351,35 +459,28 @@ func (a *GrokAgent) buildArgs(agenticMode bool, promptFile string) []string {
 
 // Review runs a code review through Grok Build headless mode.
 func (a *GrokAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-	return a.run(ctx, repoPath, prompt, output)
-}
-
-// Synthesize combines review outputs without wrapping them as a code-review prompt.
-func (a *GrokAgent) Synthesize(ctx context.Context, prompt string, output io.Writer) (string, error) {
-	return a.run(ctx, "", prompt, output)
+	result, err := a.run(ctx, repoPath, prompt, output)
+	if fallback, ok := a.sandboxFallback(ctx, err); ok {
+		return fallback.run(ctx, repoPath, prompt, output)
+	}
+	return result, err
 }
 
 func (a *GrokAgent) run(ctx context.Context, repoPath, prompt string, output io.Writer) (string, error) {
-	agenticMode := a.Agentic || AllowUnsafeAgents()
-
 	// Grok headless does not read the prompt from stdin; use a temp file
 	// like Pi to avoid OS command-line length limits.
-	tmpFile, err := os.CreateTemp("", "roborev-grok-prompt-*.md")
+	promptPath, cleanup, err := createPromptFile("grok", prompt)
 	if err != nil {
-		return "", fmt.Errorf("create temp prompt file: %w", err)
+		return "", err
 	}
-	promptPath := tmpFile.Name()
-	defer os.Remove(promptPath)
+	defer cleanup()
 
-	if _, err := tmpFile.WriteString(prompt); err != nil {
-		tmpFile.Close()
-		return "", fmt.Errorf("write prompt to temp file: %w", err)
+	var args []string
+	if planningReadOnly(ctx) {
+		args = a.buildPlanningArgs(promptPath)
+	} else {
+		args = a.buildArgs(effectiveAgentic(ctx, a.Agentic), promptPath)
 	}
-	if err := tmpFile.Close(); err != nil {
-		return "", fmt.Errorf("close temp prompt file: %w", err)
-	}
-
-	args := a.buildArgs(agenticMode, promptPath)
 
 	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
 		Name:    "grok",
@@ -399,7 +500,10 @@ func (a *GrokAgent) run(ctx context.Context, repoPath, prompt string, output io.
 	}
 
 	if runResult.WaitErr != nil {
-		return "", formatStreamingCLIWaitError("grok", runResult, runResult.Stderr)
+		return "", a.wrapSandboxRefusal(ctx,
+			formatStreamingCLIWaitError("grok", runResult, runResult.Stderr),
+			runResult.Stderr,
+		)
 	}
 
 	if runResult.ParseErr != nil {
@@ -479,17 +583,17 @@ func parseGrokStreamingJSON(r io.Reader, output io.Writer) (string, error) {
 // classifyArgs builds argv for a schema-constrained one-shot classify call.
 // Structural isolation: non-empty tools seed + denylist (seed+defaults+MCP),
 // disable subagents/web/memory/plan, cap to one turn, never always-approve.
-func (a *GrokAgent) classifyArgs(schema json.RawMessage, promptFile string) []string {
+func (a *GrokAgent) classifyArgs(schema jsontext.Value, promptFile string) []string {
 	args := []string{
 		"--no-auto-update",
 		"--output-format", "json",
 		"--json-schema", string(schema),
 	}
-	args = appendGrokClassifySafetyArgs(args)
+	args = appendGrokClassifySafetyArgs(args, a.sandboxProfile())
 	if model := strings.TrimSpace(a.Model); model != "" {
 		args = append(args, "-m", model)
 	}
-	if effort := a.grokReasoningEffort(); effort != "" {
+	if effort := reasoningEffort(a.Reasoning); effort != "" {
 		args = append(args, "--reasoning-effort", effort)
 	}
 	args = append(args, "--prompt-file", promptFile)
@@ -501,126 +605,113 @@ func (a *GrokAgent) classifyArgs(schema json.RawMessage, promptFile string) []st
 func (a *GrokAgent) ClassifyWithSchema(
 	ctx context.Context,
 	repoPath, gitRef, prompt string,
-	schema json.RawMessage,
+	schema jsontext.Value,
 	out io.Writer,
-) (json.RawMessage, error) {
-	tmpFile, err := os.CreateTemp("", "roborev-grok-classify-*.md")
-	if err != nil {
-		return nil, fmt.Errorf("create temp classify prompt: %w", err)
-	}
-	promptPath := tmpFile.Name()
-	defer os.Remove(promptPath)
-
-	if _, err := tmpFile.WriteString(prompt); err != nil {
-		tmpFile.Close()
-		return nil, fmt.Errorf("write classify prompt: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return nil, fmt.Errorf("close classify prompt: %w", err)
-	}
-
-	args := a.classifyArgs(schema, promptPath)
-	cmd := exec.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	tracker := configureSubprocess(cmd)
-
-	var stdoutBuf, stderrBuf bytes.Buffer
-	if out != nil {
-		sw := newSyncWriter(out)
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
-		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
-	} else {
-		cmd.Stdout = &stdoutBuf
-		cmd.Stderr = &stderrBuf
-	}
-
-	if err := cmd.Run(); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, fmt.Errorf("grok classifier failed: %w\nstderr: %s", err, strings.TrimSpace(stderrBuf.String()))
-	}
-
-	return parseGrokClassifyJSON(stdoutBuf.Bytes())
+) (jsontext.Value, error) {
+	return a.runSchema(ctx, repoPath, prompt, schema, true, out)
 }
 
 func (a *GrokAgent) ReviewWithSchema(
 	ctx context.Context,
 	repoPath, gitRef, prompt string,
-	schema json.RawMessage,
+	schema jsontext.Value,
 	out io.Writer,
-) (json.RawMessage, error) {
-	tmpFile, err := os.CreateTemp("", "roborev-grok-review-*.md")
+) (jsontext.Value, error) {
+	return a.runSchema(ctx, repoPath, prompt, schema, false, out)
+}
+
+func (a *GrokAgent) runSchema(
+	ctx context.Context,
+	repoPath, prompt string,
+	schema jsontext.Value,
+	classify bool,
+	out io.Writer,
+) (jsontext.Value, error) {
+	result, err := a.runSchemaOnce(ctx, repoPath, prompt, schema, classify, out)
+	if fallback, ok := a.sandboxFallback(ctx, err); ok {
+		return fallback.runSchemaOnce(ctx, repoPath, prompt, schema, classify, out)
+	}
+	return result, err
+}
+
+func (a *GrokAgent) runSchemaOnce(
+	ctx context.Context,
+	repoPath, prompt string,
+	schema jsontext.Value,
+	classify bool,
+	out io.Writer,
+) (jsontext.Value, error) {
+	prefix, label := "grok-review", "structured review"
+	if classify {
+		prefix, label = "grok-classify", "classifier"
+	}
+	promptPath, cleanup, err := createPromptFile(prefix, prompt)
 	if err != nil {
-		return nil, fmt.Errorf("create temp structured review prompt: %w", err)
+		return nil, err
 	}
-	promptPath := tmpFile.Name()
-	defer os.Remove(promptPath)
-	if _, err := tmpFile.WriteString(prompt); err != nil {
-		tmpFile.Close()
-		return nil, fmt.Errorf("write structured review prompt: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return nil, fmt.Errorf("close structured review prompt: %w", err)
-	}
+	defer cleanup()
 
-	args := []string{
-		"--no-auto-update",
-		"--output-format", "json",
-		"--json-schema", string(schema),
-	}
-	if model := strings.TrimSpace(a.Model); model != "" {
-		args = append(args, "-m", model)
-	}
-	if effort := a.grokReasoningEffort(); effort != "" {
-		args = append(args, "--reasoning-effort", effort)
-	}
-	if a.SessionID != "" {
-		args = append(args, "--resume", a.SessionID)
-	}
-	if a.Agentic || AllowUnsafeAgents() {
-		args = append(args, "--always-approve")
+	var args []string
+	if classify {
+		args = a.classifyArgs(schema, promptPath)
 	} else {
-		args = appendGrokReviewSafetyArgs(args)
-	}
-	args = append(args, "--prompt-file", promptPath)
-
-	cmd := exec.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	tracker := configureSubprocess(cmd)
-	var stdoutBuf, stderrBuf bytes.Buffer
-	if out != nil {
-		sw := newSyncWriter(out)
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
-		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
-	} else {
-		cmd.Stdout = &stdoutBuf
-		cmd.Stderr = &stderrBuf
-	}
-	if err := cmd.Run(); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return nil, ctxErr
+		args = []string{
+			"--no-auto-update",
+			"--output-format", "json",
+			"--json-schema", string(schema),
 		}
-		return nil, fmt.Errorf(
-			"grok structured review failed: %w\nstderr: %s",
-			err, strings.TrimSpace(stderrBuf.String()),
+		if model := strings.TrimSpace(a.Model); model != "" {
+			args = append(args, "-m", model)
+		}
+		if effort := reasoningEffort(a.Reasoning); effort != "" {
+			args = append(args, "--reasoning-effort", effort)
+		}
+		if a.SessionID != "" {
+			args = append(args, "--resume", a.SessionID)
+		}
+		if effectiveAgentic(ctx, a.Agentic) {
+			args = append(args, "--always-approve")
+		} else if planningReadOnly(ctx) {
+			args = appendGrokPlanningSafetyArgs(args, a.planningSandboxProfile())
+		} else {
+			args = appendGrokReviewSafetyArgs(args, a.sandboxProfile())
+		}
+		args = append(args, "--prompt-file", promptPath)
+	}
+
+	res := runBufferedCLI(ctx, bufferedCLISpec{
+		Command:      a.Command,
+		Args:         args,
+		Dir:          repoPath,
+		Output:       out,
+		StreamStdout: true,
+		StreamStderr: true,
+	})
+	if res.RunErr != nil {
+		if res.CtxErr != nil {
+			return nil, res.CtxErr
+		}
+		stderr := strings.TrimSpace(res.Stderr)
+		return nil, a.wrapSandboxRefusal(ctx,
+			fmt.Errorf("grok %s failed: %w\nstderr: %s", label, res.RunErr, stderr),
+			stderr,
 		)
 	}
-	return parseGrokClassifyJSON(stdoutBuf.Bytes())
+	return parseGrokClassifyJSON([]byte(res.Stdout))
 }
 
 // grokJSONResult is the single-object --output-format json payload.
 // Grok emits camelCase structuredOutput / structuredOutputError (see
 // xai-grok-pager headless reducer attach_structured_output).
 type grokJSONResult struct {
-	Type                  string          `json:"type"`
-	Message               string          `json:"message"`
-	Text                  string          `json:"text"`
-	StructuredOutput      json.RawMessage `json:"structuredOutput"`
-	StructuredOutputError string          `json:"structuredOutputError"`
+	Type                  string         `json:"type"`
+	Message               string         `json:"message"`
+	Text                  string         `json:"text"`
+	StructuredOutput      jsontext.Value `json:"structuredOutput"`
+	StructuredOutputError string         `json:"structuredOutputError"`
 }
 
-func parseGrokClassifyJSON(raw []byte) (json.RawMessage, error) {
+func parseGrokClassifyJSON(raw []byte) (jsontext.Value, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("grok classifier produced empty output")
@@ -631,9 +722,9 @@ func parseGrokClassifyJSON(raw []byte) (json.RawMessage, error) {
 	if idx := bytes.IndexByte(trimmed, '{'); idx > 0 {
 		decIn = trimmed[idx:]
 	}
-	dec := json.NewDecoder(bytes.NewReader(decIn))
+	dec := jsontext.NewDecoder(bytes.NewReader(decIn))
 	var result grokJSONResult
-	if err := dec.Decode(&result); err != nil {
+	if err := json.UnmarshalDecode(dec, &result); err != nil {
 		return nil, fmt.Errorf("grok classifier output is not JSON: %w", err)
 	}
 	// Reject trailing JSON documents or non-whitespace junk after the first value.
@@ -666,27 +757,27 @@ func parseGrokClassifyJSON(raw []byte) (json.RawMessage, error) {
 
 var _ StructuredReviewAgent = (*GrokAgent)(nil)
 
-func validateGrokClassifyJSON(label string, raw json.RawMessage) (json.RawMessage, error) {
+func validateGrokClassifyJSON(label string, raw jsontext.Value) (jsontext.Value, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("grok %s is empty", label)
 	}
-	if !json.Valid(trimmed) {
+	if !jsontext.Value(trimmed).IsValid() {
 		return nil, fmt.Errorf("grok %s is not valid JSON: %q", label, string(raw))
 	}
 	if trimmed[0] != '{' {
 		return nil, fmt.Errorf("grok %s is not a JSON object: %q", label, string(trimmed))
 	}
 	// Exactly one JSON value; reject trailing documents inside the field.
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	var obj map[string]json.RawMessage
-	if err := dec.Decode(&obj); err != nil {
+	dec := jsontext.NewDecoder(bytes.NewReader(trimmed))
+	var obj map[string]jsontext.Value
+	if err := json.UnmarshalDecode(dec, &obj); err != nil {
 		return nil, fmt.Errorf("grok %s is not a JSON object: %w", label, err)
 	}
-	if dec.More() {
+	if dec.PeekKind() != 0 {
 		return nil, fmt.Errorf("grok %s contains trailing JSON", label)
 	}
-	return json.RawMessage(append([]byte(nil), trimmed...)), nil
+	return jsontext.Value(append([]byte(nil), trimmed...)), nil
 }
 
 // Compile-time assertion that GrokAgent implements SchemaAgent and SessionAgent.

@@ -2,8 +2,12 @@ package review
 
 import (
 	"context"
+	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,88 +18,42 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func assertContains(t *testing.T, s, substr string) {
-	t.Helper()
-	assert.Contains(t, s, substr)
-}
+const validSynthesisJSON = `{"schema_version":4,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"file.go","start_line":1,"end_line":1,"sources":[1]}]}`
 
-// commonMockAgent provides default no-op chaining methods
-type commonMockAgent struct {
-	self agent.Agent
-}
+func TestRunSynthesisAgentPrefersSchemaReviewOverPlainReview(t *testing.T) {
+	var (
+		reviewCalled bool
+		gotSchema    jsontext.Value
+		gotRepoPath  string
+	)
+	a := &structuredBatchAgent{
+		name: "structured-synthesis",
+		reviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			reviewCalled = true
+			return "", errors.New("plain review must not be used when ReviewWithSchema exists")
+		},
+		schemaFn: func(_ context.Context, repoPath, _, _ string, schema jsontext.Value, _ io.Writer) (jsontext.Value, error) {
+			gotSchema = schema
+			gotRepoPath = repoPath
+			return jsontext.Value(validSynthesisJSON), nil
+		},
+	}
+	reviews := []ReviewResult{{Agent: "codex", Status: ResultDone, Output: "Found issue A"}}
+	cleaned := false
 
-func (a *commonMockAgent) WithReasoning(_ agent.ReasoningLevel) agent.Agent { return a.self }
-func (a *commonMockAgent) WithAgentic(_ bool) agent.Agent                   { return a.self }
-func (a *commonMockAgent) WithModel(_ string) agent.Agent                   { return a.self }
-
-// failingSynthAgent always returns an error from Review,
-// used to force synthesis fallback deterministically.
-type failingSynthAgent struct {
-	commonMockAgent
+	doc, _, err := RunSynthesisAgent(t.Context(), a, reviews, "prompt", "", nil, SynthesisHooks{
+		Checkout: func() (SynthesisCheckout, error) {
+			return SynthesisCheckout{RepoPath: "/repo", GitRef: "HEAD", Cleanup: func() { cleaned = true }}, nil
+		},
+	})
+	require.NoError(t, err)
+	assert := assert.New(t)
+	assert.False(reviewCalled)
+	assert.JSONEq(string(SynthesisSchema), string(gotSchema))
+	assert.Equal("/repo", gotRepoPath, "schema review runs against the reviewed checkout")
+	assert.True(cleaned, "checkout cleanup must run after the agent")
+	assert.Equal([]int{1}, doc.Findings[0].Sources)
 }
-
-func newFailingSynthAgent() *failingSynthAgent {
-	a := &failingSynthAgent{}
-	a.self = a
-	return a
-}
-
-func (a *failingSynthAgent) Name() string { return "failing-synth" }
-func (a *failingSynthAgent) Review(
-	_ context.Context, _, _, _ string, _ io.Writer,
-) (string, error) {
-	return "", errors.New("agent exploded")
-}
-func (a *failingSynthAgent) CommandLine() string { return "failing-synth" }
-
-// capturingAgent records the gitRef passed to Review.
-type capturingAgent struct {
-	commonMockAgent
-	capturedGitRef string
-}
-
-func newCapturingAgent() *capturingAgent {
-	a := &capturingAgent{}
-	a.self = a
-	return a
-}
-
-func (a *capturingAgent) Name() string { return "capture" }
-func (a *capturingAgent) Review(
-	_ context.Context, _, gitRef, _ string, _ io.Writer,
-) (string, error) {
-	a.capturedGitRef = gitRef
-	return "synthesized output", nil
-}
-func (a *capturingAgent) CommandLine() string { return "capture" }
-
-type synthesisEntrypointAgent struct {
-	commonMockAgent
-	synthPrompt  string
-	reviewCalled bool
-}
-
-func newSynthesisEntrypointAgent() *synthesisEntrypointAgent {
-	a := &synthesisEntrypointAgent{}
-	a.self = a
-	return a
-}
-
-func (a *synthesisEntrypointAgent) Name() string { return "synthesis-entrypoint" }
-func (a *synthesisEntrypointAgent) Review(
-	_ context.Context, _, _, _ string, _ io.Writer,
-) (string, error) {
-	a.reviewCalled = true
-	return "", errors.New("review entrypoint should not be used for synthesis")
-}
-
-func (a *synthesisEntrypointAgent) Synthesize(
-	_ context.Context, prompt string, _ io.Writer,
-) (string, error) {
-	a.synthPrompt = prompt
-	return "synthesized output", nil
-}
-func (a *synthesisEntrypointAgent) CommandLine() string { return "synthesis-entrypoint" }
 
 func TestSynthesize_Formatting(t *testing.T) {
 	tests := []struct {
@@ -229,6 +187,33 @@ func TestSynthesize_Formatting(t *testing.T) {
 			},
 		},
 		{
+			name: "OutageAndQuota",
+			results: []ReviewResult{
+				{Agent: "codex", Status: ResultFailed, Error: OutageErrorPrefix + "overloaded"},
+				{Agent: "gemini", Status: ResultFailed, Error: QuotaErrorPrefix + "exhausted"},
+			},
+			expectedTexts: []string{
+				"Review Skipped",
+			},
+		},
+		{
+			name: "SkippedAndOutage",
+			results: []ReviewResult{
+				{ReviewType: "review", Status: ResultSkipped, Skipped: true, SkipReason: "all files excluded"},
+				{ReviewType: "security", Status: ResultFailed, Error: OutageErrorPrefix + "overloaded"},
+			},
+			expectedTexts: []string{"Review Skipped", "skipped (provider unavailable)"},
+		},
+		{
+			name: "SkippedAndFailure",
+			results: []ReviewResult{
+				{ReviewType: "review", Status: ResultSkipped, Skipped: true},
+				{ReviewType: "security", Status: ResultFailed, Error: "agent crashed"},
+			},
+			expectedErr:   ErrAllFailed,
+			expectedTexts: []string{"Review Failed"},
+		},
+		{
 			name: "PlaceholderAndFailure",
 			results: []ReviewResult{
 				{
@@ -274,17 +259,18 @@ func TestSynthesize_Formatting(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			comment, err := Synthesize(
-				context.Background(), tt.results, SynthesizeOpts{
+			synthesis, err := Synthesize(
+				t.Context(), tt.results, SynthesizeOpts{
 					HeadSHA: "abc123456789",
 				})
+			comment := synthesis.GitHubComment
 			if tt.expectedErr != nil {
 				require.ErrorIs(t, err, tt.expectedErr)
 			} else {
 				require.NoError(t, err)
 			}
 			for _, text := range tt.expectedTexts {
-				assertContains(t, comment, text)
+				assert.Contains(t, comment, text)
 			}
 			assert.NotContains(t, comment, "Agent:")
 			assert.NotContains(t, comment, "Type:")
@@ -292,133 +278,126 @@ func TestSynthesize_Formatting(t *testing.T) {
 	}
 }
 
-func TestSynthesize_MultipleResults_FallsBackToRaw(t *testing.T) {
-	// Register an agent that always fails so the test is
-	// deterministic regardless of what other agents exist
-	// in the global registry.
-	ag := newFailingSynthAgent()
-	agent.Register(ag)
-	t.Cleanup(func() { agent.Unregister("failing-synth") })
-
-	results := []ReviewResult{
+func TestSynthesize_FallsBackToRaw(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name           string
+		agent          *mockAgent
+		agentName      string
+		results        []ReviewResult
+		wantContains   []string
+		wantNotContain []string
+	}{
 		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "Found issue A",
+			name:      "agent error",
+			agent:     &mockAgent{name: "failing-synth", err: errors.New("agent exploded")},
+			agentName: "failing-synth",
+			results: []ReviewResult{
+				{Agent: "codex", ReviewType: "security", Status: "done", Output: "Found issue A"},
+				{Agent: "codex", ReviewType: "design", Status: "done", Output: "Design looks good"},
+			},
+			wantContains:   []string{"Synthesis unavailable", "Found issue A", "Design looks good"},
+			wantNotContain: []string{"codex —", "security", "design"},
 		},
 		{
-			Agent:      "codex",
-			ReviewType: "design",
-			Status:     "done",
-			Output:     "Design looks good",
-		},
-	}
-
-	comment, err := Synthesize(
-		context.Background(), results, SynthesizeOpts{
-			Agent:   "failing-synth",
-			HeadSHA: "def456789012",
-		})
-	require.NoError(t, err)
-
-	// Should fall back to raw format
-	assertContains(t, comment, "Synthesis unavailable")
-	assertContains(t, comment, "Found issue A")
-	assertContains(t, comment, "Design looks good")
-	assert.NotContains(t, comment, "codex —")
-	assert.NotContains(t, comment, "security")
-	assert.NotContains(t, comment, "design")
-}
-
-func TestSynthesize_MixedSuccessAndFailure(t *testing.T) {
-	results := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "Found vulnerability",
+			name: "invalid JSON",
+			agent: &mockAgent{
+				name: "invalid-synthesis",
+				reviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+					return "Markdown without structured synthesis JSON.", nil
+				},
+			},
+			agentName: "invalid-synthesis",
+			results: []ReviewResult{
+				{Status: ResultDone, Output: "Finding A"},
+				{Status: ResultDone, Output: "Finding B"},
+			},
+			wantContains: []string{"Synthesis unavailable", "Finding A", "Finding B"},
 		},
 		{
-			Agent:      "gemini",
-			ReviewType: "security",
-			Status:     "failed",
-			Error:      "agent crashed",
+			name:      "missing agent with mixed success and failure",
+			agentName: "nonexistent-synthesis-agent",
+			results: []ReviewResult{
+				{Agent: "codex", ReviewType: "security", Status: "done", Output: "Found vulnerability"},
+				{Agent: "gemini", ReviewType: "security", Status: "failed", Error: "agent crashed"},
+			},
+			wantContains: []string{"Combined Review"},
 		},
 	}
 
-	comment, err := Synthesize(
-		context.Background(), results, SynthesizeOpts{
-			Agent:   "nonexistent-synthesis-agent",
-			HeadSHA: "abc123456789",
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.agent != nil {
+				agent.RegisterForTest(t, tt.agent)
+			}
+			synthesis, err := Synthesize(t.Context(), tt.results, SynthesizeOpts{
+				Agent:   tt.agentName,
+				HeadSHA: "def456789012",
+			})
+			require.NoError(t, err)
+			for _, want := range tt.wantContains {
+				assert.Contains(t, synthesis.GitHubComment, want)
+			}
+			for _, unwanted := range tt.wantNotContain {
+				assert.NotContains(t, synthesis.GitHubComment, unwanted)
+			}
 		})
-	require.NoError(t, err)
-
-	// Should fall back to raw format since synthesis agent
-	// doesn't exist
-	assertContains(t, comment, "Combined Review")
+	}
 }
 
 func TestSynthesize_PassesGitRefToAgent(t *testing.T) {
-	cap := newCapturingAgent()
-	agent.Register(cap)
-	t.Cleanup(func() { agent.Unregister("capture") })
-
-	results := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "Found issue A",
-		},
-		{
-			Agent:      "codex",
-			ReviewType: "design",
-			Status:     "done",
-			Output:     "Design looks good",
+	t.Parallel()
+	var capturedGitRef string
+	cap := &mockAgent{
+		name: "capture",
+		reviewFn: func(_ context.Context, _, gitRef, _ string, _ io.Writer) (string, error) {
+			capturedGitRef = gitRef
+			return validSynthesisJSON, nil
 		},
 	}
-
-	_, err := Synthesize(
-		context.Background(), results, SynthesizeOpts{
-			Agent:   "capture",
-			GitRef:  "aaa111..bbb222",
-			HeadSHA: "bbb222",
-		})
-	require.NoError(t, err)
-	assert.Equal(t, "aaa111..bbb222", cap.capturedGitRef, "gitRef")
-}
-
-func TestSynthesize_UsesSynthesisEntrypoint(t *testing.T) {
-	synth := newSynthesisEntrypointAgent()
-	agent.Register(synth)
-	t.Cleanup(func() { agent.Unregister("synthesis-entrypoint") })
+	agent.RegisterForTest(t, cap)
 
 	results := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "default",
-			Status:     "done",
-			Output:     "Found issue A",
-		},
-		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "Found issue B",
-		},
+		{Agent: "codex", ReviewType: "security", Status: "done", Output: "Found issue A"},
+		{Agent: "codex", ReviewType: "design", Status: "done", Output: "Design looks good"},
 	}
 
-	comment, err := Synthesize(context.Background(), results, SynthesizeOpts{
-		Agent:   "synthesis-entrypoint",
-		GitRef:  "aaa111..bbb222",
-		HeadSHA: "bbb222",
+	_, err := Synthesize(t.Context(), results, SynthesizeOpts{
+		Agent: "capture", GitRef: "aaa111..bbb222", HeadSHA: "bbb222",
 	})
 	require.NoError(t, err)
-	assertContains(t, comment, "synthesized output")
-	assert.False(t, synth.reviewCalled, "standalone synthesis must not use code-review entrypoint")
-	assertContains(t, synth.synthPrompt, "Found issue A")
-	assert.NotContains(t, synth.synthPrompt, "Review the code changes in commit")
+	assert.Equal(t, "aaa111..bbb222", capturedGitRef, "gitRef")
+}
+
+func TestSynthesize_UsesReviewEntrypoint(t *testing.T) {
+	t.Parallel()
+	var (
+		reviewCalled bool
+		synthPrompt  string
+	)
+	synth := &mockAgent{
+		name: "synthesis-entrypoint",
+		reviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+			reviewCalled = true
+			synthPrompt = prompt
+			return validSynthesisJSON, nil
+		},
+	}
+	agent.RegisterForTest(t, synth)
+
+	results := []ReviewResult{
+		{Agent: "codex", ReviewType: "default", Status: "done", Output: "Found issue A"},
+		{Agent: "codex", ReviewType: "security", Status: "done", Output: "Found issue B"},
+	}
+
+	synthesis, err := Synthesize(t.Context(), results, SynthesizeOpts{
+		Agent: "synthesis-entrypoint", GitRef: "aaa111..bbb222", HeadSHA: "bbb222",
+	})
+	require.NoError(t, err)
+	assert.Contains(t, synthesis.GitHubComment, "`file.go:1`: combined\n\n  **Fix:** fix")
+	assert.True(t, reviewCalled, "synthesis uses the ordinary review entrypoint")
+	assert.Contains(t, synthPrompt, "Found issue A")
+	assert.NotContains(t, synthPrompt, "Review the code changes in commit")
 }
 
 func TestSynthesizeFiltersStructuredResultWithoutReparsingSummary(t *testing.T) {
@@ -436,48 +415,122 @@ func TestSynthesizeFiltersStructuredResultWithoutReparsingSummary(t *testing.T) 
 		ReviewType: "custom",
 		Status:     ResultDone,
 		Structured: &structured,
-	}.FilterStructured("low")
+	}.ApplyMinSeverity("low")
 
-	comment, err := Synthesize(context.Background(), []ReviewResult{result}, SynthesizeOpts{
+	synthesis, err := Synthesize(t.Context(), []ReviewResult{result}, SynthesizeOpts{
 		MinSeverity: "high",
 		HeadSHA:     "abc123",
 	})
+	comment := synthesis.GitHubComment
 
 	require.NoError(t, err)
 	assert.Contains(t, comment, "Review Passed")
-	assert.Contains(t, comment, "No findings at or above")
-	assert.NotContains(t, comment, "Name is vague")
+	assert.Contains(t, comment, "No findings at or above high severity.")
+	assert.NotContains(t, comment, "Name is vague", "CI comments hide findings below the threshold")
+}
+
+func TestSynthesizeCommentsInheritReviewThreshold(t *testing.T) {
+	doc := StructuredReview{SchemaVersion: 2, Summary: "Complete review.", Findings: []StructuredFinding{
+		{Severity: "low", Problem: "Minor naming issue.", Fix: "Rename it."},
+	}}
+	for _, structured := range []bool{false, true} {
+		for _, fallback := range []bool{false, true} {
+			for _, ciSeverity := range []string{"", "low"} {
+				result := ReviewResult{Status: ResultDone, Output: "### Low\nMinor naming issue."}
+				if structured {
+					result.Structured = &doc
+				}
+				result = result.ApplyMinSeverity("medium")
+				results := []ReviewResult{result}
+				if fallback {
+					results = append(results, result)
+				}
+				synthesis, err := Synthesize(t.Context(), results, SynthesizeOpts{
+					Agent: "nonexistent-synthesis-agent", MinSeverity: ciSeverity,
+				})
+				require.NoError(t, err)
+				if ciSeverity == "" {
+					assert.NotContains(t, synthesis.GitHubComment, "Minor naming issue.", "empty CI threshold inherits medium")
+				} else {
+					assert.Contains(t, synthesis.GitHubComment, "Minor naming issue.", "explicit low overrides medium")
+				}
+				assert.Contains(t, synthesis.Output, "Minor naming issue.")
+			}
+		}
+	}
+}
+
+func TestSynthesizeGroupsVisibleFindings(t *testing.T) {
+	t.Parallel()
+	doc := StructuredReview{
+		SchemaVersion: 2,
+		Summary:       "Review summary includes a minor naming issue.",
+		Verdict:       "fail",
+		Findings: []StructuredFinding{
+			{Severity: "low", Problem: "Minor naming issue.", Fix: "Rename it."},
+			{Severity: "medium", Location: "worker.go:20", Problem: "Missing cleanup.", Fix: "Close the resource."},
+			{Severity: "high", Location: "worker.go:10", Problem: "State is lost.", Fix: "Persist it."},
+			{Severity: "medium", Problem: "Errors are ignored.", Fix: "Return the error."},
+		},
+	}
+	for i := range doc.Findings {
+		doc.Findings[i].Sources = []int{1}
+	}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	for _, mode := range []string{"single", "synthesis", "fallback"} {
+		t.Run(mode, func(t *testing.T) {
+			synth := &structuredBatchAgent{result: raw}
+			synth.name = "comment-synth"
+			if mode == "fallback" {
+				synth.err = errors.New("synthesis failed")
+			}
+			agent.RegisterForTest(t, synth)
+			result := ReviewResult{Agent: "codex", Status: ResultDone, Structured: &doc}.ApplyMinSeverity("low")
+			results := []ReviewResult{result}
+			if mode != "single" {
+				results = append(results, result)
+			}
+			synthesis, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: synth.Name(), MinSeverity: "medium"})
+			comment := synthesis.GitHubComment
+			require.NoError(t, err)
+			assert := assert.New(t)
+			assert.Contains(comment, "### High\n\n- `worker.go:10`: State is lost.\n\n  **Fix:** Persist it.")
+			assert.Contains(comment, "### Medium\n\n- `worker.go:20`: Missing cleanup.\n\n  **Fix:** Close the resource.")
+			assert.Contains(comment, "- Errors are ignored.\n\n  **Fix:** Return the error.")
+			assert.NotContains(comment, "Minor naming issue.")
+			assert.Contains(synthesis.Output, "Minor naming issue.", "complete output retains low findings in every path")
+			assert.NotContains(comment, "Agent assessment")
+			assert.Len(doc.Findings, 4, "presentation must preserve the stored findings")
+			assert.Contains(doc.Markdown("medium"), "Minor naming issue.")
+		})
+	}
 }
 
 func TestSynthesize_EmptyAgentAutoSelectsAvailableAgent(t *testing.T) {
 	t.Setenv("PATH", "")
 
-	synth := newSynthesisEntrypointAgent()
-	agent.Register(synth)
-	t.Cleanup(func() { agent.Unregister("synthesis-entrypoint") })
-
-	results := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "default",
-			Status:     "done",
-			Output:     "Found issue A",
-		},
-		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "Found issue B",
+	var reviewCalled bool
+	synth := &mockAgent{
+		name: "synthesis-entrypoint",
+		reviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			reviewCalled = true
+			return validSynthesisJSON, nil
 		},
 	}
+	agent.RegisterForTest(t, synth)
 
-	comment, err := Synthesize(context.Background(), results, SynthesizeOpts{
-		GitRef:  "aaa111..bbb222",
-		HeadSHA: "bbb222",
+	results := []ReviewResult{
+		{Agent: "codex", ReviewType: "default", Status: "done", Output: "Found issue A"},
+		{Agent: "codex", ReviewType: "security", Status: "done", Output: "Found issue B"},
+	}
+
+	synthesis, err := Synthesize(t.Context(), results, SynthesizeOpts{
+		GitRef: "aaa111..bbb222", HeadSHA: "bbb222",
 	})
 	require.NoError(t, err)
-	assertContains(t, comment, "synthesized output")
-	assert.False(t, synth.reviewCalled, "standalone synthesis must not use code-review entrypoint")
+	assert.Contains(t, synthesis.GitHubComment, "`file.go:1`: combined\n\n  **Fix:** fix")
+	assert.True(t, reviewCalled, "synthesis uses the ordinary review entrypoint")
 }
 
 func TestSynthesize_PassesGlobalConfigToResolver(t *testing.T) {
@@ -486,7 +539,7 @@ func TestSynthesize_PassesGlobalConfigToResolver(t *testing.T) {
 
 	var seenAgent string
 	var seenCfg *config.Config
-	cap := newCapturingAgent()
+	cap := &mockAgent{name: "capture", output: validSynthesisJSON}
 	getAvailableWithConfig = func(repoPath string, agentName string, cfg *config.Config, backups ...string) (agent.Agent, error) {
 		seenAgent = agentName
 		seenCfg = cfg
@@ -494,33 +547,208 @@ func TestSynthesize_PassesGlobalConfigToResolver(t *testing.T) {
 	}
 
 	cfg := &config.Config{ACP: config.ACPAgentConfigs{
-		"custom-acp": {
-			Command: "acp-agent",
-		},
+		"custom-acp": {Command: "acp-agent"},
 	}}
 	results := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "issue A",
-		},
-		{
-			Agent:      "codex",
-			ReviewType: "design",
-			Status:     "done",
-			Output:     "issue B",
-		},
+		{Agent: "codex", ReviewType: "security", Status: "done", Output: "issue A"},
+		{Agent: "codex", ReviewType: "design", Status: "done", Output: "issue B"},
 	}
 
-	comment, err := Synthesize(context.Background(), results, SynthesizeOpts{
-		Agent:        "custom-acp",
-		GlobalConfig: cfg,
-		HeadSHA:      "abc123",
-		GitRef:       "abc123..def456",
+	synthesis, err := Synthesize(t.Context(), results, SynthesizeOpts{
+		Agent: "custom-acp", GlobalConfig: cfg, HeadSHA: "abc123", GitRef: "abc123..def456",
 	})
 	require.NoError(t, err)
 	require.Equal(t, "custom-acp", seenAgent, "resolver agent")
 	require.Same(t, cfg, seenCfg, "resolver cfg pointer mismatch")
-	assertContains(t, comment, "synthesized output")
+	assert.Contains(t, synthesis.GitHubComment, "`file.go:1`: combined\n\n  **Fix:** fix")
+}
+
+func TestSynthesisDisplayPolicyAcrossOutcomes(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []struct {
+		name    string
+		ci      string
+		members []string
+		visible []string
+	}{
+		{"inherited mixed", "", []string{"high", "medium"}, []string{"Medium finding.", "High finding."}},
+		{"explicit low", "low", []string{"high", "medium"}, []string{"Low finding.", "Medium finding.", "High finding."}},
+		{"explicit high", "high", []string{"high", "medium"}, []string{"High finding."}},
+		{"unfiltered member", "", []string{"high", ""}, []string{"Low finding.", "Medium finding.", "High finding."}},
+	} {
+		for _, outcome := range []string{"synthesis", "fallback"} {
+			t.Run(policy.name+"/"+outcome, func(t *testing.T) {
+				// The document doubles as the synthesis agent's output, so it
+				// carries the live schema version.
+				doc := StructuredReview{SchemaVersion: storage.StructuredReviewSchemaVersion, Verdict: "fail", Summary: "Review complete.", Findings: []StructuredFinding{
+					{Severity: "low", Kind: "defect", Confidence: 0.6, Problem: "Low finding.", Fix: "Fix it.", Sources: []int{1}},
+					{Severity: "medium", Kind: "defect", Confidence: 0.7, Problem: "Medium finding.", Fix: "Fix it.", Sources: []int{1}},
+					{Severity: "high", Kind: "defect", Confidence: 0.9, Problem: "High finding.", Fix: "Fix it.", Sources: []int{1}},
+				}}
+				raw, err := json.Marshal(doc)
+				require.NoError(t, err)
+				a := &structuredBatchAgent{name: "policy-outcome", result: raw}
+				if outcome == "fallback" {
+					a.err = errors.New("synthesis unavailable")
+				}
+				agent.RegisterForTest(t, a)
+				// Only the high-threshold member reports findings. The second
+				// member contributes its policy and a substantive passing review.
+				results := []ReviewResult{
+					{Status: ResultDone, Output: doc.Markdown(""), Structured: &doc, MinSeverity: policy.members[0]},
+					{Status: ResultDone, Output: "No issues found.", MinSeverity: policy.members[1]},
+				}
+				result, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: a.Name(), MinSeverity: policy.ci})
+				require.NoError(t, err)
+				assert := assert.New(t)
+				assert.Equal(outcome == "fallback", strings.Contains(result.GitHubComment, "Synthesis unavailable."))
+				for _, finding := range doc.Findings {
+					assert.Contains(result.Output, finding.Problem)
+					assert.Equal(slices.Contains(policy.visible, finding.Problem), strings.Contains(result.GitHubComment, finding.Problem), finding.Problem)
+				}
+				assert.Equal(policy.members[0], results[0].MinSeverity, "publication must not mutate member policy")
+				assert.Len(results[0].Structured.Findings, 3)
+			})
+		}
+	}
+}
+
+func TestSynthesizeRawFallbackFoldsFindings(t *testing.T) {
+	doc := StructuredReview{Findings: []StructuredFinding{
+		{Severity: "medium", Nit: true, Problem: "Folded nit", Fix: "Fix it"},
+		{Severity: "low", Unlikely: true, Problem: "Below floor", Fix: "Fix it"},
+	}}
+	results := []ReviewResult{
+		{Status: ResultDone, Structured: &doc, Output: doc.Markdown("")},
+		{Status: ResultDone, Output: "No issues found."},
+	}
+	result, err := Synthesize(t.Context(), results, SynthesizeOpts{MinSeverity: "medium", Agent: "nonexistent-synthesis-agent"})
+	require.NoError(t, err)
+	assert.Contains(t, result.GitHubComment, "<details><summary>1 nit hidden</summary>")
+	assert.Contains(t, result.GitHubComment, "Folded nit")
+	assert.NotContains(t, result.GitHubComment, "Below floor")
+	assert.Contains(t, result.Output, "Below floor")
+}
+
+func TestSynthesizeStructuredCommentVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		finding StructuredFinding
+		showAll bool
+		heading string
+	}{
+		{"folded", StructuredFinding{Severity: "medium", Problem: "Rare finding", Fix: "Fix", Unlikely: true}, false, "Review Complete"},
+		{"show all", StructuredFinding{Severity: "low", Problem: "Low finding", Fix: "Fix"}, true, "Review Passed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := StructuredReview{Summary: "Review", Verdict: "fail", Findings: []StructuredFinding{tc.finding}}
+			result, err := Synthesize(t.Context(), []ReviewResult{{Status: ResultDone, Structured: &doc, Output: doc.Markdown(""), Verdict: storage.VerdictFail}}, SynthesizeOpts{MinSeverity: "medium", ShowAll: tc.showAll})
+			require.NoError(t, err)
+			assert.Contains(t, result.GitHubComment, tc.heading)
+		})
+	}
+}
+
+func TestSingleResultTruncationDropsFold(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		findings []StructuredFinding
+		fold     bool
+	}{
+		{"fold", []StructuredFinding{{Severity: "high", Problem: "Inline finding", Fix: "Fix it."}, {Severity: "low", Nit: true, Problem: strings.Repeat("nit ", MaxCommentLen), Fix: "Fix it."}}, true},
+		{"no fold", []StructuredFinding{{Severity: "high", Problem: strings.Repeat("x", MaxCommentLen), Fix: "Fix it."}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := StructuredReview{Findings: tc.findings}
+			result := ReviewResult{Structured: &doc, Output: doc.Markdown(""), Verdict: storage.VerdictFail}
+			comment := formatSingleResult(result, "abcdef123456", &CommentConfig{})
+			assert.LessOrEqual(t, len(CommentMarker)+1+len(comment), MaxCommentLen)
+			assert.Contains(t, comment, CommentTruncSuffix)
+			if tc.fold {
+				assert.Contains(t, comment, "Inline finding")
+				assert.NotContains(t, comment, "1 nit hidden")
+			}
+		})
+	}
+}
+
+func TestSynthesizedCommentKeepsFoldClosedAtTransportLimit(t *testing.T) {
+	doc := StructuredReview{Summary: "combined", Verdict: "fail", Findings: []StructuredFinding{{Severity: "medium", Kind: "improvement", Confidence: .8, Nit: true, Problem: strings.Repeat("x", MaxCommentLen), Fix: "Rename", Sources: []int{1, 2}}}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	a := &structuredBatchAgent{name: "long-fold-synthesis", result: raw}
+	agent.RegisterForTest(t, a)
+	input := StructuredReview{Summary: "input", Verdict: "pass"}
+	results := []ReviewResult{{Status: ResultDone, Structured: &input}, {Status: ResultDone, Structured: &input}}
+	result, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: a.Name()})
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(CommentMarker)+1+len(result.GitHubComment), MaxCommentLen)
+	assert.NotContains(t, result.GitHubComment, "<details>")
+	assert.Contains(t, result.GitHubComment, "Synthesized from 2 reviews")
+}
+
+func TestSynthesizeFailedReviewerPreservesSummary(t *testing.T) {
+	doc := StructuredReview{Summary: "The parser now accepts quoted paths.", Verdict: "pass"}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	a := &structuredBatchAgent{name: "summary-synthesis", result: raw}
+	agent.RegisterForTest(t, a)
+	results := []ReviewResult{{Status: ResultDone, Structured: &doc}, {Status: ResultFailed}}
+	result, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: a.Name()})
+	require.NoError(t, err)
+	assert.Contains(t, result.Output, "## Summary\n\n"+doc.Summary)
+	assert.NotContains(t, result.Output, "No issues found.")
+}
+
+func TestSynthesizeIncompleteReviewers(t *testing.T) {
+	doc := StructuredReview{Summary: "No issues found.", Verdict: "pass"}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	a := &structuredBatchAgent{name: "partial-synthesis", result: raw}
+	agent.RegisterForTest(t, a)
+	for _, tc := range []struct {
+		name    string
+		member  ReviewResult
+		status  string
+		blocked bool
+	}{
+		{"required", ReviewResult{Status: ResultFailed}, "failed", true},
+		{"optional", ReviewResult{Status: ResultFailed, AllowFailure: true}, "failed, allowed to fail", false},
+		{"quota", ReviewResult{Status: ResultFailed, Error: QuotaErrorPrefix + "exhausted"}, "skipped (quota)", false},
+		{"skipped", ReviewResult{Status: ResultSkipped, Skipped: true}, "skipped", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.member.Agent = "codex"
+			tc.member.ReviewType = "security"
+			results := []ReviewResult{{Agent: "codex", Status: ResultDone, Structured: &doc}, tc.member}
+			result, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: a.Name()})
+			require.NoError(t, err)
+			for _, output := range []string{result.Output, result.GitHubComment} {
+				assert.Contains(t, output, "codex (security) "+tc.status)
+				assert.Contains(t, output, "*Synthesized from 1 review*")
+				assert.Equal(t, tc.blocked, strings.Contains(output, "this review does not pass"))
+				assert.Equal(t, tc.blocked, strings.Contains(output, failedReviewerVerdict))
+				if tc.blocked {
+					assert.NotContains(t, output, "No issues found")
+				}
+			}
+		})
+	}
+}
+
+func TestSynthesizeBackup(t *testing.T) {
+	primary := &mockAgent{name: "primary-synth", err: errors.New("offline")}
+	backup := &mockAgent{name: "backup-synth", output: validSynthesisJSON}
+	agent.RegisterForTest(t, primary)
+	agent.RegisterForTest(t, backup)
+	results := []ReviewResult{{Status: ResultDone, Output: "Finding A"}, {Status: ResultDone, Output: "Finding B"}}
+	opts := SynthesizeOpts{Agent: primary.name, Model: "primary-only", BackupAgent: backup.name}
+	got, err := Synthesize(t.Context(), results, opts)
+	require.NoError(t, err)
+	assert.Contains(t, got.Output, "synthesized output")
+	backup.err = errors.New("backup offline")
+	got, err = Synthesize(t.Context(), results, opts)
+	require.NoError(t, err)
+	assert.Contains(t, got.GitHubComment, "Synthesis unavailable")
+	assert.Contains(t, got.Output, "Finding A")
 }

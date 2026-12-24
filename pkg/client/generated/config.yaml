@@ -7,3 +7,9 @@ generate:
   client: true
   client-with-response: true
   models: true
+overlay:
+  sources:
+    - native_uuid_overlay.yaml
+    - raw_json_overlay.yaml
+user-templates:
+  client-with-response-types.tmpl: raw_responses.tmpl

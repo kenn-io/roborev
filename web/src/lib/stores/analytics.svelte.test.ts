@@ -1,9 +1,10 @@
+import { offlineRead } from "../testing/network";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { components } from "../api/generated";
+import type { AnalyticsSnapshot } from "../api/generated/models";
 import { createAnalyticsStore, type AnalyticsLoader } from "./analytics.svelte";
 
-type AnalyticsSnapshot = components["schemas"]["AnalyticsSnapshot"];
+const originalFetch = globalThis.fetch;
 
 function snapshot(total: number): AnalyticsSnapshot {
   const percentiles = { p50_secs: 0, p90_secs: 0, p99_secs: 0 };
@@ -54,6 +55,7 @@ function snapshot(total: number): AnalyticsSnapshot {
     sources: [],
     agents: [],
     models: [],
+    split_series: [],
     options: { projects: [], sources: [], agents: [], models: [] },
   };
 }
@@ -69,6 +71,7 @@ function deferred<T>() {
 }
 
 afterEach(() => {
+  globalThis.fetch = originalFetch;
   history.replaceState(null, "", "/analytics");
   document.head.querySelector('meta[name="roborev-base-path"]')?.remove();
 });
@@ -107,10 +110,30 @@ describe("analytics store URL filters", () => {
       agent: "",
       model: "",
       bucket: "day",
+      split: "",
     });
     expect(location.search).toBe(
       "?range=7d&project=alpha&project=zeta&source=ci&bucket=day",
     );
+    store.dispose();
+  });
+
+  it("carries a supported split into the URL and request", async () => {
+    history.replaceState(null, "", "/analytics?split=repository");
+    const loader = vi.fn<AnalyticsLoader>().mockResolvedValue(snapshot(1));
+    const store = createAnalyticsStore({ loader });
+    expect(store.getFilters().split).toBe("");
+
+    await store.setFilters({ split: "model" });
+
+    expect(new URLSearchParams(location.search).get("split")).toBe("model");
+    expect(loader).toHaveBeenLastCalledWith(
+      expect.objectContaining({ split: "model" }),
+      expect.any(AbortSignal),
+    );
+    await store.setFilters({ split: "" });
+    expect(new URLSearchParams(location.search).has("split")).toBe(false);
+    expect(loader.mock.lastCall?.[0]).not.toHaveProperty("split");
     store.dispose();
   });
 
@@ -156,6 +179,48 @@ describe("analytics store URL filters", () => {
 });
 
 describe("analytics store request ownership", () => {
+  it("passes cancellation to generated analytics requests", async () => {
+    const requests: Request[] = [];
+    globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
+      const request = new Request(input);
+      requests.push(request);
+      if (requests.length === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          request.signal.addEventListener(
+            "abort",
+            () => reject(new DOMException("request aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      }
+      return Promise.resolve(Response.json(snapshot(7)));
+    });
+    const store = createAnalyticsStore({});
+
+    const oldRequest = store.refresh();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    const newRequest = store.setFilters({ range: "7d" });
+    await Promise.all([oldRequest, newRequest]);
+
+    expect(requests[0]?.signal.aborted).toBe(true);
+    expect(store.getSnapshot()?.summary.reviews.total).toBe(7);
+    store.dispose();
+  });
+
+  it("preserves daemon error details from generated analytics requests", async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(
+        Response.json({ detail: "invalid analytics window" }, { status: 400 }),
+      ),
+    );
+    const store = createAnalyticsStore({});
+
+    await store.refresh();
+
+    expect(store.getError()).toBe("invalid analytics window");
+    store.dispose();
+  });
+
   it("aborts obsolete requests and ignores their late responses", async () => {
     const first = deferred<AnalyticsSnapshot>();
     const second = deferred<AnalyticsSnapshot>();
@@ -199,6 +264,31 @@ describe("analytics store request ownership", () => {
     expect(store.isStale()).toBe(true);
     expect(store.getError()).toBe("offline");
     store.dispose();
+  });
+
+  it("keeps a same-query snapshot while a lost refresh recovers", async () => {
+    const loader = vi
+      .fn<AnalyticsLoader>()
+      .mockResolvedValueOnce(snapshot(4))
+      .mockImplementationOnce(offlineRead)
+      .mockResolvedValue(snapshot(5));
+    const store = createAnalyticsStore({ loader });
+    await store.refresh();
+    vi.useFakeTimers();
+    try {
+      const refresh = store.refresh();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.getSnapshot()?.summary.reviews.total).toBe(4);
+      expect(store.isLoading()).toBe(true);
+      expect(store.isStale()).toBe(false);
+      await vi.runAllTimersAsync();
+      await refresh;
+      expect(store.getSnapshot()?.summary.reviews.total).toBe(5);
+      expect(store.getError()).toBeNull();
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("never displays the old snapshot under failed new filters", async () => {

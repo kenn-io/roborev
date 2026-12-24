@@ -3,11 +3,13 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -21,9 +23,12 @@ import (
 // memberSpec describes one panel member to enqueue in a test run.
 type memberSpec struct {
 	name         string
+	reviewType   string
 	agent        string
 	instructions string
 	timeout      string
+	nonVoting    bool
+	allowFailure bool
 }
 
 // enqueuePanelRun builds and enqueues a panel run (members + gated synthesis)
@@ -31,21 +36,24 @@ type memberSpec struct {
 // member jobs, and the synthesis job.
 func enqueuePanelRun(
 	t *testing.T, tc *workerTestContext, panelName string, members []memberSpec,
-) (string, []*storage.ReviewJob, *storage.ReviewJob) {
+) (uuid.UUID, []*storage.ReviewJob, *storage.ReviewJob) {
 	t.Helper()
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
 	commit, err := tc.DB.GetOrCreateCommit(tc.Repo.ID, sha, "Author", "Subject", time.Now())
 	require.NoError(t, err)
 
-	runUUID := uuid.NewString()
+	runUUID := uuid.New()
 	opts := make([]storage.EnqueueOpts, 0, len(members))
 	for i, m := range members {
 		cfgJSON, err := json.Marshal(config.ResolvedMember{
 			Name:         m.name,
+			ReviewType:   m.reviewType,
 			Index:        i,
 			Agent:        m.agent,
 			Instructions: m.instructions,
 			Timeout:      m.timeout,
+			NonVoting:    m.nonVoting,
+			AllowFailure: m.allowFailure,
 		})
 		require.NoError(t, err)
 		opts = append(opts, storage.EnqueueOpts{
@@ -53,13 +61,15 @@ func enqueuePanelRun(
 			CommitID:              commit.ID,
 			GitRef:                sha,
 			Agent:                 m.agent,
+			ReviewType:            m.reviewType,
 			JobType:               storage.JobTypeReview,
-			PanelRunUUID:          runUUID,
+			PanelRunUUID:          &runUUID,
 			PanelRole:             storage.PanelRoleMember,
 			PanelName:             panelName,
 			PanelMemberName:       m.name,
 			PanelMemberIndex:      i,
 			PanelMemberConfigJSON: string(cfgJSON),
+			NonVoting:             m.nonVoting,
 		})
 	}
 	synthesis := storage.EnqueueOpts{
@@ -67,7 +77,7 @@ func enqueuePanelRun(
 		CommitID:     commit.ID,
 		GitRef:       sha,
 		Agent:        "test",
-		PanelRunUUID: runUUID,
+		PanelRunUUID: &runUUID,
 		PanelRole:    storage.PanelRoleSynthesis,
 		PanelName:    panelName,
 	}
@@ -82,26 +92,24 @@ func enqueuePanelRun(
 // handed into *captured and returns a clean "no issues" verdict.
 func registerCapturingAgent(t *testing.T, name string, captured *string) {
 	t.Helper()
-	agent.Register(&agent.FakeAgent{
+	agent.RegisterForTest(t, &agent.FakeAgent{
 		NameStr: name,
 		ReviewFn: func(ctx context.Context, repoPath, commitSHA, reviewPrompt string, output io.Writer) (string, error) {
 			*captured = reviewPrompt
-			return "No issues found.", nil
+			return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 		},
 	})
-	t.Cleanup(func() { agent.Unregister(name) })
 }
 
 // registerPassingAgent registers a FakeAgent that always returns a clean verdict.
 func registerPassingAgent(t *testing.T, name string) {
 	t.Helper()
-	agent.Register(&agent.FakeAgent{
+	agent.RegisterForTest(t, &agent.FakeAgent{
 		NameStr: name,
 		ReviewFn: func(ctx context.Context, repoPath, commitSHA, reviewPrompt string, output io.Writer) (string, error) {
-			return "No issues found.", nil
+			return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 		},
 	})
-	t.Cleanup(func() { agent.Unregister(name) })
 }
 
 // claimNext claims the next queued job, asserting one is available. ClaimJob
@@ -115,6 +123,7 @@ func claimNext(t *testing.T, tc *workerTestContext) *storage.ReviewJob {
 }
 
 func TestMemberInstructionsAppended(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	tc := newWorkerTestContext(t, 1)
 
@@ -153,6 +162,7 @@ func TestPanelMemberInvalidTimeoutFallsBackToDefaultJobTimeout(t *testing.T) {
 }
 
 func TestMemberInstructionsNotAppendedForNonPanelJob(t *testing.T) {
+	t.Parallel()
 	tc := newWorkerTestContext(t, 1)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
 
@@ -167,6 +177,7 @@ func TestMemberInstructionsNotAppendedForNonPanelJob(t *testing.T) {
 }
 
 func TestReleaseOnLastMemberDone(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	tc := newWorkerTestContext(t, 1)
 
@@ -196,15 +207,15 @@ func TestReleaseOnLastMemberDone(t *testing.T) {
 }
 
 func TestPanelMemberSavesTokenUsageBeforeRelease(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	tc := newWorkerTestContext(t, 1)
 
 	const agentName = "panel-member-token"
-	agent.Register(&sessionStreamingTestAgent{
+	agent.RegisterForTest(t, &sessionStreamingTestAgent{
 		name:       agentName,
 		streamLine: `{"type":"thread.started","thread_id":"member-session-123"}`,
 	})
-	t.Cleanup(func() { agent.Unregister(agentName) })
 
 	runUUID, _, _ := enqueuePanelRun(t, tc, "member-token-panel", []memberSpec{
 		{name: "m0", agent: agentName},
@@ -231,11 +242,12 @@ func TestPanelMemberSavesTokenUsageBeforeRelease(t *testing.T) {
 }
 
 func TestReleaseOnAllMembersFailed(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	tc := newWorkerTestContext(t, 1)
 
 	// Members use a FakeAgent so agent lookup succeeds; the failure is driven
-	// through the real failOrRetry path, not the agent.
+	// through the real failOrRetryContext path, not the agent.
 	const agentName = "panel-fail"
 	registerPassingAgent(t, agentName)
 
@@ -248,7 +260,7 @@ func TestReleaseOnAllMembersFailed(t *testing.T) {
 	// chokepoint: exhaust retries, then one non-retryable fail.
 	first := claimNext(t, tc)
 	first = tc.exhaustRetries(t, first, testWorkerID, agentName)
-	tc.Pool.failOrRetry(testWorkerID, first, agentName, "terminal failure")
+	tc.Pool.failOrRetryContext(t.Context(), testWorkerID, first, agentName, "terminal failure")
 	tc.assertJobStatus(t, first.ID, storage.JobStatusFailed)
 	synth, err := tc.DB.GetSynthesisJob(runUUID)
 	require.NoError(t, err)
@@ -257,9 +269,83 @@ func TestReleaseOnAllMembersFailed(t *testing.T) {
 	// Second member fails the same way — now all members terminal, release.
 	second := claimNext(t, tc)
 	second = tc.exhaustRetries(t, second, testWorkerID, agentName)
-	tc.Pool.failOrRetry(testWorkerID, second, agentName, "terminal failure")
+	tc.Pool.failOrRetryContext(t.Context(), testWorkerID, second, agentName, "terminal failure")
 	tc.assertJobStatus(t, second.ID, storage.JobStatusFailed)
 	synth, err = tc.DB.GetSynthesisJob(runUUID)
 	require.NoError(t, err)
 	assert.False(synth.ClaimBlocked, "synthesis releases after the last member fails")
+}
+
+func TestPrebuiltPanelMemberStoresInstructionsOnce(t *testing.T) {
+	t.Parallel()
+	tc := newWorkerTestContext(t, 1)
+	const agentName = "prebuilt-member-capture"
+	var prompts []string
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: agentName,
+		ReviewFn: func(_ context.Context, _, _, reviewPrompt string, _ io.Writer) (string, error) {
+			prompts = append(prompts, reviewPrompt)
+			if len(prompts) == 1 {
+				return "", errors.New("transient provider error")
+			}
+			return string(testutil.ReviewFixtureJSON("No issues found.")), nil
+		},
+	})
+	cfgJSON, err := json.Marshal(config.ResolvedMember{
+		Name: "auth-reviewer", Agent: agentName, Instructions: "Focus on auth boundaries.",
+	})
+	require.NoError(t, err)
+	runUUID := uuid.New()
+	sha := testutil.GetHeadSHA(t, tc.TmpDir)
+	members, _, err := tc.DB.EnqueuePanelRun([]storage.EnqueueOpts{{
+		RepoID: tc.Repo.ID, GitRef: "base.." + sha, Agent: agentName, JobType: storage.JobTypeRange,
+		Prompt: "prebuilt CI prompt", PromptPrebuilt: true, Source: storage.JobSourceCI,
+		PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember, PanelName: "security-panel",
+		PanelMemberName: "auth-reviewer", PanelMemberConfigJSON: string(cfgJSON),
+	}}, storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: "base.." + sha, Agent: "test",
+		PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "security-panel",
+	})
+	require.NoError(t, err)
+
+	tc.Pool.processJob(testWorkerID, claimNext(t, tc))
+	tc.assertJobStatus(t, members[0].ID, storage.JobStatusQueued)
+	tc.Pool.processJob(testWorkerID, claimNext(t, tc))
+	tc.assertJobStatus(t, members[0].ID, storage.JobStatusDone)
+
+	require.Len(t, prompts, 2)
+	for _, sent := range prompts {
+		assert.Equal(t, 1, strings.Count(sent, "Focus on auth boundaries."))
+	}
+	review, err := tc.DB.GetReviewByJobID(members[0].ID)
+	require.NoError(t, err)
+	assert.Equal(t,
+		"prebuilt CI prompt\n\n## Additional reviewer instructions (panel: security-panel / member: auth-reviewer)\nFocus on auth boundaries.\n",
+		review.Prompt)
+}
+
+func TestReleaseWhenMemberResultCannotBeStored(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	tc := newWorkerTestContext(t, 1)
+
+	const agentName = "panel-store-failure"
+	registerPassingAgent(t, agentName)
+
+	runUUID, _, _ := enqueuePanelRun(t, tc, "store-failure-panel", []memberSpec{
+		{name: "m0", agent: agentName},
+	})
+	_, err := tc.DB.ExecContext(t.Context(), `CREATE TRIGGER reject_review_insert BEFORE INSERT ON reviews
+		BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`)
+	require.NoError(t, err)
+
+	member := claimNext(t, tc)
+	tc.Pool.processJob(testWorkerID, member)
+
+	failed := tc.assertJobStatus(t, member.ID, storage.JobStatusFailed)
+	assert.Contains(failed.Error, "store review: ")
+	assert.Contains(failed.Error, "database or disk is full")
+	synth, err := tc.DB.GetSynthesisJob(runUUID)
+	require.NoError(t, err)
+	assert.False(synth.ClaimBlocked, "synthesis must release once the member fails")
 }

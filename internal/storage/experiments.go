@@ -3,9 +3,11 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"time"
+	"uuid"
 )
 
 const (
@@ -40,19 +42,19 @@ type SyncableExperimentDefinition struct {
 	DefinitionHash  string
 	DefinitionJSON  string
 	FirstSeenAt     time.Time
-	SourceMachineID string
+	SourceMachineID uuid.UUID
 }
 
 type SyncableExperimentAssignment struct {
 	ReviewUnitKind      string
-	ReviewUnitUUID      string
+	ReviewUnitUUID      uuid.UUID
 	ExperimentID        string
 	Arm                 string
 	SubjectHash         string
 	EffectiveConfigHash string
 	EffectiveConfigJSON string
 	AssignedAt          time.Time
-	SourceMachineID     string
+	SourceMachineID     uuid.UUID
 }
 
 type experimentStore interface {
@@ -61,13 +63,13 @@ type experimentStore interface {
 }
 
 func validateExperimentAssignment(
-	kind, unitUUID, experimentID, arm, subjectHash, effectiveConfigHash,
-	effectiveConfigJSON string,
+	kind string, unitUUID uuid.UUID, experimentID, arm, subjectHash,
+	effectiveConfigHash, effectiveConfigJSON string,
 ) error {
 	if kind != ReviewUnitJob && kind != ReviewUnitPanel {
 		return fmt.Errorf("invalid experiment review unit kind %q", kind)
 	}
-	if unitUUID == "" || experimentID == "" || subjectHash == "" ||
+	if unitUUID == uuid.Nil() || experimentID == "" || subjectHash == "" ||
 		effectiveConfigHash == "" || effectiveConfigJSON == "" {
 		return errors.New("incomplete experiment assignment")
 	}
@@ -77,12 +79,18 @@ func validateExperimentAssignment(
 	return nil
 }
 
+// ExperimentDefinitionConflict reports a change to an experiment already in use.
+func ExperimentDefinitionConflict(id string) error {
+	return fmt.Errorf("experiment definition conflict for %q: its settings changed after it was first used; restore them or use a new experiment ID", id)
+}
+
 func insertExperimentAssignmentTx(
 	ctx context.Context,
 	exec experimentStore,
-	kind, unitUUID string,
+	kind string,
+	unitUUID uuid.UUID,
 	assignment *ExperimentAssignmentInput,
-	machineID string,
+	machineID uuid.UUID,
 	now time.Time,
 ) error {
 	if assignment == nil {
@@ -116,7 +124,7 @@ func insertExperimentAssignmentTx(
 		return fmt.Errorf("read experiment definition: %w", err)
 	}
 	if storedHash != assignment.DefinitionHash {
-		return fmt.Errorf("experiment definition conflict for %q", assignment.ExperimentID)
+		return ExperimentDefinitionConflict(assignment.ExperimentID)
 	}
 
 	var existingID, existingArm, existingSubject, existingConfig, existingConfigJSON string
@@ -152,11 +160,15 @@ func insertExperimentAssignmentTx(
 }
 
 // GetExperimentAssignments returns immutable attribution for one review unit.
-func (db *DB) GetExperimentAssignments(kind, unitUUID string) ([]ExperimentAssignment, error) {
-	if unitUUID == "" {
+func (db *DB) GetExperimentAssignments(kind string, unitUUID uuid.UUID) ([]ExperimentAssignment, error) {
+	return db.getExperimentAssignmentsContext(context.Background(), kind, unitUUID)
+}
+
+func (db *DB) getExperimentAssignmentsContext(ctx context.Context, kind string, unitUUID uuid.UUID) ([]ExperimentAssignment, error) {
+	if unitUUID == uuid.Nil() {
 		return nil, nil
 	}
-	rows, err := db.Query(`
+	rows, err := db.QueryContext(ctx, `
 		SELECT a.experiment_id, a.arm, a.subject_hash, d.definition_hash,
 		       a.effective_config_hash
 		FROM experiment_assignments a
@@ -181,36 +193,78 @@ func (db *DB) GetExperimentAssignments(kind, unitUUID string) ([]ExperimentAssig
 	return assignments, rows.Err()
 }
 
-func (db *DB) GetExperimentAssignmentsForJobUUID(jobUUID string) ([]ExperimentAssignment, error) {
-	if jobUUID == "" {
+// experimentUnit identifies one review unit that can hold assignments.
+type experimentUnit struct {
+	kind string
+	uuid string
+}
+
+// jobExperimentUnit returns the unit that carries a job's assignments: the
+// panel run when the job belongs to one, and the job itself otherwise.
+func jobExperimentUnit(jobUUID uuid.UUID, panelRunUUID sql.Null[uuid.UUID]) experimentUnit {
+	if panelRunUUID.Valid && panelRunUUID.V != uuid.Nil() {
+		return experimentUnit{ReviewUnitPanel, panelRunUUID.V.String()}
+	}
+	return experimentUnit{ReviewUnitJob, jobUUID.String()}
+}
+
+// experimentAssignmentsByUnit reads the assignments of many review units in
+// one query, ordered by experiment ID within each unit. Units without an
+// assignment have no entry.
+func experimentAssignmentsByUnit(ctx context.Context, q querier, units []experimentUnit) (map[experimentUnit][]ExperimentAssignment, error) {
+	if len(units) == 0 {
 		return nil, nil
 	}
-	var panelRunUUID string
-	if err := db.QueryRow(`SELECT COALESCE(panel_run_uuid, '') FROM review_jobs WHERE uuid = ?`,
-		jobUUID).Scan(&panelRunUUID); err != nil {
+	uuids := make([]string, len(units))
+	for i, unit := range units {
+		uuids[i] = unit.uuid
+	}
+	list, err := json.Marshal(uuids)
+	if err != nil {
 		return nil, err
 	}
-	if panelRunUUID != "" {
-		return db.GetExperimentAssignments(ReviewUnitPanel, panelRunUUID)
+	rows, err := q.QueryContext(ctx, `
+		SELECT a.review_unit_kind, a.review_unit_uuid, a.experiment_id, a.arm,
+		       a.subject_hash, d.definition_hash, a.effective_config_hash
+		FROM experiment_assignments a
+		JOIN experiment_definitions d ON d.experiment_id = a.experiment_id
+		WHERE a.review_unit_kind IN ('`+ReviewUnitJob+`', '`+ReviewUnitPanel+`')
+		  AND a.review_unit_uuid IN (SELECT value FROM json_each(?))
+		ORDER BY a.review_unit_kind, a.review_unit_uuid, a.experiment_id`, string(list))
+	if err != nil {
+		return nil, fmt.Errorf("query experiment assignments: %w", err)
 	}
-	return db.GetExperimentAssignments(ReviewUnitJob, jobUUID)
+	defer rows.Close()
+	assignments := make(map[experimentUnit][]ExperimentAssignment)
+	for rows.Next() {
+		var unit experimentUnit
+		var assignment ExperimentAssignment
+		if err := rows.Scan(&unit.kind, &unit.uuid,
+			&assignment.ID, &assignment.Arm, &assignment.SubjectHash,
+			&assignment.DefinitionHash, &assignment.EffectiveConfigHash,
+		); err != nil {
+			return nil, fmt.Errorf("scan experiment assignment: %w", err)
+		}
+		assignments[unit] = append(assignments[unit], assignment)
+	}
+	return assignments, rows.Err()
 }
 
 // GetExperimentAssignmentInputForJobUUID returns the persisted assignment and
 // immutable definition needed when the same review is re-enqueued. Nil means
 // the review was not enrolled.
-func (db *DB) GetExperimentAssignmentInputForJobUUID(jobUUID string) (*ExperimentAssignmentInput, error) {
-	if jobUUID == "" {
+func (db *DB) GetExperimentAssignmentInputForJobUUID(jobUUID uuid.UUID) (*ExperimentAssignmentInput, error) {
+	if jobUUID == uuid.Nil() {
 		return nil, nil
 	}
-	var panelRunUUID string
-	if err := db.QueryRow(`SELECT COALESCE(panel_run_uuid, '') FROM review_jobs WHERE uuid = ?`,
+	var panelRunUUID sql.Null[uuid.UUID]
+	if err := db.QueryRow(`SELECT NULLIF(panel_run_uuid, '') FROM review_jobs WHERE uuid = ?`,
 		jobUUID).Scan(&panelRunUUID); err != nil {
 		return nil, err
 	}
 	kind, unitUUID := ReviewUnitJob, jobUUID
-	if panelRunUUID != "" {
-		kind, unitUUID = ReviewUnitPanel, panelRunUUID
+	if panelRunUUID.Valid {
+		kind, unitUUID = ReviewUnitPanel, panelRunUUID.V
 	}
 	var assignment ExperimentAssignmentInput
 	err := db.QueryRow(`
@@ -235,14 +289,21 @@ func (db *DB) GetExperimentAssignmentInputForJobUUID(jobUUID string) (*Experimen
 }
 
 func (db *DB) attachExperimentAssignments(job *ReviewJob) error {
+	return db.attachExperimentAssignmentsContext(context.Background(), job)
+}
+
+func (db *DB) attachExperimentAssignmentsContext(ctx context.Context, job *ReviewJob) error {
 	if job == nil {
 		return nil
 	}
-	kind, unitUUID := ReviewUnitJob, job.UUID
-	if job.PanelRunUUID != "" {
-		kind, unitUUID = ReviewUnitPanel, job.PanelRunUUID
+	if job.UUID == nil {
+		return nil
 	}
-	assignments, err := db.GetExperimentAssignments(kind, unitUUID)
+	kind, unitUUID := ReviewUnitJob, *job.UUID
+	if job.PanelRunUUID != nil {
+		kind, unitUUID = ReviewUnitPanel, *job.PanelRunUUID
+	}
+	assignments, err := db.getExperimentAssignmentsContext(ctx, kind, unitUUID)
 	if err != nil {
 		return err
 	}
@@ -251,10 +312,10 @@ func (db *DB) attachExperimentAssignments(job *ReviewJob) error {
 }
 
 func (db *DB) attachPanelExperimentAssignments(members []*ReviewJob, synthesis *ReviewJob) error {
-	if synthesis == nil || synthesis.PanelRunUUID == "" {
+	if synthesis == nil || synthesis.PanelRunUUID == nil {
 		return nil
 	}
-	assignments, err := db.GetExperimentAssignments(ReviewUnitPanel, synthesis.PanelRunUUID)
+	assignments, err := db.GetExperimentAssignments(ReviewUnitPanel, *synthesis.PanelRunUUID)
 	if err != nil {
 		return err
 	}
@@ -266,13 +327,20 @@ func (db *DB) attachPanelExperimentAssignments(members []*ReviewJob, synthesis *
 }
 
 func (db *DB) attachExperimentAssignmentsToJobs(jobs []ReviewJob) error {
-	cache := make(map[string][]ExperimentAssignment)
+	type cacheKey struct {
+		kind string
+		uuid uuid.UUID
+	}
+	cache := make(map[cacheKey][]ExperimentAssignment)
 	for i := range jobs {
-		kind, unitUUID := ReviewUnitJob, jobs[i].UUID
-		if jobs[i].PanelRunUUID != "" {
-			kind, unitUUID = ReviewUnitPanel, jobs[i].PanelRunUUID
+		if jobs[i].UUID == nil {
+			continue
 		}
-		key := kind + "\x00" + unitUUID
+		kind, unitUUID := ReviewUnitJob, *jobs[i].UUID
+		if jobs[i].PanelRunUUID != nil {
+			kind, unitUUID = ReviewUnitPanel, *jobs[i].PanelRunUUID
+		}
+		key := cacheKey{kind: kind, uuid: unitUUID}
 		assignments, ok := cache[key]
 		if !ok {
 			var err error
@@ -287,7 +355,7 @@ func (db *DB) attachExperimentAssignmentsToJobs(jobs []ReviewJob) error {
 	return nil
 }
 
-func (db *DB) GetExperimentDefinitionsToSync(machineID string) ([]SyncableExperimentDefinition, error) {
+func (db *DB) GetExperimentDefinitionsToSync(machineID uuid.UUID) ([]SyncableExperimentDefinition, error) {
 	rows, err := db.Query(`
 		SELECT d.experiment_id, d.definition_hash, d.definition_json,
 		       d.first_seen_at, d.source_machine_id
@@ -319,13 +387,16 @@ func (db *DB) GetExperimentDefinitionsToSync(machineID string) ([]SyncableExperi
 	return definitions, rows.Err()
 }
 
-func (db *DB) GetExperimentAssignmentsToSync(machineID string) ([]SyncableExperimentAssignment, error) {
-	rows, err := db.Query(`
+// GetExperimentAssignmentsToSync returns this machine's oldest unsynced
+// assignments, at most limit of them.
+func (db *DB) GetExperimentAssignmentsToSync(ctx context.Context, machineID uuid.UUID, limit int) ([]SyncableExperimentAssignment, error) {
+	rows, err := db.QueryContext(ctx, `
 		SELECT review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
 		       effective_config_hash, effective_config_json, assigned_at, source_machine_id
 		FROM experiment_assignments
 		WHERE source_machine_id = ? AND synced_at IS NULL
-		ORDER BY assigned_at, review_unit_kind, review_unit_uuid`, machineID)
+		ORDER BY assigned_at, review_unit_kind, review_unit_uuid, experiment_id
+		LIMIT ?`, machineID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -352,13 +423,30 @@ func (db *DB) MarkExperimentDefinitionSynced(id string) error {
 	return err
 }
 
-func (db *DB) MarkExperimentAssignmentSynced(assignment SyncableExperimentAssignment) error {
-	_, err := db.Exec(`
+// MarkExperimentAssignmentsSynced records that PostgreSQL holds assignments and
+// returns how many rows it marked.
+func (db *DB) MarkExperimentAssignmentsSynced(ctx context.Context, assignments []SyncableExperimentAssignment) (int64, error) {
+	if len(assignments) == 0 {
+		return 0, nil
+	}
+	keys := make([][3]any, len(assignments))
+	for i, a := range assignments {
+		keys[i] = [3]any{a.ReviewUnitKind, a.ReviewUnitUUID, a.ExperimentID}
+	}
+	encoded, err := json.Marshal(keys)
+	if err != nil {
+		return 0, err
+	}
+	result, err := db.ExecContext(ctx, `
 		UPDATE experiment_assignments SET synced_at = ?
-		WHERE review_unit_kind = ? AND review_unit_uuid = ? AND experiment_id = ?`,
-		time.Now().UTC().Format(time.RFC3339), assignment.ReviewUnitKind,
-		assignment.ReviewUnitUUID, assignment.ExperimentID)
-	return err
+		WHERE (review_unit_kind, review_unit_uuid, experiment_id) IN (
+			SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]')
+			FROM json_each(?))`,
+		time.Now().UTC().Format(time.RFC3339), string(encoded))
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefinition) error {

@@ -1,6 +1,7 @@
 package testutil
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testenv"
 )
 
 // TestRepo encapsulates a temporary git repository for tests.
@@ -44,8 +47,9 @@ var (
 
 // templateFor returns the path to a cached template repository for key,
 // building it once via build the first time it is requested. The template
-// persists for the process lifetime (the OS reclaims the temp dir); it is only
-// ever read from after creation, so concurrent callers safely share it.
+// persists until the package's tests finish, when testenv.RunIsolatedMain
+// removes it; it is only ever read from after creation, so concurrent callers
+// safely share it.
 func templateFor(key string, build func(dir string)) string {
 	templateMu.Lock()
 	defer templateMu.Unlock()
@@ -56,6 +60,7 @@ func templateFor(key string, build func(dir string)) string {
 	if err != nil {
 		panic("testutil: create template dir: " + err.Error())
 	}
+	testenv.RemoveAfterMain(dir)
 	build(dir)
 	templateDirs[key] = dir
 	return dir
@@ -65,8 +70,8 @@ func templateFor(key string, build func(dir string)) string {
 // Templates are built once and a failure is unrecoverable, so a panic (rather
 // than a *testing.T error) keeps this usable from the cached, test-independent
 // build path.
-func mustGit(dir string, args ...string) {
-	cmd := exec.Command("git", args...)
+func mustGit(ctx context.Context, dir string, args ...string) {
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		panic(fmt.Sprintf("testutil: template git %v failed: %v\n%s", args, err, out))
@@ -83,11 +88,11 @@ func mustWrite(dir, name, content string) {
 	}
 }
 
-func configureTemplateUser(dir string) {
-	mustGit(dir, "config", "user.email", GitUserEmail)
-	mustGit(dir, "config", "user.name", GitUserName)
-	mustGit(dir, "config", "gc.auto", "0")
-	mustGit(dir, "config", "maintenance.auto", "false")
+func configureTemplateUser(ctx context.Context, dir string) {
+	mustGit(ctx, dir, "config", "user.email", GitUserEmail)
+	mustGit(ctx, dir, "config", "user.name", GitUserName)
+	mustGit(ctx, dir, "config", "gc.auto", "0")
+	mustGit(ctx, dir, "config", "maintenance.auto", "false")
 }
 
 // copyTree recursively copies the contents of src into dst. Files are written
@@ -151,7 +156,7 @@ func newRepoFromTemplate(t *testing.T, key string, resolvePath bool, build func(
 func runGit(t *testing.T, dir string, env []string, args ...string) string {
 	t.Helper()
 
-	cmd := exec.Command("git", args...)
+	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
 	if len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
@@ -179,8 +184,19 @@ func (r *TestRepo) Run(args ...string) string {
 func NewTestRepo(t *testing.T) *TestRepo {
 	t.Helper()
 	return newRepoFromTemplate(t, "init", false, func(dir string) {
-		mustGit(dir, "init")
+		mustGit(t.Context(), dir, "init")
 	})
+}
+
+func initTemplateWithCommit(ctx context.Context, dir, branch, file, content, msg string) {
+	mustGit(ctx, dir, "init")
+	configureTemplateUser(ctx, dir)
+	if branch != "" {
+		mustGit(ctx, dir, "symbolic-ref", "HEAD", "refs/heads/"+branch)
+	}
+	mustWrite(dir, file, content)
+	mustGit(ctx, dir, "add", file)
+	mustGit(ctx, dir, "commit", "-m", msg)
 }
 
 // NewTestRepoWithCommit creates a temporary git repository with a file and
@@ -188,11 +204,7 @@ func NewTestRepo(t *testing.T) *TestRepo {
 func NewTestRepoWithCommit(t *testing.T) *TestRepo {
 	t.Helper()
 	return newRepoFromTemplate(t, "with-commit", false, func(dir string) {
-		mustGit(dir, "init")
-		configureTemplateUser(dir)
-		mustWrite(dir, "main.go", mainGoContent)
-		mustGit(dir, "add", "main.go")
-		mustGit(dir, "commit", "-m", "initial commit")
+		initTemplateWithCommit(t.Context(), dir, "", "main.go", mainGoContent, "initial commit")
 	})
 }
 
@@ -200,12 +212,7 @@ func NewTestRepoWithCommit(t *testing.T) *TestRepo {
 func InitTestRepo(t *testing.T) *TestRepo {
 	t.Helper()
 	return newRepoFromTemplate(t, "main-base", false, func(dir string) {
-		mustGit(dir, "init")
-		configureTemplateUser(dir)
-		mustGit(dir, "symbolic-ref", "HEAD", "refs/heads/main")
-		mustWrite(dir, "base.txt", "base")
-		mustGit(dir, "add", "base.txt")
-		mustGit(dir, "commit", "-m", "base commit")
+		initTemplateWithCommit(t.Context(), dir, "main", "base.txt", "base", "base commit")
 	})
 }
 
@@ -478,25 +485,6 @@ func (r *TestRepo) CheckoutDetached(start ...string) {
 	require.NoError(r.t, err, "checkout detached %q", hash.String())
 }
 
-// AmendCommit stages paths, amends HEAD, and returns the new HEAD SHA.
-func (r *TestRepo) AmendCommit(msg string, paths ...string) string {
-	r.t.Helper()
-	repo, err := gogit.PlainOpen(r.Root)
-	require.NoError(r.t, err, "open repo %q", r.Root)
-	wt, err := repo.Worktree()
-	require.NoError(r.t, err, "worktree")
-	for _, path := range paths {
-		_, err := wt.Add(filepath.ToSlash(path))
-		require.NoError(r.t, err, "git add %s", path)
-	}
-	hash, err := wt.Commit(msg, &gogit.CommitOptions{
-		Amend:  true,
-		Author: testSignature(),
-	})
-	require.NoError(r.t, err, "amend commit")
-	return hash.String()
-}
-
 // SetRef writes a hash ref directly.
 func (r *TestRepo) SetRef(ref, sha string) {
 	r.t.Helper()
@@ -577,17 +565,11 @@ func (r *TestRepo) Checkout(args ...string) {
 	r.RunGit(allArgs...)
 }
 
-// SymbolicRef runs git symbolic-ref.
-func (r *TestRepo) SymbolicRef(ref, target string) {
-	r.t.Helper()
-	r.RunGit("symbolic-ref", ref, target)
-}
-
 func NewGitRepo(t *testing.T) *TestRepo {
 	t.Helper()
 	return newRepoFromTemplate(t, "init-main", true, func(dir string) {
-		mustGit(dir, "init", "-b", "main")
-		configureTemplateUser(dir)
+		mustGit(t.Context(), dir, "init", "-b", "main")
+		configureTemplateUser(t.Context(), dir)
 	})
 }
 
@@ -598,7 +580,7 @@ func NewBareTestRepo(t *testing.T) *TestRepo {
 	t.Helper()
 	dir := t.TempDir()
 	instantiateInto(t, dir, "bare", func(d string) {
-		mustGit(d, "init", "--bare")
+		mustGit(t.Context(), d, "init", "--bare")
 	})
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -614,6 +596,13 @@ func NewBareTestRepo(t *testing.T) *TestRepo {
 	}
 }
 
+// NonGitDir blocks Git from discovering a repository above dir by writing a
+// .git file that points to a missing git directory.
+func NonGitDir(t *testing.T, dir string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: missing\n"), 0o644))
+}
+
 // InitTestGitRepo initializes a git repository with a commit in the given directory.
 // Creates the directory if it doesn't exist, runs git init, configures user, creates
 // a test file, and makes an initial commit.
@@ -623,11 +612,7 @@ func InitTestGitRepo(t *testing.T, dir string) *TestRepo {
 		t.Fatalf("create repo dir %q: %v", dir, err)
 	}
 	instantiateInto(t, dir, "test-commit", func(d string) {
-		mustGit(d, "init")
-		configureTemplateUser(d)
-		mustWrite(d, "test.txt", "test content")
-		mustGit(d, "add", "test.txt")
-		mustGit(d, "commit", "-m", "initial commit")
+		initTemplateWithCommit(t.Context(), d, "", "test.txt", "test content", "initial commit")
 	})
 	return &TestRepo{
 		Root:     dir,
@@ -645,4 +630,17 @@ func GetHeadSHA(t *testing.T, dir string) string {
 		return sha
 	}
 	return runGit(t, dir, nil, "rev-parse", "HEAD")
+}
+
+// UseIsolatedGlobalGitConfig points git's ~/.gitconfig at dir for this test
+// and returns the file's path. testenv's GIT_CONFIG_GLOBAL cannot be used:
+// git.UserConfigRunner strips every GIT_* variable before running git.
+func UseIsolatedGlobalGitConfig(t *testing.T, dir string) string {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	configPath := filepath.Join(dir, ".gitconfig")
+	config := "[user]\n\tname = Synthetic Test User\n\temail = synthetic@example.invalid\n[init]\n\tdefaultBranch = main\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o644))
+	return configPath
 }

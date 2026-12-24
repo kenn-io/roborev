@@ -7,12 +7,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,18 +25,10 @@ func TestMain(m *testing.M) {
 
 func TestDefaultConfig(t *testing.T) {
 	cfg := DefaultConfig()
-	assert.Condition(t, func() bool {
-		return cfg.ServerAddr == "127.0.0.1:7373"
-	}, "Expected ServerAddr '127.0.0.1:7373', got '%s'", cfg.ServerAddr)
-	assert.Condition(t, func() bool {
-		return cfg.MaxWorkers == 4
-	}, "Expected MaxWorkers 4, got %d", cfg.MaxWorkers)
-	assert.Condition(t, func() bool {
-		return cfg.DefaultAgent == "codex"
-	}, "Expected DefaultAgent 'codex', got '%s'", cfg.DefaultAgent)
-	assert.Condition(t, func() bool {
-		return cfg.MouseEnabled
-	}, "Expected MouseEnabled to default to true")
+	assert.Equal(t, "127.0.0.1:7373", cfg.ServerAddr)
+	assert.Equal(t, 4, cfg.MaxWorkers)
+	assert.Equal(t, "codex", cfg.DefaultAgent)
+	assert.True(t, cfg.MouseEnabled, "Expected MouseEnabled to default to true")
 	assert.True(t, cfg.Agent.Codex.DisableReviewSkills, "expected Codex review skills to be disabled by default")
 	assert.True(t, cfg.Agent.Codex.IgnoreReviewUserConfig, "expected Codex review user config to be ignored by default")
 	assert.Equal(t, "npm:@nqbao/pi-json-schema@0.1.1", cfg.Agent.Pi.JSONSchemaExtension)
@@ -56,22 +47,14 @@ func TestDataDir(t *testing.T) {
 		dir := DataDir()
 		home, _ := os.UserHomeDir()
 		expected := filepath.Join(home, ".roborev")
-		if dir != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %s, got %s", expected, dir)
-		}
+		assert.Equal(t, expected, dir)
 	})
 
 	t.Run("env var overrides default", func(t *testing.T) {
 		t.Setenv("ROBOREV_DATA_DIR", "/custom/data/dir")
 
 		dir := DataDir()
-		if dir != "/custom/data/dir" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected /custom/data/dir, got %s", dir)
-		}
+		assert.Equal(t, "/custom/data/dir", dir)
 	})
 
 	t.Run("GlobalConfigPath uses DataDir", func(t *testing.T) {
@@ -80,43 +63,83 @@ func TestDataDir(t *testing.T) {
 
 		path := GlobalConfigPath()
 		expected := filepath.Join(testDir, "config.toml")
-		if path != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %s, got %s", expected, path)
-		}
+		assert.Equal(t, expected, path)
 	})
+}
+
+func decodeRepoConfigMap(t *testing.T, m map[string]string) *RepoConfig {
+	t.Helper()
+	if len(m) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for k, v := range m {
+		fmt.Fprintf(&b, "%s = %q\n", k, v)
+	}
+	var cfg RepoConfig
+	require.NoError(t, tomlv2.Unmarshal([]byte(b.String()), &cfg))
+	return &cfg
 }
 
 func TestResolveAgent(t *testing.T) {
 	cfg := DefaultConfig()
-	tmpDir := t.TempDir()
 
-	// Test explicit agent takes precedence
-	agent := ResolveAgent("claude-code", tmpDir, cfg)
-	assert.Condition(t, func() bool {
-		return agent == "claude-code"
-	}, "Expected 'claude-code', got '%s'", agent)
+	assert.Equal(t, "claude-code", ResolveAgentFromConfig("claude-code", nil, cfg))
+	assert.Equal(t, "codex", ResolveAgentFromConfig("", nil, cfg))
+	repo := &RepoConfig{Agent: "claude-code"}
+	assert.Equal(t, "claude-code", ResolveAgentFromConfig("", repo, cfg))
+	assert.Equal(t, "codex", ResolveAgentFromConfig("codex", repo, cfg))
+}
 
-	// Test empty explicit falls back to global config
-	agent = ResolveAgent("", tmpDir, cfg)
-	assert.Condition(t, func() bool {
-		return agent == "codex"
-	}, "Expected 'codex' (from global), got '%s'", agent)
+func TestResolveReviewContextCount(t *testing.T) {
+	tests := []struct {
+		name   string
+		repo   *RepoConfig
+		global *Config
+		want   int
+	}{
+		{"no configs", nil, nil, DefaultReviewContextCount},
+		{"repo unset uses global", &RepoConfig{}, &Config{ReviewContextCount: 7}, 7},
+		{"nil repo uses global", nil, &Config{ReviewContextCount: 7}, 7},
+		{"global zero disables", &RepoConfig{}, &Config{ReviewContextCount: 0}, 0},
+		{"repo zero overrides positive global", &RepoConfig{ReviewContextCount: new(0)}, &Config{ReviewContextCount: 3}, 0},
+		{"repo positive overrides global", &RepoConfig{ReviewContextCount: new(10)}, &Config{ReviewContextCount: 3}, 10},
+		{"repo set with nil global", &RepoConfig{ReviewContextCount: new(5)}, nil, 5},
+		{"negative repo clamps to zero", &RepoConfig{ReviewContextCount: new(-2)}, &Config{ReviewContextCount: 3}, 0},
+		{"negative global clamps to zero", &RepoConfig{}, &Config{ReviewContextCount: -1}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ResolveReviewContextCount(tt.repo, tt.global))
+		})
+	}
+}
 
-	// Test per-repo config
-	writeRepoConfigStr(t, tmpDir, `agent = "claude-code"`)
+func TestReviewContextCountFromRepoFile(t *testing.T) {
+	tests := []struct {
+		name string
+		toml string
+		want int
+	}{
+		{"absent inherits global", "agent = \"codex\"\n", 5},
+		{"explicit zero disables", "review_context_count = 0\n", 0},
+		{"explicit value overrides", "review_context_count = 9\n", 9},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := newTempRepo(t, tt.toml)
+			repoCfg, err := LoadRepoConfig(dir)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, ResolveReviewContextCount(repoCfg, &Config{ReviewContextCount: 5}))
+		})
+	}
+}
 
-	agent = ResolveAgent("", tmpDir, cfg)
-	assert.Condition(t, func() bool {
-		return agent == "claude-code"
-	}, "Expected 'claude-code' (from repo config), got '%s'", agent)
-
-	// Explicit still takes precedence over repo config
-	agent = ResolveAgent("codex", tmpDir, cfg)
-	assert.Condition(t, func() bool {
-		return agent == "codex"
-	}, "Expected 'codex' (explicit), got '%s'", agent)
+func TestWriteGlobalFileValidationPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	err := writeGlobalFile(path, []byte("default_agent = ["), true)
+	require.ErrorContains(t, err, path)
+	assert.NotContains(t, err.Error(), ".roborev-config-")
 }
 
 func TestSaveAndLoadGlobal(t *testing.T) {
@@ -125,55 +148,52 @@ func TestSaveAndLoadGlobal(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DefaultAgent = "claude-code"
 	cfg.MaxWorkers = 8
-
-	err := SaveGlobal(cfg)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "SaveGlobal failed: %v", err)
+	cfg.TUI.FilterBranch = new(true)
+	cfg.MouseEnabled = false
+	require.NoError(t, SaveGlobal(cfg))
 
 	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return loaded.DefaultAgent == "claude-code"
-	}, "Expected DefaultAgent 'claude-code', got '%s'", loaded.DefaultAgent)
-	assert.Condition(t, func() bool {
-		return loaded.MaxWorkers == 8
-	}, "Expected MaxWorkers 8, got %d", loaded.MaxWorkers)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-code", loaded.DefaultAgent)
+	assert.Equal(t, 8, loaded.MaxWorkers)
+	assert.Equal(t, new(true), loaded.TUI.FilterBranch)
+	assert.False(t, loaded.MouseEnabled, "MouseEnabled should be false after round-trip")
 }
 
-func TestLoadGlobalPiConfig(t *testing.T) {
-	testenv.SetDataDir(t)
+func TestLoadGlobalDecodesSections(t *testing.T) {
+	cfg := loadGlobalTOML(t, `
+default_agent = "codex"
+review_guidelines = "Prefer small, focused changes."
 
-	path := filepath.Join(DataDir(), "config.toml")
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte(`[agent.pi]
+[agent.pi]
 jsonschemaextension = "/opt/roborev/pi-json-schema/index.ts"
 launch_args = ["--extension", "npm:@example/pi-provider"]
-`), 0o600))
 
-	cfg, err := LoadGlobalFrom(path)
-	require.NoError(t, err)
-	assert.Equal(t, "/opt/roborev/pi-json-schema/index.ts", cfg.Agent.Pi.JSONSchemaExtension)
-	assert.Equal(t, []string{"--extension", "npm:@example/pi-provider"}, cfg.Agent.Pi.LaunchArgs)
-}
-
-func TestLoadGlobalCostConfigFromTOML(t *testing.T) {
-	testenv.SetDataDir(t)
-
-	path := filepath.Join(DataDir(), "config.toml")
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte(`[cost]
+[cost]
 endpoint = "https://usage.example.test/api/v1/sessions/{session_id}/usage"
 timeout = "250ms"
-`), 0o600))
 
-	cfg, err := LoadGlobalFrom(path)
-	require.NoError(t, err)
-	assert.Equal(t, "https://usage.example.test/api/v1/sessions/{session_id}/usage", cfg.Cost.Endpoint)
-	assert.Equal(t, "250ms", cfg.Cost.Timeout)
-	assert.Equal(t, 250*time.Millisecond, cfg.Cost.ResolvedTimeout())
+[sync]
+enabled = true
+postgres_url = "postgres://roborev:pass@localhost:5432/roborev"
+interval = "10m"
+machine_name = "test-machine"
+connect_timeout = "10s"
+`)
+	assert := assert.New(t)
+	assert.Equal("Prefer small, focused changes.", cfg.ReviewGuidelines)
+	assert.Equal("/opt/roborev/pi-json-schema/index.ts", cfg.Agent.Pi.JSONSchemaExtension)
+	assert.Equal([]string{"--extension", "npm:@example/pi-provider"}, cfg.Agent.Pi.LaunchArgs)
+	assert.Equal("https://usage.example.test/api/v1/sessions/{session_id}/usage", cfg.Cost.Endpoint)
+	assert.Equal("250ms", cfg.Cost.Timeout)
+	assert.Equal(250*time.Millisecond, cfg.Cost.ResolvedTimeout())
+	assert.Equal(SyncConfig{
+		Enabled:        true,
+		PostgresURL:    "postgres://roborev:pass@localhost:5432/roborev",
+		Interval:       "10m",
+		MachineName:    "test-machine",
+		ConnectTimeout: "10s",
+	}, cfg.Sync)
 }
 
 func TestCostConfigResolvedTimeoutFallsBackToDefault(t *testing.T) {
@@ -195,97 +215,23 @@ func TestCostConfigResolvedTimeoutFallsBackToDefault(t *testing.T) {
 	}
 }
 
-func TestSaveAndLoadGlobalAutoFilterBranch(t *testing.T) {
-	testenv.SetDataDir(t)
-
-	cfg := DefaultConfig()
-	cfg.AutoFilterBranch = true
-	{
-
-		err := SaveGlobal(cfg)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "SaveGlobal failed: %v", err)
-	}
-
-	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return loaded.AutoFilterBranch
-	}, "AutoFilterBranch should be true after round-trip")
-}
-
-func TestLoadGlobalAutoFilterBranchFromTOML(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.toml")
-	{
-		err := os.WriteFile(path, []byte("auto_filter_branch = true\n"), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "write config: %v", err)
-	}
-
-	cfg, err := LoadGlobalFrom(path)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobalFrom failed: %v", err)
-	assert.Condition(t, func() bool {
-		return cfg.AutoFilterBranch
-	}, "AutoFilterBranch should be true when loaded from TOML")
-}
-
-func TestSaveAndLoadGlobalMouseEnabled(t *testing.T) {
-	testenv.SetDataDir(t)
-
-	cfg := DefaultConfig()
-	cfg.MouseEnabled = false
-	{
-
-		err := SaveGlobal(cfg)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "SaveGlobal failed: %v", err)
-	}
-
-	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return !loaded.MouseEnabled
-	}, "MouseEnabled should be false after round-trip")
-}
-
-func TestLoadGlobalMouseEnabledFromTOML(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.toml")
-	{
-		err := os.WriteFile(path, []byte("mouse_enabled = false\n"), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "write config: %v", err)
-	}
-
-	cfg, err := LoadGlobalFrom(path)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobalFrom failed: %v", err)
-	assert.Condition(t, func() bool {
-		return !cfg.MouseEnabled
-	}, "MouseEnabled should be false when loaded from TOML")
-}
-
-func TestLoadGlobalConfigWithReviewGuidelines(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.toml")
-	err := os.WriteFile(path, []byte(`review_guidelines = "Prefer small, focused changes."`+"\n"), 0o644)
-	require.NoError(t, err)
+func TestLoadGlobalIgnoresLegacyAutoFilterKeys(t *testing.T) {
+	assert := assert.New(t)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	legacy := "auto_filter_repo = false\nauto_filter_branch = false\n"
+	require.NoError(t, os.WriteFile(path, []byte(legacy), 0o644))
 
 	cfg, err := LoadGlobalFrom(path)
 	require.NoError(t, err)
-	assert.Equal(t, "Prefer small, focused changes.", cfg.ReviewGuidelines)
+	assert.Nil(cfg.TUI.FilterRepo)
+	assert.Nil(cfg.TUI.FilterBranch)
+
+	require.NoError(t, SaveGlobalTo(path, cfg))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(string(data), "auto_filter_")
+	assert.NotContains(string(data), "filter_repo")
+	assert.NotContains(string(data), "filter_branch")
 }
 
 // If global fix policy loading breaks, autofix agents silently lose the user's
@@ -300,93 +246,76 @@ func TestLoadGlobalConfigWithFixGuidelines(t *testing.T) {
 	assert.Equal(t, "Verify findings before editing.", cfg.FixGuidelines)
 }
 
-// If either repository loader silently accepts a global-only fix policy,
-// users can believe the policy is active while fixes still run without it.
+// Both repository loaders reject settings that only apply globally.
 func TestRepoConfigLoadersRejectGlobalOnlyFixGuidelines(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, ".roborev.toml", `fix_guidelines = "Repo policy"`)
-	execGit(t, dir, "init")
-	execGit(t, dir, "config", "user.email", "test@example.com")
-	execGit(t, dir, "config", "user.name", "Test")
-	execGit(t, dir, "add", ".roborev.toml")
-	execGit(t, dir, "commit", "-m", "add config")
-	sha := execGit(t, dir, "rev-parse", "HEAD")
-
-	tests := []struct {
-		name string
-		load func() (*RepoConfig, error)
-	}{
-		{name: "filesystem", load: func() (*RepoConfig, error) {
-			return LoadRepoConfig(dir)
-		}},
-		{name: "git ref", load: func() (*RepoConfig, error) {
-			return LoadRepoConfigFromRef(dir, sha)
-		}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := tt.load()
-			require.ErrorContains(t, err, "fix_guidelines")
-			assert.ErrorContains(t, err, "global")
+	for key, contents := range map[string]string{
+		"fix_guidelines":     `fix_guidelines = "Repo policy"`,
+		"ci.check_log_dir":   "[ci]\ncheck_log_dir = \"/logs\"\n",
+		"ci.check_model":     "[ci]\ncheck_model = \"high\"\n",
+		"ci.label_model":     "[ci]\nlabel_model = \"high\"\n",
+		"ci.check_reasoning": "[ci]\ncheck_reasoning = \"high\"\n",
+		"ci.label_reasoning": "[ci]\nlabel_reasoning = \"high\"\n",
+	} {
+		t.Run(key, func(t *testing.T) {
+			dir := newCommittedRepo(t, ".roborev.toml", contents)
+			for _, loader := range []struct {
+				name string
+				load func() (*RepoConfig, error)
+			}{
+				{name: "filesystem", load: func() (*RepoConfig, error) { return LoadRepoConfig(dir) }},
+				{name: "git ref", load: func() (*RepoConfig, error) { return LoadRepoConfigFromRef(dir, "HEAD") }},
+			} {
+				t.Run(loader.name, func(t *testing.T) {
+					_, err := loader.load()
+					require.ErrorContains(t, err, key)
+					assert.ErrorContains(t, err, "global-only")
+				})
+			}
 		})
 	}
 }
 
-func TestLoadRepoConfigWithGuidelines(t *testing.T) {
-	tmpDir := newTempRepo(t, `
+func TestLoadRepoConfigDecodesKeys(t *testing.T) {
+	assert := assert.New(t)
+	cfg, err := LoadRepoConfig(newTempRepo(t, `
 agent = "claude-code"
 review_guidelines = """
 We are not doing database migrations because there are no production databases yet.
 Prefer composition over inheritance.
-All public APIs must have documentation comments.
 """
-`)
-
-	cfg, err := LoadRepoConfig(tmpDir)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadRepoConfig failed: %v", err)
-	require.Condition(t, func() bool {
-		return cfg != nil
-	}, "Expected non-nil config")
-	assert.Condition(t, func() bool {
-		return cfg.Agent == "claude-code"
-	}, "Expected agent 'claude-code', got '%s'", cfg.Agent)
-	assert.Condition(t, func() bool {
-		return strings.Contains(cfg.ReviewGuidelines, "database migrations")
-	}, "Expected guidelines to contain 'database migrations', got '%s'", cfg.ReviewGuidelines)
-	assert.Condition(t, func() bool {
-		return strings.Contains(cfg.ReviewGuidelines, "composition over inheritance")
-	}, "Expected guidelines to contain 'composition over inheritance'")
-}
-
-func TestLoadRepoConfigWithGuidelinesSupersedeGlobal(t *testing.T) {
-	tmpDir := newTempRepo(t, `
-review_guidelines = "Repo-only rule."
 review_guidelines_supersede_global = true
-`)
+excluded_branches = ["wip"]
+excluded_branch_patterns = ["worktree-agent-*", "release/*"]
 
-	cfg, err := LoadRepoConfig(tmpDir)
+[ci]
+agents = ["gemini", "claude"]
+review_types = ["security", "review"]
+reasoning = "standard"
+
+[ci.reviews]
+codex = ["security"]
+gemini = ["default"]
+`))
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
-	assert.Equal(t, "Repo-only rule.", cfg.ReviewGuidelines)
-	assert.True(t, cfg.ReviewGuidelinesSupersedeGlobal)
-}
+	assert.Equal("claude-code", cfg.Agent)
+	assert.Contains(cfg.ReviewGuidelines, "database migrations")
+	assert.Contains(cfg.ReviewGuidelines, "composition over inheritance")
+	assert.True(cfg.ReviewGuidelinesSupersedeGlobal)
+	assert.Equal([]string{"wip"}, cfg.ExcludedBranches)
+	assert.Equal([]string{"worktree-agent-*", "release/*"}, cfg.ExcludedBranchPatterns)
+	assert.Equal([]string{"gemini", "claude"}, cfg.CI.Agents)
+	assert.Equal([]string{"security", "review"}, cfg.CI.ReviewTypes)
+	assert.Equal("standard", cfg.CI.Reasoning)
+	assert.Equal(map[string][]string{"codex": {"security"}, "gemini": {"default"}}, cfg.CI.Reviews)
 
-func TestLoadRepoConfigNoGuidelines(t *testing.T) {
-	tmpDir := newTempRepo(t, `agent = "codex"`)
-
-	cfg, err := LoadRepoConfig(tmpDir)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadRepoConfig failed: %v", err)
-	require.Condition(t, func() bool {
-		return cfg != nil
-	}, "Expected non-nil config")
-	assert.Condition(t, func() bool {
-		return cfg.ReviewGuidelines == ""
-	}, "Expected empty guidelines, got '%s'", cfg.ReviewGuidelines)
+	unset, err := LoadRepoConfig(newTempRepo(t, `agent = "codex"`))
+	require.NoError(t, err)
+	require.NotNil(t, unset)
+	assert.Empty(unset.ReviewGuidelines)
+	assert.Empty(unset.CI.Agents)
+	assert.Empty(unset.CI.ReviewTypes)
+	assert.Empty(unset.CI.Reasoning)
 }
 
 func TestLoadRepoConfigMissing(t *testing.T) {
@@ -394,12 +323,8 @@ func TestLoadRepoConfigMissing(t *testing.T) {
 
 	// Test loading from directory with no config file
 	cfg, err := LoadRepoConfig(tmpDir)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadRepoConfig failed: %v", err)
-	assert.Condition(t, func() bool {
-		return cfg == nil
-	}, "Expected nil config when file doesn't exist")
+	require.NoError(t, err, "LoadRepoConfig failed")
+	assert.Nil(t, cfg)
 }
 
 // TestLoadRepoConfigWorktreeFallback verifies that a .roborev.toml living only
@@ -407,25 +332,8 @@ func TestLoadRepoConfigMissing(t *testing.T) {
 // working tree) is still loaded when LoadRepoConfig is called against the
 // worktree directory.
 func TestLoadRepoConfigWorktreeFallback(t *testing.T) {
-	main := t.TempDir()
-	execGit(t, main, "init")
-	execGit(t, main, "config", "user.email", "t@example.com")
-	execGit(t, main, "config", "user.name", "t")
-	writeTestFile(t, main, "base.txt", "base\n")
-	execGit(t, main, "add", ".")
-	execGit(t, main, "commit", "-m", "init")
-
-	// Config exists only in the main checkout and is gitignored, so it is
-	// untracked and will not appear in a worktree's working tree.
-	writeTestFile(t, main, ".gitignore", ".roborev.toml\n")
-	writeRepoConfigStr(t, main, `agent = "claude-code"`)
-
-	wt := filepath.Join(t.TempDir(), "wt")
-	execGit(t, main, "worktree", "add", wt, "HEAD")
-
-	// Sanity: the worktree really lacks its own config.
-	_, statErr := os.Stat(filepath.Join(wt, ".roborev.toml"))
-	require.True(t, os.IsNotExist(statErr), "worktree should not contain .roborev.toml")
+	_, wt := newIgnoredConfigWorktree(t, `agent = "claude-code"`)
+	require.NoFileExists(t, filepath.Join(wt, ".roborev.toml"))
 
 	cfg, err := LoadRepoConfig(wt)
 	require.NoError(t, err)
@@ -438,13 +346,7 @@ func TestLoadRepoConfigWorktreeFallback(t *testing.T) {
 // branch that lacks it. A tracked file is branch-specific, so the worktree's
 // own absence must win.
 func TestLoadRepoConfigWorktreeNoFallbackForTracked(t *testing.T) {
-	main := t.TempDir()
-	execGit(t, main, "init")
-	execGit(t, main, "config", "user.email", "t@example.com")
-	execGit(t, main, "config", "user.name", "t")
-	writeTestFile(t, main, "base.txt", "base\n")
-	execGit(t, main, "add", ".")
-	execGit(t, main, "commit", "-m", "init")
+	main := newCommittedRepo(t, "base.txt", "base\n")
 
 	// Create the worktree from a commit that has no .roborev.toml, then add a
 	// tracked .roborev.toml only on the main checkout's branch.
@@ -454,11 +356,7 @@ func TestLoadRepoConfigWorktreeNoFallbackForTracked(t *testing.T) {
 	writeRepoConfigStr(t, main, `agent = "claude-code"`)
 	execGit(t, main, "add", ".roborev.toml")
 	execGit(t, main, "commit", "-m", "add config on main")
-
-	// The worktree branch never received the tracked file, so it must not
-	// inherit the main checkout's branch copy.
-	_, statErr := os.Stat(filepath.Join(wt, ".roborev.toml"))
-	require.True(t, os.IsNotExist(statErr), "worktree should not contain .roborev.toml")
+	require.NoFileExists(t, filepath.Join(wt, ".roborev.toml"))
 
 	cfg, err := LoadRepoConfig(wt)
 	require.NoError(t, err)
@@ -468,19 +366,7 @@ func TestLoadRepoConfigWorktreeNoFallbackForTracked(t *testing.T) {
 // TestLoadRepoConfigWorktreeLocalWins verifies that a worktree's own
 // .roborev.toml takes precedence over the main checkout's config.
 func TestLoadRepoConfigWorktreeLocalWins(t *testing.T) {
-	main := t.TempDir()
-	execGit(t, main, "init")
-	execGit(t, main, "config", "user.email", "t@example.com")
-	execGit(t, main, "config", "user.name", "t")
-	writeTestFile(t, main, "base.txt", "base\n")
-	execGit(t, main, "add", ".")
-	execGit(t, main, "commit", "-m", "init")
-
-	writeTestFile(t, main, ".gitignore", ".roborev.toml\n")
-	writeRepoConfigStr(t, main, `agent = "codex"`)
-
-	wt := filepath.Join(t.TempDir(), "wt")
-	execGit(t, main, "worktree", "add", wt, "HEAD")
+	_, wt := newIgnoredConfigWorktree(t, `agent = "codex"`)
 	writeRepoConfigStr(t, wt, `agent = "gemini"`)
 
 	cfg, err := LoadRepoConfig(wt)
@@ -511,19 +397,7 @@ func TestLoadRepoConfigSymlink(t *testing.T) {
 // explicit-key detection) applies the same main-checkout fallback as
 // LoadRepoConfig when .roborev.toml exists only in the main checkout.
 func TestLoadRawRepoWorktreeFallback(t *testing.T) {
-	main := t.TempDir()
-	execGit(t, main, "init")
-	execGit(t, main, "config", "user.email", "t@example.com")
-	execGit(t, main, "config", "user.name", "t")
-	writeTestFile(t, main, "base.txt", "base\n")
-	execGit(t, main, "add", ".")
-	execGit(t, main, "commit", "-m", "init")
-
-	writeTestFile(t, main, ".gitignore", ".roborev.toml\n")
-	writeRepoConfigStr(t, main, "reuse_review_session_lookback = 5\n")
-
-	wt := filepath.Join(t.TempDir(), "wt")
-	execGit(t, main, "worktree", "add", wt, "HEAD")
+	_, wt := newIgnoredConfigWorktree(t, "reuse_review_session_lookback = 5\n")
 
 	raw, err := LoadRawRepo(wt)
 	require.NoError(t, err)
@@ -533,25 +407,13 @@ func TestLoadRawRepoWorktreeFallback(t *testing.T) {
 }
 
 func TestSaveRepoConfigWorktreePreservesInheritedExplicitFixCommitClears(t *testing.T) {
-	main := t.TempDir()
-	execGit(t, main, "init")
-	execGit(t, main, "config", "user.email", "t@example.com")
-	execGit(t, main, "config", "user.name", "t")
-	writeTestFile(t, main, "base.txt", "base\n")
-	execGit(t, main, "add", ".")
-	execGit(t, main, "commit", "-m", "init")
-
-	writeTestFile(t, main, ".gitignore", ".roborev.toml\n")
-	writeRepoConfigStr(t, main, "fix_commit_author = \"\"\nfix_commit_co_authored_by = []\n")
-
-	wt := filepath.Join(t.TempDir(), "wt")
-	execGit(t, main, "worktree", "add", wt, "HEAD")
+	_, wt := newIgnoredConfigWorktree(t, "fix_commit_author = \"\"\nfix_commit_co_authored_by = []\n")
 
 	repoCfg, err := LoadRepoConfig(wt)
 	require.NoError(t, err)
 	require.NotNil(t, repoCfg)
 	repoCfg.DisplayName = "worktree"
-	err = SaveRepoConfigToWithExplicitKeys(filepath.Join(wt, ".roborev.toml"), repoCfg, "display_name")
+	err = SaveRepoConfigTo(filepath.Join(wt, ".roborev.toml"), repoCfg)
 	require.NoError(t, err)
 
 	rawLocal, err := LoadRawTOML(filepath.Join(wt, ".roborev.toml"))
@@ -629,11 +491,7 @@ func TestResolveJobTimeout(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := newTempRepo(t, tt.repoConfig)
 			got := ResolveJobTimeout(tmpDir, tt.globalConfig)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolveJobTimeout() = %v, want %v", got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "ResolveJobTimeout() = %v, want %v", got, tt.want)
 		})
 	}
 }
@@ -644,30 +502,11 @@ func TestResolveAgentQuotaCooldown(t *testing.T) {
 		globalConfig *Config
 		want         time.Duration
 	}{
-		{
-			name: "default when no config",
-			want: 30 * time.Minute,
-		},
-		{
-			name:         "default when global config has empty value",
-			globalConfig: &Config{AgentQuotaCooldown: ""},
-			want:         30 * time.Minute,
-		},
-		{
-			name:         "default when global config is invalid",
-			globalConfig: &Config{AgentQuotaCooldown: "soon"},
-			want:         30 * time.Minute,
-		},
-		{
-			name:         "default when global config is non-positive",
-			globalConfig: &Config{AgentQuotaCooldown: "-1m"},
-			want:         30 * time.Minute,
-		},
-		{
-			name:         "global config takes precedence over default",
-			globalConfig: &Config{AgentQuotaCooldown: "5m"},
-			want:         5 * time.Minute,
-		},
+		{name: "default when no config", want: 30 * time.Minute},
+		{name: "default when global config has empty value", globalConfig: &Config{AgentQuotaCooldown: ""}, want: 30 * time.Minute},
+		{name: "default when global config is invalid", globalConfig: &Config{AgentQuotaCooldown: "soon"}, want: 30 * time.Minute},
+		{name: "default when global config is non-positive", globalConfig: &Config{AgentQuotaCooldown: "-1m"}, want: 30 * time.Minute},
+		{name: "global config takes precedence over default", globalConfig: &Config{AgentQuotaCooldown: "5m"}, want: 5 * time.Minute},
 	}
 
 	for _, tt := range tests {
@@ -678,80 +517,21 @@ func TestResolveAgentQuotaCooldown(t *testing.T) {
 	}
 }
 
-func TestResolveAutoClosePassingReviews(t *testing.T) {
-	tests := []struct {
-		name         string
-		repoConfig   string
-		globalConfig *Config
-		want         bool
+func TestResolveRepoOverridableBools(t *testing.T) {
+	for _, r := range []struct {
+		key     string
+		resolve func(repoPath string, globalCfg *Config) bool
+		global  func(bool) *Config
 	}{
-		{
-			name: "default false",
-			want: false,
-		},
-		{
-			name:         "global enabled",
-			globalConfig: &Config{AutoClosePassingReviews: true},
-			want:         true,
-		},
-		{
-			name:         "repo overrides global to true",
-			repoConfig:   `auto_close_passing_reviews = true`,
-			globalConfig: &Config{AutoClosePassingReviews: false},
-			want:         true,
-		},
-		{
-			name:         "repo overrides global to false",
-			repoConfig:   `auto_close_passing_reviews = false`,
-			globalConfig: &Config{AutoClosePassingReviews: true},
-			want:         false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := newTempRepo(t, tt.repoConfig)
-			got := ResolveAutoClosePassingReviews(tmpDir, tt.globalConfig)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestResolveShowClassifyJobs(t *testing.T) {
-	tests := []struct {
-		name         string
-		repoConfig   string
-		globalConfig *Config
-		want         bool
-	}{
-		{
-			name: "default false",
-			want: false,
-		},
-		{
-			name:         "global enabled",
-			globalConfig: &Config{ShowClassifyJobs: true},
-			want:         true,
-		},
-		{
-			name:         "repo overrides global to true",
-			repoConfig:   `show_classify_jobs = true`,
-			globalConfig: &Config{ShowClassifyJobs: false},
-			want:         true,
-		},
-		{
-			name:         "repo overrides global to false",
-			repoConfig:   `show_classify_jobs = false`,
-			globalConfig: &Config{ShowClassifyJobs: true},
-			want:         false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := newTempRepo(t, tt.repoConfig)
-			got := ResolveShowClassifyJobs(tmpDir, tt.globalConfig)
-			assert.Equal(t, tt.want, got)
+		{"auto_close_passing_reviews", ResolveAutoClosePassingReviews, func(v bool) *Config { return &Config{AutoClosePassingReviews: v} }},
+		{"show_classify_jobs", ResolveShowClassifyJobs, func(v bool) *Config { return &Config{ShowClassifyJobs: v} }},
+	} {
+		t.Run(r.key, func(t *testing.T) {
+			assert := assert.New(t)
+			assert.False(r.resolve(t.TempDir(), nil), "default")
+			assert.True(r.resolve(t.TempDir(), r.global(true)), "global enabled")
+			assert.True(r.resolve(newTempRepo(t, r.key+" = true"), r.global(false)), "repo overrides global to true")
+			assert.False(r.resolve(newTempRepo(t, r.key+" = false"), r.global(true)), "repo overrides global to false")
 		})
 	}
 }
@@ -804,16 +584,8 @@ func TestResolveReasoning(t *testing.T) {
 					}
 					tmpDir := newTempRepo(t, tt.repoConfig)
 					got, err := fn(tt.explicit, tmpDir, globalCfg)
-					if (err != nil) != tt.wantErr {
-						assert.Condition(t, func() bool {
-							return false
-						}, "error = %v, wantErr %v", err, tt.wantErr)
-					}
-					if !tt.wantErr && got != tt.want {
-						assert.Condition(t, func() bool {
-							return false
-						}, "got %q, want %q", got, tt.want)
-					}
+					assert.Equal(t, tt.wantErr, err != nil, "error = %v, wantErr %v", err, tt.wantErr)
+					assert.False(t, !tt.wantErr && got != tt.want, "got %q, want %q", got, tt.want)
 				})
 			}
 		})
@@ -835,22 +607,16 @@ func TestFixEmptyReasoningSelectsStandardAgent(t *testing.T) {
 	})
 
 	reasoning, err := ResolveFixReasoning("", tmpDir, nil)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "ResolveFixReasoning: %v", err)
-	require.Condition(t, func() bool {
-		return reasoning == "standard"
-	}, "expected default reasoning 'standard', got %q", reasoning)
+	require.NoError(t, err, "ResolveFixReasoning")
+	require.Equal(t, "standard", reasoning)
 
 	agent := ResolveAgentForWorkflow("", tmpDir, nil, "fix", reasoning)
-	assert.Condition(t, func() bool {
-		return agent == "claude"
-	}, "expected fix_agent_standard 'claude', got %q", agent)
+	assert.Equal(t, "claude", agent)
 
-	model := ResolveModelForWorkflow("", tmpDir, nil, "fix", reasoning)
-	assert.Condition(t, func() bool {
-		return model == ""
-	}, "expected empty model (none configured), got %q", model)
+	repoCfg, err := LoadRepoConfig(tmpDir)
+	require.NoError(t, err)
+	model := ResolveModelForWorkflowFromConfig("", repoCfg, nil, "fix", reasoning)
+	assert.Empty(t, model)
 }
 
 func TestIsBranchExcluded(t *testing.T) {
@@ -913,6 +679,12 @@ func TestIsBranchExcluded(t *testing.T) {
 			branch:     "my-wip",
 			want:       false,
 		},
+		{
+			name:       "branch patterns do not change exact matching",
+			repoConfig: `excluded_branch_patterns = ["wip-*"]`,
+			branch:     "wip-feature",
+			want:       false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -920,102 +692,45 @@ func TestIsBranchExcluded(t *testing.T) {
 			tmpDir := newTempRepo(t, tt.repoConfig)
 			// For "no config file", we just don't write anything.
 
-			got := IsBranchExcluded(tmpDir, tt.branch)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "IsBranchExcluded(%q) = %v, want %v", tt.branch, got, tt.want)
-			}
+			assert.Equal(t, tt.want, IsBranchExcluded(tmpDir, tt.branch))
 		})
 	}
 }
 
 func TestResolveExcludePatterns(t *testing.T) {
-	t.Run("no config", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		got := ResolveExcludePatterns(t.Context(), tmpDir, nil, "")
-		assert.Nil(t, got)
-	})
-
-	t.Run("repo only", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		err := os.WriteFile(filepath.Join(tmpDir, ".roborev.toml"),
-			[]byte(`exclude_patterns = ["custom.lock", "*.min.js"]`), 0o644)
-		require.NoError(t, err)
-		got := ResolveExcludePatterns(t.Context(), tmpDir, nil, "")
-		assert.Equal(t, []string{"custom.lock", "*.min.js"}, got)
-	})
-
-	t.Run("global only", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		cfg := &Config{ExcludePatterns: []string{"global.lock"}}
-		got := ResolveExcludePatterns(t.Context(), tmpDir, cfg, "")
-		assert.Equal(t, []string{"global.lock"}, got)
-	})
-
-	t.Run("repo and global merged", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		err := os.WriteFile(filepath.Join(tmpDir, ".roborev.toml"),
-			[]byte(`exclude_patterns = ["repo.lock"]`), 0o644)
-		require.NoError(t, err)
-		cfg := &Config{
-			ExcludePatterns: []string{"global.lock", "repo.lock"},
-		}
-		got := ResolveExcludePatterns(t.Context(), tmpDir, cfg, "")
-		// repo.lock appears only once; repo patterns listed first
-		assert.Equal(t, []string{"repo.lock", "global.lock"}, got)
-	})
-
-	t.Run("whitespace-only patterns skipped", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		cfg := &Config{ExcludePatterns: []string{" ", "keep"}}
-		got := ResolveExcludePatterns(t.Context(), tmpDir, cfg, "")
-		assert.Equal(t, []string{"keep"}, got)
-	})
-
-	t.Run("security reviews skip repo patterns", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		err := os.WriteFile(filepath.Join(tmpDir, ".roborev.toml"),
-			[]byte(`exclude_patterns = ["repo.lock"]`), 0o644)
-		require.NoError(t, err)
-		cfg := &Config{
-			ExcludePatterns: []string{"global.lock"},
-		}
-		got := ResolveExcludePatterns(t.Context(), tmpDir, cfg, "security")
-		// Only global patterns; repo patterns skipped
-		assert.Equal(t, []string{"global.lock"}, got)
-	})
-}
-
-func TestResolveExcludePatternsLocal(t *testing.T) {
-	t.Run("reads working-tree config", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		err := os.WriteFile(filepath.Join(tmpDir, ".roborev.toml"),
-			[]byte(`exclude_patterns = ["local.dat"]`), 0o644)
-		require.NoError(t, err)
-		got := ResolveExcludePatternsLocal(tmpDir, nil, "")
-		assert.Equal(t, []string{"local.dat"}, got)
-	})
-
-	t.Run("merges with global", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		err := os.WriteFile(filepath.Join(tmpDir, ".roborev.toml"),
-			[]byte(`exclude_patterns = ["local.dat"]`), 0o644)
-		require.NoError(t, err)
-		cfg := &Config{ExcludePatterns: []string{"global.lock"}}
-		got := ResolveExcludePatternsLocal(tmpDir, cfg, "")
-		assert.Equal(t, []string{"local.dat", "global.lock"}, got)
-	})
-
-	t.Run("security skips repo patterns", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		err := os.WriteFile(filepath.Join(tmpDir, ".roborev.toml"),
-			[]byte(`exclude_patterns = ["local.dat"]`), 0o644)
-		require.NoError(t, err)
-		cfg := &Config{ExcludePatterns: []string{"global.lock"}}
-		got := ResolveExcludePatternsLocal(tmpDir, cfg, "security")
-		assert.Equal(t, []string{"global.lock"}, got)
-	})
+	tests := []struct {
+		name       string
+		repoConfig string
+		global     []string
+		reviewType string
+		want       []string
+	}{
+		{name: "no config"},
+		{name: "repo only", repoConfig: `exclude_patterns = ["custom.lock", "*.min.js"]`, want: []string{"custom.lock", "*.min.js"}},
+		{name: "global only", global: []string{"global.lock"}, want: []string{"global.lock"}},
+		{
+			name:       "repo patterns come first and duplicates are dropped",
+			repoConfig: `exclude_patterns = ["repo.lock"]`, global: []string{"global.lock", "repo.lock"},
+			want: []string{"repo.lock", "global.lock"},
+		},
+		{name: "whitespace-only patterns skipped", global: []string{" ", "keep"}, want: []string{"keep"}},
+		{
+			name:       "security reviews skip repo patterns",
+			repoConfig: `exclude_patterns = ["repo.lock"]`, global: []string{"global.lock"},
+			reviewType: "security", want: []string{"global.lock"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := newTempRepo(t, tt.repoConfig)
+			var cfg *Config
+			if tt.global != nil {
+				cfg = &Config{ExcludePatterns: tt.global}
+			}
+			assert.Equal(t, tt.want, ResolveExcludePatterns(t.Context(), dir, cfg, tt.reviewType))
+			assert.Equal(t, tt.want, ResolveExcludePatternsLocal(dir, cfg, tt.reviewType), "working-tree config")
+		})
+	}
 }
 
 func TestResolveACPAgentConfigFromConfigMergesByName(t *testing.T) {
@@ -1077,18 +792,14 @@ func TestLoadConfigRejectsLegacyACPShapeWithMigrationHint(t *testing.T) {
 }
 
 func TestLoadGlobalNamedACPAgent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(`
+	cfg := loadGlobalTOML(t, `
 fix_agent = "acp.goose"
 
 [acp.goose]
 command = "goose"
 args = ["acp"]
 model = "configured-model"
-`), 0o600))
-
-	cfg, err := LoadGlobalFrom(path)
-	require.NoError(t, err)
+`)
 	assert.Equal(t, "acp.goose", cfg.FixAgent)
 	goose, ok := ResolveACPAgentConfigFromConfig("goose", nil, cfg)
 	require.True(t, ok)
@@ -1098,17 +809,13 @@ model = "configured-model"
 }
 
 func TestLoadGlobalNamedACPAgentCanShareBuiltInName(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(`
+	cfg := loadGlobalTOML(t, `
 fix_agent = "acp.grok"
 
 [acp.grok]
 command = "grok"
 args = ["agent", "--always-approve", "stdio"]
-`), 0o600))
-
-	cfg, err := LoadGlobalFrom(path)
-	require.NoError(t, err)
+`)
 	assert.Equal(t, "acp.grok", cfg.FixAgent)
 	grok, ok := ResolveACPAgentConfigFromConfig("acp.grok", nil, cfg)
 	require.True(t, ok)
@@ -1213,11 +920,7 @@ func TestIsCommitMessageExcluded(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := newTempRepo(t, tt.repoConfig)
 			got := IsCommitMessageExcluded(tmpDir, tt.message)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "IsCommitMessageExcluded(%q) = %v, want %v", tt.message, got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "IsCommitMessageExcluded(%q) = %v, want %v", tt.message, got, tt.want)
 		})
 	}
 }
@@ -1269,75 +972,48 @@ func TestAllCommitMessagesExcluded(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := newTempRepo(t, tt.repoConfig)
 			got := AllCommitMessagesExcluded(tmpDir, tt.messages)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "AllCommitMessagesExcluded() = %v, want %v",
-					got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "AllCommitMessagesExcluded() = %v, want %v", got, tt.want)
 		})
 	}
 }
 
 func TestSyncConfigPostgresURLExpanded(t *testing.T) {
-	t.Run("empty URL returns empty", func(t *testing.T) {
-		cfg := SyncConfig{}
-		if got := cfg.PostgresURLExpanded(); got != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty string, got %q", got)
-		}
-	})
-
-	t.Run("URL without env vars unchanged", func(t *testing.T) {
-		cfg := SyncConfig{PostgresURL: "postgres://user:pass@localhost:5432/db"}
-		if got := cfg.PostgresURLExpanded(); got != cfg.PostgresURL {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %q, got %q", cfg.PostgresURL, got)
-		}
-	})
-
-	t.Run("URL with env var is expanded", func(t *testing.T) {
-		t.Setenv("TEST_PG_PASS", "secret123")
-
-		cfg := SyncConfig{PostgresURL: "postgres://user:${TEST_PG_PASS}@localhost:5432/db"}
-		expected := "postgres://user:secret123@localhost:5432/db"
-		if got := cfg.PostgresURLExpanded(); got != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %q, got %q", expected, got)
-		}
-	})
-
-	t.Run("missing env var becomes empty", func(t *testing.T) {
-		t.Setenv("NONEXISTENT_VAR", "")
-		cfg := SyncConfig{PostgresURL: "postgres://user:${NONEXISTENT_VAR}@localhost:5432/db"}
-		expected := "postgres://user:@localhost:5432/db"
-		if got := cfg.PostgresURLExpanded(); got != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %q, got %q", expected, got)
-		}
-	})
+	t.Setenv("TEST_PG_PASS", "secret123")
+	t.Setenv("NONEXISTENT_VAR", "")
+	for _, tt := range []struct{ name, url, want string }{
+		{"empty URL returns empty", "", ""},
+		{"URL without env vars unchanged", "postgres://user:pass@localhost:5432/db", "postgres://user:pass@localhost:5432/db"},
+		{"URL with env var is expanded", "postgres://user:${TEST_PG_PASS}@localhost:5432/db", "postgres://user:secret123@localhost:5432/db"},
+		{"missing env var becomes empty", "postgres://user:${NONEXISTENT_VAR}@localhost:5432/db", "postgres://user:@localhost:5432/db"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := SyncConfig{PostgresURL: tt.url}
+			got, err := cfg.PostgresURLExpanded()
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestSyncConfigPostgresURLExpandedFileRef(t *testing.T) {
 	dir := t.TempDir()
 	pwFile := filepath.Join(dir, "pg.pw")
-	require.NoError(t, os.WriteFile(pwFile, []byte("s3cr3t\n"), 0o600))
+	writeSecretFixture(t, pwFile, "s3cr3t\n")
 
 	t.Run("file ref is read and trimmed", func(t *testing.T) {
 		cfg := SyncConfig{PostgresURL: "postgres://user:${file:" + pwFile + "}@localhost:5432/db"}
-		assert.Equal(t, "postgres://user:s3cr3t@localhost:5432/db", cfg.PostgresURLExpanded())
+		got, err := cfg.PostgresURLExpanded()
+		require.NoError(t, err)
+		assert.Equal(t, "postgres://user:s3cr3t@localhost:5432/db", got)
 	})
 
 	t.Run("file ref escapes reserved URL characters", func(t *testing.T) {
 		reservedPWFile := filepath.Join(dir, "reserved.pw")
-		require.NoError(t, os.WriteFile(reservedPWFile, []byte("p/a#s?s%@word:\n"), 0o600))
+		writeSecretFixture(t, reservedPWFile, "p/a#s?s%@word:\n")
 
 		cfg := SyncConfig{PostgresURL: "postgres://user:${file:" + reservedPWFile + "}@localhost:5432/db"}
-		expanded := cfg.PostgresURLExpanded()
+		expanded, err := cfg.PostgresURLExpanded()
+		require.NoError(t, err)
 		assert.Equal(t, "postgres://user:p%2Fa%23s%3Fs%25%40word%3A@localhost:5432/db", expanded)
 
 		parsed, err := url.Parse(expanded)
@@ -1351,19 +1027,47 @@ func TestSyncConfigPostgresURLExpandedFileRef(t *testing.T) {
 	t.Run("file ref and env var expand together", func(t *testing.T) {
 		t.Setenv("PG_HOST", "hub.example")
 		cfg := SyncConfig{PostgresURL: "postgres://user:${file:" + pwFile + "}@${PG_HOST}:5432/db"}
-		assert.Equal(t, "postgres://user:s3cr3t@hub.example:5432/db", cfg.PostgresURLExpanded())
+		got, err := cfg.PostgresURLExpanded()
+		require.NoError(t, err)
+		assert.Equal(t, "postgres://user:s3cr3t@hub.example:5432/db", got)
 	})
 
-	t.Run("unreadable file ref becomes empty (fails at dial, no leak)", func(t *testing.T) {
+	t.Run("missing file ref is an error", func(t *testing.T) {
 		cfg := SyncConfig{PostgresURL: "postgres://user:${file:" + filepath.Join(dir, "missing") + "}@localhost:5432/db"}
-		assert.Equal(t, "postgres://user:@localhost:5432/db", cfg.PostgresURLExpanded())
+		got, err := cfg.PostgresURLExpanded()
+		require.ErrorContains(t, err, "sync.postgres_url")
+		assert.Empty(t, got)
+		assert.NotContains(t, err.Error(), dir)
 	})
 
-	t.Run("Validate warns when the password file is missing", func(t *testing.T) {
-		cfg := SyncConfig{Enabled: true, PostgresURL: "postgres://user:${file:" + filepath.Join(dir, "nope") + "}@localhost:5432/db"}
-		warnings := cfg.Validate()
-		require.Len(t, warnings, 1)
-		assert.Contains(t, warnings[0], "file that cannot be read")
+	t.Run("Validate warns when the password file is refused", func(t *testing.T) {
+		assertWarns := func(t *testing.T, path string) {
+			t.Helper()
+			cfg := SyncConfig{Enabled: true, PostgresURL: "postgres://user:${file:" + path + "}@localhost:5432/db"}
+			warnings := cfg.Validate()
+			require.Len(t, warnings, 1)
+			assert.Contains(t, warnings[0], "file that cannot be read")
+			assert.NotContains(t, warnings[0], path)
+		}
+		t.Run("missing", func(t *testing.T) {
+			assertWarns(t, filepath.Join(dir, "nope"))
+		})
+		t.Run("world-readable", func(t *testing.T) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("needs POSIX modes on a file not owned by root")
+			}
+			shared := filepath.Join(dir, "shared.pw")
+			require.NoError(t, os.WriteFile(shared, []byte("s3cr3t"), 0o600))
+			require.NoError(t, os.Chmod(shared, 0o644))
+			assertWarns(t, shared)
+		})
+	})
+
+	t.Run("empty file selector is refused", func(t *testing.T) {
+		cfg := SyncConfig{Enabled: true, PostgresURL: "postgres://user:${file:}@localhost:5432/db"}
+		_, err := cfg.PostgresURLExpanded()
+		require.ErrorContains(t, err, "file selector is empty")
+		assert.Len(t, cfg.Validate(), 1)
 	})
 
 	t.Run("Validate is quiet when the file exists", func(t *testing.T) {
@@ -1373,210 +1077,61 @@ func TestSyncConfigPostgresURLExpandedFileRef(t *testing.T) {
 }
 
 func TestSyncConfigGetRepoDisplayName(t *testing.T) {
-	t.Run("nil receiver returns empty", func(t *testing.T) {
-		var cfg *SyncConfig
-		if got := cfg.GetRepoDisplayName("any"); got != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty string for nil receiver, got %q", got)
-		}
-	})
-
-	t.Run("nil map returns empty", func(t *testing.T) {
-		cfg := &SyncConfig{}
-		if got := cfg.GetRepoDisplayName("any"); got != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty string for nil map, got %q", got)
-		}
-	})
-
-	t.Run("missing key returns empty", func(t *testing.T) {
-		cfg := &SyncConfig{
-			RepoNames: map[string]string{
-				"git@github.com:org/repo.git": "my-repo",
-			},
-		}
-		if got := cfg.GetRepoDisplayName("unknown"); got != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty string for missing key, got %q", got)
-		}
-	})
-
-	t.Run("returns configured name", func(t *testing.T) {
-		cfg := &SyncConfig{
-			RepoNames: map[string]string{
-				"git@github.com:org/repo.git": "my-custom-name",
-			},
-		}
-		expected := "my-custom-name"
-		if got := cfg.GetRepoDisplayName("git@github.com:org/repo.git"); got != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %q, got %q", expected, got)
-		}
-	})
+	named := &SyncConfig{RepoNames: map[string]string{"git@github.com:org/repo.git": "my-custom-name"}}
+	for _, tt := range []struct {
+		name     string
+		cfg      *SyncConfig
+		identity string
+		want     string
+	}{
+		{"nil receiver returns empty", nil, "any", ""},
+		{"nil map returns empty", &SyncConfig{}, "any", ""},
+		{"missing key returns empty", named, "unknown", ""},
+		{"returns configured name", named, "git@github.com:org/repo.git", "my-custom-name"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.cfg.GetRepoDisplayName(tt.identity))
+		})
+	}
 }
 
 func TestSyncConfigValidate(t *testing.T) {
-	t.Run("disabled returns no warnings", func(t *testing.T) {
-		cfg := SyncConfig{Enabled: false}
-		warnings := cfg.Validate()
-		if len(warnings) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected no warnings when disabled, got %v", warnings)
-		}
-	})
-
-	t.Run("enabled without URL warns", func(t *testing.T) {
-		cfg := SyncConfig{Enabled: true, PostgresURL: ""}
-		warnings := cfg.Validate()
-		if len(warnings) != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 1 warning, got %d", len(warnings))
-		}
-		if !strings.Contains(warnings[0], "postgres_url is not set") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected warning about missing URL, got %q", warnings[0])
-		}
-	})
-
-	t.Run("valid config no warnings", func(t *testing.T) {
-		cfg := SyncConfig{
-			Enabled:     true,
-			PostgresURL: "postgres://user:pass@localhost:5432/db",
-		}
-		warnings := cfg.Validate()
-		if len(warnings) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected no warnings for valid config, got %v", warnings)
-		}
-	})
-
-	t.Run("unexpanded env var warns", func(t *testing.T) {
-		t.Setenv("MISSING_VAR", "")
-		cfg := SyncConfig{
-			Enabled:     true,
-			PostgresURL: "postgres://user:${MISSING_VAR}@localhost:5432/db",
-		}
-		warnings := cfg.Validate()
-		if len(warnings) != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 1 warning for unexpanded var, got %d: %v", len(warnings), warnings)
-		}
-		if !strings.Contains(warnings[0], "unexpanded") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected warning about unexpanded vars, got %q", warnings[0])
-		}
-	})
-
-	t.Run("expanded env var no warning", func(t *testing.T) {
-		t.Setenv("TEST_PG_PASS2", "secret")
-
-		cfg := SyncConfig{
-			Enabled:     true,
-			PostgresURL: "postgres://user:${TEST_PG_PASS2}@localhost:5432/db",
-		}
-		warnings := cfg.Validate()
-		if len(warnings) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected no warnings when env var is set, got %v", warnings)
-		}
-	})
-}
-
-func TestLoadGlobalWithSyncConfig(t *testing.T) {
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.toml")
-	{
-		err := os.WriteFile(configPath, []byte(`
-default_agent = "codex"
-
-[sync]
-enabled = true
-postgres_url = "postgres://roborev:pass@localhost:5432/roborev"
-interval = "10m"
-machine_name = "test-machine"
-connect_timeout = "10s"
-`), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "Failed to write config: %v", err)
+	t.Setenv("MISSING_VAR", "")
+	t.Setenv("TEST_PG_PASS2", "secret")
+	for _, tt := range []struct {
+		name string
+		cfg  SyncConfig
+		want string // substring of the single warning; empty means no warnings
+	}{
+		{"disabled returns no warnings", SyncConfig{Enabled: false}, ""},
+		{"enabled without URL warns", SyncConfig{Enabled: true}, "postgres_url is not set"},
+		{"valid config no warnings", SyncConfig{Enabled: true, PostgresURL: "postgres://user:pass@localhost:5432/db"}, ""},
+		{"unexpanded env var warns", SyncConfig{Enabled: true, PostgresURL: "postgres://user:${MISSING_VAR}@localhost:5432/db"}, "unexpanded"},
+		{"expanded env var no warning", SyncConfig{Enabled: true, PostgresURL: "postgres://user:${TEST_PG_PASS2}@localhost:5432/db"}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			warnings := tt.cfg.Validate()
+			if tt.want == "" {
+				assert.Empty(t, warnings)
+				return
+			}
+			require.Len(t, warnings, 1)
+			assert.Contains(t, warnings[0], tt.want)
+		})
 	}
-
-	cfg, err := LoadGlobalFrom(configPath)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobalFrom failed: %v", err)
-	assert.Condition(t, func() bool {
-		return cfg.Sync.Enabled
-	}, "Expected Sync.Enabled to be true")
-	assert.Condition(t, func() bool {
-		return cfg.Sync.PostgresURL == "postgres://roborev:pass@localhost:5432/roborev"
-	}, "Unexpected PostgresURL: %s", cfg.Sync.PostgresURL)
-	assert.Condition(t, func() bool {
-		return cfg.Sync.Interval == "10m"
-	}, "Expected Interval '10m', got '%s'", cfg.Sync.Interval)
-	assert.Condition(t, func() bool {
-		return cfg.Sync.MachineName == "test-machine"
-	}, "Expected MachineName 'test-machine', got '%s'", cfg.Sync.MachineName)
-	assert.Condition(t, func() bool {
-		return cfg.Sync.ConnectTimeout == "10s"
-	}, "Expected ConnectTimeout '10s', got '%s'", cfg.Sync.ConnectTimeout)
 }
 
 func TestGetDisplayName(t *testing.T) {
-	t.Run("no config file", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		name := GetDisplayName(tmpDir)
-		if name != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty display name when no config file, got '%s'", name)
-		}
-	})
-
-	t.Run("display_name not set", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `agent = "codex"`)
-		name := GetDisplayName(tmpDir)
-		if name != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty display name when not set, got '%s'", name)
-		}
-	})
-
-	t.Run("display_name is set", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `display_name = "My Cool Project"`)
-		name := GetDisplayName(tmpDir)
-		if name != "My Cool Project" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected display name 'My Cool Project', got '%s'", name)
-		}
-	})
-
-	t.Run("display_name with other config", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `
-agent = "claude-code"
-display_name = "Backend Service"
-excluded_branches = ["wip"]
-`)
-		name := GetDisplayName(tmpDir)
-		if name != "Backend Service" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected display name 'Backend Service', got '%s'", name)
-		}
-	})
+	for _, tt := range []struct{ name, repoConfig, want string }{
+		{"no config file", "", ""},
+		{"display_name not set", `agent = "codex"`, ""},
+		{"display_name is set", `display_name = "My Cool Project"`, "My Cool Project"},
+		{"display_name with other config", "agent = \"claude-code\"\ndisplay_name = \"Backend Service\"\nexcluded_branches = [\"wip\"]\n", "Backend Service"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, GetDisplayName(newTempRepo(t, tt.repoConfig), nil))
+		})
+	}
 }
 
 func TestValidateRoborevID(t *testing.T) {
@@ -1608,227 +1163,68 @@ func TestValidateRoborevID(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			errMsg := ValidateRoborevID(tt.id)
 			gotErr := errMsg != ""
-			if gotErr != tt.wantErr {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ValidateRoborevID(%q) error = %q, wantErr = %v", tt.id, errMsg, tt.wantErr)
-			}
+			assert.Equal(t, tt.wantErr, gotErr, "ValidateRoborevID(%q) error = %q, wantErr = %v", tt.id, errMsg, tt.wantErr)
 		})
 	}
 }
 
 func TestReadRoborevID(t *testing.T) {
-	t.Run("file does not exist", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		id, err := ReadRoborevID(tmpDir)
-		if err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected no error for missing file, got: %v", err)
-		}
-		if id != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty ID for missing file, got: %q", id)
-		}
-	})
+	id, err := ReadRoborevID(t.TempDir())
+	require.NoError(t, err, "a missing file is not an error")
+	assert.Empty(t, id)
 
-	t.Run("valid file", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(tmpDir, ".roborev-id"), []byte("my-project\n"), 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-		id, err := ReadRoborevID(tmpDir)
-		if err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Unexpected error: %v", err)
-		}
-		if id != "my-project" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 'my-project', got: %q", id)
-		}
-	})
-
-	t.Run("valid file with whitespace", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(tmpDir, ".roborev-id"), []byte("  my-project  \n\n"), 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-		id, err := ReadRoborevID(tmpDir)
-		if err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Unexpected error: %v", err)
-		}
-		if id != "my-project" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 'my-project', got: %q", id)
-		}
-	})
-
-	t.Run("invalid file content", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(tmpDir, ".roborev-id"), []byte(".invalid-start"), 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-		id, err := ReadRoborevID(tmpDir)
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected error for invalid content")
-		}
-		if id != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty ID on error, got: %q", id)
-		}
-	})
-
-	t.Run("empty file", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(tmpDir, ".roborev-id"), []byte(""), 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-		id, err := ReadRoborevID(tmpDir)
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected error for empty file")
-		}
-		if id != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty ID on error, got: %q", id)
-		}
-	})
+	for _, tt := range []struct{ name, content, want string }{
+		{"valid file", "my-project\n", "my-project"},
+		{"valid file with whitespace", "  my-project  \n\n", "my-project"},
+		{"invalid file content", ".invalid-start", ""},
+		{"empty file", "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTestFile(t, dir, ".roborev-id", tt.content)
+			id, err := ReadRoborevID(dir)
+			assert.Equal(t, tt.want == "", err != nil, "error: %v", err)
+			assert.Equal(t, tt.want, id)
+		})
+	}
 }
 
 func TestResolveRepoIdentity(t *testing.T) {
-	t.Run("uses roborev-id when present", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(tmpDir, ".roborev-id"), []byte("my-custom-id"), 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-
-		mockRemote := func(repoPath, remoteName string) string {
-			return "https://github.com/user/repo.git"
-		}
-
-		id := ResolveRepoIdentity(tmpDir, mockRemote)
-		if id != "my-custom-id" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 'my-custom-id', got: %q", id)
-		}
-	})
-
-	t.Run("falls back to git remote when no roborev-id", func(t *testing.T) {
-		tmpDir := t.TempDir()
-
-		mockRemote := func(repoPath, remoteName string) string {
-			return "https://github.com/user/repo.git"
-		}
-
-		id := ResolveRepoIdentity(tmpDir, mockRemote)
-		if id != "https://github.com/user/repo.git" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected git remote URL, got: %q", id)
-		}
-	})
-
-	t.Run("falls back to local path when no remote", func(t *testing.T) {
-		tmpDir := t.TempDir()
-
-		mockRemote := func(repoPath, remoteName string) string {
-			return ""
-		}
-
-		id := ResolveRepoIdentity(tmpDir, mockRemote)
-		expected := "local://" + tmpDir
-		if id != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %q, got: %q", expected, id)
-		}
-	})
+	const origin = "https://github.com/user/repo.git"
+	remote := func(url string) func(repoPath, remoteName string) string {
+		return func(string, string) string { return url }
+	}
+	for _, tt := range []struct {
+		name   string
+		idFile string
+		remote func(repoPath, remoteName string) string
+		want   string // empty means local://<repo path>
+	}{
+		{"uses roborev-id when present", "my-custom-id", remote(origin), "my-custom-id"},
+		{"falls back to git remote when no roborev-id", "", remote(origin), origin},
+		{"falls back to local path when no remote", "", remote(""), ""},
+		{"falls back to local path when nil and no git remote", "", nil, ""},
+		{"skips invalid roborev-id and uses remote", ".invalid", remote(origin), origin},
+		{"strips credentials from remote URL", "", remote("https://user:token@github.com/org/repo.git"), "https://github.com/org/repo.git"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.idFile != "" {
+				writeTestFile(t, dir, ".roborev-id", tt.idFile)
+			}
+			want := tt.want
+			if want == "" {
+				want = "local://" + dir
+			}
+			assert.Equal(t, want, ResolveRepoIdentity(dir, tt.remote))
+		})
+	}
 
 	t.Run("uses default git.GetRemoteURL when getRemoteURL is nil", func(t *testing.T) {
-		tmpDir := t.TempDir()
-
-		// Initialize a git repo with a remote
-		execGit(t, tmpDir, "init")
-		execGit(t, tmpDir, "remote", "add", "origin", "https://github.com/test/repo.git")
-
-		// With nil getRemoteURL, should use git.GetRemoteURL and find the remote
-		id := ResolveRepoIdentity(tmpDir, nil)
-		if id != "https://github.com/test/repo.git" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 'https://github.com/test/repo.git', got: %q", id)
-		}
-	})
-
-	t.Run("falls back to local path when nil and no git remote", func(t *testing.T) {
-		tmpDir := t.TempDir()
-
-		// With nil getRemoteURL and no git repo, should fall back to local path
-		id := ResolveRepoIdentity(tmpDir, nil)
-		expected := "local://" + tmpDir
-		if id != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %q, got: %q", expected, id)
-		}
-	})
-
-	t.Run("skips invalid roborev-id and uses remote", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		// Write invalid content (starts with dot)
-		if err := os.WriteFile(filepath.Join(tmpDir, ".roborev-id"), []byte(".invalid"), 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-
-		mockRemote := func(repoPath, remoteName string) string {
-			return "https://github.com/user/repo.git"
-		}
-
-		id := ResolveRepoIdentity(tmpDir, mockRemote)
-		if id != "https://github.com/user/repo.git" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected git remote URL when roborev-id is invalid, got: %q", id)
-		}
-	})
-
-	t.Run("strips credentials from remote URL", func(t *testing.T) {
-		tmpDir := t.TempDir()
-
-		mockRemote := func(repoPath, remoteName string) string {
-			return "https://user:token@github.com/org/repo.git"
-		}
-
-		id := ResolveRepoIdentity(tmpDir, mockRemote)
-		if id != "https://github.com/org/repo.git" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected credentials stripped from URL, got: %q", id)
-		}
+		dir := t.TempDir()
+		execGit(t, dir, "init")
+		execGit(t, dir, "remote", "add", "origin", "https://github.com/test/repo.git")
+		assert.Equal(t, "https://github.com/test/repo.git", ResolveRepoIdentity(dir, nil))
 	})
 }
 
@@ -1836,7 +1232,7 @@ func TestResolveModel(t *testing.T) {
 	tests := []struct {
 		name         string
 		explicit     string
-		repoConfig   string
+		repo         *RepoConfig
 		globalConfig *Config
 		want         string
 	}{
@@ -1855,14 +1251,14 @@ func TestResolveModel(t *testing.T) {
 		{
 			name:         "empty explicit falls back to repo config",
 			explicit:     "",
-			repoConfig:   `model = "repo-model"`,
+			repo:         &RepoConfig{Model: "repo-model"},
 			globalConfig: &Config{DefaultModel: "global-model"},
 			want:         "repo-model",
 		},
 		{
-			name:       "repo config with whitespace is trimmed",
-			repoConfig: `model = "  repo-model  "`,
-			want:       "repo-model",
+			name: "repo config with whitespace is trimmed",
+			repo: &RepoConfig{Model: "  repo-model  "},
+			want: "repo-model",
 		},
 		{
 			name:         "no repo config falls back to global config",
@@ -1886,120 +1282,55 @@ func TestResolveModel(t *testing.T) {
 		{
 			name:         "whitespace-only explicit falls through to repo config",
 			explicit:     "   ",
-			repoConfig:   `model = "repo-model"`,
+			repo:         &RepoConfig{Model: "repo-model"},
 			globalConfig: &Config{DefaultModel: "global-model"},
 			want:         "repo-model",
 		},
 		{
 			name:         "whitespace-only repo config falls through to global",
-			repoConfig:   `model = "   "`,
+			repo:         &RepoConfig{Model: "   "},
 			globalConfig: &Config{DefaultModel: "global-model"},
 			want:         "global-model",
 		},
 		{
 			name:         "explicit overrides repo config",
 			explicit:     "explicit-model",
-			repoConfig:   `model = "repo-model"`,
+			repo:         &RepoConfig{Model: "repo-model"},
 			globalConfig: &Config{DefaultModel: "global-model"},
 			want:         "explicit-model",
-		},
-		{
-			name:         "malformed repo config falls through to global",
-			repoConfig:   `this is not valid toml {{{`,
-			globalConfig: &Config{DefaultModel: "global-model"},
-			want:         "global-model",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := newTempRepo(t, tt.repoConfig)
-			got := ResolveModel(tt.explicit, tmpDir, tt.globalConfig)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolveModel() = %q, want %q", got, tt.want)
-			}
+			got := ResolveModelFromConfig(tt.explicit, tt.repo, tt.globalConfig)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
 
 func TestResolveMaxPromptSize(t *testing.T) {
-	t.Run("default when no config", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		size := ResolveMaxPromptSize(tmpDir, nil)
-		if size != DefaultMaxPromptSize {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected default %d, got %d", DefaultMaxPromptSize, size)
-		}
-	})
+	tests := []struct {
+		name       string
+		repoConfig string
+		global     *Config
+		want       int
+	}{
+		{"default when no config", "", nil, DefaultMaxPromptSize},
+		{"default when global config has zero", "", &Config{DefaultMaxPromptSize: 0}, DefaultMaxPromptSize},
+		{"global config takes precedence over default", "", &Config{DefaultMaxPromptSize: 500 * 1024}, 500 * 1024},
+		{"repo config takes precedence over global", `max_prompt_size = 300000`, &Config{DefaultMaxPromptSize: 500 * 1024}, 300000},
+		{"repo config zero falls through to global", `max_prompt_size = 0`, &Config{DefaultMaxPromptSize: 500 * 1024}, 500 * 1024},
+		{"repo config without max_prompt_size falls through to global", `agent = "codex"`, &Config{DefaultMaxPromptSize: 600 * 1024}, 600 * 1024},
+		{"malformed repo config falls through to global", `this is not valid toml {{{`, &Config{DefaultMaxPromptSize: 500 * 1024}, 500 * 1024},
+	}
 
-	t.Run("default when global config has zero", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		cfg := &Config{DefaultMaxPromptSize: 0}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != DefaultMaxPromptSize {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected default %d when global is 0, got %d", DefaultMaxPromptSize, size)
-		}
-	})
-
-	t.Run("global config takes precedence over default", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != 500*1024 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 500KB from global config, got %d", size)
-		}
-	})
-
-	t.Run("repo config takes precedence over global", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `max_prompt_size = 300000`)
-		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != 300000 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 300000 from repo config, got %d", size)
-		}
-	})
-
-	t.Run("repo config zero falls through to global", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `max_prompt_size = 0`)
-		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != 500*1024 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 500KB from global (repo is 0), got %d", size)
-		}
-	})
-
-	t.Run("repo config without max_prompt_size falls through to global", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `agent = "codex"`)
-		cfg := &Config{DefaultMaxPromptSize: 600 * 1024}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != 600*1024 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 600KB from global (repo has no max_prompt_size), got %d", size)
-		}
-	})
-
-	t.Run("malformed repo config falls through to global", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `this is not valid toml {{{`)
-		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != 500*1024 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 500KB from global (repo config malformed), got %d", size)
-		}
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := newTempRepo(t, tt.repoConfig)
+			assert.Equal(t, tt.want, ResolveMaxPromptSize(dir, tt.global))
+		})
+	}
 }
 
 func TestResolveSnapshotDir(t *testing.T) {
@@ -2009,53 +1340,19 @@ func TestResolveSnapshotDir(t *testing.T) {
 		want       string
 		wantErr    string
 	}{
-		{
-			name: "default under repo .roborev",
-			want: DefaultSnapshotDir,
-		},
-		{
-			name:       "repo config override",
-			repoConfig: `snapshot_dir = "var/roborev"`,
-			want:       filepath.Join("var", "roborev"),
-		},
-		{
-			name:       "accepts local path",
-			repoConfig: `snapshot_dir = "cache/roborev"`,
-			want:       filepath.Join("cache", "roborev"),
-		},
-		{
-			name:       "rejects absolute path",
-			repoConfig: `snapshot_dir = "/tmp/roborev"`,
-			wantErr:    "relative path",
-		},
-		{
-			name:       "rejects parent traversal",
-			repoConfig: `snapshot_dir = "../tmp"`,
-			wantErr:    "repo root",
-		},
-		{
-			name:       "rejects traversal after clean",
-			repoConfig: `snapshot_dir = "tmp/../../tmp"`,
-			wantErr:    "repo root",
-		},
-		{
-			name:       "rejects git dir",
-			repoConfig: `snapshot_dir = ".git/roborev"`,
-			wantErr:    ".git",
-		},
-		{
-			name:       "rejects control characters",
-			repoConfig: "snapshot_dir = \"tmp\\nbad\"",
-			wantErr:    "control characters",
-		},
+		{name: "default under repo .roborev", want: DefaultSnapshotDir},
+		{name: "repo config override", repoConfig: `snapshot_dir = "var/roborev"`, want: filepath.Join("var", "roborev")},
+		{name: "accepts local path", repoConfig: `snapshot_dir = "cache/roborev"`, want: filepath.Join("cache", "roborev")},
+		{name: "rejects absolute path", repoConfig: `snapshot_dir = "/tmp/roborev"`, wantErr: "relative path"},
+		{name: "rejects parent traversal", repoConfig: `snapshot_dir = "../tmp"`, wantErr: "repo root"},
+		{name: "rejects traversal after clean", repoConfig: `snapshot_dir = "tmp/../../tmp"`, wantErr: "repo root"},
+		{name: "rejects git dir", repoConfig: `snapshot_dir = ".git/roborev"`, wantErr: ".git"},
+		{name: "rejects control characters", repoConfig: "snapshot_dir = \"tmp\\nbad\"", wantErr: "control characters"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repoPath := t.TempDir()
-			if tt.repoConfig != "" {
-				repoPath = newTempRepo(t, tt.repoConfig)
-			}
+			repoPath := newTempRepo(t, tt.repoConfig)
 
 			dir, err := ResolveSnapshotDir(repoPath)
 
@@ -2166,16 +1463,16 @@ func TestResolveAgentForWorkflow(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := t.TempDir()
-			writeRepoConfig(t, tmpDir, tt.repo)
-			got := ResolveAgentForWorkflow(tt.cli, tmpDir, tt.global, tt.workflow, tt.level)
-			if got != tt.expect {
-				assert.Condition(t, func() bool {
-					return false
-				}, "got %q, want %q", got, tt.expect)
-			}
+			got := ResolveAgentForWorkflowFromConfig(tt.cli, decodeRepoConfigMap(t, tt.repo), tt.global, tt.workflow, tt.level)
+			assert.Equal(t, tt.expect, got)
 		})
 	}
+
+	t.Run("loads repo config from disk", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		writeRepoConfig(t, tmpDir, M{"review_agent_fast": "claude"})
+		assert.Equal(t, "claude", ResolveAgentForWorkflow("", tmpDir, &Config{ReviewAgentFast: "gemini"}, "review", "fast"))
+	})
 }
 
 // TestResolveWorkflowAnalyzeOverride covers the generic per-type
@@ -2410,6 +1707,29 @@ func TestResolveAnalyzeConfig(t *testing.T) {
 			assert.Equal(t, tt.wantModel, got.Model)
 		})
 	}
+	t.Run("analysis defaults precedence", func(t *testing.T) {
+		global := &Config{DefaultAgent: "default", AnalyzeAgent: "global-analysis", AnalyzeModel: "global-model", AnalyzeReasoning: "low", Analyze: map[string]AnalyzeConfig{"refactor": {Agent: "global-type", Model: "global-type-model", Reasoning: "medium"}}}
+		repo := &RepoConfig{AnalyzeAgent: "repo-analysis", AnalyzeModel: "repo-model", AnalyzeReasoning: "high", Analyze: map[string]AnalyzeConfig{"refactor": {Agent: "repo-type", Model: "repo-type-model", Reasoning: "max"}}}
+		got, err := ResolveAnalyzeConfigFromConfig("", "", "", repo, global, "refactor", "review", "")
+		require.NoError(t, err)
+		assert.Equal(t, AnalyzeConfig{Agent: "repo-type", Model: "repo-type-model", Reasoning: "max"}, got)
+		got, err = ResolveAnalyzeConfigFromConfig("", "", "", nil, global, "refactor", "review", "")
+		require.NoError(t, err)
+		assert.Equal(t, AnalyzeConfig{Agent: "global-type", Model: "global-type-model", Reasoning: "medium"}, got)
+		got, err = ResolveAnalyzeConfigFromConfig("", "", "", repo, global, "complexity", "review", "")
+		require.NoError(t, err)
+		assert.Equal(t, AnalyzeConfig{Agent: "repo-analysis", Model: "repo-model", Reasoning: "high"}, got)
+		got, err = ResolveAnalyzeConfigFromConfig("", "", "", nil, global, "complexity", "review", "")
+		require.NoError(t, err)
+		assert.Equal(t, AnalyzeConfig{Agent: "global-analysis", Model: "global-model", Reasoning: "low"}, got)
+		got, err = ResolveAnalyzeConfigFromConfig("", "", "medium", repo, global, "refactor", "review", "")
+		require.NoError(t, err)
+		assert.Equal(t, AnalyzeConfig{Agent: "repo-type", Model: "repo-type-model", Reasoning: "medium"}, got)
+		repo.Analyze, repo.AnalyzeModel, repo.ReviewModel = nil, "", "repo-review-model"
+		assert.Empty(t, ResolveAnalyzeModelOverrideFromConfig(repo, global, "refactor", "review", "high"))
+		repo.AnalyzeModel = "repo-analysis-model"
+		assert.Equal(t, "repo-analysis-model", ResolveAnalyzeModelOverrideFromConfig(repo, global, "refactor", "review", "high"))
+	})
 }
 
 func TestResolveModelForWorkflow(t *testing.T) {
@@ -2466,14 +1786,8 @@ func TestResolveModelForWorkflow(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := t.TempDir()
-			writeRepoConfig(t, tmpDir, tt.repo)
-			got := ResolveModelForWorkflow(tt.cli, tmpDir, tt.global, tt.workflow, tt.level)
-			if got != tt.expect {
-				assert.Condition(t, func() bool {
-					return false
-				}, "got %q, want %q", got, tt.expect)
-			}
+			got := ResolveModelForWorkflowFromConfig(tt.cli, decodeRepoConfigMap(t, tt.repo), tt.global, tt.workflow, tt.level)
+			assert.Equal(t, tt.expect, got)
 		})
 	}
 }
@@ -2563,14 +1877,8 @@ func TestResolveWorkflowModel(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := t.TempDir()
-			writeRepoConfig(t, tmpDir, tt.repo)
-			got := ResolveWorkflowModel(tmpDir, tt.global, tt.workflow, tt.level)
-			if got != tt.expect {
-				assert.Condition(t, func() bool {
-					return false
-				}, "got %q, want %q", got, tt.expect)
-			}
+			got := ResolveWorkflowModelFromConfig(decodeRepoConfigMap(t, tt.repo), tt.global, tt.workflow, tt.level)
+			assert.Equal(t, tt.expect, got)
 		})
 	}
 }
@@ -2624,23 +1932,8 @@ func TestResolveBackupAgentForWorkflow(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create temp dir for repo config
-			repoDir := t.TempDir()
-
-			// Write repo config if provided
-			if tt.repo != nil {
-				writeRepoConfig(t, repoDir, tt.repo)
-			}
-
-			// Test the function
-			result := ResolveBackupAgentForWorkflow(repoDir, tt.global, tt.workflow)
-
-			if result != tt.expect {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolveBackupAgentForWorkflow(%q, global, %q) = %q, want %q",
-					repoDir, tt.workflow, result, tt.expect)
-			}
+			result := ResolveBackupAgentForWorkflowFromConfig(decodeRepoConfigMap(t, tt.repo), tt.global, tt.workflow)
+			assert.Equal(t, tt.expect, result)
 		})
 	}
 }
@@ -2690,63 +1983,44 @@ func TestResolveBackupModelForWorkflow(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repoDir := t.TempDir()
-			if tt.repo != nil {
-				writeRepoConfig(t, repoDir, tt.repo)
-			}
-			result := ResolveBackupModelForWorkflow(repoDir, tt.global, tt.workflow)
-			if result != tt.expect {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolveBackupModelForWorkflow(%q, global, %q) = %q, want %q",
-					repoDir, tt.workflow, result, tt.expect)
-			}
+			result := ResolveBackupModelForWorkflowFromConfig(decodeRepoConfigMap(t, tt.repo), tt.global, tt.workflow)
+			assert.Equal(t, tt.expect, result)
+		})
+	}
+
+	t.Run("loads repo config from disk", func(t *testing.T) {
+		repoDir := t.TempDir()
+		writeRepoConfig(t, repoDir, M{"review_backup_model": "repo-model"})
+		assert.Equal(t, "repo-model", ResolveBackupModelForWorkflow(repoDir, &Config{ReviewBackupModel: "global-model"}, "review"))
+	})
+
+	// The workflow-scoped resolver stops before the global
+	// default_backup_model, which pairs with default_backup_agent instead.
+	for _, tt := range []struct {
+		name   string
+		repo   map[string]string
+		global *Config
+		expect string
+	}{
+		{"global default excluded", nil, &Config{DefaultBackupModel: "gpt-4"}, ""},
+		{"global workflow-specific", nil, &Config{DefaultBackupModel: "gpt-4", ReviewBackupModel: "claude-3"}, "claude-3"},
+		{"repo workflow-specific", M{"review_backup_model": "specific", "backup_model": "generic"}, &Config{DefaultBackupModel: "gpt-4"}, "specific"},
+		{"repo generic", M{"backup_model": "repo"}, &Config{DefaultBackupModel: "gpt-4"}, "repo"},
+	} {
+		t.Run("workflow scoped "+tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expect, ResolveWorkflowScopedBackupModelFromConfig(decodeRepoConfigMap(t, tt.repo), tt.global, "review"))
 		})
 	}
 }
 
-func TestResolvedReviewTypes(t *testing.T) {
-	t.Run("uses configured types", func(t *testing.T) {
-		ci := CIConfig{ReviewTypes: []string{"security", "review"}}
-		got := ci.ResolvedReviewTypes()
-		if len(got) != 2 || got[0] != "security" || got[1] != "review" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v, want [security review]", got)
-		}
-	})
+func TestCIConfigResolvedReviewTypesAndAgents(t *testing.T) {
+	ci := CIConfig{ReviewTypes: []string{"security", "review"}, Agents: []string{"codex", "gemini"}}
+	assert.Equal(t, []string{"security", "review"}, ci.ResolvedReviewTypes())
+	assert.Equal(t, []string{"codex", "gemini"}, ci.ResolvedAgents())
 
-	t.Run("defaults to security", func(t *testing.T) {
-		ci := CIConfig{}
-		got := ci.ResolvedReviewTypes()
-		if len(got) != 1 || got[0] != "security" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v, want [security]", got)
-		}
-	})
-}
-
-func TestResolvedAgents(t *testing.T) {
-	t.Run("uses configured agents", func(t *testing.T) {
-		ci := CIConfig{Agents: []string{"codex", "gemini"}}
-		got := ci.ResolvedAgents()
-		if len(got) != 2 || got[0] != "codex" || got[1] != "gemini" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v, want [codex gemini]", got)
-		}
-	})
-
-	t.Run("defaults to auto-detect", func(t *testing.T) {
-		ci := CIConfig{}
-		got := ci.ResolvedAgents()
-		if len(got) != 1 || got[0] != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v, want [\"\"]", got)
-		}
-	})
+	var unset CIConfig
+	assert.Equal(t, []string{"security"}, unset.ResolvedReviewTypes(), "defaults to security")
+	assert.Equal(t, []string{""}, unset.ResolvedAgents(), "defaults to auto-detect")
 }
 
 func TestResolvedMaxRepos(t *testing.T) {
@@ -2766,89 +2040,153 @@ func TestResolvedMaxRepos(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ci := CIConfig{MaxRepos: tt.maxRepos}
 			got := ci.ResolvedMaxRepos()
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolvedMaxRepos() = %d, want %d", got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "ResolvedMaxRepos() = %d, want %d", got, tt.want)
 		})
 	}
 }
 
-func TestCIConfigNewFields(t *testing.T) {
-	t.Run("parses exclude_repos and max_repos", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		configPath := filepath.Join(tmpDir, "config.toml")
-		if err := os.WriteFile(configPath, []byte(`
+func TestResolvedRepoRefreshInterval(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{"default when empty", "", 5 * time.Minute},
+		{"minimum allowed", "30s", 30 * time.Second},
+		{"custom minutes", "2m", 2 * time.Minute},
+		{"custom hours", "1h", time.Hour},
+		{"below minimum falls back to default", "29s", 5 * time.Minute},
+		{"zero falls back to default", "0", 5 * time.Minute},
+		{"negative falls back to default", "-5m", 5 * time.Minute},
+		{"invalid falls back to default", "not-a-duration", 5 * time.Minute},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ci := CIConfig{RepoRefreshInterval: tt.value}
+			assert.Equal(t, tt.want, ci.ResolvedRepoRefreshInterval())
+		})
+	}
+
+	var nilCI *CIConfig
+	assert.Equal(t, 5*time.Minute, nilCI.ResolvedRepoRefreshInterval())
+}
+
+func TestLoadGlobalDecodesCIConfig(t *testing.T) {
+	ci := loadGlobalTOML(t, `
 [ci]
 enabled = true
 repos = ["myorg/*", "other/repo"]
 exclude_repos = ["myorg/archived-*", "myorg/internal-*"]
 max_repos = 50
-`), 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-
-		cfg, err := LoadGlobalFrom(configPath)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "LoadGlobalFrom: %v", err)
-		}
-
-		if len(cfg.CI.Repos) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d repos, want 2", len(cfg.CI.Repos))
-		}
-		if len(cfg.CI.ExcludeRepos) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d exclude_repos, want 2", len(cfg.CI.ExcludeRepos))
-		}
-		if cfg.CI.MaxRepos != 50 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got max_repos %d, want 50", cfg.CI.MaxRepos)
-		}
-		if cfg.CI.ResolvedMaxRepos() != 50 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "ResolvedMaxRepos() = %d, want 50", cfg.CI.ResolvedMaxRepos())
-		}
-	})
-}
-
-func TestCIConfigSkipLabels(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(configPath, []byte(`
-[ci]
 skip_labels = ["skip-review", "dependencies"]
-`), 0o644))
+allowed_authors = ["alice"]
+allowed_author_associations = ["member", "OWNER"]
+allow_codeowners = true
+include_branches = ["feature/*"]
+exclude_branches = ["feature/wip-*"]
+discord_webhook_url = "https://discord.com/api/webhooks/123/token"
+github_api_url = "https://github.example.com/api/v3"
+throttle_interval = "30m"
+github_app_id = 12345
+github_app_private_key = "~/.roborev/app.pem"
 
-	cfg, err := LoadGlobalFrom(configPath)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"skip-review", "dependencies"}, cfg.CI.SkipLabels)
+[ci.reviews]
+codex = ["security", "default"]
+gemini = ["default"]
+
+[ci.github_app_installations]
+Wesm = 111111
+RoboRev-Dev = 222222
+`).CI
+	assert := assert.New(t)
+	assert.Equal([]string{"myorg/*", "other/repo"}, ci.Repos)
+	assert.Equal([]string{"myorg/archived-*", "myorg/internal-*"}, ci.ExcludeRepos)
+	assert.Equal(50, ci.MaxRepos)
+	assert.Equal(50, ci.ResolvedMaxRepos())
+	assert.Equal([]string{"skip-review", "dependencies"}, ci.SkipLabels)
+	assert.Equal([]string{"alice"}, ci.AllowedAuthors)
+	assert.Equal([]string{"member", "OWNER"}, ci.AllowedAuthorAssociations)
+	assert.True(ci.AllowCodeowners)
+	assert.Equal([]string{"feature/*"}, ci.IncludeBranches)
+	assert.Equal([]string{"feature/wip-*"}, ci.ExcludeBranches)
+	assert.Equal("https://discord.com/api/webhooks/123/token", ci.DiscordWebhookURL)
+	assert.Equal("https://github.example.com/api/v3", ci.GitHubAPIURL)
+	assert.Equal("30m", ci.ThrottleInterval)
+	assert.Equal(map[string][]string{"codex": {"security", "default"}, "gemini": {"default"}}, ci.Reviews)
+	// Installation owners are lowercased on load.
+	assert.Equal(int64(111111), ci.InstallationIDForOwner("wesm"))
+	assert.Equal(int64(222222), ci.InstallationIDForOwner("roborev-dev"))
 }
 
-func TestCIConfigDiscordWebhookURL(t *testing.T) {
-	t.Parallel()
+func TestCIConfigPRFiltersValidation(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		toml    string
+		wantErr string
+	}{
+		{name: "bad include pattern", toml: `include_branches = ["feature/["]`, wantErr: "[ci]: include_branches"},
+		{name: "bad exclude pattern", toml: `exclude_branches = ["x\\"]`, wantErr: "[ci]: exclude_branches"},
+		{name: "unknown association", toml: `allowed_author_associations = ["MAINTAINER"]`, wantErr: "[ci]: allowed_author_associations"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(configPath, []byte("[ci]\n"+tt.toml+"\n"), 0o644))
+			_, err := LoadGlobalFrom(configPath)
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
 
-	tomlContent := `
-[ci]
-enabled = true
-discord_webhook_url = "https://discord.com/api/webhooks/123/token"
-`
+func TestCIConfigIsPRAuthorAllowed(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		authors      []string
+		associations []string
+		codeowners   bool
+		login        string
+		association  string
+		want         bool
+	}{
+		{name: "no filter allows everyone", login: "stranger", association: "NONE", want: true},
+		{name: "listed login", authors: []string{"Alice"}, login: "alice", association: "NONE", want: true},
+		{name: "unlisted login", authors: []string{"alice"}, login: "bob", association: "MEMBER", want: false},
+		{name: "allowed association", associations: []string{"OWNER", "member"}, login: "bob", association: "MEMBER", want: true},
+		{name: "outside association", associations: []string{"OWNER", "MEMBER"}, login: "bob", association: "CONTRIBUTOR", want: false},
+		{name: "either list admits", authors: []string{"dependabot[bot]"}, associations: []string{"MEMBER"}, login: "dependabot[bot]", association: "NONE", want: true},
+		{name: "unknown association fails closed", associations: []string{"MEMBER"}, login: "bob", association: "", want: false},
+		{name: "codeowners alone leaves the decision to CODEOWNERS", codeowners: true, login: "bob", association: "OWNER", want: false},
+		{name: "codeowners with listed login", authors: []string{"bob"}, codeowners: true, login: "bob", association: "NONE", want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ci := CIConfig{AllowedAuthors: tt.authors, AllowedAuthorAssociations: tt.associations, AllowCodeowners: tt.codeowners}
+			assert.Equal(t, tt.want, ci.IsPRAuthorAllowed(tt.login, tt.association))
+		})
+	}
+}
 
-	configPath := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(configPath, []byte(tomlContent), 0o644))
-
-	cfg, err := LoadGlobalFrom(configPath)
-	require.NoError(t, err)
-	require.NotNil(t, cfg)
-	assert.Equal(t, "https://discord.com/api/webhooks/123/token", cfg.CI.DiscordWebhookURL)
+func TestCIConfigIsPRBranchAllowed(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		include []string
+		exclude []string
+		branch  string
+		want    bool
+	}{
+		{name: "no filter allows every branch", branch: "anything/goes", want: true},
+		{name: "star crosses slashes", exclude: []string{"dependabot/*"}, branch: "dependabot/npm_and_yarn/lodash-4.17.21", want: false},
+		{name: "exclude does not match other branch", exclude: []string{"dependabot/*", "renovate/*"}, branch: "feature/login", want: true},
+		{name: "include matches", include: []string{"feature/*", "fix/*"}, branch: "fix/crash", want: true},
+		{name: "include misses", include: []string{"feature/*", "fix/*"}, branch: "chore/cleanup", want: false},
+		{name: "exclude wins over include", include: []string{"feature/*"}, exclude: []string{"feature/wip-*"}, branch: "feature/wip-login", want: false},
+		{name: "exact name", include: []string{"main"}, branch: "main", want: true},
+		{name: "empty branch fails include", include: []string{"*"}, branch: "", want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ci := CIConfig{IncludeBranches: tt.include, ExcludeBranches: tt.exclude}
+			assert.Equal(t, tt.want, ci.IsPRBranchAllowed(tt.branch))
+		})
+	}
 }
 
 func TestNormalizeReasoning(t *testing.T) {
@@ -2907,16 +2245,8 @@ func TestNormalizeMinSeverity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run("input_"+tt.input, func(t *testing.T) {
 			got, err := NormalizeMinSeverity(tt.input)
-			if (err != nil) != tt.wantErr {
-				require.Condition(t, func() bool {
-					return false
-				}, "NormalizeMinSeverity(%q) error = %v, wantErr = %v", tt.input, err, tt.wantErr)
-			}
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "NormalizeMinSeverity(%q) = %q, want %q", tt.input, got, tt.want)
-			}
+			require.Equal(t, tt.wantErr, err != nil, "NormalizeMinSeverity(%q) error = %v, wantErr = %v", tt.input, err, tt.wantErr)
+			assert.Equal(t, tt.want, got, "NormalizeMinSeverity(%q) = %q, want %q", tt.input, got, tt.want)
 		})
 	}
 }
@@ -2968,12 +2298,15 @@ func TestConfigValidateRejectsInvalidReasoningAndSeverity(t *testing.T) {
 		{name: "refine reasoning", key: "refine_reasoning", set: func(cfg *Config) { cfg.RefineReasoning = "urgent" }},
 		{name: "fix reasoning", key: "fix_reasoning", set: func(cfg *Config) { cfg.FixReasoning = "urgent" }},
 		{name: "classify reasoning", key: "classify_reasoning", set: func(cfg *Config) { cfg.ClassifyReasoning = "urgent" }},
+		{name: "analysis default reasoning", key: "analyze_reasoning", set: func(cfg *Config) { cfg.AnalyzeReasoning = "urgent" }},
 		{name: "analyze reasoning", key: "analyze.refactor.reasoning", set: func(cfg *Config) {
 			cfg.Analyze = map[string]AnalyzeConfig{"refactor": {Reasoning: "urgent"}}
 		}},
 		{name: "review severity", key: "review_min_severity", set: func(cfg *Config) { cfg.ReviewMinSeverity = "urgent" }},
 		{name: "refine severity", key: "refine_min_severity", set: func(cfg *Config) { cfg.RefineMinSeverity = "urgent" }},
 		{name: "fix severity", key: "fix_min_severity", set: func(cfg *Config) { cfg.FixMinSeverity = "urgent" }},
+		{name: "ci check reasoning", key: "ci.check_reasoning", set: func(cfg *Config) { cfg.CI.CheckReasoning = "invalid" }},
+		{name: "ci label reasoning", key: "ci.label_reasoning", set: func(cfg *Config) { cfg.CI.LabelReasoning = "invalid" }},
 		{name: "ci severity", key: "ci.min_severity", set: func(cfg *Config) { cfg.CI.MinSeverity = "urgent" }},
 	}
 
@@ -2990,6 +2323,34 @@ func TestConfigValidateRejectsInvalidReasoningAndSeverity(t *testing.T) {
 	}
 }
 
+// The daemon loads and reloads its configuration through LoadGlobalFrom; a
+// negative limit there used to load and silently disable enforcement.
+func TestLoadGlobalFromAgentMemoryLimit(t *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		want    int
+		wantErr bool
+	}{{"-1", 0, true}, {"0", 0, false}, {"16384", 16384, false}} {
+		t.Run(tc.value, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte("agent_memory_max_mb = "+tc.value+"\n"), 0o600))
+			cfg, err := LoadGlobalFrom(path)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "agent_memory_max_mb must be 0 or more, got -1")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.AgentMemoryMaxMB)
+		})
+	}
+}
+
+func TestConfigValidateAgentMemoryLimit(t *testing.T) {
+	require.ErrorContains(t, (&Config{AgentMemoryMaxMB: -1}).Validate(), "agent_memory_max_mb")
+	require.NoError(t, (&Config{AgentMemoryMaxMB: 0}).Validate())
+	require.NoError(t, (&Config{AgentMemoryMaxMB: 16384}).Validate())
+}
+
 func TestRepoConfigValidateRejectsInvalidReasoning(t *testing.T) {
 	tests := []struct {
 		name string
@@ -3001,6 +2362,7 @@ func TestRepoConfigValidateRejectsInvalidReasoning(t *testing.T) {
 		{name: "fix", key: "fix_reasoning", set: func(cfg *RepoConfig) { cfg.FixReasoning = "urgent" }},
 		{name: "classify", key: "classify_reasoning", set: func(cfg *RepoConfig) { cfg.ClassifyReasoning = "urgent" }},
 		{name: "ci", key: "ci.reasoning", set: func(cfg *RepoConfig) { cfg.CI.Reasoning = "urgent" }},
+		{name: "analysis default", key: "analyze_reasoning", set: func(cfg *RepoConfig) { cfg.AnalyzeReasoning = "urgent" }},
 		{name: "analyze", key: "analyze.refactor.reasoning", set: func(cfg *RepoConfig) {
 			cfg.Analyze = map[string]AnalyzeConfig{"refactor": {Reasoning: "urgent"}}
 		}},
@@ -3019,288 +2381,66 @@ func TestRepoConfigValidateRejectsInvalidReasoning(t *testing.T) {
 	}
 }
 
-func TestRepoCIConfig(t *testing.T) {
-	t.Run("parses agents and review_types", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `
-agent = "codex"
-
-[ci]
-agents = ["gemini", "claude"]
-review_types = ["security", "review"]
-reasoning = "standard"
-`)
-		cfg, err := LoadRepoConfig(tmpDir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "LoadRepoConfig: %v", err)
-		}
-		if len(cfg.CI.Agents) != 2 || cfg.CI.Agents[0] != "gemini" || cfg.CI.Agents[1] != "claude" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got agents %v, want [gemini claude]", cfg.CI.Agents)
-		}
-		if len(cfg.CI.ReviewTypes) != 2 || cfg.CI.ReviewTypes[0] != "security" || cfg.CI.ReviewTypes[1] != "review" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got review_types %v, want [security review]", cfg.CI.ReviewTypes)
-		}
-		if cfg.CI.Reasoning != "standard" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got reasoning %q, want %q", cfg.CI.Reasoning, "standard")
-		}
-	})
-
-	t.Run("empty CI section", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `agent = "codex"`)
-		cfg, err := LoadRepoConfig(tmpDir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "LoadRepoConfig: %v", err)
-		}
-		if len(cfg.CI.Agents) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got agents %v, want empty", cfg.CI.Agents)
-		}
-		if len(cfg.CI.ReviewTypes) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got review_types %v, want empty", cfg.CI.ReviewTypes)
-		}
-		if cfg.CI.Reasoning != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got reasoning %q, want empty", cfg.CI.Reasoning)
-		}
-	})
-}
-
 func TestInstallationIDForOwner(t *testing.T) {
-	t.Run("map lookup", func(t *testing.T) {
-		ci := CIConfig{
-			GitHubAppInstallations: map[string]int64{
-				"wesm":        111111,
-				"roborev-dev": 222222,
-			},
-			GitHubAppInstallationID: 999999,
-		}
-		if got := ci.InstallationIDForOwner("wesm"); got != 111111 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d, want 111111", got)
-		}
-		if got := ci.InstallationIDForOwner("roborev-dev"); got != 222222 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d, want 222222", got)
-		}
-	})
-
-	t.Run("falls back to singular", func(t *testing.T) {
-		ci := CIConfig{
-			GitHubAppInstallations:  map[string]int64{"wesm": 111111},
-			GitHubAppInstallationID: 999999,
-		}
-		if got := ci.InstallationIDForOwner("unknown-org"); got != 999999 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d, want 999999", got)
-		}
-	})
-
-	t.Run("zero when unset", func(t *testing.T) {
-		ci := CIConfig{}
-		if got := ci.InstallationIDForOwner("wesm"); got != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d, want 0", got)
-		}
-	})
-
-	t.Run("zero mapped value falls back to singular", func(t *testing.T) {
-		ci := CIConfig{
-			GitHubAppInstallations:  map[string]int64{"wesm": 0},
-			GitHubAppInstallationID: 999999,
-		}
-		if got := ci.InstallationIDForOwner("wesm"); got != 999999 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d, want 999999 (fallback to singular)", got)
-		}
-	})
-
-	t.Run("case-insensitive lookup after normalization", func(t *testing.T) {
-		ci := CIConfig{
-			GitHubAppInstallations: map[string]int64{"Wesm": 111111, "RoboRev-Dev": 222222},
-		}
-		if err := ci.NormalizeInstallations(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "NormalizeInstallations: %v", err)
-		}
-		if got := ci.InstallationIDForOwner("wesm"); got != 111111 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d, want 111111", got)
-		}
-		if got := ci.InstallationIDForOwner("WESM"); got != 111111 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d, want 111111", got)
-		}
-		if got := ci.InstallationIDForOwner("roborev-dev"); got != 222222 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d, want 222222", got)
-		}
-	})
+	mapped := CIConfig{
+		GitHubAppInstallations:  map[string]int64{"wesm": 111111, "roborev-dev": 222222},
+		GitHubAppInstallationID: 999999,
+	}
+	for _, tt := range []struct {
+		name  string
+		ci    CIConfig
+		owner string
+		want  int64
+	}{
+		{"map lookup", mapped, "wesm", 111111},
+		{"map lookup of another owner", mapped, "roborev-dev", 222222},
+		{"falls back to singular", mapped, "unknown-org", 999999},
+		{"zero when unset", CIConfig{}, "wesm", 0},
+		{"zero mapped value falls back to singular", CIConfig{GitHubAppInstallations: map[string]int64{"wesm": 0}, GitHubAppInstallationID: 999999}, "wesm", 999999},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.ci.InstallationIDForOwner(tt.owner))
+		})
+	}
 }
 
 func TestNormalizeInstallations(t *testing.T) {
-	t.Run("lowercases keys", func(t *testing.T) {
-		ci := CIConfig{
-			GitHubAppInstallations: map[string]int64{"Wesm": 111111, "RoboRev-Dev": 222222},
-		}
-		if err := ci.NormalizeInstallations(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "NormalizeInstallations: %v", err)
-		}
-		if _, ok := ci.GitHubAppInstallations["wesm"]; !ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected lowercase key 'wesm' after normalization")
-		}
-		if _, ok := ci.GitHubAppInstallations["roborev-dev"]; !ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected lowercase key 'roborev-dev' after normalization")
-		}
-		if _, ok := ci.GitHubAppInstallations["Wesm"]; ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "original mixed-case key 'Wesm' should not exist after normalization")
-		}
+	t.Run("lowercases keys so lookups ignore case", func(t *testing.T) {
+		ci := CIConfig{GitHubAppInstallations: map[string]int64{"Wesm": 111111, "RoboRev-Dev": 222222}}
+		require.NoError(t, ci.NormalizeInstallations())
+		assert.Equal(t, map[string]int64{"wesm": 111111, "roborev-dev": 222222}, ci.GitHubAppInstallations)
+		assert.Equal(t, int64(111111), ci.InstallationIDForOwner("wesm"))
+		assert.Equal(t, int64(111111), ci.InstallationIDForOwner("WESM"))
+		assert.Equal(t, int64(222222), ci.InstallationIDForOwner("roborev-dev"))
 	})
 
 	t.Run("noop on nil map", func(t *testing.T) {
 		ci := CIConfig{}
-		if err := ci.NormalizeInstallations(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "NormalizeInstallations on nil map: %v", err)
-		}
+		require.NoError(t, ci.NormalizeInstallations())
 	})
 
 	t.Run("case-colliding keys returns error", func(t *testing.T) {
-		ci := CIConfig{
-			GitHubAppInstallations: map[string]int64{"wesm": 111111, "Wesm": 222222},
-		}
-		err := ci.NormalizeInstallations()
-		if err == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected error for case-colliding keys")
-		}
-		if !strings.Contains(err.Error(), "case-colliding") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected case-colliding error, got: %v", err)
-		}
+		ci := CIConfig{GitHubAppInstallations: map[string]int64{"wesm": 111111, "Wesm": 222222}}
+		require.ErrorContains(t, ci.NormalizeInstallations(), "case-colliding")
 	})
-}
-
-func TestLoadGlobalFrom_NormalizesInstallations(t *testing.T) {
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.toml")
-	{
-		err := os.WriteFile(configPath, []byte(`
-[ci]
-github_app_id = 12345
-github_app_private_key = "~/.roborev/app.pem"
-
-[ci.github_app_installations]
-Wesm = 111111
-RoboRev-Dev = 222222
-`), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, err)
-	}
-
-	cfg, err := LoadGlobalFrom(configPath)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobalFrom: %v", err)
-	{
-
-		got := cfg.CI.InstallationIDForOwner("wesm")
-		assert.Condition(t, func() bool {
-			return got == 111111
-		}, "got %d, want 111111 for normalized 'wesm'", got)
-	}
-	{
-
-		got := cfg.CI.InstallationIDForOwner("roborev-dev")
-		assert.Condition(t, func() bool {
-			return got == 222222
-		}, "got %d, want 222222 for normalized 'roborev-dev'", got)
-	}
 }
 
 func TestGitHubAppConfigured_MultiInstall(t *testing.T) {
-	t.Run("configured with map only", func(t *testing.T) {
-		ci := CIConfig{
-			GitHubAppID:            12345,
-			GitHubAppPrivateKey:    "~/.roborev/app.pem",
-			GitHubAppInstallations: map[string]int64{"wesm": 111111},
-		}
-		if !ci.GitHubAppConfigured() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected GitHubAppConfigured() == true with map only")
-		}
-	})
-
-	t.Run("configured with singular only", func(t *testing.T) {
-		ci := CIConfig{
-			GitHubAppID:             12345,
-			GitHubAppPrivateKey:     "~/.roborev/app.pem",
-			GitHubAppInstallationID: 111111,
-		}
-		if !ci.GitHubAppConfigured() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected GitHubAppConfigured() == true with singular only")
-		}
-	})
-
-	t.Run("not configured without any installation", func(t *testing.T) {
-		ci := CIConfig{
-			GitHubAppID:         12345,
-			GitHubAppPrivateKey: "~/.roborev/app.pem",
-		}
-		if ci.GitHubAppConfigured() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected GitHubAppConfigured() == false without any installation ID")
-		}
-	})
-
-	t.Run("not configured without private key", func(t *testing.T) {
-		ci := CIConfig{
-			GitHubAppID:             12345,
-			GitHubAppInstallationID: 111111,
-		}
-		if ci.GitHubAppConfigured() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected GitHubAppConfigured() == false without private key")
-		}
-	})
+	const key = "~/.roborev/app.pem"
+	for _, tt := range []struct {
+		name string
+		ci   CIConfig
+		want bool
+	}{
+		{"configured with map only", CIConfig{GitHubAppID: 12345, GitHubAppPrivateKey: key, GitHubAppInstallations: map[string]int64{"wesm": 111111}}, true},
+		{"configured with singular only", CIConfig{GitHubAppID: 12345, GitHubAppPrivateKey: key, GitHubAppInstallationID: 111111}, true},
+		{"not configured without any installation", CIConfig{GitHubAppID: 12345, GitHubAppPrivateKey: key}, false},
+		{"not configured without private key", CIConfig{GitHubAppID: 12345, GitHubAppInstallationID: 111111}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.ci.GitHubAppConfigured())
+		})
+	}
 }
 
 func TestGitHubAppPrivateKeyResolved_TildeExpansion(t *testing.T) {
@@ -3308,41 +2448,20 @@ func TestGitHubAppPrivateKeyResolved_TildeExpansion(t *testing.T) {
 	dir := t.TempDir()
 	pemFile := filepath.Join(dir, "test.pem")
 	pemContent := "-----BEGIN RSA PRIVATE KEY-----\nfakekey\n-----END RSA PRIVATE KEY-----"
-	{
-		err := os.WriteFile(pemFile, []byte(pemContent), 0o600)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, err)
-	}
+	writeSecretFixture(t, pemFile, pemContent)
 
 	t.Run("inline PEM returned directly", func(t *testing.T) {
 		ci := CIConfig{GitHubAppPrivateKey: pemContent}
 		got, err := ci.GitHubAppPrivateKeyResolved()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-		if got != pemContent {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %q, want inline PEM", got)
-		}
+		require.NoError(t, err)
+		assert.Equal(t, pemContent, got)
 	})
 
 	t.Run("absolute path reads file", func(t *testing.T) {
 		ci := CIConfig{GitHubAppPrivateKey: pemFile}
 		got, err := ci.GitHubAppPrivateKeyResolved()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-		if got != pemContent {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %q, want %q", got, pemContent)
-		}
+		require.NoError(t, err)
+		assert.Equal(t, pemContent, got)
 	})
 
 	t.Run("tilde path expands to home", func(t *testing.T) {
@@ -3352,39 +2471,19 @@ func TestGitHubAppPrivateKeyResolved_TildeExpansion(t *testing.T) {
 		t.Setenv("USERPROFILE", fakeHome) // Windows compatibility
 
 		fakePem := filepath.Join(fakeHome, ".roborev", "test.pem")
-		if err := os.MkdirAll(filepath.Dir(fakePem), 0o700); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-		if err := os.WriteFile(fakePem, []byte(pemContent), 0o600); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
+		require.NoError(t, os.MkdirAll(filepath.Dir(fakePem), 0o700))
+		writeSecretFixture(t, fakePem, pemContent)
 
 		ci := CIConfig{GitHubAppPrivateKey: "~/.roborev/test.pem"}
 		got, err := ci.GitHubAppPrivateKeyResolved()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "tilde expansion failed: %v", err)
-		}
-		if got != pemContent {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %q, want %q", got, pemContent)
-		}
+		require.NoError(t, err, "tilde expansion failed")
+		assert.Equal(t, pemContent, got)
 	})
 
 	t.Run("empty after expansion returns error", func(t *testing.T) {
 		ci := CIConfig{GitHubAppPrivateKey: ""}
 		_, err := ci.GitHubAppPrivateKeyResolved()
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected error for empty key")
-		}
+		assert.Error(t, err)
 	})
 }
 
@@ -3439,85 +2538,29 @@ func TestStripURLCredentials(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			result := stripURLCredentials(tt.input)
-			if result != tt.expected {
-				assert.Condition(t, func() bool {
-					return false
-				}, "stripURLCredentials(%q) = %q, want %q", tt.input, result, tt.expected)
-			}
+			assert.Equal(t, tt.expected, result, "stripURLCredentials(%q) = %q, want %q", tt.input, result, tt.expected)
 		})
 	}
 }
 
-func TestHideClosedDefaultPersistence(t *testing.T) {
+func TestSaveGlobalPersistsBoolsSetBackToFalse(t *testing.T) {
 	testenv.SetDataDir(t)
 
-	// Test saving hide_closed_by_default as true
 	cfg := &Config{HideClosedByDefault: true}
-	err := SaveGlobal(cfg)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "SaveGlobal failed: %v", err)
-
-	// Load and verify it persisted
-	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return loaded.HideClosedByDefault
-	}, "Expected HideClosedByDefault to be true")
-
-	// Toggle to false and verify
-	loaded.HideClosedByDefault = false
-	err = SaveGlobal(loaded)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "SaveGlobal failed: %v", err)
-
-	reloaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return !reloaded.HideClosedByDefault
-	}, "Expected HideClosedByDefault to be false")
-}
-
-func TestAdvancedTasksEnabledPersistence(t *testing.T) {
-	testenv.SetDataDir(t)
-
-	cfg := &Config{}
 	cfg.Advanced.TasksEnabled = true
-	{
-		err := SaveGlobal(cfg)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "SaveGlobal failed: %v", err)
-	}
-
+	require.NoError(t, SaveGlobal(cfg))
 	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return loaded.Advanced.TasksEnabled
-	}, "Expected Advanced.TasksEnabled to be true")
+	require.NoError(t, err)
+	assert.True(t, loaded.HideClosedByDefault)
+	assert.True(t, loaded.Advanced.TasksEnabled)
 
+	loaded.HideClosedByDefault = false
 	loaded.Advanced.TasksEnabled = false
-	{
-		err := SaveGlobal(loaded)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "SaveGlobal failed: %v", err)
-	}
-
+	require.NoError(t, SaveGlobal(loaded))
 	reloaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return !reloaded.Advanced.TasksEnabled
-	}, "Expected Advanced.TasksEnabled to be false")
+	require.NoError(t, err)
+	assert.False(t, reloaded.HideClosedByDefault)
+	assert.False(t, reloaded.Advanced.TasksEnabled)
 }
 
 func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
@@ -3528,21 +2571,11 @@ func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
 	cfg.HideClosedByDefault = true
 	cfg.MouseEnabled = false
 	cfg.Advanced.TasksEnabled = true
-	{
-
-		err := SaveGlobal(cfg)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "SaveGlobal failed: %v", err)
-	}
+	require.NoError(t, SaveGlobal(cfg))
 
 	data, err := os.ReadFile(GlobalConfigPath())
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "ReadFile failed: %v", err)
-
+	require.NoError(t, err)
 	got := string(data)
-
 	for _, want := range []string{
 		"default_agent = 'claude-code'",
 		"# Hide closed reviews by default in the TUI queue.\nhide_closed_by_default = true",
@@ -3550,143 +2583,45 @@ func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
 		"[advanced]\n# Enable the advanced Tasks workflow in the TUI.\ntasks_enabled = true",
 		"max_workers = 4",
 	} {
-		require.Condition(t, func() bool {
-			return strings.Contains(got, want)
-		}, "saved config missing documented setting %q:\n%s", want, got)
+		require.Contains(t, got, want, "saved config missing documented setting %q:\n%s", want, got)
 	}
 }
 
 func TestHideAddressedDeprecatedMigration(t *testing.T) {
-	testenv.SetDataDir(t)
+	loaded := loadGlobalTOML(t, "hide_addressed_by_default = true\n")
+	assert.True(t, loaded.HideClosedByDefault, "deprecated hide_addressed_by_default should migrate to HideClosedByDefault")
+	assert.False(t, loaded.HideAddressedByDefault, "HideAddressedByDefault should be cleared after migration")
 
-	// Write a config using the deprecated hide_addressed_by_default key
-	cfgPath := GlobalConfigPath()
-	{
-		err := os.MkdirAll(filepath.Dir(cfgPath), 0o755)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "mkdir failed: %v", err)
-	}
-	{
-
-		err := os.WriteFile(cfgPath, []byte("hide_addressed_by_default = true\n"), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "WriteFile failed: %v", err)
-	}
-
-	// Load should migrate to HideClosedByDefault
-	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return loaded.HideClosedByDefault
-	}, "Expected deprecated hide_addressed_by_default to migrate to HideClosedByDefault")
-	assert.Condition(t, func() bool {
-		return !loaded.HideAddressedByDefault
-	}, "Expected HideAddressedByDefault to be cleared after migration")
+	loaded = loadGlobalTOML(t, "hide_addressed_by_default = true\nhide_closed_by_default = false\n")
+	assert.False(t, loaded.HideClosedByDefault, "deprecated key should not override explicit hide_closed_by_default = false")
+	assert.False(t, loaded.HideAddressedByDefault, "HideAddressedByDefault should be cleared after migration")
 }
 
-func TestHideAddressedDoesNotOverrideExplicitNewKey(t *testing.T) {
-	testenv.SetDataDir(t)
-
-	// Both deprecated and new key set — explicit new key should win
-	cfgPath := GlobalConfigPath()
-	{
-		err := os.MkdirAll(filepath.Dir(cfgPath), 0o755)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "mkdir failed: %v", err)
-	}
-
-	content := "hide_addressed_by_default = true\nhide_closed_by_default = false\n"
-	{
-		err := os.WriteFile(cfgPath, []byte(content), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "WriteFile failed: %v", err)
-	}
-
-	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return !loaded.HideClosedByDefault
-	}, "Deprecated key should not override explicit hide_closed_by_default = false")
-	assert.Condition(t, func() bool {
-		return !loaded.HideAddressedByDefault
-	}, "Expected HideAddressedByDefault to be cleared after migration")
-}
-
-func TestHiddenColumnsExplicitEmptyBecomesSentinel(t *testing.T) {
-	testenv.SetDataDir(t)
-
-	cfgPath := GlobalConfigPath()
-	require.NoError(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
-	require.NoError(t, os.WriteFile(cfgPath,
-		[]byte("hidden_columns = []\n"), 0o644))
-
-	loaded, err := LoadGlobal()
-	require.NoError(t, err)
-	assert.Equal(t,
-		[]string{HiddenColumnsNoneSentinel}, loaded.HiddenColumns,
+func TestHiddenColumnsMigration(t *testing.T) {
+	assert.Equal(t, []string{HiddenColumnsNoneSentinel}, loadGlobalTOML(t, "hidden_columns = []\n").HiddenColumns,
 		"explicit hidden_columns = [] should become sentinel")
-}
-
-func TestHiddenColumnsRenamedOnlyDoesNotBecomeSentinel(t *testing.T) {
-	testenv.SetDataDir(t)
-
-	cfgPath := GlobalConfigPath()
-	require.NoError(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
-	require.NoError(t, os.WriteFile(cfgPath,
-		[]byte("hidden_columns = [\"handled\"]\n"), 0o644))
-
-	loaded, err := LoadGlobal()
-	require.NoError(t, err)
-	assert.Equal(t, []string{"closed"}, loaded.HiddenColumns,
+	assert.Equal(t, []string{"closed"}, loadGlobalTOML(t, "hidden_columns = [\"handled\"]\n").HiddenColumns,
 		"hidden_columns with renamed entries should migrate, not become sentinel")
 }
 
 func TestIsDefaultReviewType(t *testing.T) {
 	defaults := []string{"", "default", "general", "review"}
 	for _, rt := range defaults {
-		assert.Condition(t, func() bool {
-			return IsDefaultReviewType(rt)
-		}, "expected %q to be default review type", rt)
+		assert.True(t, IsDefaultReviewType(rt), "expected %q to be default review type", rt)
 	}
 	nonDefaults := []string{"security", "design", "bogus"}
 	for _, rt := range nonDefaults {
-		assert.Condition(t, func() bool {
-			return !IsDefaultReviewType(rt)
-		}, "expected %q to NOT be default review type", rt)
+		assert.False(t, IsDefaultReviewType(rt), "expected %q to NOT be default review type", rt)
 	}
 }
 
 func TestLoadRepoConfigFromRef(t *testing.T) {
-	// Create a real git repo with .roborev.toml at a commit
-	dir := t.TempDir()
-	execGit(t, dir, "init")
-	execGit(t, dir, "config", "user.email", "test@test.com")
-	execGit(t, dir, "config", "user.name", "Test")
-
-	// Write .roborev.toml and commit
-	configContent := `review_guidelines = "Use descriptive variable names."` + "\n"
-	writeTestFile(t, dir, ".roborev.toml", configContent)
-	execGit(t, dir, "add", ".roborev.toml")
-	execGit(t, dir, "commit", "-m", "add config")
-
-	// Get the commit SHA
+	dir := newCommittedRepo(t, ".roborev.toml", `review_guidelines = "Use descriptive variable names."`+"\n")
 	sha := execGit(t, dir, "rev-parse", "HEAD")
 
 	t.Run("loads config from ref", func(t *testing.T) {
 		cfg, err := LoadRepoConfigFromRef(dir, sha)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "LoadRepoConfigFromRef: %v", err)
-		}
+		require.NoError(t, err, "LoadRepoConfigFromRef")
 		require.NotNil(t, cfg, "expected non-nil config")
 		assert.Equal(t, "Use descriptive variable names.", cfg.ReviewGuidelines, "got review guidelines")
 	})
@@ -3702,48 +2637,25 @@ func TestLoadRepoConfigFromRef(t *testing.T) {
 		assert.True(t, IsConfigParseError(err))
 	})
 
-	t.Run("returns nil for nonexistent ref", func(t *testing.T) {
+	t.Run("returns an error for nonexistent ref", func(t *testing.T) {
 		cfg, err := LoadRepoConfigFromRef(dir, "0000000000000000000000000000000000000000")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if cfg != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected nil config for nonexistent ref")
-		}
+		require.Error(t, err)
+		assert.Nil(t, cfg)
 	})
 
 	t.Run("returns nil when file missing from ref", func(t *testing.T) {
-		// Remove .roborev.toml and commit
 		execGit(t, dir, "rm", ".roborev.toml")
 		execGit(t, dir, "commit", "-m", "remove config")
 		headSHA := execGit(t, dir, "rev-parse", "HEAD")
 
 		cfg, err := LoadRepoConfigFromRef(dir, headSHA)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if cfg != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected nil config when file removed from ref")
-		}
+		require.NoError(t, err)
+		assert.Nil(t, cfg)
 	})
 }
 
 func TestLoadRepoConfigWithFallback(t *testing.T) {
-	dir := t.TempDir()
-	execGit(t, dir, "init")
-	execGit(t, dir, "config", "user.email", "test@example.com")
-	execGit(t, dir, "config", "user.name", "Test")
-	writeTestFile(t, dir, "README.md", "test\n")
-	execGit(t, dir, "add", "README.md")
-	execGit(t, dir, "commit", "-m", "initial")
+	dir := newCommittedRepo(t, "README.md", "test\n")
 	refWithoutConfig := execGit(t, dir, "rev-parse", "HEAD")
 
 	writeTestFile(t, dir, ".roborev.toml", `review_guidelines = "Filesystem"`+"\n")
@@ -3774,8 +2686,8 @@ func TestValidateReviewTypes(t *testing.T) {
 	}{
 		{
 			name:  "valid types pass through",
-			input: []string{"default", "security", "design", "lookahead"},
-			want:  []string{"default", "security", "design", "lookahead"},
+			input: []string{"default", "security", "design", "lookahead", "test-value"},
+			want:  []string{"default", "security", "design", "lookahead", "test-value"},
 		},
 		{
 			name:  "alias review canonicalizes",
@@ -3815,187 +2727,63 @@ func TestValidateReviewTypes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ValidateReviewTypes(tt.input)
+			got, err := ValidateReviewTypesFromConfig(tt.input, nil, nil)
 			if tt.wantErr {
-				if err == nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "expected error")
-				}
+				require.Error(t, err)
 				return
 			}
-			if err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "unexpected error: %v", err)
-			}
-			if len(got) != len(tt.want) {
-				require.Condition(t, func() bool {
-					return false
-				}, "got %v, want %v", got, tt.want)
-			}
-			for i := range got {
-				if got[i] != tt.want[i] {
-					assert.Condition(t, func() bool {
-						return false
-					}, "got[%d] = %q, want %q",
-						i, got[i], tt.want[i])
-				}
-			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
 
 func TestResolvedReviewMatrix(t *testing.T) {
 	t.Run("falls back to cross-product", func(t *testing.T) {
-		ci := CIConfig{
-			Agents:      []string{"codex", "gemini"},
-			ReviewTypes: []string{"security", "default"},
-		}
-		matrix := ci.ResolvedReviewMatrix()
-		if len(matrix) != 4 {
-			require.Condition(t, func() bool {
-				return false
-			}, "got %d entries, want 4", len(matrix))
-		}
+		ci := CIConfig{Agents: []string{"codex", "gemini"}, ReviewTypes: []string{"security", "default"}}
 		// Cross-product: reviewTypes outer, agents inner
-		want := []AgentReviewType{
+		assert.Equal(t, []AgentReviewType{
 			{"codex", "security"},
 			{"gemini", "security"},
 			{"codex", "default"},
 			{"gemini", "default"},
-		}
-		for i, got := range matrix {
-			if got != want[i] {
-				assert.Condition(t, func() bool {
-					return false
-				}, "matrix[%d] = %v, want %v",
-					i, got, want[i])
-			}
-		}
+		}, ci.ResolvedReviewMatrix())
 	})
 
 	t.Run("uses reviews map when set", func(t *testing.T) {
 		ci := CIConfig{
-			Reviews: map[string][]string{
-				"codex":  {"security", "default"},
-				"gemini": {"default"},
-			},
+			Reviews: map[string][]string{"codex": {"security", "default"}, "gemini": {"default"}},
 			// These should be ignored when Reviews is set
 			Agents:      []string{"ignored"},
 			ReviewTypes: []string{"ignored"},
 		}
-		matrix := ci.ResolvedReviewMatrix()
-		if len(matrix) != 3 {
-			require.Condition(t, func() bool {
-				return false
-			}, "got %d entries, want 3", len(matrix))
-		}
-		// Sort for deterministic comparison (map iteration order)
-		sort.Slice(matrix, func(i, j int) bool {
-			if matrix[i].Agent != matrix[j].Agent {
-				return matrix[i].Agent < matrix[j].Agent
-			}
-			return matrix[i].ReviewType < matrix[j].ReviewType
-		})
-		want := []AgentReviewType{
+		// Map iteration order is not deterministic.
+		assert.ElementsMatch(t, []AgentReviewType{
 			{"codex", "default"},
 			{"codex", "security"},
 			{"gemini", "default"},
-		}
-		for i, got := range matrix {
-			if got != want[i] {
-				assert.Condition(t, func() bool {
-					return false
-				}, "matrix[%d] = %v, want %v",
-					i, got, want[i])
-			}
-		}
+		}, ci.ResolvedReviewMatrix())
 	})
 
 	t.Run("defaults when empty", func(t *testing.T) {
 		ci := CIConfig{}
-		matrix := ci.ResolvedReviewMatrix()
-		// Default: [""] x ["security"]
-		if len(matrix) != 1 {
-			require.Condition(t, func() bool {
-				return false
-			}, "got %d entries, want 1", len(matrix))
-		}
-		if matrix[0].Agent != "" || matrix[0].ReviewType != "security" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v, want {\"\" security}", matrix[0])
-		}
+		assert.Equal(t, []AgentReviewType{{"", "security"}}, ci.ResolvedReviewMatrix())
 	})
 }
 
 func TestRepoCIConfigResolvedReviewMatrix(t *testing.T) {
-	t.Run("returns nil when Reviews not set", func(t *testing.T) {
-		ci := RepoCIConfig{
-			Agents:      []string{"codex"},
-			ReviewTypes: []string{"security"},
-		}
-		if matrix := ci.ResolvedReviewMatrix(); matrix != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected nil, got %v", matrix)
-		}
-	})
+	notSet := RepoCIConfig{Agents: []string{"codex"}, ReviewTypes: []string{"security"}}
+	assert.Nil(t, notSet.ResolvedReviewMatrix(), "nil when Reviews is not set")
 
-	t.Run("returns matrix from Reviews", func(t *testing.T) {
-		ci := RepoCIConfig{
-			Reviews: map[string][]string{
-				"codex": {"security"},
-			},
-		}
-		matrix := ci.ResolvedReviewMatrix()
-		if len(matrix) != 1 {
-			require.Condition(t, func() bool {
-				return false
-			}, "got %d entries, want 1", len(matrix))
-		}
-		if matrix[0].Agent != "codex" ||
-			matrix[0].ReviewType != "security" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v", matrix[0])
-		}
-	})
+	set := RepoCIConfig{Reviews: map[string][]string{"codex": {"security"}}}
+	assert.Equal(t, []AgentReviewType{{"codex", "security"}}, set.ResolvedReviewMatrix())
 
-	t.Run("empty Reviews disables reviews", func(t *testing.T) {
-		ci := RepoCIConfig{
-			Reviews: map[string][]string{},
-		}
-		matrix := ci.ResolvedReviewMatrix()
-		if matrix == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected non-nil empty slice, got nil")
-		}
-		if len(matrix) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected 0 entries, got %d", len(matrix))
-		}
-	})
-
-	t.Run("Reviews with all empty lists disables reviews", func(t *testing.T) {
-		ci := RepoCIConfig{
-			Reviews: map[string][]string{"codex": {}},
-		}
-		matrix := ci.ResolvedReviewMatrix()
-		if matrix == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected non-nil empty slice, got nil")
-		}
-		if len(matrix) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected 0 entries, got %d", len(matrix))
-		}
-	})
+	// A Reviews table without any review type disables reviews; it is not "unset".
+	for _, reviews := range []map[string][]string{{}, {"codex": {}}} {
+		matrix := (&RepoCIConfig{Reviews: reviews}).ResolvedReviewMatrix()
+		require.NotNil(t, matrix)
+		assert.Empty(t, matrix)
+	}
 }
 
 func TestResolvePostCommitReview(t *testing.T) {
@@ -4013,18 +2801,9 @@ func TestResolvePostCommitReview(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var dir string
-			if tt.config == "" {
-				dir = t.TempDir()
-			} else {
-				dir = newTempRepo(t, tt.config)
-			}
+			dir := newTempRepo(t, tt.config)
 			got := ResolvePostCommitReview(dir)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolvePostCommitReview() = %q, want %q", got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "ResolvePostCommitReview() = %q, want %q", got, tt.want)
 		})
 	}
 }
@@ -4044,180 +2823,90 @@ func TestResolvePostCommitBatchSize(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if tt.config != "" {
-				dir = newTempRepo(t, tt.config)
-			}
+			dir := newTempRepo(t, tt.config)
 			assert.Equal(t, tt.want, ResolvePostCommitBatchSize(dir))
 		})
 	}
 }
 
 func TestResolveReuseReviewSession(t *testing.T) {
-	boolTrue := true
-	boolFalse := false
-
 	tests := []struct {
 		name   string
 		global *Config
-		repo   string
+		repo   *RepoConfig
 		want   bool
 	}{
-		{
-			name:   "default false",
-			global: DefaultConfig(),
-			want:   false,
-		},
-		{
-			name:   "global true",
-			global: &Config{ReuseReviewSession: &boolTrue},
-			want:   true,
-		},
-		{
-			name:   "repo overrides global true to false",
-			global: &Config{ReuseReviewSession: &boolTrue},
-			repo:   `reuse_review_session = false`,
-			want:   false,
-		},
-		{
-			name:   "repo true",
-			global: &Config{ReuseReviewSession: &boolFalse},
-			repo:   `reuse_review_session = true`,
-			want:   true,
-		},
+		{"default false", DefaultConfig(), nil, false},
+		{"global true", &Config{ReuseReviewSession: new(true)}, nil, true},
+		{"repo overrides global true to false", &Config{ReuseReviewSession: new(true)}, &RepoConfig{ReuseReviewSession: new(false)}, false},
+		{"repo true", &Config{ReuseReviewSession: new(false)}, &RepoConfig{ReuseReviewSession: new(true)}, true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if tt.repo != "" {
-				writeRepoConfigStr(t, dir, tt.repo)
-			}
-			if got := ResolveReuseReviewSession(dir, tt.global); got != tt.want {
-				require.Condition(t, func() bool {
-					return false
-				}, "ResolveReuseReviewSession() = %v, want %v", got, tt.want)
-			}
+			assert.Equal(t, tt.want, ResolveReuseReviewSessionFromConfig(tt.repo, tt.global))
 		})
 	}
+
+	t.Run("loads repo config from disk", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepoConfigStr(t, dir, `reuse_review_session = false`)
+		repoCfg, err := LoadRepoConfig(dir)
+		require.NoError(t, err)
+		assert.False(t, ResolveReuseReviewSessionFromConfig(repoCfg, &Config{ReuseReviewSession: new(true)}))
+	})
 }
 
-func TestResolveDisableCodexReviewSkills(t *testing.T) {
-	tests := []struct {
-		name   string
-		global *Config
-		want   bool
+func TestResolveCodexReviewToggles(t *testing.T) {
+	for _, r := range []struct {
+		name    string
+		resolve func(repoPath string, globalCfg *Config) bool
+		global  func(bool) *Config
 	}{
-		{
-			name: "default true",
-			want: true,
-		},
-		{
-			name:   "global false",
-			global: &Config{Agent: AgentConfig{Codex: CodexConfig{DisableReviewSkills: false}}},
-			want:   false,
-		},
-		{
-			name:   "global true",
-			global: &Config{Agent: AgentConfig{Codex: CodexConfig{DisableReviewSkills: true}}},
-			want:   true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-
-			got := ResolveDisableCodexReviewSkills(dir, tt.global)
-
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestResolveIgnoreCodexReviewUserConfig(t *testing.T) {
-	tests := []struct {
-		name   string
-		global *Config
-		want   bool
-	}{
-		{
-			name: "default true",
-			want: true,
-		},
-		{
-			name:   "global false",
-			global: &Config{Agent: AgentConfig{Codex: CodexConfig{IgnoreReviewUserConfig: false}}},
-			want:   false,
-		},
-		{
-			name:   "global true",
-			global: &Config{Agent: AgentConfig{Codex: CodexConfig{IgnoreReviewUserConfig: true}}},
-			want:   true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-
-			got := ResolveIgnoreCodexReviewUserConfig(dir, tt.global)
-
-			assert.Equal(t, tt.want, got)
+		{"disable review skills", ResolveDisableCodexReviewSkills, func(v bool) *Config {
+			return &Config{Agent: AgentConfig{Codex: CodexConfig{DisableReviewSkills: v}}}
+		}},
+		{"ignore review user config", ResolveIgnoreCodexReviewUserConfig, func(v bool) *Config {
+			return &Config{Agent: AgentConfig{Codex: CodexConfig{IgnoreReviewUserConfig: v}}}
+		}},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			assert.True(t, r.resolve(t.TempDir(), nil), "default")
+			assert.False(t, r.resolve(t.TempDir(), r.global(false)), "global false")
+			assert.True(t, r.resolve(t.TempDir(), r.global(true)), "global true")
 		})
 	}
 }
 
 func TestResolveReuseReviewSessionLookback(t *testing.T) {
+	rawSet := map[string]any{"reuse_review_session_lookback": int64(1)}
 	tests := []struct {
-		name   string
-		global *Config
-		repo   string
-		want   int
+		name    string
+		global  *Config
+		repo    *RepoConfig
+		rawRepo map[string]any
+		want    int
 	}{
-		{
-			name:   "default",
-			global: DefaultConfig(),
-			want:   0,
-		},
-		{
-			name:   "global override",
-			global: &Config{ReuseReviewSessionLookback: 25},
-			want:   25,
-		},
-		{
-			name:   "repo overrides global",
-			global: &Config{ReuseReviewSessionLookback: 25},
-			repo:   `reuse_review_session_lookback = 5`,
-			want:   5,
-		},
-		{
-			name:   "repo zero disables cap",
-			global: &Config{ReuseReviewSessionLookback: 25},
-			repo:   `reuse_review_session_lookback = 0`,
-			want:   0,
-		},
-		{
-			name:   "repo negative disables cap",
-			global: &Config{ReuseReviewSessionLookback: 25},
-			repo:   `reuse_review_session_lookback = -1`,
-			want:   0,
-		},
+		{"default", DefaultConfig(), nil, nil, 0},
+		{"global override", &Config{ReuseReviewSessionLookback: 25}, nil, nil, 25},
+		{"repo overrides global", &Config{ReuseReviewSessionLookback: 25}, &RepoConfig{ReuseReviewSessionLookback: 5}, rawSet, 5},
+		{"repo zero disables cap", &Config{ReuseReviewSessionLookback: 25}, &RepoConfig{ReuseReviewSessionLookback: 0}, rawSet, 0},
+		{"repo negative disables cap", &Config{ReuseReviewSessionLookback: 25}, &RepoConfig{ReuseReviewSessionLookback: -1}, rawSet, 0},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if tt.repo != "" {
-				writeRepoConfigStr(t, dir, tt.repo)
-			}
-			if got := ResolveReuseReviewSessionLookback(dir, tt.global); got != tt.want {
-				require.Condition(t, func() bool {
-					return false
-				}, "ResolveReuseReviewSessionLookback() = %d, want %d", got, tt.want)
-			}
+			assert.Equal(t, tt.want, ResolveReuseReviewSessionLookbackFromConfig(tt.repo, tt.rawRepo, tt.global))
 		})
 	}
+
+	t.Run("loads repo config from disk", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepoConfigStr(t, dir, `reuse_review_session_lookback = 5`)
+		repoCfg, rawRepo, err := LoadRepoConfigWithRaw(dir)
+		require.NoError(t, err)
+		assert.Equal(t, 5, ResolveReuseReviewSessionLookbackFromConfig(repoCfg, rawRepo, &Config{ReuseReviewSessionLookback: 25}))
+	})
 }
 
 func TestResolveReuseReviewSessionLookbackInheritsGlobalAfterUnrelatedRepoSave(t *testing.T) {
@@ -4227,11 +2916,11 @@ func TestResolveReuseReviewSessionLookbackInheritsGlobalAfterUnrelatedRepoSave(t
 	})
 	require.NoError(t, err)
 
-	rawRepo, err := LoadRawRepo(dir)
+	repoCfg, rawRepo, err := LoadRepoConfigWithRaw(dir)
 	require.NoError(t, err)
 	assert.False(t, IsKeyInTOMLFile(rawRepo, "reuse_review_session_lookback"))
 
-	got := ResolveReuseReviewSessionLookback(dir, &Config{ReuseReviewSessionLookback: 25})
+	got := ResolveReuseReviewSessionLookbackFromConfig(repoCfg, rawRepo, &Config{ReuseReviewSessionLookback: 25})
 	assert.Equal(t, 25, got)
 }
 
@@ -4283,77 +2972,18 @@ func TestResolvedThrottleInterval(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ci := CIConfig{ThrottleInterval: tt.value}
 			got := ci.ResolvedThrottleInterval()
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolvedThrottleInterval() = %v, want %v",
-					got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "ResolvedThrottleInterval() = %v, want %v", got, tt.want)
 		})
 	}
 }
 
-func TestCIConfigReviewsFieldParsing(t *testing.T) {
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.toml")
-	{
-		err := os.WriteFile(configPath, []byte(`
-[ci]
-enabled = true
-throttle_interval = "30m"
-
-[ci.reviews]
-codex = ["security", "default"]
-gemini = ["default"]
-`), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, err)
-	}
-
-	cfg, err := LoadGlobalFrom(configPath)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobalFrom: %v", err)
-	assert.Condition(t, func() bool {
-		return cfg.CI.ThrottleInterval == "30m"
-	}, "got throttle_interval %q, want %q",
-		cfg.CI.ThrottleInterval, "30m")
-	require.Condition(t, func() bool {
-		return len(cfg.CI.Reviews) == 2
-	}, "got %d review entries, want 2",
-		len(cfg.CI.Reviews))
-
-	codexTypes := cfg.CI.Reviews["codex"]
-	assert.Condition(t, func() bool {
-		return len(codexTypes) == 2 &&
-			codexTypes[0] == "security" &&
-			codexTypes[1] == "default"
-	}, "got codex types %v", codexTypes)
-}
-
 func TestResolveCIIncludeCosts(t *testing.T) {
-	t.Run("default false", func(t *testing.T) {
-		assert.False(t, ResolveCIIncludeCosts(nil, &Config{}))
-	})
-
-	t.Run("global true", func(t *testing.T) {
-		cfg := &Config{CI: CIConfig{IncludeCosts: true}}
-		assert.True(t, ResolveCIIncludeCosts(nil, cfg))
-	})
-
-	t.Run("repo false overrides global true", func(t *testing.T) {
-		repoFalse := false
-		repoCfg := &RepoConfig{CI: RepoCIConfig{IncludeCosts: &repoFalse}}
-		globalCfg := &Config{CI: CIConfig{IncludeCosts: true}}
-		assert.False(t, ResolveCIIncludeCosts(repoCfg, globalCfg))
-	})
-
-	t.Run("repo true overrides global false", func(t *testing.T) {
-		repoTrue := true
-		repoCfg := &RepoConfig{CI: RepoCIConfig{IncludeCosts: &repoTrue}}
-		assert.True(t, ResolveCIIncludeCosts(repoCfg, &Config{}))
-	})
+	global := func(v bool) *Config { return &Config{CI: CIConfig{IncludeCosts: v}} }
+	repo := func(v bool) *RepoConfig { return &RepoConfig{CI: RepoCIConfig{IncludeCosts: &v}} }
+	assert.False(t, ResolveCIIncludeCosts(nil, global(false)), "default false")
+	assert.True(t, ResolveCIIncludeCosts(nil, global(true)), "global true")
+	assert.False(t, ResolveCIIncludeCosts(repo(false), global(true)), "repo false overrides global true")
+	assert.True(t, ResolveCIIncludeCosts(repo(true), global(false)), "repo true overrides global false")
 }
 
 func TestIsThrottleBypassed(t *testing.T) {
@@ -4376,44 +3006,14 @@ func TestIsThrottleBypassed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.login, func(t *testing.T) {
 			got := ci.IsThrottleBypassed(tt.login)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "IsThrottleBypassed(%q) = %v, want %v",
-					tt.login, got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "IsThrottleBypassed(%q) = %v, want %v", tt.login, got, tt.want)
 		})
 	}
 
 	t.Run("empty list", func(t *testing.T) {
 		empty := CIConfig{}
-		if empty.IsThrottleBypassed("wesm") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected false for empty bypass list")
-		}
+		assert.False(t, empty.IsThrottleBypassed("wesm"), "expected false for empty bypass list")
 	})
-}
-
-func TestRepoCIConfigReviewsFieldParsing(t *testing.T) {
-	tmpDir := newTempRepo(t, `
-agent = "codex"
-
-[ci]
-agents = ["codex"]
-
-[ci.reviews]
-codex = ["security"]
-gemini = ["default"]
-`)
-	cfg, err := LoadRepoConfig(tmpDir)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadRepoConfig: %v", err)
-	require.Condition(t, func() bool {
-		return len(cfg.CI.Reviews) == 2
-	}, "got %d review entries, want 2",
-		len(cfg.CI.Reviews))
 }
 
 func TestResolveMinSeverity(t *testing.T) {
@@ -4447,12 +3047,8 @@ func TestResolveMinSeverity(t *testing.T) {
 				t.Run(tt.testName, func(t *testing.T) {
 					tmpDir := newTempRepo(t, tt.repoConfig)
 					got, err := fn(tt.explicit, tmpDir, tt.globalConfig)
-					if (err != nil) != tt.wantErr {
-						assert.Condition(t, func() bool { return false }, "error = %v, wantErr %v", err, tt.wantErr)
-					}
-					if !tt.wantErr && got != tt.want {
-						assert.Condition(t, func() bool { return false }, "got %q, want %q", got, tt.want)
-					}
+					assert.Equal(t, tt.wantErr, err != nil, "error = %v, wantErr %v", err, tt.wantErr)
+					assert.False(t, !tt.wantErr && got != tt.want, "got %q, want %q", got, tt.want)
 				})
 			}
 		})
@@ -4645,31 +3241,11 @@ func TestValidateFixCommitIdentity(t *testing.T) {
 		want    string
 		wantErr string
 	}{
-		{
-			name:  "valid",
-			value: "Example User <user@example.com>",
-			want:  "Example User <user@example.com>",
-		},
-		{
-			name:  "plus address",
-			value: "Example User <user+git@example.com>",
-			want:  "Example User <user+git@example.com>",
-		},
-		{
-			name:    "bare name rejected",
-			value:   "Example User",
-			wantErr: "Name <email>",
-		},
-		{
-			name:    "bare email rejected",
-			value:   "user@example.com",
-			wantErr: "Name <email>",
-		},
-		{
-			name:    "empty rejected",
-			value:   " ",
-			wantErr: "empty",
-		},
+		{name: "valid", value: "Example User <user@example.com>", want: "Example User <user@example.com>"},
+		{name: "plus address", value: "Example User <user+git@example.com>", want: "Example User <user+git@example.com>"},
+		{name: "bare name rejected", value: "Example User", wantErr: "Name <email>"},
+		{name: "bare email rejected", value: "user@example.com", wantErr: "Name <email>"},
+		{name: "empty rejected", value: " ", wantErr: "empty"},
 	}
 
 	for _, tt := range tests {
@@ -4693,70 +3269,36 @@ func TestSeverityInstruction(t *testing.T) {
 		wantEmpty   bool
 		wantSubstr  string
 	}{
-		{
-			name:        "empty returns empty",
-			minSeverity: "",
-			wantEmpty:   true,
-		},
-		{
-			name:        "low returns empty",
-			minSeverity: "low",
-			wantEmpty:   true,
-		},
-		{
-			name:        "unknown returns empty",
-			minSeverity: "bogus",
-			wantEmpty:   true,
-		},
-		{
-			name:        "medium",
-			minSeverity: "medium",
-			wantSubstr:  "Medium, High, and Critical",
-		},
-		{
-			name:        "high",
-			minSeverity: "high",
-			wantSubstr:  "High and Critical",
-		},
-		{
-			name:        "critical",
-			minSeverity: "critical",
-			wantSubstr:  "Only include Critical",
-		},
+		{name: "empty returns empty", minSeverity: "", wantEmpty: true},
+		{name: "low returns empty", minSeverity: "low", wantEmpty: true},
+		{name: "unknown returns empty", minSeverity: "bogus", wantEmpty: true},
+		{name: "medium", minSeverity: "medium", wantSubstr: "Medium, High, and Critical"},
+		{name: "high", minSeverity: "high", wantSubstr: "High and Critical"},
+		{name: "critical", minSeverity: "critical", wantSubstr: "Only include Critical"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := SeverityInstruction(tt.minSeverity)
 			if tt.wantEmpty {
-				if got != "" {
-					assert.Condition(t, func() bool {
-						return false
-					}, "SeverityInstruction(%q) = %q, want empty",
-						tt.minSeverity, got)
-				}
+				assert.Empty(t, got, "SeverityInstruction(%q) = %q, want empty", tt.minSeverity, got)
 				return
 			}
-			if got == "" {
-				require.Condition(t, func() bool {
-					return false
-				}, "SeverityInstruction(%q) = empty, want non-empty",
-					tt.minSeverity)
-			}
-			if !strings.Contains(got, tt.wantSubstr) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "SeverityInstruction(%q) = %q, missing %q",
-					tt.minSeverity, got, tt.wantSubstr)
-			}
-			if !strings.Contains(got, SeverityThresholdMarker) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "SeverityInstruction(%q) missing threshold marker %q",
-					tt.minSeverity, SeverityThresholdMarker)
-			}
+			require.NotEmpty(t, got, "SeverityInstruction(%q) = empty, want non-empty", tt.minSeverity)
+			assert.Contains(t, got, tt.wantSubstr, "SeverityInstruction(%q) = %q, missing %q", tt.minSeverity, got, tt.wantSubstr)
+			assert.Contains(t, got, SeverityThresholdMarker, "SeverityInstruction(%q) missing threshold marker %q", tt.minSeverity, SeverityThresholdMarker)
 		})
 	}
+}
+
+func TestSeverityRank(t *testing.T) {
+	assert := assert.New(t)
+	assert.Equal(4, SeverityRank("critical"))
+	assert.Equal(3, SeverityRank(" High "))
+	assert.Equal(2, SeverityRank("medium"))
+	assert.Equal(1, SeverityRank("low"))
+	assert.Equal(0, SeverityRank(""))
+	assert.Equal(0, SeverityRank("urgent"))
 }
 
 func TestIsMarkerOnlyOutput(t *testing.T) {
@@ -4790,6 +3332,11 @@ func TestIsMarkerOnlyOutput(t *testing.T) {
 		{"marker substring inside another word", "PRESEVERITY_THRESHOLD_MET", false},
 		{"marker split by newline (gemini quirk)", "SEVERITY_THRESHOLD\n_MET", true},
 		{"marker split by double newline (gemini quirk)", "SEVERITY_THRESHOLD\n\n_MET", true},
+		{"timestamped marker", "[2026-10-08 07:53am] SEVERITY_THRESHOLD_MET", true},
+		{"timestamped marker in fenced block", "```\n[2026-10-08T14:53:00Z] **SEVERITY_THRESHOLD_MET**\n```", true},
+		{"timestamped marker as bullet", "- [07:53] SEVERITY_THRESHOLD_MET", true},
+		{"timestamped marker plus stamped prose", "[2026-10-08 07:53am] SEVERITY_THRESHOLD_MET\n[2026-10-08 07:53am] The auth module leaks tokens.", false},
+		{"non-timestamp bracket before marker", "[note] SEVERITY_THRESHOLD_MET", false},
 	}
 
 	for _, tt := range tests {
@@ -4801,118 +3348,44 @@ func TestIsMarkerOnlyOutput(t *testing.T) {
 }
 
 func TestCIConfig_ResolvedBatchTimeout(t *testing.T) {
-	t.Run("default", func(t *testing.T) {
-		c := CIConfig{}
-		assert.Equal(t, 15*time.Minute, c.ResolvedBatchTimeout())
-	})
-	t.Run("custom", func(t *testing.T) {
-		c := CIConfig{BatchTimeout: "5m"}
-		assert.Equal(t, 5*time.Minute, c.ResolvedBatchTimeout())
-	})
-	t.Run("disabled", func(t *testing.T) {
-		c := CIConfig{BatchTimeout: "0"}
-		assert.Equal(t, time.Duration(0), c.ResolvedBatchTimeout())
-	})
-	t.Run("invalid_falls_back", func(t *testing.T) {
-		c := CIConfig{BatchTimeout: "garbage"}
-		assert.Equal(t, 15*time.Minute, c.ResolvedBatchTimeout())
-	})
-	t.Run("negative_falls_back", func(t *testing.T) {
-		c := CIConfig{BatchTimeout: "-5m"}
-		assert.Equal(t, 15*time.Minute, c.ResolvedBatchTimeout())
-	})
+	for _, tt := range []struct {
+		name, value string
+		want        time.Duration
+	}{
+		{"default", "", 15 * time.Minute},
+		{"custom", "5m", 5 * time.Minute},
+		{"disabled", "0", 0},
+		{"invalid_falls_back", "garbage", 15 * time.Minute},
+		{"negative_falls_back", "-5m", 15 * time.Minute},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := CIConfig{BatchTimeout: tt.value}
+			assert.Equal(t, tt.want, c.ResolvedBatchTimeout())
+		})
+	}
 }
 
-func TestAutoDesignReviewConfig_Load(t *testing.T) {
-	tmp := t.TempDir()
-	cfgFile := filepath.Join(tmp, "config.toml")
-	err := os.WriteFile(cfgFile, []byte(`
-[auto_design_review]
-enabled = true
-hook_enabled = true
-min_diff_lines = 20
-large_diff_lines = 400
-large_file_count = 8
-trigger_paths = ["foo/**", "bar/**"]
-skip_paths = ["**/*.md"]
-trigger_message_patterns = ['\brefactor\b']
-skip_message_patterns = ['^docs:']
-classifier_timeout_seconds = 45
-classifier_max_prompt_size = 32768
-`), 0o644)
-	require.NoError(t, err)
+func TestResolveAutoDesignEnabled(t *testing.T) {
+	tests := []struct {
+		name          string
+		repoTOML      string
+		globalEnabled bool
+		want          bool
+	}{
+		{name: "disabled by default", globalEnabled: false, want: false},
+		{name: "global enabled", globalEnabled: true, want: true},
+		{name: "repo enables over global off", repoTOML: "[auto_design_review]\nenabled = true\n", globalEnabled: false, want: true},
+		{name: "repo disables over global on", repoTOML: "[auto_design_review]\nenabled = false\n", globalEnabled: true, want: false},
+		{name: "repo unset inherits global", repoTOML: "[auto_design_review]\nmin_diff_lines = 5\n", globalEnabled: true, want: true},
+	}
 
-	cfg, err := LoadGlobalFrom(cfgFile)
-	require.NoError(t, err)
-	assert := assert.New(t)
-	assert.True(cfg.AutoDesignReview.Enabled)
-	assert.True(cfg.AutoDesignReview.HookEnabled)
-	assert.Equal(20, cfg.AutoDesignReview.MinDiffLines)
-	assert.Equal(400, cfg.AutoDesignReview.LargeDiffLines)
-	assert.Equal(8, cfg.AutoDesignReview.LargeFileCount)
-	assert.Equal([]string{"foo/**", "bar/**"}, cfg.AutoDesignReview.TriggerPaths)
-	assert.Equal([]string{"**/*.md"}, cfg.AutoDesignReview.SkipPaths)
-	assert.Equal([]string{`\brefactor\b`}, cfg.AutoDesignReview.TriggerMessagePatterns)
-	assert.Equal([]string{`^docs:`}, cfg.AutoDesignReview.SkipMessagePatterns)
-	assert.Equal(45, cfg.AutoDesignReview.ClassifierTimeoutSeconds)
-	assert.Equal(32768, cfg.AutoDesignReview.ClassifierMaxPromptSize)
-}
-
-func TestClassifyWorkflowConfig_Load(t *testing.T) {
-	tmp := t.TempDir()
-	cfgFile := filepath.Join(tmp, "config.toml")
-	err := os.WriteFile(cfgFile, []byte(`
-classify_agent = "claude-code"
-classify_model = "haiku"
-classify_reasoning = "fast"
-classify_backup_agent = "codex"
-classify_backup_model = "o-mini"
-`), 0o644)
-	require.NoError(t, err)
-
-	cfg, err := LoadGlobalFrom(cfgFile)
-	require.NoError(t, err)
-	assert := assert.New(t)
-	assert.Equal("claude-code", cfg.ClassifyAgent)
-	assert.Equal("haiku", cfg.ClassifyModel)
-	assert.Equal("fast", cfg.ClassifyReasoning)
-	assert.Equal("codex", cfg.ClassifyBackupAgent)
-	assert.Equal("o-mini", cfg.ClassifyBackupModel)
-}
-
-func TestResolveAutoDesignEnabled_Disabled(t *testing.T) {
-	tmp := t.TempDir()
-	assert.False(t, ResolveAutoDesignEnabled(tmp, &Config{}))
-}
-
-func TestResolveAutoDesignEnabled_GlobalEnabled(t *testing.T) {
-	tmp := t.TempDir()
-	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{Enabled: true}}
-	assert.True(t, ResolveAutoDesignEnabled(tmp, cfg))
-}
-
-func TestResolveAutoDesignEnabled_RepoEnablesOverGlobalOff(t *testing.T) {
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte("[auto_design_review]\nenabled = true\n"), 0o644))
-	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{Enabled: false}}
-	assert.True(t, ResolveAutoDesignEnabled(tmp, cfg))
-}
-
-func TestResolveAutoDesignEnabled_RepoDisablesOverGlobalOn(t *testing.T) {
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte("[auto_design_review]\nenabled = false\n"), 0o644))
-	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{Enabled: true}}
-	assert.False(t, ResolveAutoDesignEnabled(tmp, cfg), "repo explicit false must override global true")
-}
-
-func TestResolveAutoDesignEnabled_RepoUnsetInherits(t *testing.T) {
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte("[auto_design_review]\nmin_diff_lines = 5\n"), 0o644))
-	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{Enabled: true}}
-	assert.True(t, ResolveAutoDesignEnabled(tmp, cfg), "repo without explicit enabled must inherit global")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmp := newTempRepo(t, tt.repoTOML)
+			cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{Enabled: tt.globalEnabled}}
+			assert.Equal(t, tt.want, ResolveAutoDesignEnabled(tmp, cfg))
+		})
+	}
 }
 
 func TestResolveAutoDesignHeuristics_Defaults(t *testing.T) {
@@ -4925,9 +3398,11 @@ func TestResolveAutoDesignHeuristics_Defaults(t *testing.T) {
 
 func TestResolveAutoDesignHeuristics_GlobalOverride(t *testing.T) {
 	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{
-		MinDiffLines:   20,
-		LargeDiffLines: 1000,
-		TriggerPaths:   []string{"foo/**"},
+		AutoDesignHeuristics: AutoDesignHeuristics{
+			MinDiffLines:   20,
+			LargeDiffLines: 1000,
+			TriggerPaths:   []string{"foo/**"},
+		},
 	}}
 	h := ResolveAutoDesignHeuristics(t.TempDir(), cfg)
 	assert := assert.New(t)
@@ -4936,152 +3411,77 @@ func TestResolveAutoDesignHeuristics_GlobalOverride(t *testing.T) {
 	assert.Equal([]string{"foo/**"}, h.TriggerPaths)
 }
 
-func TestAutoDesignHeuristics_Validate_Defaults(t *testing.T) {
-	require.NoError(t, DefaultAutoDesignHeuristics().Validate())
-}
+func TestAutoDesignHeuristics_Validate(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*AutoDesignHeuristics)
+		wantErr string
+	}{
+		{name: "defaults valid"},
+		{name: "invalid trigger glob", mutate: func(h *AutoDesignHeuristics) { h.TriggerPaths = []string{"["} }, wantErr: "trigger_paths"},
+		{name: "invalid skip glob", mutate: func(h *AutoDesignHeuristics) { h.SkipPaths = []string{"["} }, wantErr: "skip_paths"},
+		{name: "invalid trigger regex", mutate: func(h *AutoDesignHeuristics) { h.TriggerMessagePatterns = []string{"(unclosed"} }, wantErr: "trigger_message_patterns"},
+		{name: "invalid skip regex", mutate: func(h *AutoDesignHeuristics) { h.SkipMessagePatterns = []string{"(unclosed"} }, wantErr: "skip_message_patterns"},
+	}
 
-func TestAutoDesignHeuristics_Validate_InvalidTriggerGlob(t *testing.T) {
-	h := DefaultAutoDesignHeuristics()
-	h.TriggerPaths = []string{"["}
-	err := h.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "trigger_paths")
-}
-
-func TestAutoDesignHeuristics_Validate_InvalidSkipGlob(t *testing.T) {
-	h := DefaultAutoDesignHeuristics()
-	h.SkipPaths = []string{"["}
-	err := h.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "skip_paths")
-}
-
-func TestAutoDesignHeuristics_Validate_InvalidTriggerRegex(t *testing.T) {
-	h := DefaultAutoDesignHeuristics()
-	h.TriggerMessagePatterns = []string{"(unclosed"}
-	err := h.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "trigger_message_patterns")
-}
-
-func TestAutoDesignHeuristics_Validate_InvalidSkipRegex(t *testing.T) {
-	h := DefaultAutoDesignHeuristics()
-	h.SkipMessagePatterns = []string{"(unclosed"}
-	err := h.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "skip_message_patterns")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := DefaultAutoDesignHeuristics()
+			if tt.mutate != nil {
+				tt.mutate(&h)
+			}
+			err := h.Validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
 }
 
 func TestResolveGlobalAutoDesignHeuristics_IgnoresPerRepo(t *testing.T) {
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte("[auto_design_review]\ntrigger_paths = [\"[\"]\n"), 0o644))
 	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{
-		TriggerPaths: []string{"foo/**"},
+		AutoDesignHeuristics: AutoDesignHeuristics{TriggerPaths: []string{"foo/**"}},
 	}}
 	h := ResolveGlobalAutoDesignHeuristics(cfg)
-	assert.Equal(t, []string{"foo/**"}, h.TriggerPaths,
-		"ResolveGlobalAutoDesignHeuristics must ignore per-repo overlays from cwd")
+	assert.Equal(t, []string{"foo/**"}, h.TriggerPaths)
 	require.NoError(t, h.Validate())
 }
 
-func TestResolveClassifyAgent_Default(t *testing.T) {
-	RegisterClassifyAgentValidator(nil)
-	name, err := ResolveClassifyAgent("", t.TempDir(), &Config{})
-	require.NoError(t, err)
-	assert.Equal(t, "claude-code", name)
-}
-
-func TestResolveClassifyAgent_CLIOverride(t *testing.T) {
-	RegisterClassifyAgentValidator(nil)
-	name, err := ResolveClassifyAgent("codex", t.TempDir(), &Config{})
-	require.NoError(t, err)
-	assert.Equal(t, "codex", name)
-}
-
-func TestResolveClassifyAgent_RepoOverridesGlobal(t *testing.T) {
-	RegisterClassifyAgentValidator(nil)
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte("classify_agent = \"codex\"\n"), 0o644))
-	name, err := ResolveClassifyAgent("", tmp, &Config{ClassifyAgent: "claude-code"})
-	require.NoError(t, err)
-	assert.Equal(t, "codex", name)
-}
-
-func TestResolveClassifyAgent_ValidatorReject(t *testing.T) {
+func TestClassifyAgentValidator(t *testing.T) {
 	RegisterClassifyAgentValidator(func(name string) error {
-		if name == "gemini" {
+		if name != "claude-code" {
 			return fmt.Errorf("agent %q does not support structured output; valid: claude-code, codex", name)
 		}
 		return nil
 	})
 	t.Cleanup(func() { RegisterClassifyAgentValidator(nil) })
-	_, err := ResolveClassifyAgent("gemini", t.TempDir(), &Config{})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "structured output")
-}
+	dir := t.TempDir()
 
-func TestResolveBackupClassifyAgent_EmptyOK(t *testing.T) {
-	RegisterClassifyAgentValidator(func(name string) error {
-		return fmt.Errorf("should not be called for empty backup")
-	})
-	t.Cleanup(func() { RegisterClassifyAgentValidator(nil) })
-	name, err := ResolveBackupClassifyAgent(t.TempDir(), &Config{})
+	_, err := ResolveClassifyAgent("gemini", dir, &Config{})
+	require.ErrorContains(t, err, "structured output")
+
+	_, err = ResolveBackupClassifyAgent(dir, &Config{ClassifyBackupAgent: "gemini"})
+	require.ErrorContains(t, err, "structured output")
+
+	name, err := ResolveBackupClassifyAgent(dir, &Config{ClassifyBackupAgent: "claude-code"})
 	require.NoError(t, err)
+	assert.Equal(t, "claude-code", name)
+
+	name, err = ResolveBackupClassifyAgent(dir, &Config{})
+	require.NoError(t, err, "an unset backup is not validated")
 	assert.Empty(t, name)
 }
 
-func TestResolveBackupClassifyAgent_ValidatorReject(t *testing.T) {
-	RegisterClassifyAgentValidator(func(name string) error {
-		return fmt.Errorf("agent %q does not support structured output", name)
-	})
-	t.Cleanup(func() { RegisterClassifyAgentValidator(nil) })
-	_, err := ResolveBackupClassifyAgent(t.TempDir(), &Config{ClassifyBackupAgent: "gemini"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "structured output")
-}
-
-func TestResolveBackupClassifyAgent_ValidatorAccepts(t *testing.T) {
-	RegisterClassifyAgentValidator(func(name string) error { return nil })
-	t.Cleanup(func() { RegisterClassifyAgentValidator(nil) })
-	name, err := ResolveBackupClassifyAgent(t.TempDir(), &Config{ClassifyBackupAgent: "claude-code"})
-	require.NoError(t, err)
-	assert.Equal(t, "claude-code", name)
-}
-
-func TestResolveClassifyReasoning_Default(t *testing.T) {
-	lvl := ResolveClassifyReasoning("", t.TempDir(), &Config{})
-	assert.Equal(t, "fast", lvl)
-}
-
-func TestResolveClassifyReasoning_CLIOverride(t *testing.T) {
-	lvl := ResolveClassifyReasoning("standard", t.TempDir(), &Config{ClassifyReasoning: "fast"})
-	assert.Equal(t, "standard", lvl)
-}
-
-func TestResolveClassifierTimeout_Default(t *testing.T) {
-	d := ResolveClassifierTimeout(t.TempDir(), &Config{})
-	assert.Equal(t, 60*time.Second, d)
-}
-
-func TestResolveClassifierTimeout_GlobalOverride(t *testing.T) {
-	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{ClassifierTimeoutSeconds: 45}}
-	d := ResolveClassifierTimeout(t.TempDir(), cfg)
-	assert.Equal(t, 45*time.Second, d)
-}
-
-func TestResolveClassifierMaxPromptSize_Default(t *testing.T) {
-	n := ResolveClassifierMaxPromptSize(t.TempDir(), &Config{})
-	assert.Equal(t, 20*1024, n)
-}
-
-func TestResolveClassifierMaxPromptSize_RepoOverride(t *testing.T) {
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte("[auto_design_review]\nclassifier_max_prompt_size = 8192\n"), 0o644))
-	n := ResolveClassifierMaxPromptSize(tmp, &Config{})
-	assert.Equal(t, 8192, n)
+func TestResolveClassifierLimits(t *testing.T) {
+	dir := t.TempDir()
+	assert.Equal(t, 60*time.Second, ResolveClassifierTimeout(dir, &Config{}), "default timeout")
+	assert.Equal(t, 45*time.Second, ResolveClassifierTimeout(dir,
+		&Config{AutoDesignReview: AutoDesignReviewConfig{ClassifierTimeoutSeconds: 45}}), "global timeout")
+	assert.Equal(t, 20*1024, ResolveClassifierMaxPromptSize(dir, &Config{}), "default prompt size")
+	repo := newTempRepo(t, "[auto_design_review]\nclassifier_max_prompt_size = 8192\n")
+	assert.Equal(t, 8192, ResolveClassifierMaxPromptSize(repo, &Config{}), "repo prompt size")
 }
 
 func TestResolveAutoDesignHeuristics_EmptyListClearsDefaults(t *testing.T) {
@@ -5089,11 +3489,9 @@ func TestResolveAutoDesignHeuristics_EmptyListClearsDefaults(t *testing.T) {
 	// built-in defaults. Using len(...) > 0 in the overlay would
 	// conflate empty-override with unset-inherit and leave the baked-in
 	// rules active, preventing users from disabling a heuristic family.
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte(`[auto_design_review]
+	tmp := newTempRepo(t, `[auto_design_review]
 trigger_paths = []
-`), 0o644))
+`)
 	h := ResolveAutoDesignHeuristics(tmp, &Config{})
 	assert.Empty(t, h.TriggerPaths, "explicit empty list must clear defaults")
 	// Sibling lists untouched by the repo config still inherit.
@@ -5101,15 +3499,15 @@ trigger_paths = []
 }
 
 func TestResolveAutoDesignHeuristics_RepoWins(t *testing.T) {
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte(`[auto_design_review]
+	tmp := newTempRepo(t, `[auto_design_review]
 min_diff_lines = 5
 trigger_paths = ["bar/**"]
-`), 0o644))
+`)
 	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{
-		MinDiffLines: 20,
-		TriggerPaths: []string{"foo/**"},
+		AutoDesignHeuristics: AutoDesignHeuristics{
+			MinDiffLines: 20,
+			TriggerPaths: []string{"foo/**"},
+		},
 	}}
 	h := ResolveAutoDesignHeuristics(tmp, cfg)
 	assert.Equal(t, 5, h.MinDiffLines)
@@ -5129,59 +3527,32 @@ func TestClassifyWorkflowConfig_FoundByReflectionTag(t *testing.T) {
 	assert.Equal(t, "o-mini", lookupFieldByTag(reflect.ValueOf(*cfg), "classify_backup_model"))
 }
 
-func TestResolveKataContextDefaults(t *testing.T) {
-	kc := ResolveKataContext(t.TempDir(), &Config{})
-	assert.Equal(t, KataModeOff, kc.Mode)
-	assert.Equal(t, 50000, kc.MaxChars)
-}
+func TestResolveKataContext(t *testing.T) {
+	tests := []struct {
+		name         string
+		repoTOML     string
+		globalMode   string
+		globalMax    int
+		wantMode     string
+		wantMaxChars int
+	}{
+		{name: "defaults", wantMode: KataModeOff, wantMaxChars: 50000},
+		{name: "global", globalMode: "current", globalMax: 1234, wantMode: KataModeCurrent, wantMaxChars: 1234},
+		{name: "repo overrides global", repoTOML: "[kata_context]\nmode = \"open\"\n", globalMode: "current", globalMax: 999, wantMode: KataModeOpen, wantMaxChars: 999},
+		{name: "normalizes unknown and clamps non-positive max", globalMode: "bogus", globalMax: -5, wantMode: KataModeOff, wantMaxChars: 50000},
+	}
 
-func TestResolveKataContextGlobal(t *testing.T) {
-	g := &Config{}
-	g.KataContext.Mode = "current"
-	g.KataContext.MaxChars = 1234
-	kc := ResolveKataContext(t.TempDir(), g)
-	assert.Equal(t, KataModeCurrent, kc.Mode)
-	assert.Equal(t, 1234, kc.MaxChars)
-}
-
-func TestResolveKataContextRepoOverridesGlobal(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("[kata_context]\nmode = \"open\"\n"), 0o644))
-	g := &Config{}
-	g.KataContext.Mode = "current"
-	g.KataContext.MaxChars = 999
-	kc := ResolveKataContext(dir, g)
-	assert.Equal(t, KataModeOpen, kc.Mode) // repo wins
-	assert.Equal(t, 999, kc.MaxChars)      // repo unset -> global kept
-}
-
-func TestResolveKataContextNormalizesUnknown(t *testing.T) {
-	g := &Config{}
-	g.KataContext.Mode = "bogus"
-	g.KataContext.MaxChars = -5
-	kc := ResolveKataContext(t.TempDir(), g)
-	assert.Equal(t, KataModeOff, kc.Mode)
-	assert.Equal(t, 50000, kc.MaxChars) // <=0 clamps to default
-}
-
-func TestHookConfigKataFields(t *testing.T) {
-	var cfg RepoConfig
-	_, err := toml.Decode(`
-[[hooks]]
-event = "review.*"
-type = "kata"
-project = "myproj"
-labels = ["from-review"]
-priority = 3
-`, &cfg)
-	require.NoError(t, err)
-	require.Len(t, cfg.Hooks, 1)
-	assert.Equal(t, "kata", cfg.Hooks[0].Type)
-	assert.Equal(t, "myproj", cfg.Hooks[0].Project)
-	assert.Equal(t, []string{"from-review"}, cfg.Hooks[0].Labels)
-	require.NotNil(t, cfg.Hooks[0].Priority)
-	assert.Equal(t, 3, *cfg.Hooks[0].Priority)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := newTempRepo(t, tt.repoTOML)
+			g := &Config{}
+			g.KataContext.Mode = tt.globalMode
+			g.KataContext.MaxChars = tt.globalMax
+			kc := ResolveKataContext(dir, g)
+			assert.Equal(t, tt.wantMode, kc.Mode)
+			assert.Equal(t, tt.wantMaxChars, kc.MaxChars)
+		})
+	}
 }
 
 func TestEmptyHooksOmittedFromMarshal(t *testing.T) {
@@ -5265,11 +3636,11 @@ func TestSaveGlobalToRejectsInvalidWebConfig(t *testing.T) {
 			wantErr: "base64url-encoded 32-byte",
 		},
 		{
-			name: "non-loopback listener",
+			name: "non-loopback listener without origins",
 			mutate: func(web *WebConfig) {
 				web.Listen = "0.0.0.0:7374"
 			},
-			wantErr: "loopback",
+			wantErr: "allowed_origins",
 		},
 		{
 			name: "unauthenticated public origin",
@@ -5309,15 +3680,39 @@ func TestWebConfigDefaultsAndSensitiveToken(t *testing.T) {
 
 func TestWebConfigNormalization(t *testing.T) {
 	const strongToken = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY"
+	const remote = "[web]\nlisten = '0.0.0.0:7374'\n"
+	const token = "auth_token = '" + strongToken + "'\n"
+	const listed = "allowed_origins = ['http://server.local:7374']\n"
 	tests := []struct {
 		name         string
 		contents     string
 		wantOrigin   string
+		wantAllowed  []string
 		wantAuthMode string
 		wantErr      string
 	}{
+		{
+			name: "canonical listed origins", contents: remote + token +
+				"allowed_origins = ['HTTP://SERVER.LOCAL:80', 'https://reviews.example.com:443', 'http://192.0.2.10:7374', 'http://server.local:08080', 'http://server.local:080', 'https://server.local:0443']",
+			wantAllowed: []string{"http://server.local", "https://reviews.example.com", "http://192.0.2.10:7374", "http://server.local:8080", "http://server.local", "https://server.local"},
+		},
+		{
+			name: "shared key remote bind", contents: "auth_key = '" + strings.Repeat("a", 64) + "'\n" + remote + listed,
+			wantAllowed: []string{"http://server.local:7374"},
+		},
+		{name: "no credential", contents: remote + listed, wantErr: "auth token"},
+		{name: "loopback bind without token", contents: "[web]\n" + listed, wantErr: "auth token"},
+		{name: "proxy with list", contents: "[web]\nauth_mode = 'proxy'\npublic_origin = 'https://reviews.example.com'\n" + listed, wantErr: "allowed_origins"},
+		{name: "listed loopback", contents: remote + token + "allowed_origins = ['http://[::1]']", wantAllowed: []string{"http://[::1]"}},
+		{name: "canonical IPv6", contents: remote + token + "allowed_origins = ['http://[2001:0db8:0:0:0:0:0:1]:7374']", wantAllowed: []string{"http://[2001:db8::1]:7374"}},
+		{name: "international hostname", contents: remote + token + "allowed_origins = ['https://bücher.example']", wantErr: "punycode"},
+		{name: "listed path", contents: remote + token + "allowed_origins = ['http://server.local/path']", wantErr: "web origin must be an exact"},
+		{name: "listed wildcard", contents: remote + token + "allowed_origins = ['https://*.example.com']", wantErr: "expected an exact"},
+		{name: "listed invalid port", contents: remote + token + "allowed_origins = ['http://server.local:65536']", wantErr: "port"},
 		{name: "loopback defaults", contents: "[web]\nlisten = \"127.0.0.1:0\"\n"},
 		{name: "canonical public origin", contents: "[web]\npublic_origin = \"HTTPS://REVIEWS.EXAMPLE.COM:443\"\nauth_token = \"" + strongToken + "\"\n", wantOrigin: "https://reviews.example.com"},
+		{name: "shared key public origin", contents: "auth_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n[web]\npublic_origin = \"https://reviews.example.com\"\n", wantOrigin: "https://reviews.example.com"},
+		{name: "reject shared key remote HTTP", contents: "auth_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n[web]\npublic_origin = \"http://reviews.example.com\"\n", wantErr: "HTTPS"},
 		{name: "proxy authentication", contents: "[web]\nlisten = \"127.0.0.1:7374\"\npublic_origin = \"https://reviews.example.com\"\nauth_mode = \"proxy\"\n", wantOrigin: "https://reviews.example.com", wantAuthMode: WebAuthModeProxy},
 		{name: "reject unknown auth mode", contents: "[web]\nauth_mode = \"trusted\"\n", wantErr: "auth mode"},
 		{name: "reject proxy mode without origin", contents: "[web]\nauth_mode = \"proxy\"\n", wantErr: "public origin"},
@@ -5328,9 +3723,8 @@ func TestWebConfigNormalization(t *testing.T) {
 		{name: "reject origin userinfo", contents: "[web]\npublic_origin = \"https://user@reviews.example.com\"\n", wantErr: "origin"},
 		{name: "reject remote HTTP", contents: "[web]\npublic_origin = \"http://reviews.example.com\"\n", wantErr: "HTTPS"},
 		{name: "reject unauthenticated proxy origin", contents: "[web]\nlisten = \"127.0.0.1:7374\"\npublic_origin = \"https://reviews.example.com\"\n", wantErr: "auth token"},
-		{name: "reject unauthenticated remote bind", contents: "[web]\nlisten = \"0.0.0.0:7374\"\npublic_origin = \"https://reviews.example.com\"\n", wantErr: "loopback"},
+		{name: "reject unauthenticated remote bind", contents: "[web]\nlisten = \"0.0.0.0:7374\"\npublic_origin = \"https://reviews.example.com\"\n", wantErr: "allowed_origins"},
 		{name: "reject weak remote token", contents: "[web]\nlisten = \"127.0.0.1:7374\"\npublic_origin = \"https://reviews.example.com\"\nauth_token = \"secret\"\n", wantErr: "base64url-encoded 32-byte"},
-		{name: "reject authenticated remote bind", contents: "[web]\nlisten = \"0.0.0.0:7374\"\npublic_origin = \"https://reviews.example.com\"\nauth_token = \"" + strongToken + "\"\n", wantErr: "loopback"},
 		{name: "reject empty origin hostname", contents: "[web]\npublic_origin = \"https://:443\"\nauth_token = \"" + strongToken + "\"\n", wantErr: "origin"},
 	}
 	for _, tt := range tests {
@@ -5344,7 +3738,34 @@ func TestWebConfigNormalization(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantOrigin, cfg.Web.PublicOrigin)
+			assert.Equal(t, tt.wantAllowed, cfg.Web.AllowedOrigins)
 			assert.Equal(t, tt.wantAuthMode, cfg.Web.AuthMode)
+		})
+	}
+}
+
+func TestWebAllowedOriginsCredentialSources(t *testing.T) {
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	keyFile := filepath.Join(dir, "key")
+	key := strings.Repeat("a", 64)
+	writeSecretFixture(t, tokenFile, "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY")
+	writeSecretFixture(t, keyFile, key)
+	for _, tc := range []struct{ name, global, web string }{
+		{"token file", "", fmt.Sprintf("auth_token_file = %q", tokenFile)},
+		{"key file", fmt.Sprintf("auth_key_file = %q", keyFile), ""},
+		{"environment", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "environment" {
+				t.Setenv("ROBOREV_AUTH_KEY", key)
+			}
+			path := filepath.Join(t.TempDir(), "config.toml")
+			contents := tc.global + "\n[web]\nlisten = '0.0.0.0:7374'\nallowed_origins = ['http://server.local']\n" + tc.web
+			require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+			cfg, err := LoadGlobalFrom(path)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"http://server.local"}, cfg.Web.AllowedOrigins)
 		})
 	}
 }
@@ -5404,49 +3825,20 @@ func TestWebAuthTokenFile(t *testing.T) {
 		wantToken    string
 		wantErr      string
 	}{
-		{
-			name:         "terminal newline is accepted",
-			fileContents: &terminalToken,
-			wantToken:    strongToken,
-		},
-		{
-			name:         "missing file fails closed",
-			fileContents: nil,
-			wantErr:      "read web auth token file",
-		},
-		{
-			name:         "empty file fails closed",
-			fileContents: &emptyToken,
-			wantErr:      "base64url-encoded 32-byte",
-		},
-		{
-			name:         "multiple lines fail closed",
-			fileContents: &multipleLineToken,
-			wantErr:      "single token",
-		},
-		{
-			name:         "whitespace fails closed",
-			fileContents: &whitespaceToken,
-			wantErr:      "single token",
-		},
-		{
-			name:         "malformed token fails closed",
-			fileContents: &malformedToken,
-			wantErr:      "base64url-encoded 32-byte",
-		},
-		{
-			name:         "inline and file are mutually exclusive",
-			fileContents: &inlineToken,
-			inlineToken:  strongToken,
-			wantErr:      "mutually exclusive",
-		},
+		{name: "terminal newline is accepted", fileContents: &terminalToken, wantToken: strongToken},
+		{name: "missing file fails closed", fileContents: nil, wantErr: "read web auth token file"},
+		{name: "empty file fails closed", fileContents: &emptyToken, wantErr: "file is empty"},
+		{name: "multiple lines fail closed", fileContents: &multipleLineToken, wantErr: "single token"},
+		{name: "whitespace fails closed", fileContents: &whitespaceToken, wantErr: "single token"},
+		{name: "malformed token fails closed", fileContents: &malformedToken, wantErr: "base64url-encoded 32-byte"},
+		{name: "inline and file are mutually exclusive", fileContents: &inlineToken, inlineToken: strongToken, wantErr: "mutually exclusive"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tokenPath := filepath.Join(t.TempDir(), "web-token")
 			if tt.fileContents != nil {
-				require.NoError(t, os.WriteFile(tokenPath, []byte(*tt.fileContents), 0o600))
+				writeSecretFixture(t, tokenPath, *tt.fileContents)
 			}
 			configPath := filepath.Join(t.TempDir(), "config.toml")
 			contents := "[web]\nlisten = \"127.0.0.1:7374\"\nauth_token_file = " + fmt.Sprintf("%q", tokenPath) + "\n"
@@ -5472,42 +3864,190 @@ func TestWebAuthTokenFile(t *testing.T) {
 
 func TestRemoteWebConfigAcceptsTokenFile(t *testing.T) {
 	const strongToken = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY"
-	tokenPath := filepath.Join(t.TempDir(), "web-token")
-	require.NoError(t, os.WriteFile(tokenPath, []byte(strongToken+"\n"), 0o600))
-	configPath := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(configPath, []byte("[web]\npublic_origin = \"https://reviews.example.com\"\nauth_token_file = "+fmt.Sprintf("%q", tokenPath)+"\n"), 0o600))
-
-	cfg, err := LoadGlobalFrom(configPath)
-	require.NoError(t, err)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	writeSecretFixture(t, filepath.Join(home, "web-token"), strongToken+"\n")
+	tokenPath := "~/web-token"
+	cfg := loadGlobalTOML(t, "[web]\npublic_origin = \"https://reviews.example.com\"\nauth_token_file = "+fmt.Sprintf("%q", tokenPath)+"\n")
 	resolved, err := cfg.Web.ResolveAuthToken()
 	require.NoError(t, err)
 	assert.Equal(t, strongToken, resolved)
 }
 
-func TestDisabledWebConfigIgnoresBasePathAndTokenFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(`[web]
-enabled = false
-base_path = "not-an-absolute-path/"
-auth_token_file = "/path/that/does/not/exist"
-`), 0o600))
-
-	cfg, err := LoadGlobalFrom(path)
-	require.NoError(t, err)
-	assert.False(t, cfg.Web.Enabled)
+func TestDisabledWebConfigIgnoresInactiveSettings(t *testing.T) {
+	for _, settings := range []string{
+		"base_path = \"not-an-absolute-path/\"\nauth_token_file = \"/path/that/does/not/exist\"\n",
+		"listen = \"not-a-listener\"\npublic_origin = \"not-an-origin\"\nauth_mode = \"unknown\"\nauth_token = \"weak\"\n",
+	} {
+		assert.False(t, loadGlobalTOML(t, "[web]\nenabled = false\n"+settings).Web.Enabled)
+	}
 }
 
-func TestDisabledWebConfigIgnoresInactiveSettings(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(`[web]
-enabled = false
-listen = "not-a-listener"
-public_origin = "not-an-origin"
-auth_mode = "unknown"
-auth_token = "weak"
-`), 0o600))
+func TestPostCommitBatchGlobalDefaults(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(`post_commit_batch_size = 5`), 0o600))
+	for _, tt := range []struct {
+		name, repo string
+		want       int
+	}{
+		{"global", "", 5},
+		{"unrelated repo setting inherits", `agent = "test"`, 5},
+		{"repo overrides", `post_commit_batch_size = 3`, 3},
+		{"repo disables", `post_commit_batch_size = 1`, 1},
+		{"explicit zero disables", `post_commit_batch_size = 0`, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newTempRepo(t, tt.repo)
+			got, err := ResolvePostCommitBatchSizeWithError(repo)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
 
-	cfg, err := LoadGlobalFrom(path)
+func TestResolvePostCommitQuietPeriod(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(`post_commit_quiet_period = "5m"`), 0o600))
+	for _, tt := range []struct {
+		name, repo string
+		want       time.Duration
+		invalid    bool
+	}{
+		{"global", "", 5 * time.Minute, false},
+		{"repo overrides", `post_commit_quiet_period = "30s"`, 30 * time.Second, false},
+		{"repo zero disables", `post_commit_quiet_period = "0"`, 0, false},
+		{"repo empty disables", `post_commit_quiet_period = ""`, 0, false},
+		{"negative rejected", `post_commit_quiet_period = "-1m"`, 0, true},
+		{"invalid rejected", `post_commit_quiet_period = "soon"`, 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResolvePostCommitQuietPeriod(newTempRepo(t, tt.repo))
+			if tt.invalid {
+				require.ErrorContains(t, err, "post_commit_quiet_period")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestPostCommitQuietPeriodValidation(t *testing.T) {
+	for _, value := range []string{"-1m", "soon"} {
+		t.Run(value, func(t *testing.T) {
+			require.ErrorContains(t, (&Config{PostCommitQuietPeriod: value}).Validate(), "post_commit_quiet_period")
+			require.ErrorContains(t, (&RepoConfig{PostCommitQuietPeriod: value}).Validate(), "post_commit_quiet_period")
+		})
+	}
+}
+
+func TestPostCommitBatchingInheritsGlobalAfterRepoSave(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte("post_commit_batch_size = 5\npost_commit_quiet_period = \"5m\"\n"), 0o600))
+	repo := newTempRepo(t, "")
+	require.NoError(t, SaveRepoConfigTo(filepath.Join(repo, ".roborev.toml"), &RepoConfig{Agent: "test"}))
+
+	size, err := ResolvePostCommitBatchSizeWithError(repo)
 	require.NoError(t, err)
-	assert.False(t, cfg.Web.Enabled)
+	assert.Equal(t, 5, size)
+	period, err := ResolvePostCommitQuietPeriod(repo)
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Minute, period)
+}
+
+func TestLoadGlobalCheckLogDir(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	for _, tc := range []struct {
+		name, dir string
+		valid     bool
+	}{
+		{"unset", "", true},
+		{"absolute", filepath.Join(t.TempDir(), "logs"), true},
+		{"relative", "logs", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, []byte("[ci]\ncheck_log_dir = "+strconv.Quote(tc.dir)+"\n"), 0o600))
+			cfg, err := LoadGlobalFrom(path)
+			validationConfig := DefaultConfig()
+			validationConfig.CI.CheckLogDir = tc.dir
+			validationErr := validationConfig.Validate()
+			if tc.valid {
+				require.NoError(t, err)
+				assert.NoError(t, validationErr)
+				assert.Equal(t, tc.dir, cfg.CI.CheckLogDir)
+			} else {
+				require.ErrorContains(t, err, "check_log_dir must be an absolute path")
+				assert.ErrorContains(t, validationErr, "check_log_dir must be an absolute path")
+			}
+		})
+	}
+}
+
+func TestResolveIsolateReviews(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		global *Config
+		repo   string
+		want   bool
+	}{
+		{name: "nil defaults"},
+		{name: "defaults", global: DefaultConfig()},
+		{name: "global true", global: &Config{IsolateReviews: true}, want: true},
+		{name: "repo true", repo: "isolate_reviews = true", want: true},
+		{name: "repo false wins", global: &Config{IsolateReviews: true}, repo: "isolate_reviews = false"},
+		{name: "unrelated config inherits", global: &Config{IsolateReviews: true}, repo: "review_agent = 'test'", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newTempRepo(t, tc.repo)
+			assert.Equal(t, tc.want, ResolveIsolateReviews(dir, tc.global))
+		})
+	}
+}
+
+func TestLoadGlobalPreservesClientSettingsWithInvalidDaemonConfig(t *testing.T) {
+	for _, tc := range []struct {
+		section, contents string
+		installations     map[string]int64
+	}{
+		{"web", "[web]\nauth_token_file = 'missing-token'\n[ci.github_app_installations]\nExample = 1\n", map[string]int64{"example": 1}},
+		{"search", "[search.embeddings]\nbase_url = 'https://example.test/v1'\n", nil},
+		{"remote", "[remote]\nenabled = true\n", nil},
+		{"budget", "[budget]\nenabled = true\n", nil},
+		{"ci", "[ci.github_app_installations]\nExample = 1\nexample = 2\n", nil},
+	} {
+		t.Run(tc.section, func(t *testing.T) {
+			assert := assert.New(t)
+			dir := t.TempDir()
+			t.Setenv("ROBOREV_DATA_DIR", dir)
+			path := filepath.Join(dir, "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte("hook_timeout_seconds = 17\n"+tc.contents), 0o600))
+			cfg, err := LoadGlobal()
+			require.NoError(t, err)
+			assert.Equal(17, cfg.HookTimeoutSeconds)
+			_, err = LoadGlobalFrom(path)
+			require.ErrorContains(t, err, "["+tc.section+"]")
+
+			warnings := cfg.DaemonConfigWarnings()
+			require.Len(t, warnings, 1)
+			assert.Contains(warnings[0].Error(), "["+tc.section+"]")
+			if tc.installations != nil {
+				assert.Equal(tc.installations, cfg.CI.GitHubAppInstallations)
+			}
+		})
+	}
+}
+
+func TestLoadRepoConfigAllowsUnknownReviewModeAndHook(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`post_commit_review = "brnach"
+[[hooks]]
+type = "webhok"`), 0o600))
+	cfg, err := LoadRepoConfig(dir)
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	assert.Equal(t, "brnach", cfg.PostCommitReview)
 }

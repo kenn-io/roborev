@@ -1,33 +1,37 @@
 package agenthook
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"strings"
 	"sync"
 	"time"
+	"uuid"
+
+	kitagenthook "go.kenn.io/kit/agenthook"
 )
 
 type Input struct {
-	SessionID      string                     `json:"session_id"`
-	TranscriptPath string                     `json:"transcript_path,omitempty"`
-	CWD            string                     `json:"cwd,omitempty"`
-	HookEventName  string                     `json:"hook_event_name,omitempty"`
-	TurnID         string                     `json:"turn_id,omitempty"`
-	StopHookActive bool                       `json:"stop_hook_active,omitempty"`
-	LastAssistant  string                     `json:"last_assistant_message,omitempty"`
-	ToolName       string                     `json:"tool_name,omitempty"`
-	ToolUseID      string                     `json:"tool_use_id,omitempty"`
-	ToolInput      map[string]json.RawMessage `json:"tool_input,omitempty"`
-	ToolResponse   json.RawMessage            `json:"tool_response,omitempty"`
+	SessionID      string                    `json:"session_id"`
+	TranscriptPath string                    `json:"transcript_path,omitempty"`
+	CWD            string                    `json:"cwd,omitempty"`
+	HookEventName  string                    `json:"hook_event_name,omitempty"`
+	TurnID         string                    `json:"turn_id,omitempty"`
+	StopHookActive bool                      `json:"stop_hook_active,omitempty"`
+	LastAssistant  string                    `json:"last_assistant_message,omitempty"`
+	ToolName       string                    `json:"tool_name,omitempty"`
+	ToolUseID      string                    `json:"tool_use_id,omitempty"`
+	ToolInput      map[string]jsontext.Value `json:"tool_input,omitempty"`
+	ToolResponse   jsontext.Value            `json:"tool_response,omitempty"`
 }
 
 // DecodeInput normalizes Claude-style snake_case and Grok Build camelCase
 // hook envelopes for the one profile that kit does not yet expose.
 func DecodeInput(r io.Reader) (Input, error) {
-	var raw map[string]json.RawMessage
-	if err := json.NewDecoder(r).Decode(&raw); err != nil {
+	var raw map[string]jsontext.Value
+	if err := json.UnmarshalRead(r, &raw); err != nil {
 		return Input{}, err
 	}
 	var input Input
@@ -55,6 +59,8 @@ func NormalizeHookEventName(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "pretooluse", "pre_tool_use":
 		return "PreToolUse"
+	case "posttoolusefailure", "post_tool_use_failure":
+		return "PostToolUseFailure"
 	case "posttooluse", "post_tool_use":
 		return "PostToolUse"
 	case "stop":
@@ -66,7 +72,7 @@ func NormalizeHookEventName(name string) string {
 	}
 }
 
-func firstString(raw map[string]json.RawMessage, keys ...string) string {
+func firstString(raw map[string]jsontext.Value, keys ...string) string {
 	for _, key := range keys {
 		value, ok := raw[key]
 		if !ok {
@@ -80,7 +86,7 @@ func firstString(raw map[string]json.RawMessage, keys ...string) string {
 	return ""
 }
 
-func firstBool(raw map[string]json.RawMessage, keys ...string) bool {
+func firstBool(raw map[string]jsontext.Value, keys ...string) bool {
 	for _, key := range keys {
 		value, ok := raw[key]
 		if !ok {
@@ -94,7 +100,7 @@ func firstBool(raw map[string]json.RawMessage, keys ...string) bool {
 	return false
 }
 
-func firstRaw(raw map[string]json.RawMessage, keys ...string) (json.RawMessage, bool) {
+func firstRaw(raw map[string]jsontext.Value, keys ...string) (jsontext.Value, bool) {
 	for _, key := range keys {
 		value, ok := raw[key]
 		if ok && len(value) > 0 && string(value) != "null" {
@@ -120,12 +126,14 @@ func (i Input) Command() string {
 }
 
 type Request struct {
-	Event                 Input  `json:"event"`
-	Threshold             int    `json:"threshold"`
-	CommitThreshold       int    `json:"commit_threshold"`
-	FailedReviewThreshold int    `json:"failed_review_threshold"`
-	Instruction           string `json:"instruction"`
-	DeferPostToolReminder bool   `json:"defer_post_tool_reminder,omitempty"`
+	MCP                   bool               `json:"-"`
+	Agent                 kitagenthook.Agent `json:"agent"`
+	Event                 Input              `json:"event"`
+	Threshold             int                `json:"threshold"`
+	CommitThreshold       int                `json:"commit_threshold"`
+	FailedReviewThreshold int                `json:"failed_review_threshold"`
+	Instruction           string             `json:"instruction"`
+	DeferPostToolReminder bool               `json:"defer_post_tool_reminder,omitempty"`
 }
 
 type Response struct {
@@ -141,11 +149,17 @@ type Response struct {
 	TriggeredBy           string `json:"triggered_by,omitempty"`
 	Reason                string `json:"reason,omitempty"`
 	Skipped               bool   `json:"skipped,omitempty"`
+	// Diagnosis explains why an event did not trigger a reminder, or the
+	// counts behind one that did. Hook runners surface it on stderr so an
+	// empty result is distinguishable from a broken query.
+	Diagnosis    string     `json:"diagnosis,omitempty"`
+	FixSessionID *uuid.UUID `json:"fix_session_id,omitempty"`
 }
 
 type reviewIDSet map[int64]struct{}
 
 type SessionState struct {
+	OwnedCommits                map[string]bool            `json:"owned_commits,omitempty"`
 	Count                       int                        `json:"count"`
 	StopCountsSincePrompt       map[string]int             `json:"stop_counts_since_prompt,omitempty"`
 	CommitCount                 int                        `json:"commit_count,omitempty"`
@@ -170,55 +184,6 @@ type SessionState struct {
 	PendingReminders            map[string]PendingReminder `json:"pending_reminders,omitempty"`
 }
 
-func (s *SessionState) UnmarshalJSON(body []byte) error {
-	type persistedSessionState SessionState
-	var current persistedSessionState
-	if err := json.Unmarshal(body, &current); err != nil {
-		return err
-	}
-	// Releases before v0.64 stored one session-wide Stop counter. Carry it to
-	// the only identifiable recent lineage, then let the next save remove the
-	// old field. Ambiguous multi-workspace state safely resets. Remove this
-	// migration after v0.66 ships. See #1012.
-	var legacy struct {
-		StopCountSincePrompt int `json:"stop_count_since_prompt,omitempty"`
-	}
-	if err := json.Unmarshal(body, &legacy); err != nil {
-		return err
-	}
-	state := SessionState(current)
-	if legacy.StopCountSincePrompt > 0 && len(state.StopCountsSincePrompt) == 0 {
-		if key := legacyStopCountLineage(state); key != "" {
-			state.StopCountsSincePrompt = map[string]int{key: legacy.StopCountSincePrompt}
-		}
-	}
-	*s = state
-	return nil
-}
-
-func legacyStopCountLineage(state SessionState) string {
-	if len(state.WorktreeLineageKeys) > 1 {
-		return ""
-	}
-	if len(state.WorktreeLineageKeys) == 1 {
-		for _, lineage := range state.WorktreeLineageKeys {
-			return lineage
-		}
-	}
-	if len(state.RepoHeads) > 1 {
-		return ""
-	}
-	if len(state.RepoHeads) == 1 {
-		for key := range state.RepoHeads {
-			return key
-		}
-	}
-	if state.LastFailedReviewRepo != "" {
-		return repoHeadKey(state.LastFailedReviewRepo, state.LastFailedReviewBranch)
-	}
-	return ""
-}
-
 type PendingReminder struct {
 	TriggeredBy         string    `json:"triggered_by"`
 	Reason              string    `json:"reason"`
@@ -235,14 +200,18 @@ type PendingReminder struct {
 }
 
 type Snapshot struct {
-	Sessions map[string]SessionState `json:"sessions"`
+	Sessions    map[string]SessionState `json:"sessions"`
+	FixSessions map[string]FixSession   `json:"fix_sessions,omitempty"`
 }
 
 type StateStore struct {
-	mu       sync.Mutex
-	path     string
-	sessions map[string]SessionState
-	reviews  ReviewSource
+	mu          sync.Mutex
+	path        string
+	sessions    map[string]SessionState
+	fixSessions map[string]FixSession
+	reviews     ReviewSource
+	now         func() time.Time
+	persisted   bool
 }
 
 type ResetOptions struct {

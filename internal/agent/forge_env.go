@@ -67,11 +67,9 @@ var gitlabForgeCredentialEnvKeys = []string{
 // githubForgeCredentialEnvKeys lists the GitHub credentials roborev reads to
 // post pull request comments and commit statuses.
 //
-// These are stripped by default, but two agent CLIs authenticate with a
-// GitHub token and cannot run without it: copilot and kiro-cli (see
-// ghaction.AgentEnvVar, which maps both to GITHUB_TOKEN, and the generated
-// workflow's hardcoded GH_TOKEN line). Those two launch sites opt out via
-// withGitHubCredentials(); every other agent gets them removed.
+// These are stripped by default. Local Copilot and Kiro launches may opt out via
+// withGitHubCredentials(); CI always strips them and Copilot uses its separate
+// COPILOT_GITHUB_TOKEN provider credential.
 var githubForgeCredentialEnvKeys = []string{
 	"GH_TOKEN",
 	"GITHUB_TOKEN",
@@ -113,14 +111,18 @@ var preloadEnvKeys = []string{
 	"DYLD_INSERT_LIBRARIES",
 }
 
+// Daemon credentials are used by roborev and must not reach agents.
+var daemonAuthEnvKeys = []string{"ROBOREV_AUTH_KEY", "ROBOREV_AUTH_KEY_FILE"}
+
 // StripUntrustedEnv returns a copy of env without the values roborev refuses
-// to hand a child process: forge credentials and runtime preload hooks.
+// to hand a child process: forge and daemon credentials and runtime preload hooks.
 func StripUntrustedEnv(env []string) []string {
 	return stripUntrustedEnv(env, false)
 }
 
 func stripUntrustedEnv(env []string, keepGitHub bool) []string {
-	return filterEnv(stripForgeCredentials(env, keepGitHub), preloadEnvKeys...)
+	env = filterEnv(stripForgeCredentials(env, keepGitHub), preloadEnvKeys...)
+	return filterEnv(env, daemonAuthEnvKeys...)
 }
 
 // ForgeCredentialEnvKeys returns the forge credential environment variable
@@ -134,13 +136,6 @@ func ForgeCredentialEnvKeys() []string {
 	keys = append(keys, gitlabForgeCredentialEnvKeys...)
 	keys = append(keys, githubForgeCredentialEnvKeys...)
 	return keys
-}
-
-// StripForgeCredentials returns a copy of env with every forge credential
-// removed. Use it wherever an agent subprocess environment is built outside
-// configureSubprocess.
-func StripForgeCredentials(env []string) []string {
-	return stripForgeCredentials(env, false)
 }
 
 // StripUntrustedEnvLogged behaves like StripUntrustedEnv and, when something

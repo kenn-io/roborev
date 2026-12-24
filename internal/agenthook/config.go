@@ -15,7 +15,6 @@ const (
 	DefaultTurnThreshold         = 5
 	DefaultCommitThreshold       = 0
 	DefaultFailedReviewThreshold = 4
-	DefaultInstruction           = config.DefaultAgentHookInstruction
 
 	TurnThresholdEnv         = "ROBOREV_AGENT_HOOK_TURN_THRESHOLD"
 	CommitThresholdEnv       = "ROBOREV_AGENT_HOOK_COMMIT_THRESHOLD"
@@ -30,7 +29,33 @@ const (
 	DroidRoborevServerEnv         = "ROBOREV_DROID_HOOK_ROBOREV_ADDR"
 )
 
+type optionEnvKeys struct {
+	turnThreshold         string
+	commitThreshold       string
+	failedReviewThreshold string
+	instruction           string
+	roborevServer         string
+}
+
+var (
+	agentHookEnvKeys = optionEnvKeys{
+		turnThreshold:         TurnThresholdEnv,
+		commitThreshold:       CommitThresholdEnv,
+		failedReviewThreshold: FailedReviewThresholdEnv,
+		instruction:           InstructionEnv,
+		roborevServer:         RoborevServerEnv,
+	}
+	droidHookEnvKeys = optionEnvKeys{
+		turnThreshold:         DroidTurnThresholdEnv,
+		commitThreshold:       DroidCommitThresholdEnv,
+		failedReviewThreshold: DroidFailedReviewThresholdEnv,
+		instruction:           DroidInstructionEnv,
+		roborevServer:         DroidRoborevServerEnv,
+	}
+)
+
 type Options struct {
+	MCP                   bool
 	ConfigPath            string
 	TurnThreshold         int
 	CommitThreshold       int
@@ -50,23 +75,20 @@ func DefaultOptions() Options {
 	}
 }
 
-func ResolveOptions(cli Options, changed map[string]bool) (Options, error) {
-	return ResolveOptionsForAgent("", cli, changed)
-}
-
 func ResolveOptionsForAgent(agent string, cli Options, changed map[string]bool) (Options, error) {
 	agent = strings.ToLower(strings.TrimSpace(agent))
-	resolver := resolveAgentOptions
-	if agent != "" && agent != string(AgentGrok) {
-		profile, err := kitagenthook.ParseAgent(agent)
-		if err != nil {
-			return Options{}, err
-		}
-		if profile == kitagenthook.AgentDroid {
-			resolver = resolveDroidOptions
+	isDroid := false
+	if agent != "" {
+		if _, ok := localProfile(agent); !ok {
+			profile, err := kitagenthook.ParseAgent(agent)
+			if err != nil {
+				return Options{}, err
+			}
+			isDroid = profile == kitagenthook.AgentDroid
 		}
 	}
-	opts, err := resolver(cli, changed)
+	opts, err := resolveOptions(cli, changed, isDroid)
+	opts.MCP = cli.MCP
 	if err != nil {
 		return Options{}, err
 	}
@@ -81,15 +103,19 @@ func ResolveOptionsForAgent(agent string, cli Options, changed map[string]bool) 
 	return opts, nil
 }
 
-func resolveAgentOptions(cli Options, changed map[string]bool) (Options, error) {
+func resolveOptions(cli Options, changed map[string]bool, isDroid bool) (Options, error) {
 	opts := DefaultOptions()
 	if changed["config"] {
 		opts.ConfigPath = cli.ConfigPath
 	}
-	if err := applyConfig(&opts); err != nil {
+	if err := applyConfig(&opts, isDroid); err != nil {
 		return Options{}, err
 	}
-	applyEnv(&opts)
+	envKeys := agentHookEnvKeys
+	if isDroid {
+		envKeys = droidHookEnvKeys
+	}
+	applyEnv(&opts, envKeys)
 	if changed["turn-threshold"] {
 		opts.TurnThreshold = cli.TurnThreshold
 	}
@@ -117,52 +143,20 @@ func resolveAgentOptions(cli Options, changed map[string]bool) (Options, error) 
 	return opts, nil
 }
 
-func resolveDroidOptions(cli Options, changed map[string]bool) (Options, error) {
-	opts := DefaultOptions()
-	if changed["config"] {
-		opts.ConfigPath = cli.ConfigPath
-	}
-	if err := applyDroidConfig(&opts); err != nil {
-		return Options{}, err
-	}
-	applyDroidEnv(&opts)
-	if changed["turn-threshold"] {
-		opts.TurnThreshold = cli.TurnThreshold
-	}
-	if changed["commit-threshold"] {
-		opts.CommitThreshold = cli.CommitThreshold
-	}
-	if changed["failed-review-threshold"] {
-		opts.FailedReviewThreshold = cli.FailedReviewThreshold
-	}
-	if changed["instruction"] {
-		opts.Instruction = cli.Instruction
-	}
-	if changed["roborev-server"] {
-		opts.RoborevServerAddr = cli.RoborevServerAddr
-	}
-	if opts.TurnThreshold < 0 {
-		return Options{}, fmt.Errorf("turn threshold must be >= 0")
-	}
-	if opts.CommitThreshold < 0 {
-		return Options{}, fmt.Errorf("commit threshold must be >= 0")
-	}
-	if opts.FailedReviewThreshold < 0 {
-		return Options{}, fmt.Errorf("failed review threshold must be >= 0")
-	}
-	return opts, nil
-}
-
-func applyConfig(opts *Options) error {
-	cfg, err := config.LoadGlobalFrom(opts.ConfigPath)
+func applyConfig(opts *Options, isDroid bool) error {
+	cfg, err := config.LoadGlobalClientFrom(opts.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("load roborev config %s: %w", opts.ConfigPath, err)
 	}
-	opts.TurnThreshold = cfg.AgentHook.TurnThreshold
-	opts.CommitThreshold = cfg.AgentHook.CommitThreshold
-	opts.FailedReviewThreshold = cfg.AgentHook.FailedReviewThreshold
-	if cfg.AgentHook.Instruction != "" {
-		opts.Instruction = cfg.AgentHook.Instruction
+	turn, commit, failed, instruction := cfg.AgentHook.TurnThreshold, cfg.AgentHook.CommitThreshold, cfg.AgentHook.FailedReviewThreshold, cfg.AgentHook.Instruction
+	if isDroid {
+		turn, commit, failed, instruction = cfg.DroidHook.TurnThreshold, cfg.DroidHook.CommitThreshold, cfg.DroidHook.FailedReviewThreshold, cfg.DroidHook.Instruction
+	}
+	opts.TurnThreshold = turn
+	opts.CommitThreshold = commit
+	opts.FailedReviewThreshold = failed
+	if instruction != "" {
+		opts.Instruction = instruction
 	}
 	if opts.ConfigPath == config.GlobalConfigPath() {
 		opts.FixGuidelines = cfg.FixGuidelines
@@ -170,55 +164,20 @@ func applyConfig(opts *Options) error {
 	return nil
 }
 
-func applyDroidConfig(opts *Options) error {
-	cfg, err := config.LoadGlobalFrom(opts.ConfigPath)
-	if err != nil {
-		return fmt.Errorf("load roborev config %s: %w", opts.ConfigPath, err)
-	}
-	opts.TurnThreshold = cfg.DroidHook.TurnThreshold
-	opts.CommitThreshold = cfg.DroidHook.CommitThreshold
-	opts.FailedReviewThreshold = cfg.DroidHook.FailedReviewThreshold
-	if cfg.DroidHook.Instruction != "" {
-		opts.Instruction = cfg.DroidHook.Instruction
-	}
-	if opts.ConfigPath == config.GlobalConfigPath() {
-		opts.FixGuidelines = cfg.FixGuidelines
-	}
-	return nil
-}
-
-func applyEnv(opts *Options) {
-	if v, ok := envIntValue(TurnThresholdEnv); ok {
+func applyEnv(opts *Options, keys optionEnvKeys) {
+	if v, ok := envIntValue(keys.turnThreshold); ok {
 		opts.TurnThreshold = v
 	}
-	if v, ok := envIntValue(CommitThresholdEnv); ok {
+	if v, ok := envIntValue(keys.commitThreshold); ok {
 		opts.CommitThreshold = v
 	}
-	if v, ok := envIntValue(FailedReviewThresholdEnv); ok {
+	if v, ok := envIntValue(keys.failedReviewThreshold); ok {
 		opts.FailedReviewThreshold = v
 	}
-	if v := os.Getenv(InstructionEnv); v != "" {
+	if v := os.Getenv(keys.instruction); v != "" {
 		opts.Instruction = v
 	}
-	if v := os.Getenv(RoborevServerEnv); v != "" {
-		opts.RoborevServerAddr = v
-	}
-}
-
-func applyDroidEnv(opts *Options) {
-	if v, ok := envIntValue(DroidTurnThresholdEnv); ok {
-		opts.TurnThreshold = v
-	}
-	if v, ok := envIntValue(DroidCommitThresholdEnv); ok {
-		opts.CommitThreshold = v
-	}
-	if v, ok := envIntValue(DroidFailedReviewThresholdEnv); ok {
-		opts.FailedReviewThreshold = v
-	}
-	if v := os.Getenv(DroidInstructionEnv); v != "" {
-		opts.Instruction = v
-	}
-	if v := os.Getenv(DroidRoborevServerEnv); v != "" {
+	if v := os.Getenv(keys.roborevServer); v != "" {
 		opts.RoborevServerAddr = v
 	}
 }

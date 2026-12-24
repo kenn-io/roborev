@@ -1,6 +1,6 @@
 [Unit]
 Description=roborev code review daemon
-Documentation=https://github.com/roborev-dev/roborev
+Documentation=https://github.com/kenn-io/roborev
 
 [Service]
 Type=notify

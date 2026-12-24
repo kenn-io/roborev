@@ -2,10 +2,13 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	sqlite "modernc.org/sqlite"
 )
 
@@ -25,7 +28,7 @@ func IsSQLiteBusy(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, errSQLiteBusyAttemptTimeout) {
+	if errors.Is(err, errSQLiteBusyAttemptTimeout) || errors.Is(err, errWriteGateTimeout) {
 		return true
 	}
 	if se, ok := errors.AsType[*sqlite.Error](err); ok {
@@ -44,21 +47,19 @@ func retryOnSQLiteBusy[T any](
 	ctx context.Context,
 	attempts int,
 	attemptTimeout time.Duration,
-	backoff time.Duration,
-	sleep func(context.Context, time.Duration) error,
+	initialInterval time.Duration,
+	notify backoff.Notify,
 	fn func(context.Context) (T, error),
 ) (T, error) {
 	var zero T
-	if attempts < 1 {
-		attempts = 1
-	}
-	if sleep == nil {
-		sleep = waitForSQLiteBusyRetry
-	}
-	var lastErr error
-	for i := 0; i < attempts; i++ {
+	attempts = max(attempts, 1)
+	policy := backoff.NewExponentialBackOff()
+	policy.InitialInterval = initialInterval
+	policy.MaxInterval = time.Duration(1<<63 - 1)
+	policy.Multiplier = 2
+	v, err := backoff.Retry(ctx, func() (T, error) {
 		if err := ctx.Err(); err != nil {
-			return zero, err
+			return zero, backoff.Permanent(err)
 		}
 		attemptCtx := ctx
 		cancel := func() {}
@@ -75,28 +76,44 @@ func retryOnSQLiteBusy[T any](
 			err = errors.Join(errSQLiteBusyAttemptTimeout, err)
 		}
 		if !IsSQLiteBusy(err) && !attemptTimedOut {
-			return v, err
+			return v, backoff.Permanent(err)
 		}
 		if err := ctx.Err(); err != nil {
-			return zero, err
+			return zero, backoff.Permanent(err)
 		}
-		lastErr = err
-		if i+1 < attempts {
-			if err := sleep(ctx, backoff<<i); err != nil {
-				return zero, err
-			}
-		}
+		return zero, err
+	}, backoff.WithBackOff(policy), backoff.WithMaxTries(uint(attempts)), backoff.WithMaxElapsedTime(0),
+		backoff.WithNotify(notify))
+	if err == nil {
+		return v, nil
 	}
-	return zero, lastErr
+	retryErr := backoff.AsRetryError(err)
+	if errors.Is(retryErr.Cause, backoff.ErrPermanent) {
+		return v, retryErr.LastErr
+	}
+	if !errors.Is(retryErr.Cause, backoff.ErrExhausted) {
+		return zero, ctx.Err()
+	}
+	return zero, retryErr.LastErr
 }
 
-func waitForSQLiteBusyRetry(ctx context.Context, delay time.Duration) error {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+// limitSQLiteBusyTimeout caps a connection's busy wait at the context deadline.
+// SQLite can keep waiting for a writer after the context expires.
+func limitSQLiteBusyTimeout(ctx context.Context, conn *sql.Conn) (func(), error) {
+	var busyTimeout int
+	if err := conn.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil {
+		return nil, err
 	}
+	restore := func() {
+		if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout = %d", busyTimeout)); err != nil {
+			discardConn(conn)
+		}
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout = %d", max(0, min(int(time.Until(deadline).Milliseconds()), busyTimeout)))); err != nil {
+			restore()
+			return nil, err
+		}
+	}
+	return restore, nil
 }

@@ -6,42 +6,54 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
 )
 
-func TestSSESubscription_ReceivesEvents(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/stream/events", r.URL.Path)
-
-		w.Header().Set("Content-Type", "application/x-ndjson")
-		json.NewEncoder(w).Encode(daemon.Event{Type: "review.closed", JobID: 42})
-		w.(http.Flusher).Flush()
-
-		<-r.Context().Done()
+func TestSSEReadLoopReturnsAccessDeniedOnUnauthorized(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer ts.Close()
 
-	ep := testEndpointFromURL(ts.URL)
-	sseCh := make(chan struct{}, 1)
-	stopCh := make(chan struct{})
-	defer close(stopCh)
+	connected, err := sseReadLoop(t.Context(), testEndpointFromURL(ts.URL), make(chan struct{}, 1))
+	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
+	assert.False(t, connected)
+}
 
-	go startSSESubscription(ep, sseCh, stopCh)
-
-	select {
-	case <-sseCh:
-		// Got the signal
-	case <-time.After(2 * time.Second):
-		require.FailNow(t, "timed out waiting for SSE event signal")
+func TestSSEPermanentErrorsDoNotRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "access denied", err: daemon.ErrDaemonAccessDenied},
+		{name: "client config", err: daemon.ErrClientConfig},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				_, err := backoff.Retry(t.Context(), func() (struct{}, error) {
+					attempts++
+					return struct{}{}, permanentSSEError(tc.err)
+				}, backoff.WithBackOff(backoff.NewExponentialBackOff()), backoff.WithMaxTries(2), backoff.WithMaxElapsedTime(0))
+				require.ErrorIs(t, err, tc.err)
+				assert.Equal(t, 1, attempts)
+			})
+		})
 	}
 }
 
 func TestSSESubscription_StopsOnStopChannel(t *testing.T) {
+	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.(http.Flusher).Flush()
@@ -70,8 +82,10 @@ func TestSSESubscription_StopsOnStopChannel(t *testing.T) {
 }
 
 func TestSSESubscription_ReconnectsOnError(t *testing.T) {
+	t.Parallel()
 	var attempt atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/stream/events", r.URL.Path)
 		n := attempt.Add(1)
 		if n == 1 {
 			return
@@ -99,6 +113,7 @@ func TestSSESubscription_ReconnectsOnError(t *testing.T) {
 }
 
 func TestWaitForSSE_ReturnsOnSignal(t *testing.T) {
+	t.Parallel()
 	ch := make(chan struct{}, 1)
 	stopCh := make(chan struct{})
 	ch <- struct{}{}
@@ -111,6 +126,7 @@ func TestWaitForSSE_ReturnsOnSignal(t *testing.T) {
 }
 
 func TestWaitForSSE_ReturnsNilOnStop(t *testing.T) {
+	t.Parallel()
 	ch := make(chan struct{}, 1)
 	stopCh := make(chan struct{})
 	close(stopCh)

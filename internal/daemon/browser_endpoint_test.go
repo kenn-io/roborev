@@ -12,14 +12,14 @@ import (
 
 func TestBrowserEndpointResolution(t *testing.T) {
 	t.Run("disabled", func(t *testing.T) {
-		endpoint, err := ResolveBrowserEndpoint(config.WebConfig{Enabled: false})
+		endpoint, err := ResolveBrowserEndpoint(t.Context(), config.WebConfig{Enabled: false}, false)
 		require.NoError(t, err)
 		assert.False(t, endpoint.Enabled)
 		assert.Nil(t, endpoint.Listener)
 	})
 
 	t.Run("ephemeral loopback", func(t *testing.T) {
-		endpoint, err := ResolveBrowserEndpoint(config.WebConfig{Enabled: true, Listen: "127.0.0.1:0"})
+		endpoint, err := ResolveBrowserEndpoint(t.Context(), config.WebConfig{Enabled: true, Listen: "127.0.0.1:0"}, false)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, endpoint.Listener.Close()) })
 		assert.True(t, endpoint.Enabled)
@@ -29,9 +29,9 @@ func TestBrowserEndpointResolution(t *testing.T) {
 	})
 
 	t.Run("public origin does not change bind", func(t *testing.T) {
-		endpoint, err := ResolveBrowserEndpoint(config.WebConfig{
+		endpoint, err := ResolveBrowserEndpoint(t.Context(), config.WebConfig{
 			Enabled: true, Listen: "127.0.0.1:0", PublicOrigin: "https://reviews.example.com", AuthToken: testBrowserAuthToken,
-		})
+		}, true)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, endpoint.Listener.Close()) })
 		assert.Equal(t, "https://reviews.example.com", endpoint.Origin)
@@ -40,30 +40,54 @@ func TestBrowserEndpointResolution(t *testing.T) {
 	})
 
 	t.Run("proxy authentication", func(t *testing.T) {
-		endpoint, err := ResolveBrowserEndpoint(config.WebConfig{
+		endpoint, err := ResolveBrowserEndpoint(t.Context(), config.WebConfig{
 			Enabled:      true,
 			Listen:       "127.0.0.1:0",
 			PublicOrigin: "https://reviews.example.com",
 			AuthMode:     config.WebAuthModeProxy,
-		})
+		}, false)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, endpoint.Listener.Close()) })
 		assert.Equal(t, "proxy", endpoint.authentication)
 	})
 
-	t.Run("rejects a non-loopback bind without normalized config", func(t *testing.T) {
-		endpoint, err := ResolveBrowserEndpoint(config.WebConfig{
-			Enabled: true, Listen: "0.0.0.0:0", PublicOrigin: "https://reviews.example.com", AuthToken: testBrowserAuthToken,
+	const primary = "http://server.local:7374"
+	const public = "https://reviews.example.com"
+	for _, tc := range []struct {
+		name                   string
+		origins                []string
+		publicOrigin, authMode string
+		hasCredential          bool
+		wantOrigin, wantErr    string
+	}{
+		{name: "first listed origin", origins: []string{primary, public}, hasCredential: true, wantOrigin: primary},
+		{name: "public origin takes precedence", origins: []string{primary}, publicOrigin: public, hasCredential: true, wantOrigin: public},
+		{name: "missing list", publicOrigin: public, hasCredential: true, wantErr: "allowed_origins"},
+		{name: "missing credential", origins: []string{primary}, wantErr: "authentication"},
+		{name: "proxy mode", origins: []string{primary}, publicOrigin: public, authMode: config.WebAuthModeProxy, hasCredential: true, wantErr: "authentication"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint, err := ResolveBrowserEndpoint(t.Context(), config.WebConfig{
+				Enabled: true, Listen: "0.0.0.0:0", AllowedOrigins: tc.origins,
+				PublicOrigin: tc.publicOrigin, AuthMode: tc.authMode,
+			}, tc.hasCredential)
+			if endpoint.Listener != nil {
+				t.Cleanup(func() { require.NoError(t, endpoint.Listener.Close()) })
+			}
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Nil(t, endpoint.Listener)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantOrigin, endpoint.Origin)
+			assert.Equal(t, "token", endpoint.authentication)
 		})
-		if endpoint.Listener != nil {
-			t.Cleanup(func() { require.NoError(t, endpoint.Listener.Close()) })
-		}
-		require.ErrorContains(t, err, "loopback")
-	})
+	}
 }
 
 func TestBrowserDialAddressUsesLoopbackForUnspecifiedBind(t *testing.T) {
-	listener, err := net.Listen("tcp", "0.0.0.0:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "0.0.0.0:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, listener.Close()) })
 	assert.True(t, net.ParseIP(dialAddress(listener.Addr()).Hostname()).IsLoopback())

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,42 +14,126 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/storage"
+	roborevclient "go.kenn.io/roborev/pkg/client"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-// resolveRepoIdentifier resolves a path-like identifier to its git repo root.
-// If the identifier is ".", "..", or an existing path on disk, it will try to
-// resolve it to the git repository root. This allows display names like "org/project"
-// to be treated as names rather than paths.
-func resolveRepoIdentifier(ctx context.Context, identifier string) string {
-	// Special cases that are always paths
-	if identifier == "." || identifier == ".." ||
-		strings.HasPrefix(identifier, "./") ||
-		strings.HasPrefix(identifier, "../") {
-		return resolvePathToGitRoot(ctx, identifier)
-	}
+type repoIdentifier struct {
+	identifier string
+	byPath     bool
+	pathCand   string
+}
 
-	// Check if it's an absolute path (works on both Unix and Windows)
+func isExplicitRepoPath(identifier string) bool {
 	if filepath.IsAbs(identifier) {
-		return resolvePathToGitRoot(ctx, identifier)
+		return true
 	}
+	slashed := filepath.ToSlash(identifier)
+	return slashed == "." || slashed == ".." ||
+		strings.HasPrefix(slashed, "./") ||
+		strings.HasPrefix(slashed, "../")
+}
 
-	// For identifiers containing path separators (/ or \), check if they exist on disk.
-	// This allows names like "org/project" to be treated as names, not paths.
-	// Since explicit path prefixes (./, ../, absolute) are handled above, these are
-	// ambiguous - only treat as path if the path actually exists and is accessible.
-	if strings.ContainsAny(identifier, "/\\") {
-		if _, err := os.Stat(identifier); err == nil {
-			// Path exists on disk, treat as path
-			return resolvePathToGitRoot(ctx, identifier)
+// resolveRepoIdentifier classifies a repository argument as an explicit
+// filesystem path, a bare display name, or a bare name that also names a local
+// directory outside any enclosing git repository (a git repo root or a non-git
+// directory).
+//
+// Explicit paths (".", "..", "./...", "../...", or absolute paths) always
+// resolve to their enclosing git repository root (or absolute path if not in a
+// git repo). Bare arguments never climb into an enclosing git repository, so a
+// subdirectory or file in the current repo cannot shadow another tracked
+// repository's name or silently target the enclosing repository.
+func resolveRepoIdentifier(ctx context.Context, identifier string) repoIdentifier {
+	if isExplicitRepoPath(identifier) {
+		return repoIdentifier{
+			identifier: resolvePathToGitRoot(ctx, identifier),
+			byPath:     true,
 		}
-		// Path doesn't exist or isn't accessible (permission denied, etc.)
-		// Treat as a name since user didn't use explicit path syntax
-		return identifier
 	}
 
-	// No path separators, treat as a name
-	return identifier
+	if pathCand, ok := bareLocalRepoPath(ctx, identifier); ok {
+		return repoIdentifier{
+			identifier: identifier,
+			pathCand:   pathCand,
+		}
+	}
+
+	return repoIdentifier{identifier: identifier}
+}
+
+// bareLocalRepoPath returns a local path candidate for a bare argument when it
+// names an existing directory that is either a git repository root itself or
+// outside any git repository. Subdirectories inside an enclosing git repository
+// return false so they cannot silently resolve to the enclosing repository.
+func bareLocalRepoPath(ctx context.Context, identifier string) (string, bool) {
+	info, err := os.Stat(identifier)
+	if err != nil || !info.IsDir() {
+		return "", false
+	}
+
+	absPath, err := filepath.Abs(identifier)
+	if err != nil {
+		return "", false
+	}
+
+	repoRoot, err := gitrepo.Root(ctx, absPath)
+	if err != nil {
+		return absPath, true
+	}
+
+	rootInfo, err := os.Stat(repoRoot)
+	if err != nil || !os.SameFile(info, rootInfo) {
+		return "", false
+	}
+
+	return repoRoot, true
+}
+
+func lookupRepo(ctx context.Context, api *roborevclient.Client, ref repoIdentifier) (*generated.GetRepoResponse, error) {
+	if ref.pathCand == "" {
+		return api.GetRepo(ctx, &generated.GetRepoRequestOptions{
+			Query: &generated.GetRepoQuery{Identifier: ref.identifier, ByPath: new(ref.byPath)},
+		})
+	}
+
+	byName, nameErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
+		Query: &generated.GetRepoQuery{Identifier: ref.identifier, ByPath: new(false)},
+	})
+	if nameErr != nil && !isRepoNotFound(nameErr) {
+		return nil, nameErr
+	}
+
+	byPath, pathErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
+		Query: &generated.GetRepoQuery{Identifier: ref.pathCand, ByPath: new(true)},
+	})
+	if pathErr != nil && !isRepoNotFound(pathErr) {
+		return nil, pathErr
+	}
+
+	switch {
+	case nameErr == nil && pathErr == nil:
+		if byName.Repo.ID == byPath.Repo.ID {
+			return byName, nil
+		}
+		return nil, fmt.Errorf(
+			"repository %q is ambiguous; matches both a name and a local repository path; use a repository path:\n  %s (name: %s)\n  %s (name: %s)",
+			ref.identifier,
+			byName.Repo.RootPath, byName.Repo.Name,
+			byPath.Repo.RootPath, byPath.Repo.Name,
+		)
+	case nameErr == nil:
+		return byName, nil
+	case pathErr == nil:
+		return byPath, nil
+	default:
+		return nil, nameErr
+	}
+}
+
+func isRepoNotFound(err error) bool {
+	var status interface{ StatusCode() int }
+	return errors.As(err, &status) && status.StatusCode() == http.StatusNotFound
 }
 
 // resolvePathToGitRoot resolves a filesystem path to its git repository root.
@@ -131,31 +216,33 @@ func repoListCmd() *cobra.Command {
 
 Shows the display name, path, and number of reviews for each repository.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dbPath := storage.DefaultDBPath()
-			if dbPath == "" {
-				return fmt.Errorf("cannot determine database path")
-			}
-
-			db, err := storage.Open(dbPath)
+			api, err := repoAPIClient()
 			if err != nil {
-				return fmt.Errorf("open database: %w", err)
+				return err
 			}
-			defer db.Close()
 
-			repos, total, err := db.ListReposWithReviewCounts()
+			result, err := api.ListRepos(cmd.Context(), &generated.ListReposRequestOptions{Query: &generated.ListReposQuery{ReviewCounts: new(true)}})
 			if err != nil {
-				return fmt.Errorf("list repos: %w", err)
+				return daemonRequestError("list repos", err)
 			}
 
+			repos := result.Repos
+			var total int64
 			if len(repos) == 0 {
 				fmt.Println("No repositories found")
 				return nil
+			}
+			for _, r := range repos {
+				if r.ReviewCount == nil {
+					return fmt.Errorf("daemon did not return review counts; upgrade the daemon")
+				}
 			}
 
 			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 			fmt.Fprintf(w, "NAME\tPATH\tREVIEWS\n")
 			for _, r := range repos {
-				fmt.Fprintf(w, "%s\t%s\t%d\n", r.Name, r.RootPath, r.Count)
+				fmt.Fprintf(w, "%s\t%s\t%d\n", r.Name, r.RootPath, *r.ReviewCount)
+				total += *r.ReviewCount
 			}
 			w.Flush()
 
@@ -172,7 +259,8 @@ func repoShowCmd() *cobra.Command {
 		Long: `Show detailed information about a repository including stats.
 
 The argument can be either the repository path or its display name.
-When given a path inside a repository, it resolves to the repo root.
+Explicit paths (like ".", "./sub", or "/path/to/repo") resolve to the
+enclosing git repository root.
 
 Examples:
   roborev repo show my-project
@@ -181,29 +269,22 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
+			ref := resolveRepoIdentifier(cmd.Context(), args[0])
 
-			dbPath := storage.DefaultDBPath()
-			if dbPath == "" {
-				return fmt.Errorf("cannot determine database path")
-			}
-
-			db, err := storage.Open(dbPath)
+			api, err := repoAPIClient()
 			if err != nil {
-				return fmt.Errorf("open database: %w", err)
+				return err
 			}
-			defer db.Close()
 
-			repo, err := db.FindRepo(identifier)
+			stats, err := lookupRepo(cmd.Context(), api, ref)
 			if err != nil {
-				return fmt.Errorf("repository not found: %s", identifier)
+				return daemonRequestError("get repository", err)
 			}
 
-			stats, err := db.GetRepoStats(repo.ID)
-			if err != nil {
-				return fmt.Errorf("get stats: %w", err)
+			// Remove this check once the oldest supported --server daemon provides review counts.
+			if stats.ReviewCounts == nil {
+				return fmt.Errorf("daemon did not return review counts; upgrade the daemon")
 			}
-
 			fmt.Printf("Repository: %s\n", stats.Repo.Name)
 			fmt.Printf("Path:       %s\n", stats.Repo.RootPath)
 			fmt.Printf("Created:    %s\n", stats.Repo.CreatedAt.Format("2006-01-02 15:04:05"))
@@ -241,8 +322,8 @@ This changes the name stored in the database, which is shown in the TUI
 and CLI output. It does NOT affect the filesystem or git repository.
 
 NOTE: This is different from the display_name setting in .roborev.toml.
-The database name is set once when a repo is first tracked (from the
-directory name). Use this command to change it after the fact.
+The database name defaults to the repository identity, or the directory name
+when no identity is stored. Use this command to change it after the fact.
 
 When to use rename vs move vs merge:
   - Use RENAME when you have ONE repo entry and want a different name
@@ -251,8 +332,9 @@ When to use rename vs move vs merge:
     (e.g., after renaming a directory, you'll have both old and new entries)
 
 The first argument can be either:
-  - The repository path (absolute or relative, resolves to repo root)
   - The current database name
+  - The repository path (explicit paths like ".", "./sub", or "/path/to/repo"
+    resolve to the enclosing git repository root)
 
 Examples:
   # Give a friendlier name to the current directory's repo
@@ -266,45 +348,45 @@ Examples:
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
+			ref := resolveRepoIdentifier(cmd.Context(), args[0])
 			newName := args[1]
 
 			if newName == "" {
 				return fmt.Errorf("new name cannot be empty")
 			}
 
-			dbPath := storage.DefaultDBPath()
-			if dbPath == "" {
-				return fmt.Errorf("cannot determine database path")
-			}
-
-			db, err := storage.Open(dbPath)
+			api, err := repoAPIClient()
 			if err != nil {
-				return fmt.Errorf("open database: %w", err)
+				return err
 			}
-			defer db.Close()
 
-			affected, err := db.RenameRepo(identifier, newName)
+			identifier, byPath := ref.identifier, ref.byPath
+			if ref.pathCand != "" {
+				stats, err := lookupRepo(cmd.Context(), api, ref)
+				if err != nil {
+					return daemonRequestError("rename repo", err)
+				}
+				identifier, byPath = stats.Repo.RootPath, true
+			}
+
+			result, err := api.RenameRepo(cmd.Context(), &generated.RenameRepoRequestOptions{
+				Body: &generated.RenameRepoBody{Identifier: identifier, Name: newName, ByPath: byPath},
+			})
 			if err != nil {
-				return fmt.Errorf("rename repo: %w", err)
-			}
-
-			if affected == 0 {
-				return fmt.Errorf("no repository found matching %q", identifier)
+				return daemonRequestError("rename repo", err)
 			}
 
 			fmt.Printf("Renamed repository to %q\n", newName)
 
 			// If the renamed repo's stored root_path no longer exists on disk,
 			// hint the user about `repo move` so they know how to recover.
-			if repo, err := db.GetRepoByName(newName); err == nil {
-				if _, statErr := os.Stat(repo.RootPath); errors.Is(statErr, os.ErrNotExist) {
-					fmt.Fprintf(os.Stderr,
-						"\nNote: %s no longer exists on disk.\n"+
-							"If the directory was moved, run:\n"+
-							"  roborev repo move %q <new-path>\n",
-						repo.RootPath, newName)
-				}
+			repo := result.Repo
+			if _, statErr := os.Stat(repo.RootPath); errors.Is(statErr, os.ErrNotExist) {
+				fmt.Fprintf(os.Stderr,
+					"\nNote: %s no longer exists on disk.\n"+
+						"If the directory was moved, run:\n"+
+						"  roborev repo move %q <new-path>\n",
+					repo.RootPath, repo.RootPath)
 			}
 			return nil
 		},
@@ -328,7 +410,8 @@ When to use move vs rename vs merge:
 
 The first argument can be either:
   - The current database name
-  - The current (or stale) repository path
+  - The current (or stale) repository path (explicit paths like ".", "./sub",
+    or "/path/to/repo" resolve to the enclosing git repository root)
 The second argument is the new path. "." resolves to the current
 directory's git repository root.
 
@@ -344,7 +427,7 @@ Examples:
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
+			ref := resolveRepoIdentifier(cmd.Context(), args[0])
 			newPathArg := args[1]
 
 			newPath, err := resolveMoveTargetPath(cmd.Context(), newPathArg)
@@ -352,32 +435,26 @@ Examples:
 				return err
 			}
 
-			dbPath := storage.DefaultDBPath()
-			if dbPath == "" {
-				return fmt.Errorf("cannot determine database path")
+			api, err := repoAPIClient()
+			if err != nil {
+				return err
 			}
 
-			db, err := storage.Open(dbPath)
+			stats, err := lookupRepo(cmd.Context(), api, ref)
 			if err != nil {
-				return fmt.Errorf("open database: %w", err)
+				return daemonRequestError("get repository", err)
 			}
-			defer db.Close()
-
-			repo, err := db.FindRepo(identifier)
-			if err != nil {
-				return fmt.Errorf("repository not found: %s", identifier)
-			}
+			repo := stats.Repo
 
 			// Recompute identity for the new location. For repos with a git remote
 			// the identity stays stable; for local-only repos it changes to
 			// local://<new-path>.
 			newIdentity := config.ResolveRepoIdentity(newPath, nil)
 
-			if err := db.MoveRepo(repo.ID, newPath, newIdentity); err != nil {
-				if errors.Is(err, storage.ErrRepoPathConflict) {
-					return fmt.Errorf("another repository is already at %s; consider 'roborev repo merge' to combine them", newPath)
-				}
-				return fmt.Errorf("move repo: %w", err)
+			if _, err := api.MoveRepo(cmd.Context(), &generated.MoveRepoRequestOptions{
+				Body: &generated.MoveRepoBody{RepoID: repo.ID, Path: newPath, Identity: newIdentity},
+			}); err != nil {
+				return daemonRequestError("move repo", err)
 			}
 
 			fmt.Printf("Moved repository %q to %s\n", repo.Name, newPath)
@@ -417,7 +494,8 @@ By default, this only removes the repository entry. Use --cascade to also
 delete all associated jobs, reviews, and responses.
 
 The argument can be either the repository path or its display name.
-When given a path inside a repository, it resolves to the repo root.
+Explicit paths (like ".", "./sub", or "/path/to/repo") resolve to the
+enclosing git repository root.
 
 Examples:
   roborev repo delete old-project
@@ -426,29 +504,18 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
+			ref := resolveRepoIdentifier(cmd.Context(), args[0])
 
-			dbPath := storage.DefaultDBPath()
-			if dbPath == "" {
-				return fmt.Errorf("cannot determine database path")
-			}
-
-			db, err := storage.Open(dbPath)
+			api, err := repoAPIClient()
 			if err != nil {
-				return fmt.Errorf("open database: %w", err)
-			}
-			defer db.Close()
-
-			repo, err := db.FindRepo(identifier)
-			if err != nil {
-				return fmt.Errorf("repository not found: %s", identifier)
+				return err
 			}
 
-			// Get stats to show what will be deleted
-			stats, err := db.GetRepoStats(repo.ID)
+			stats, err := lookupRepo(cmd.Context(), api, ref)
 			if err != nil {
-				return fmt.Errorf("get stats: %w", err)
+				return daemonRequestError("get repository", err)
 			}
+			repo := stats.Repo
 
 			// Confirm deletion
 			if !yes {
@@ -469,11 +536,10 @@ Examples:
 				}
 			}
 
-			if err := db.DeleteRepo(repo.ID, cascade); err != nil {
-				if errors.Is(err, storage.ErrRepoHasJobs) {
-					return fmt.Errorf("cannot delete repository with existing jobs (use --cascade)")
-				}
-				return fmt.Errorf("delete repo: %w", err)
+			if _, err := api.DeleteRepo(cmd.Context(), &generated.DeleteRepoRequestOptions{
+				Body: &generated.DeleteRepoBody{RepoID: repo.ID, Cascade: cascade},
+			}); err != nil {
+				return daemonRequestError("delete repo", err)
 			}
 
 			if cascade {
@@ -518,7 +584,8 @@ When to use merge vs rename:
   - Use RENAME when you have ONE repo entry and just want a different name
 
 Arguments can be either repository paths or database names.
-When given a path inside a repository, it resolves to the repo root.
+Explicit paths (like ".", "./sub", or "/path/to/repo") resolve to the
+enclosing git repository root.
 Use 'roborev repo list' to see all tracked repositories.
 
 Examples:
@@ -533,46 +600,33 @@ Examples:
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			sourceIdent := resolveRepoIdentifier(cmd.Context(), args[0])
-			targetIdent := resolveRepoIdentifier(cmd.Context(), args[1])
+			sourceRef := resolveRepoIdentifier(cmd.Context(), args[0])
+			targetRef := resolveRepoIdentifier(cmd.Context(), args[1])
 
-			dbPath := storage.DefaultDBPath()
-			if dbPath == "" {
-				return fmt.Errorf("cannot determine database path")
-			}
-
-			db, err := storage.Open(dbPath)
+			api, err := repoAPIClient()
 			if err != nil {
-				return fmt.Errorf("open database: %w", err)
+				return err
 			}
-			defer db.Close()
 
-			source, err := db.FindRepo(sourceIdent)
+			sourceStats, err := lookupRepo(cmd.Context(), api, sourceRef)
 			if err != nil {
-				return fmt.Errorf("source repository not found: %s", sourceIdent)
+				return daemonRequestError("get source repository", err)
 			}
-
-			target, err := db.FindRepo(targetIdent)
+			targetStats, err := lookupRepo(cmd.Context(), api, targetRef)
 			if err != nil {
-				return fmt.Errorf("target repository not found: %s", targetIdent)
+				return daemonRequestError("get target repository", err)
 			}
-
+			source, target := sourceStats.Repo, targetStats.Repo
 			if source.ID == target.ID {
 				return fmt.Errorf("source and target are the same repository")
 			}
 
-			// Get stats
-			sourceStats, err := db.GetRepoStats(source.ID)
-			if err != nil {
-				return fmt.Errorf("get source stats: %w", err)
-			}
-
 			// Confirm
 			if !yes {
-				fmt.Printf("Source: %s (%d jobs)\n", source.Name, sourceStats.TotalJobs)
-				fmt.Printf("Target: %s\n", target.Name)
-				fmt.Printf("\nThis will move %d jobs to %q and delete %q.\n",
-					sourceStats.TotalJobs, target.Name, source.Name)
+				fmt.Printf("Source: %s (%s) (%d jobs)\n", source.Name, source.RootPath, sourceStats.TotalJobs)
+				fmt.Printf("Target: %s (%s)\n", target.Name, target.RootPath)
+				fmt.Printf("\nThis will move %d jobs to %q (%s) and delete %q (%s).\n",
+					sourceStats.TotalJobs, target.Name, target.RootPath, source.Name, source.RootPath)
 				fmt.Print("\nProceed? [y/N] ")
 				var response string
 				_, _ = fmt.Scanln(&response)
@@ -582,12 +636,14 @@ Examples:
 				}
 			}
 
-			moved, err := db.MergeRepos(source.ID, target.ID)
+			result, err := api.MergeRepos(cmd.Context(), &generated.MergeReposRequestOptions{
+				Body: &generated.MergeReposBody{SourceID: source.ID, TargetID: target.ID},
+			})
 			if err != nil {
-				return fmt.Errorf("merge repos: %w", err)
+				return daemonRequestError("merge repos", err)
 			}
 
-			fmt.Printf("Merged %d jobs from %q into %q\n", moved, source.Name, target.Name)
+			fmt.Printf("Merged %d jobs from %q into %q\n", result.Moved, source.Name, target.Name)
 			return nil
 		},
 	}
@@ -595,4 +651,11 @@ Examples:
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "skip confirmation prompt")
 
 	return cmd
+}
+
+func repoAPIClient() (*roborevclient.Client, error) {
+	if err := ensureDaemon(); err != nil {
+		return nil, fmt.Errorf("connect to daemon: %w", err)
+	}
+	return getDaemonEndpoint().APIClient(0), nil
 }

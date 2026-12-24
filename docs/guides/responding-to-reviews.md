@@ -12,7 +12,8 @@ Reviews are designed to be fed back into your AI coding agent sessions to
 address findings. The quickest way is `roborev fix`, which runs an agent to
 apply changes automatically. You can also copy reviews into an agent session
 manually, or add comments for context. Once a finding is resolved, close the
-review in the TUI (`a`) or via `roborev close` to remove it from your backlog.
+review in the TUI (`a`) or via `roborev job close` to remove it from your
+backlog.
 
 ## Auto-Fix with `roborev fix`
 
@@ -28,7 +29,12 @@ roborev fix --batch                # Batch all open into one agent prompt
 
 The agent reads the review, applies changes, commits, and closes the review.
 This is a one-shot fix. For an iterative loop with re-review, see
-[Auto-Fix with Refine](/guides/auto-fixing/).
+[Auto-Fix with Refine](/docs/guides/auto-fixing/).
+
+When a finding asks to restore prior behavior, the fix prompt directs the agent
+to inspect relevant repository history before editing. The reviewed git ref is
+included when available so established identifiers, schema object names, public
+APIs, paths, and migration semantics can be preserved when still compatible.
 
 ## Copying Reviews
 
@@ -39,10 +45,10 @@ about known issues, false positives, and prior discussion. You can also share
 reviews with teammates, include them in GitHub issues, or reference them in
 commit messages.
 
-`roborev show` also displays comments after the review output.
+`roborev job show` also displays comments after the review output.
 
 <figure class="screenshot" data-lightbox>
-  <img src="/assets/generated/tui-copy.svg" alt="roborev TUI copy review to clipboard" loading="lazy">
+  <img src="/docs/assets/generated/tui-copy.svg" alt="roborev TUI copy review to clipboard" loading="lazy">
 </figure>
 
 ## Adding a Comment
@@ -53,7 +59,7 @@ Press `c` from either the queue view or review detail view to open the comment
 modal:
 
 <figure class="screenshot" data-lightbox>
-  <img src="/assets/generated/tui-respond.svg" alt="roborev TUI comment modal" loading="lazy">
+  <img src="/docs/assets/generated/tui-respond.svg" alt="roborev TUI comment modal" loading="lazy">
 </figure>
 
 1. Navigate to the review you want to comment on
@@ -64,13 +70,19 @@ modal:
 ### From the CLI
 
 ```bash
-roborev comment <review-id> "Your comment text"
+roborev job comment <review-id> "Your comment text"
+```
+
+To record a comment and close the review in one command:
+
+```bash
+roborev job comment 42 "Fixed and verified" --close
 ```
 
 Or interactively:
 
 ```bash
-roborev comment <review-id>
+roborev job comment <review-id>
 # Opens your $EDITOR for multi-line input
 ```
 
@@ -83,6 +95,10 @@ are included in the prompt:
     caller"
 - **Clarifications**: "This is test code, different standards apply"
 - **Acknowledgments**: "Good catch, will fix in next commit"
+
+If `review_context_count` is `0`, reviewing the same commit or range again
+leaves out earlier attempts and their comments. A range review still includes
+reviews of the commits inside it, along with their comments.
 
 !!! tip
 
@@ -111,3 +127,47 @@ Please ignore style issues in *.pb.go files.
 ```
 Good catch on the race condition! I'll add a mutex in the next commit.
 ```
+
+## Re-evaluating a Finding
+
+Send an explanation back to the agent that wrote a finding:
+
+```bash
+roborev job comment 42 --rebuttal --finding "Missing null check in handler." \
+  -m "The caller rejects null input before invoking the handler."
+```
+
+`--finding` must be an excerpt of the original review. Roborev queues a focused
+assessment and waits for the original agent session, using the review's model,
+provider and normal review permissions. It does not request a full review or
+apply fixes. `roborev respond` accepts the same options.
+
+The assessment confirms, refutes or supersedes the selected finding and explains
+its evidence, including any severity change. Both the explanation and assessment
+are saved as comments; the original review and verdict remain available.
+
+Add `--close` to close the **whole review** after the assessment is recorded.
+This is your explicit close instruction, even when the agent confirms the
+finding. Omit it when other findings still need attention.
+
+Rebuttals require an open, completed local code review, a stored session ID and
+the original checkout. Only these agents can run a rebuttal: Codex, Claude Code,
+Pi, omp and Grok. Other agents, CI reviews and isolated review sessions are
+unsupported. An omp rebuttal also needs the review's omp session in omp's
+default session store, recorded in the same checkout; otherwise roborev refuses
+the rebuttal before saving it. See [omp](/docs/agents/#omp).
+
+Assessments enforce read-only permissions even when `allow_unsafe_agents` is
+enabled. An adapter that cannot enforce this policy is rejected before launch.
+
+Missing sessions, stale worktrees, agent errors and malformed assessments leave
+the review open. Rebuttals wait while another job holds their session, including
+canceled jobs whose workers have not finished. Failed rebuttals are not
+automatically retried or rerun with a fresh session; submit a new rebuttal on
+the original review to try again.
+
+The command prints its assessment job ID before waiting. If interrupted, the job
+remains in the queue: inspect it with `roborev job show <assessment-job-id>`.
+You can record its completed assessment manually with `roborev job comment` and
+close the original review once satisfied. A daemon restart can invalidate an
+interrupted session; submit a new rebuttal in that case.

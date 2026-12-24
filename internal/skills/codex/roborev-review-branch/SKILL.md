@@ -10,7 +10,7 @@ Request a code review for all commits on the current branch and present the resu
 ## Usage
 
 ```
-$roborev-review-branch [--base <branch>] [--type security|design] [--panel <name>|none]
+$roborev-review-branch [--base <branch>] [--type <type>] [--panel <name>|none]
 ```
 
 ## Explicit invocation only
@@ -39,17 +39,19 @@ This skill requires you to **execute bash commands** to validate inputs and run 
 
 These instructions are guidelines, not a rigid script. Use the conversation
 context. Skip steps that are already satisfied. Defer to project-level
-CLAUDE.md instructions when they conflict with these steps.
+AGENTS.md instructions when they conflict with these steps.
 
 ## Instructions
 
-When the user invokes `$roborev-review-branch [--base <branch>] [--type security|design] [--panel <name>|none]`:
+When the user invokes `$roborev-review-branch [--base <branch>] [--type <type>] [--panel <name>|none]`:
 
 ### 1. Validate inputs
 
 If a base branch is provided, use the base-branch command snippet below; it stores and validates the ref before invoking `roborev review`.
 
-If validation fails, inform the user the ref is invalid. Do not proceed.
+The snippet recovers one case on its own: when the ref names a configured remote followed by a branch (for example `upstream/main`) and that remote-tracking ref has not been fetched into this worktree yet, it fetches that one branch from that one remote and re-validates. It searches configured remote names from the longest slash-delimited prefix, so remote names that contain slashes are supported. Every other unresolvable ref is still rejected, and no fetch is attempted for a ref with no configured remote prefix.
+
+If validation fails, inform the user the ref is invalid and report the git error. Do not proceed.
 
 ### 2. Build and run the command
 
@@ -58,7 +60,7 @@ Construct and execute the review command:
 If no base branch is specified, run:
 
 ```bash
-roborev review --branch --wait [--type <type>] [--panel <name>|none]
+roborev review --from-skill --branch --wait [--type <type>] [--panel <name>|none]
 ```
 
 If a base branch is specified, run:
@@ -67,19 +69,46 @@ If a base branch is specified, run:
 read -r branch <<'ROBOREV_REF'
 <branch>
 ROBOREV_REF
-git rev-parse --verify -- "$branch" || exit 1
-roborev review --branch --wait --base "$branch" [--type <type>] [--panel <name>|none]
+if ! git rev-parse --verify --quiet --end-of-options "$branch" >/dev/null; then
+  remote=
+  remote_branch="${branch##*/}"
+  remote_candidate="${branch%/*}"
+  while :; do
+    if [ "$remote_candidate" != "$branch" ] && git config --get "remote.$remote_candidate.url" >/dev/null; then
+      remote="$remote_candidate"
+      break
+    fi
+    case "$remote_candidate" in
+      */*)
+        remote_branch="${remote_candidate##*/}/$remote_branch"
+        remote_candidate="${remote_candidate%/*}"
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  if [ -n "$remote" ]; then
+    git check-ref-format --branch "$remote_branch" >/dev/null || exit 1
+    git fetch --quiet --refmap= -- "$remote" "refs/heads/$remote_branch:refs/remotes/$remote/$remote_branch" || exit 1
+    branch="refs/remotes/$remote/$remote_branch"
+  fi
+  git rev-parse --verify --end-of-options "$branch" >/dev/null || exit 1
+fi
+roborev review --from-skill --branch --wait --base "$branch" [--type <type>] [--panel <name>|none]
 ```
 
 - If `--base` is specified, include it (otherwise auto-detects the base branch)
-- If `--type` is specified, include it
+- If `--type` is specified, include it. It takes a built-in type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`) or a custom type from `[review.types]` in the repository or global config. If either config sets `default_panel` and `--panel none` is not given, that panel runs instead of the requested type; tell the user before submitting.
 - If `--panel <name>` is specified, include it (fans out to the named config panel); `--panel none` forces a single-agent review
 
 The `--wait` flag blocks until the review completes.
 
 ### 3. Present the results
 
-If the command output contains an error (e.g., daemon not running, repo not initialized, review errored), report it to the user. Suggest `roborev status` to check the daemon, `roborev init` if the repo is not initialized, or re-running the review.
+If the wait is interrupted, for example by a command time limit, the review job keeps going. Reconnect with `roborev job wait --from-skill --job <id>`, using the ID from the `Enqueued job <id>` line. Do not submit the review again.
+
+If the output says the job failed, was canceled or was skipped, report that; none of these is a passing review. If nothing was enqueued, report the output. For a job or command error, suggest `roborev daemon status`, or `roborev init` if the repo is not initialized.
 
 Otherwise, present the review to the user:
 - Show the verdict prominently (Pass or Fail)
@@ -93,7 +122,7 @@ reviews, the review fans out to a panel of reviewers. In that case the
 `Enqueued job <id>` is the **synthesis (parent)** job that aggregates them, and
 its verdict and findings are the synthesized result across the whole panel.
 Present that synthesized verdict/findings, and offer fix on that parent id —
-never an individual reviewer. `roborev show` prints a one-line reviewers summary
+never an individual reviewer. `roborev job show` prints a one-line reviewers summary
 (e.g. `3 reviewers: bug P, security F`) for a synthesis job. `--panel none`
 forces a single-agent review, and automatic post-commit hook reviews stay
 single-agent regardless of `default_panel`.
@@ -115,7 +144,7 @@ If the review passed, confirm the result and do not offer `$roborev-fix`.
 User: `$roborev-review-branch`
 
 Agent:
-1. Executes `roborev review --branch --wait`
+1. Executes `roborev review --from-skill --branch --wait`
 2. Presents the verdict and findings grouped by severity
 3. If findings exist: "Would you like me to address these findings? Run `$roborev-fix 1042`"
 4. If passed: "Branch review passed with no findings."
@@ -125,8 +154,8 @@ Agent:
 User: `$roborev-review-branch --base develop --type security`
 
 Agent:
-1. Validates: `git rev-parse --verify -- "develop"`
-2. Executes `roborev review --branch --wait --base develop --type security`
+1. Validates: `git rev-parse --verify --end-of-options "develop"`
+2. Executes `roborev review --from-skill --branch --wait --base develop --type security`
 3. Presents the verdict and findings
 4. If findings exist: "Would you like me to address these findings? Run `$roborev-fix 1043`"
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +15,7 @@ import (
 )
 
 func TestIsSQLiteBusy(t *testing.T) {
+	t.Parallel()
 	assert.False(t, IsSQLiteBusy(nil))
 	assert.False(t, IsSQLiteBusy(errors.New("disk I/O error")))
 	assert.False(t, IsSQLiteBusy(errors.New("no such table: review_jobs")))
@@ -24,6 +26,7 @@ func TestIsSQLiteBusy(t *testing.T) {
 }
 
 func TestIsSQLiteBusyRealError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "busy.db")
 	dsn := path + "?_pragma=journal_mode(DELETE)&_pragma=busy_timeout(0)"
@@ -31,28 +34,28 @@ func TestIsSQLiteBusyRealError(t *testing.T) {
 	holder, err := sql.Open("sqlite", dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = holder.Close() })
-	_, err = holder.Exec(`CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t (id) VALUES (1)`)
+	_, err = holder.ExecContext(t.Context(), `CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t (id) VALUES (1)`)
 	require.NoError(t, err)
-	tx, err := holder.Begin()
+	tx, err := holder.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })
-	_, err = tx.Exec(`UPDATE t SET id = 1`)
+	_, err = tx.ExecContext(t.Context(), `UPDATE t SET id = 1`)
 	require.NoError(t, err)
 
 	contender, err := sql.Open("sqlite", dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = contender.Close() })
-	_, err = contender.Exec(`UPDATE t SET id = 2`)
+	_, err = contender.ExecContext(t.Context(), `UPDATE t SET id = 2`)
 	require.Error(t, err)
 	assert.True(t, IsSQLiteBusy(err), "got %v", err)
 }
 
 func TestRetryOnSQLiteBusySucceedsAfterContention(t *testing.T) {
+	t.Parallel()
 	n := 0
 	var sleeps []time.Duration
-	job, err := retryOnSQLiteBusy(context.Background(), 4, 0, 50*time.Millisecond, func(_ context.Context, d time.Duration) error {
+	job, err := retryOnSQLiteBusy(t.Context(), 4, 0, 50*time.Millisecond, func(_ error, d time.Duration) {
 		sleeps = append(sleeps, d)
-		return nil
 	}, func(context.Context) (*ReviewJob, error) {
 		n++
 		if n < 3 {
@@ -64,15 +67,17 @@ func TestRetryOnSQLiteBusySucceedsAfterContention(t *testing.T) {
 	require.NotNil(t, job)
 	assert.Equal(t, int64(7), job.ID)
 	assert.Equal(t, 3, n)
-	assert.Equal(t, []time.Duration{50 * time.Millisecond, 100 * time.Millisecond}, sleeps)
+	assert.True(t, len(sleeps) == 2 &&
+		sleeps[0] >= 25*time.Millisecond && sleeps[0] <= 75*time.Millisecond &&
+		sleeps[1] >= 50*time.Millisecond && sleeps[1] <= 150*time.Millisecond, "retry delays outside jitter bounds: %v", sleeps)
 }
 
 func TestRetryOnSQLiteBusyDoesNotRetryPermanentErrors(t *testing.T) {
+	t.Parallel()
 	n := 0
 	sleepCalls := 0
-	_, err := retryOnSQLiteBusy(context.Background(), 4, 0, time.Millisecond, func(context.Context, time.Duration) error {
+	_, err := retryOnSQLiteBusy(t.Context(), 4, 0, time.Millisecond, func(error, time.Duration) {
 		sleepCalls++
-		return nil
 	}, func(context.Context) (*ReviewJob, error) {
 		n++
 		return nil, errors.New("disk I/O error")
@@ -83,8 +88,9 @@ func TestRetryOnSQLiteBusyDoesNotRetryPermanentErrors(t *testing.T) {
 }
 
 func TestRetryOnSQLiteBusyGivesUp(t *testing.T) {
+	t.Parallel()
 	n := 0
-	_, err := retryOnSQLiteBusy(context.Background(), 3, 0, time.Millisecond, func(context.Context, time.Duration) error { return nil }, func(context.Context) (*ReviewJob, error) {
+	_, err := retryOnSQLiteBusy(t.Context(), 3, 0, time.Millisecond, nil, func(context.Context) (*ReviewJob, error) {
 		n++
 		return nil, errors.New("database is locked (5) (SQLITE_BUSY)")
 	})
@@ -94,7 +100,8 @@ func TestRetryOnSQLiteBusyGivesUp(t *testing.T) {
 }
 
 func TestRetryOnSQLiteBusyNilIsSuccess(t *testing.T) {
-	job, err := retryOnSQLiteBusy(context.Background(), 4, 0, time.Millisecond, nil, func(context.Context) (*ReviewJob, error) {
+	t.Parallel()
+	job, err := retryOnSQLiteBusy(t.Context(), 4, 0, time.Millisecond, nil, func(context.Context) (*ReviewJob, error) {
 		return nil, nil
 	})
 	require.NoError(t, err)
@@ -102,20 +109,24 @@ func TestRetryOnSQLiteBusyNilIsSuccess(t *testing.T) {
 }
 
 func TestRetryOnSQLiteBusyReturnsSuccessAfterAttemptDeadline(t *testing.T) {
-	calls := 0
-	job, err := retryOnSQLiteBusy(context.Background(), 4, 5*time.Millisecond, 0, nil, func(ctx context.Context) (*ReviewJob, error) {
-		calls++
-		<-ctx.Done()
-		return &ReviewJob{ID: 7}, nil
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		job, err := retryOnSQLiteBusy(t.Context(), 4, 5*time.Millisecond, 0, nil, func(ctx context.Context) (*ReviewJob, error) {
+			calls++
+			<-ctx.Done()
+			return &ReviewJob{ID: 7}, nil
+		})
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		assert.Equal(t, int64(7), job.ID)
+		assert.Equal(t, 1, calls)
 	})
-	require.NoError(t, err)
-	require.NotNil(t, job)
-	assert.Equal(t, int64(7), job.ID)
-	assert.Equal(t, 1, calls)
 }
 
 func TestRetryOnSQLiteBusyStopsWhenContextIsCanceled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
 	calls := 0
 	_, err := retryOnSQLiteBusy(ctx, 4, 0, time.Hour, nil, func(context.Context) (*ReviewJob, error) {
 		calls++
@@ -127,16 +138,21 @@ func TestRetryOnSQLiteBusyStopsWhenContextIsCanceled(t *testing.T) {
 }
 
 func TestRetryOnSQLiteBusyUsesEachAttemptBudget(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	calls := 0
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		calls := 0
+		start := time.Now()
 
-	_, err := retryOnSQLiteBusy(ctx, 4, 10*time.Millisecond, 0, nil, func(attemptCtx context.Context) (*ReviewJob, error) {
-		calls++
-		<-attemptCtx.Done()
-		return nil, attemptCtx.Err()
+		_, err := retryOnSQLiteBusy(ctx, 4, 10*time.Millisecond, 0, nil, func(attemptCtx context.Context) (*ReviewJob, error) {
+			calls++
+			<-attemptCtx.Done()
+			return nil, attemptCtx.Err()
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.True(t, IsSQLiteBusy(err))
+		assert.Equal(t, 4, calls)
+		assert.Equal(t, 40*time.Millisecond, time.Since(start))
 	})
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.True(t, IsSQLiteBusy(err))
-	assert.Equal(t, 4, calls)
 }

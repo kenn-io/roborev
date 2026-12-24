@@ -21,58 +21,43 @@ func cmdHeaderLine(view string) string {
 	return ""
 }
 
-func TestCommandHeaderLinesCollapsedTruncates(t *testing.T) {
+func TestCommandHeaderLines(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
 	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 12 // narrower than "Command: test" (13)
-
 	job := makeJob(1, withAgent("test"))
+
+	m.width = 80
 	lines := m.commandHeaderLines(&job, false)
+	if assert.Len(lines, 1) {
+		assert.NotContains(lines[0], "…")
+		assert.Contains(lines[0], "Command: test")
+	}
+	noCommand := makeJob(1, withAgent("")) // no agent -> no command line
+	assert.Empty(m.commandHeaderLines(&noCommand, false))
 
-	assert.Len(t, lines, 1)
-	assert.Contains(t, lines[0], "…")
-}
+	m.width = 12 // narrower than "Command: test" (13)
+	lines = m.commandHeaderLines(&job, false)
+	if assert.Len(lines, 1) {
+		assert.Contains(lines[0], "…", "a collapsed command is truncated")
+	}
 
-func TestCommandHeaderLinesExpandedWraps(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 12
-
-	job := makeJob(1, withAgent("test"))
-	lines := m.commandHeaderLines(&job, true)
-
-	assert.Greater(t, len(lines), 1, "expanded command should wrap to multiple lines")
+	lines = m.commandHeaderLines(&job, true)
+	assert.Greater(len(lines), 1, "expanded command should wrap to multiple lines")
 	joined := strings.Join(lines, " ")
-	assert.Contains(t, joined, "Command:")
-	assert.Contains(t, joined, "test")
+	assert.Contains(joined, "Command:")
+	assert.Contains(joined, "test")
 	for _, ln := range lines {
-		assert.NotContains(t, ln, "…", "wrapped lines must not be truncated")
+		assert.NotContains(ln, "…", "wrapped lines must not be truncated")
 	}
 }
 
-func TestCommandHeaderLinesEmptyForNoCommand(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 80
-
-	job := makeJob(1, withAgent("")) // no agent -> no command line
-	assert.Empty(t, m.commandHeaderLines(&job, false))
-}
-
-func TestCommandHeaderLinesFitsWithoutTruncation(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 80
-
-	job := makeJob(1, withAgent("test"))
-	lines := m.commandHeaderLines(&job, false)
-
-	assert.Len(t, lines, 1)
-	assert.NotContains(t, lines[0], "…")
-	assert.Contains(t, lines[0], "Command: test")
-}
-
 func TestLogVisibleLinesShrinksWhenCommandExpanded(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.height = 30
 	m.width = 12 // forces the command to wrap when expanded
-	m.logJobID = 1
+	m.fullLog.jobID = 1
 	m.jobs = []storage.ReviewJob{makeJob(1, withAgent("test"))}
 
 	collapsed := m.logVisibleLines()
@@ -84,9 +69,10 @@ func TestLogVisibleLinesShrinksWhenCommandExpanded(t *testing.T) {
 }
 
 func TestLogViewTogglesCommandExpand(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 1
+	m.fullLog.jobID = 1
 	m.logFromView = viewQueue
 	m.height = 30
 	m.width = 80
@@ -102,10 +88,8 @@ func TestLogViewTogglesCommandExpand(t *testing.T) {
 }
 
 func TestPromptViewTogglesCommandExpand(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewKindPrompt
-	m.height = 30
-	m.width = 80
+	t.Parallel()
+	m := initTestModel(withCurrentView(viewKindPrompt), withDimensions(80, 30))
 	job := makeJob(1, withAgent("test"))
 	m.currentReview = &storage.Review{
 		ID:     1,
@@ -125,10 +109,8 @@ func TestPromptViewTogglesCommandExpand(t *testing.T) {
 }
 
 func TestQueueViewIgnoresCommandExpandKey(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.height = 30
-	m.width = 80
+	t.Parallel()
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(80, 30))
 	m.jobs = []storage.ReviewJob{makeJob(1, withAgent("test"))}
 	m.selectedIdx = 0
 
@@ -140,14 +122,15 @@ func TestQueueViewIgnoresCommandExpandKey(t *testing.T) {
 }
 
 func TestLogViewRendersFullCommandWhenExpanded(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 1
+	m.fullLog.jobID = 1
 	m.logFromView = viewQueue
 	m.height = 30
 	m.width = 12 // forces truncation when collapsed
 	m.jobs = []storage.ReviewJob{makeJob(1, withAgent("test"))}
-	m.logLines = []logLine{{text: "out"}}
+	m.fullLog.lines = []logLine{{text: "out"}}
 
 	collapsed := cmdHeaderLine(m.View().Content)
 	assert.Contains(t, collapsed, "…", "collapsed command header should be truncated")
@@ -157,21 +140,9 @@ func TestLogViewRendersFullCommandWhenExpanded(t *testing.T) {
 	assert.NotContains(t, expanded, "…", "expanded command header line should not be truncated")
 }
 
-func TestPromptCommandWrapsByDefault(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 12
-	job := makeJob(1, withAgent("test"))
-
-	lines := m.commandHeaderLines(&job, m.promptCmdExpanded)
-
-	assert.Greater(t, len(lines), 1)
-	assert.NotContains(t, strings.Join(lines, "\n"), "…")
-}
-
 func TestCommandExpansionStateIsIndependentByView(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.height = 30
-	m.width = 12
+	t.Parallel()
+	m := initTestModel(withDimensions(12, 30))
 	job := makeJob(1, withAgent("test"))
 	m.jobs = []storage.ReviewJob{job}
 	m.currentReview = &storage.Review{
@@ -191,17 +162,15 @@ func TestCommandExpansionStateIsIndependentByView(t *testing.T) {
 	assert.False(t, promptCollapsed.logCmdExpanded)
 
 	promptCollapsed.currentView = viewLog
-	promptCollapsed.logJobID = 1
+	promptCollapsed.fullLog.jobID = 1
 	logExpanded, _ := pressKey(promptCollapsed, 'i')
 	assert.False(t, logExpanded.promptCmdExpanded)
 	assert.True(t, logExpanded.logCmdExpanded)
 }
 
 func TestPromptViewLabelsCommandToggle(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewKindPrompt
-	m.height = 30
-	m.width = 160
+	t.Parallel()
+	m := initTestModel(withCurrentView(viewKindPrompt), withDimensions(160, 30))
 	job := makeJob(1, withAgent("test"))
 	m.currentReview = &storage.Review{
 		ID:     1,

@@ -3,13 +3,16 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"uuid"
 
+	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -27,21 +30,30 @@ const (
 )
 
 var browserAPIRoutes = map[routeKey]routePolicy{
-	{http.MethodGet, "/api/ping"}:                 publicRoute,
-	{http.MethodGet, "/api/status"}:               authenticatedRoute,
-	{http.MethodGet, "/api/jobs"}:                 authenticatedRoute,
-	{http.MethodGet, "/api/review"}:               authenticatedRoute,
-	{http.MethodGet, "/api/comments"}:             authenticatedRoute,
-	{http.MethodGet, "/api/repos"}:                authenticatedRoute,
-	{http.MethodGet, "/api/branches"}:             authenticatedRoute,
-	{http.MethodGet, "/api/job/output"}:           authenticatedRoute,
-	{http.MethodGet, "/api/stream/events"}:        authenticatedRoute,
-	{http.MethodGet, "/api/ui/review-projection"}: authenticatedRoute,
-	{http.MethodGet, "/api/ui/analytics"}:         authenticatedRoute,
-	{http.MethodPost, "/api/job/cancel"}:          mutationRoute,
-	{http.MethodPost, "/api/job/rerun"}:           mutationRoute,
-	{http.MethodPost, "/api/review/close"}:        mutationRoute,
-	{http.MethodPost, "/api/comment"}:             mutationRoute,
+	{http.MethodGet, "/api/ping"}:                    publicRoute,
+	{http.MethodGet, "/api/status"}:                  authenticatedRoute,
+	{http.MethodGet, "/api/jobs"}:                    authenticatedRoute,
+	{http.MethodGet, "/api/review"}:                  authenticatedRoute,
+	{http.MethodGet, "/api/comments"}:                authenticatedRoute,
+	{http.MethodGet, "/api/repos"}:                   authenticatedRoute,
+	{http.MethodGet, "/api/branches"}:                authenticatedRoute,
+	{http.MethodGet, "/api/job/output"}:              authenticatedRoute,
+	{http.MethodGet, "/api/stream/events"}:           authenticatedRoute,
+	{http.MethodGet, "/api/ui/review-projection"}:    authenticatedRoute,
+	{http.MethodGet, "/api/ui/analytics"}:            authenticatedRoute,
+	{http.MethodGet, "/api/ui/repositories"}:         authenticatedRoute,
+	{http.MethodPost, "/api/ui/agents/recheck"}:      mutationRoute,
+	{http.MethodPost, "/api/ui/repositories"}:        mutationRoute,
+	{http.MethodPost, "/api/ui/repositories/paused"}: mutationRoute,
+	{http.MethodPost, "/api/ui/repositories/remove"}: mutationRoute,
+	{http.MethodPost, "/api/ui/repositories/review"}: mutationRoute,
+	{http.MethodGet, "/api/ui/settings"}:             authenticatedRoute,
+	{http.MethodPut, "/api/ui/settings"}:             mutationRoute,
+	{http.MethodPost, "/api/job/cancel"}:             mutationRoute,
+	{http.MethodPost, "/api/job/rerun"}:              mutationRoute,
+	{http.MethodPost, "/api/review/close"}:           mutationRoute,
+	{http.MethodPost, "/api/comment"}:                mutationRoute,
+	{http.MethodPost, "/api/telemetry/events"}:       mutationRoute,
 }
 
 type browserPrincipalContextKey struct{}
@@ -58,6 +70,13 @@ func (s *Server) newBrowserHandler(
 	sessions *BrowserSessionManager,
 	basePath string,
 ) (http.Handler, error) {
+	var sessionHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		handleBrowserSession(w, request, policy, sessions)
+	})
+	if policy.authentication == "proxy" {
+		// Forwarding headers are not proof of proxy identity on a shared host.
+		sessionHandler = withAuthentication(sessionHandler, s.authKey)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if err := policy.ValidateHost(request); err != nil {
 			writeBrowserError(w, http.StatusBadRequest, "invalid_host")
@@ -83,7 +102,7 @@ func (s *Server) newBrowserHandler(
 			request.URL.RawPath = ""
 		}
 		if strings.HasPrefix(request.URL.Path, "/api/ui/session") {
-			handleBrowserSession(w, request, policy, sessions)
+			sessionHandler.ServeHTTP(w, request)
 			return
 		}
 		if strings.HasPrefix(request.URL.Path, "/api/") || strings.HasPrefix(request.URL.Path, "/debug/") || isBrowserOpenAPIPath(request.URL.Path) {
@@ -91,6 +110,12 @@ func (s *Server) newBrowserHandler(
 			if !found {
 				http.NotFound(w, request)
 				return
+			}
+			// A keyed daemon also accepts verified browser sessions for ping.
+			if route == publicRoute && s.authKey != "" {
+				if _, _, _, err := authenticateBrowserRequest(request, sessions); err == nil {
+					route = authenticatedRoute
+				}
 			}
 			if route == publicRoute {
 				core.ServeHTTP(w, request)
@@ -171,52 +196,57 @@ func browserStreamContext(
 }
 
 // browserReviewJob is an explicit presentation allowlist. Storage jobs carry
-// execution metadata such as agent command lines, reusable session IDs,
+// execution metadata such as reusable session IDs,
 // resolved panel configuration, worker ownership, and checkout paths. Those
 // fields are useful to the loopback CLI API but must never cross the browser
 // listener boundary merely because a field was added to storage.ReviewJob.
-// Error is an explicit exception for authenticated browser sessions and is
-// populated only for failed jobs so the Review tab can explain missing output.
+// CommandLine is included only for owner-local sessions because arbitrary agent
+// arguments can contain credentials. Error is populated only for failed jobs
+// so the Review tab can explain missing output.
 type browserReviewJob struct {
-	ID               int64                 `json:"id"`
-	RepoID           int64                 `json:"repo_id"`
-	CommitID         *int64                `json:"commit_id,omitempty"`
-	GitRef           string                `json:"git_ref"`
-	Branch           string                `json:"branch,omitempty"`
-	Agent            string                `json:"agent"`
-	Model            string                `json:"model,omitempty"`
-	Provider         string                `json:"provider,omitempty"`
-	Reasoning        string                `json:"reasoning,omitempty"`
-	JobType          string                `json:"job_type"`
-	Status           storage.JobStatus     `json:"status"`
-	Error            string                `json:"error,omitempty"`
-	EnqueuedAt       time.Time             `json:"enqueued_at"`
-	StartedAt        *time.Time            `json:"started_at,omitempty"`
-	FinishedAt       *time.Time            `json:"finished_at,omitempty"`
-	Prompt           string                `json:"prompt,omitempty"`
-	RetryCount       int                   `json:"retry_count"`
-	Agentic          bool                  `json:"agentic"`
-	PromptPrebuilt   bool                  `json:"prompt_prebuilt"`
-	ReviewType       string                `json:"review_type,omitempty"`
-	PatchID          string                `json:"patch_id,omitempty"`
-	OutputPrefix     string                `json:"output_prefix,omitempty"`
-	SkipReason       string                `json:"skip_reason,omitempty"`
-	Source           string                `json:"source,omitempty"`
-	ParentJobID      *int64                `json:"parent_job_id,omitempty"`
-	MinSeverity      string                `json:"min_severity,omitempty"`
-	PanelRunUUID     string                `json:"panel_run_uuid,omitempty"`
-	PanelRole        string                `json:"panel_role,omitempty"`
-	PanelName        string                `json:"panel_name,omitempty"`
-	PanelMemberName  string                `json:"panel_member_name,omitempty"`
-	PanelMemberIndex int                   `json:"panel_member_index,omitempty"`
-	TokenUsage       string                `json:"token_usage,omitempty"`
-	UUID             string                `json:"uuid,omitempty"`
-	RepoPath         string                `json:"repo_path,omitempty"`
-	RepoName         string                `json:"repo_name,omitempty"`
-	CommitSubject    string                `json:"commit_subject,omitempty"`
-	Closed           *bool                 `json:"closed,omitempty"`
-	Verdict          *string               `json:"verdict,omitempty"`
-	PanelSummary     *storage.PanelSummary `json:"panel_summary,omitempty"`
+	Readable         bool                   `json:"readable"`
+	ID               int64                  `json:"id"`
+	RepoID           int64                  `json:"repo_id"`
+	CommitID         *int64                 `json:"commit_id,omitempty"`
+	GitRef           string                 `json:"git_ref"`
+	Branch           string                 `json:"branch,omitempty"`
+	Agent            string                 `json:"agent"`
+	Model            string                 `json:"model,omitempty"`
+	Provider         string                 `json:"provider,omitempty"`
+	Reasoning        string                 `json:"reasoning,omitempty"`
+	CommandLine      string                 `json:"command_line,omitempty"`
+	JobType          string                 `json:"job_type"`
+	Status           storage.JobStatus      `json:"status"`
+	Error            string                 `json:"error,omitempty"`
+	EnqueuedAt       time.Time              `json:"enqueued_at"`
+	StartedAt        *time.Time             `json:"started_at,omitempty"`
+	FinishedAt       *time.Time             `json:"finished_at,omitempty"`
+	Prompt           string                 `json:"prompt,omitempty"`
+	RetryCount       int                    `json:"retry_count"`
+	Agentic          bool                   `json:"agentic"`
+	PromptPrebuilt   bool                   `json:"prompt_prebuilt"`
+	ReviewType       string                 `json:"review_type,omitempty"`
+	PatchID          string                 `json:"patch_id,omitempty"`
+	OutputPrefix     string                 `json:"output_prefix,omitempty"`
+	SkipReason       string                 `json:"skip_reason,omitempty"`
+	Source           string                 `json:"source,omitempty"`
+	ParentJobID      *int64                 `json:"parent_job_id,omitempty"`
+	MinSeverity      string                 `json:"min_severity,omitempty"`
+	PanelRunUUID     *uuid.UUID             `json:"panel_run_uuid,omitempty"`
+	PanelRole        string                 `json:"panel_role,omitempty"`
+	PanelName        string                 `json:"panel_name,omitempty"`
+	PanelMemberName  string                 `json:"panel_member_name,omitempty"`
+	PanelMemberIndex int                    `json:"panel_member_index,omitempty"`
+	NonVoting        bool                   `json:"non_voting,omitempty"`
+	TokenUsage       string                 `json:"token_usage,omitempty"`
+	UUID             *uuid.UUID             `json:"uuid,omitempty"`
+	RepoPath         string                 `json:"repo_path,omitempty"`
+	RepoName         string                 `json:"repo_name,omitempty"`
+	CommitSubject    string                 `json:"commit_subject,omitempty"`
+	Closed           *bool                  `json:"closed,omitempty"`
+	Verdict          *string                `json:"verdict,omitempty"`
+	PanelSummary     *storage.PanelSummary  `json:"panel_summary,omitempty"`
+	FindingCounts    *storage.FindingCounts `json:"finding_counts,omitempty"`
 }
 
 // browserTokenUsage is the numeric presentation subset of persisted token
@@ -252,18 +282,28 @@ type browserReviewResponse struct {
 	Job         *browserReviewJob `json:"job,omitempty"`
 }
 
-func projectBrowserReviewJob(job storage.ReviewJob) browserReviewJob {
+func projectBrowserReviewJob(job storage.ReviewJob, principal BrowserPrincipal) browserReviewJob {
+	commandLine := ""
+	if principal.Local {
+		commandLine = job.CommandLine
+	}
 	errorMessage := ""
 	if job.Status == storage.JobStatusFailed {
 		errorMessage = job.Error
 	}
+	displayPrompt := job.Prompt
+	if job.IsFixJob() {
+		displayPrompt = prompt.DisplayFixPlanPrompt(displayPrompt)
+	}
 	return browserReviewJob{
-		ID: job.ID, RepoID: job.RepoID, CommitID: job.CommitID,
+		Readable: job.IsReadableReview(),
+		ID:       job.ID, RepoID: job.RepoID, CommitID: job.CommitID,
 		GitRef: job.GitRef, Branch: job.Branch, Agent: job.Agent,
 		Model: job.Model, Provider: job.Provider, Reasoning: job.Reasoning,
-		JobType: job.JobType, Status: job.Status, Error: errorMessage,
-		EnqueuedAt: job.EnqueuedAt,
-		StartedAt:  job.StartedAt, FinishedAt: job.FinishedAt, Prompt: job.Prompt,
+		CommandLine: commandLine,
+		JobType:     job.JobType, Status: job.Status, Error: errorMessage,
+		EnqueuedAt: job.EnqueuedAt, StartedAt: job.StartedAt,
+		FinishedAt: job.FinishedAt, Prompt: displayPrompt,
 		RetryCount: job.RetryCount, Agentic: job.Agentic,
 		PromptPrebuilt: job.PromptPrebuilt, ReviewType: job.ReviewType,
 		PatchID: job.PatchID, OutputPrefix: job.OutputPrefix,
@@ -271,10 +311,12 @@ func projectBrowserReviewJob(job storage.ReviewJob) browserReviewJob {
 		MinSeverity: job.MinSeverity, PanelRunUUID: job.PanelRunUUID,
 		PanelRole: job.PanelRole, PanelName: job.PanelName,
 		PanelMemberName: job.PanelMemberName, PanelMemberIndex: job.PanelMemberIndex,
+		NonVoting:  job.NonVoting,
 		TokenUsage: projectBrowserTokenUsage(job.TokenUsage), UUID: job.UUID,
 		RepoPath: job.RepoPath,
 		RepoName: job.RepoName, CommitSubject: job.CommitSubject, Closed: job.Closed,
 		Verdict: job.Verdict, PanelSummary: job.PanelSummary,
+		FindingCounts: job.FindingCounts,
 	}
 }
 
@@ -299,6 +341,7 @@ func projectBrowserTokenUsage(raw string) string {
 }
 
 func serveBrowserJobs(w http.ResponseWriter, request *http.Request, core http.Handler) {
+	principal, _ := BrowserPrincipalFromContext(request.Context())
 	serveProjectedBrowserJSON(w, request, core, func(data []byte) (any, error) {
 		var source struct {
 			Jobs          []storage.ReviewJob `json:"jobs"`
@@ -312,7 +355,7 @@ func serveBrowserJobs(w http.ResponseWriter, request *http.Request, core http.Ha
 		}
 		jobs := make([]browserReviewJob, len(source.Jobs))
 		for i := range source.Jobs {
-			jobs[i] = projectBrowserReviewJob(source.Jobs[i])
+			jobs[i] = projectBrowserReviewJob(source.Jobs[i], principal)
 		}
 		return browserJobsResponse{
 			Jobs: jobs, HasMore: source.HasMore, NextCursor: source.NextCursor,
@@ -322,6 +365,7 @@ func serveBrowserJobs(w http.ResponseWriter, request *http.Request, core http.Ha
 }
 
 func serveBrowserReview(w http.ResponseWriter, request *http.Request, core http.Handler) {
+	principal, _ := BrowserPrincipalFromContext(request.Context())
 	serveProjectedBrowserJSON(w, request, core, func(data []byte) (any, error) {
 		var source *storage.Review
 		if err := json.Unmarshal(data, &source); err != nil {
@@ -336,7 +380,7 @@ func serveBrowserReview(w http.ResponseWriter, request *http.Request, core http.
 			Closed: source.Closed, VerdictBool: source.VerdictBool,
 		}
 		if source.Job != nil {
-			job := projectBrowserReviewJob(*source.Job)
+			job := projectBrowserReviewJob(*source.Job, principal)
 			projected.Job = &job
 		}
 		return projected, nil
@@ -408,6 +452,16 @@ func copyBrowserHeaders(destination, source http.Header) {
 	}
 }
 
+// For a list of origins the validated browser scheme can differ from the
+// advertised URL. The connection from the reverse proxy is always plain HTTP.
+func (p BrowserPolicy) setCookie(w http.ResponseWriter, request *http.Request, cookie *http.Cookie) {
+	if p.matchOriginHost {
+		scheme, _, _ := strings.Cut(request.Header.Get("Origin"), "://")
+		cookie.Secure = strings.EqualFold(scheme, "https")
+	}
+	http.SetCookie(w, cookie)
+}
+
 func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy BrowserPolicy, sessions *BrowserSessionManager) {
 	switch {
 	case request.Method == http.MethodPost && request.URL.Path == "/api/ui/session/login":
@@ -419,7 +473,11 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 		if !readBrowserJSON(w, request, &login) {
 			return
 		}
-		credentials, err := sessions.Login(login.Token)
+		principal := BrowserPrincipal{}
+		if sessions.authKeyLogin && policy.allowsLocalRequest(request) {
+			principal.Local = true
+		}
+		credentials, err := sessions.login(login.Token, principal)
 		if err != nil {
 			if limited, ok := errors.AsType[*WebLoginRateLimitError](err); ok {
 				seconds := max(1, int((limited.RetryAfter+time.Second-1)/time.Second))
@@ -430,7 +488,7 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 			writeBrowserError(w, http.StatusUnauthorized, "web_session_required")
 			return
 		}
-		http.SetCookie(w, sessions.Cookie(credentials.Ambient))
+		policy.setCookie(w, request, sessions.Cookie(credentials.Ambient))
 		writeBrowserCredentials(w, credentials)
 	case request.Method == http.MethodPost && request.URL.Path == "/api/ui/session/bootstrap":
 		if !browserBootstrapOriginAllowed(request, policy) {
@@ -447,10 +505,8 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 		if cookieErr == nil {
 			credentials, err = sessions.Bootstrap(cookie.Value)
 		}
-		refreshProxySession := cookieErr == nil &&
-			errors.Is(err, ErrWebSessionRequired) &&
-			policy.AllowsProxySession(request)
-		if cookieErr != nil || refreshProxySession {
+		// A missing or stale cookie gets the same session a fresh request would.
+		if errors.Is(err, ErrWebSessionRequired) {
 			switch {
 			case policy.AllowsLocalSession(request):
 				credentials, err = sessions.NewLocalSession()
@@ -483,7 +539,7 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 			return
 		}
 		sessions.Logout(ambient)
-		http.SetCookie(w, sessions.ExpiredCookie())
+		policy.setCookie(w, request, sessions.ExpiredCookie())
 		w.WriteHeader(http.StatusNoContent)
 	case request.Method == http.MethodGet && request.URL.Path == "/api/ui/session":
 		writeBrowserSessionStatus(w, request, policy, sessions)
@@ -499,6 +555,13 @@ func browserBootstrapOriginAllowed(request *http.Request, policy BrowserPolicy) 
 	}
 	if policy.ValidateOrigin(request) != nil {
 		return false
+	}
+	_, sitePresent := request.Header["Sec-Fetch-Site"]
+	_, modePresent := request.Header["Sec-Fetch-Mode"]
+	_, destPresent := request.Header["Sec-Fetch-Dest"]
+	if !sitePresent && !modePresent && !destPresent && policy.matchOriginHost && policy.authentication == "token" {
+		scheme, authority, _ := strings.Cut(request.Header.Get("Origin"), "://")
+		return strings.EqualFold(scheme, "http") && !isLoopbackAuthority(authority)
 	}
 	return request.Header.Get("Sec-Fetch-Site") == "same-origin" &&
 		request.Header.Get("Sec-Fetch-Mode") == "cors" &&
@@ -538,7 +601,7 @@ func writeBrowserCredentials(w http.ResponseWriter, credentials SessionCredentia
 
 func webSessionCapabilities(principal BrowserPrincipal) WebSessionCapabilities {
 	return WebSessionCapabilities{
-		CancelAnyJob: principal.Local, CancelReviewJob: true, RerunJob: principal.Local,
+		CancelAnyJob: principal.Local, CancelReviewJob: true, RerunJob: principal.Local, EditSettings: principal.Local,
 	}
 }
 
@@ -547,9 +610,8 @@ func readBrowserJSON(w http.ResponseWriter, request *http.Request, destination a
 		writeBrowserError(w, http.StatusUnsupportedMediaType, "invalid_request")
 		return false
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, request.Body, 64<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(destination); err != nil {
+	decoder := jsontext.NewDecoder(http.MaxBytesReader(w, request.Body, 64<<10))
+	if err := json.UnmarshalDecode(decoder, destination, json.RejectUnknownMembers(true)); err != nil {
 		writeBrowserError(w, http.StatusBadRequest, "invalid_request")
 		return false
 	}
@@ -560,7 +622,7 @@ func writeBrowserJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_ = json.MarshalWrite(w, value, responseJSONOptions)
 }
 
 func writeBrowserError(w http.ResponseWriter, status int, code string) {

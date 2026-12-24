@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"go.kenn.io/kit/atomicfile"
 
 	"go.kenn.io/roborev/internal/git"
 )
@@ -135,13 +137,12 @@ func loadPostCommitBatchState(
 	defer f.Close()
 
 	var state postCommitBatchState
-	decoder := json.NewDecoder(f)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&state); err != nil {
+	decoder := jsontext.NewDecoder(f)
+	if err := json.UnmarshalDecode(decoder, &state, json.RejectUnknownMembers(true)); err != nil {
 		return postCommitBatchState{}, true, fmt.Errorf("decode state: %w", err)
 	}
 	var extra any
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+	if err := json.UnmarshalDecode(decoder, &extra, json.RejectUnknownMembers(true)); !errors.Is(err, io.EOF) {
 		if err == nil {
 			err = fmt.Errorf("multiple JSON values")
 		}
@@ -174,9 +175,8 @@ func savePostCommitBatchState(path string, state postCommitBatchState) error {
 	tmpPath := f.Name()
 	defer os.Remove(tmpPath)
 
-	encoder := json.NewEncoder(f)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(state); err != nil {
+	encoder := jsontext.NewEncoder(f, jsontext.WithIndent("  "))
+	if err := json.MarshalEncode(encoder, state); err != nil {
 		f.Close()
 		return fmt.Errorf("encode state: %w", err)
 	}
@@ -186,7 +186,7 @@ func savePostCommitBatchState(path string, state postCommitBatchState) error {
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return fmt.Errorf("secure state: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := atomicfile.Replace(tmpPath, path); err != nil {
 		return fmt.Errorf("replace state: %w", err)
 	}
 	return nil
@@ -196,10 +196,11 @@ func planPostCommitBatch(
 	ctx context.Context,
 	root string,
 	batchSize int,
+	quietPeriod bool,
 ) postCommitBatchDecision {
 	decision := postCommitBatchDecision{Ready: true}
 	statePath, pathErr := postCommitBatchStatePath(root)
-	if batchSize < 2 {
+	if batchSize < 2 && !quietPeriod {
 		return planDisabledPostCommitBatch(ctx, root, statePath, pathErr, decision)
 	}
 
@@ -269,7 +270,7 @@ func planPostCommitBatch(
 			ctx, root, checkpoint+"^{commit}",
 		); resolveErr == nil {
 			return recoverOffChainPostCommitBatch(
-				root, branch, head, checkpoint, statePath,
+				ctx, root, branch, head, checkpoint, statePath,
 				"count first-parent commits: "+err.Error(), state,
 			)
 		}
@@ -280,12 +281,12 @@ func planPostCommitBatch(
 	}
 	if !onChain {
 		return recoverOffChainPostCommitBatch(
-			root, branch, head, checkpoint, statePath,
+			ctx, root, branch, head, checkpoint, statePath,
 			"checkpoint is not on HEAD first-parent chain", state,
 		)
 	}
 
-	decision.Ready = pending >= batchSize
+	decision.Ready = batchSize >= 2 && pending >= batchSize
 	decision.Branch = branch
 	decision.Head = head
 	decision.Checkpoint = checkpoint
@@ -557,7 +558,7 @@ func planDisabledPostCommitBatch(
 		mergeBase, err := git.GetMergeBase(root, checkpoint, head)
 		var commits []string
 		if err == nil {
-			commits, err = git.GetRangeCommits(root, mergeBase+".."+head)
+			commits, err = git.GetRangeCommitsCtx(ctx, root, mergeBase+".."+head)
 		}
 		if err != nil {
 			decision.PreserveCheckpoint = true
@@ -628,7 +629,7 @@ func planStoredPostCommitBatch(
 			ctx, root, checkpoint+"^{commit}",
 		); resolveErr == nil {
 			return recoverOffChainPostCommitBatch(
-				root, branch, head, checkpoint, statePath,
+				ctx, root, branch, head, checkpoint, statePath,
 				"count first-parent commits: "+err.Error(), state,
 			)
 		}
@@ -639,7 +640,7 @@ func planStoredPostCommitBatch(
 	}
 	if !onChain {
 		return recoverOffChainPostCommitBatch(
-			root, branch, head, checkpoint, statePath,
+			ctx, root, branch, head, checkpoint, statePath,
 			"checkpoint is not on branch first-parent chain", state,
 		)
 	}
@@ -816,19 +817,19 @@ func failOpenPostCommitBatchWithState(
 // It reviews everything from the last shared commit so pending work is never
 // silently skipped, at the cost of possibly re-reviewing rewritten commits.
 func recoverOffChainPostCommitBatch(
-	root, branch, head, checkpoint, statePath, reason string,
+	ctx context.Context, root, branch, head, checkpoint, statePath, reason string,
 	state postCommitBatchState,
 ) postCommitBatchDecision {
 	mergeBase, err := git.GetMergeBase(root, checkpoint, head)
 	var commits []string
 	if err != nil {
-		commits, err = git.GetRangeCommits(root, head)
+		commits, err = git.GetRangeCommitsCtx(ctx, root, head)
 		if err == nil && len(commits) > 0 {
 			mergeBase = commits[0] + "^"
 			reason += "; merge-base unavailable, recovering from root"
 		}
 	} else {
-		commits, err = git.GetRangeCommits(root, mergeBase+".."+head)
+		commits, err = git.GetRangeCommitsCtx(ctx, root, mergeBase+".."+head)
 	}
 	if err != nil || len(commits) == 0 {
 		if err == nil {
@@ -879,6 +880,91 @@ func advancePostCommitBatch(
 			entry.Tip = prior.Tip
 		}
 	}
+	state.Branches[decision.Branch] = entry
+	return savePostCommitBatchState(decision.statePath, state)
+}
+
+// rememberFailedPostCommit records head, the commit a failed immediate review
+// targeted on branch, as pending: a range from head's parent through head. The
+// next hook run drains that range together with its own commit, and a push
+// flushes it, so a commit the daemon could not accept still gets a review.
+// Another hook may have recorded a range for the branch first, so head merges
+// into it, keeping the earlier checkpoint and the later tip on the same
+// history. It reports whether the pending range now covers head; a range from
+// other history is left alone and does not. The caller must hold the batch
+// lock. A root commit has no parent to anchor the range. If the daemon queued
+// the commit but its reply was lost, the commit is reviewed again with the
+// next range; a redundant review is the cost of never dropping one.
+func rememberFailedPostCommit(ctx context.Context, root, branch, head string) (bool, error) {
+	checkpoint, err := git.ResolveSHACtx(ctx, root, head+"^1")
+	if err != nil {
+		return false, nil
+	}
+	statePath, err := postCommitBatchStatePath(root)
+	if err != nil {
+		return false, err
+	}
+	state, _, err := loadPostCommitBatchState(statePath)
+	if err != nil {
+		return false, err
+	}
+	entry, pending := state.Branches[branch]
+	if !pending {
+		entry = postCommitBatchEntry{Checkpoint: checkpoint, Tip: head}
+	} else {
+		// onChain reports whether from is on to's first-parent chain.
+		onChain := func(from, to string) bool {
+			_, on, err := git.FirstParentDistance(ctx, root, from, to)
+			return err == nil && on
+		}
+		merged := entry
+		if merged.Checkpoint != "" && onChain(checkpoint, merged.Checkpoint) {
+			merged.Checkpoint = checkpoint
+		}
+		if merged.Tip == "" || onChain(merged.Tip, head) {
+			merged.Tip = head
+		}
+		if (merged.Checkpoint != "" && !onChain(merged.Checkpoint, checkpoint)) ||
+			!onChain(head, merged.Tip) {
+			return false, nil
+		}
+		if merged == entry {
+			return true, nil
+		}
+		entry = merged
+	}
+	state.Branches[branch] = entry
+	if err := savePostCommitBatchState(statePath, state); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// extendPendingTip records decision.Head as the pending range's tip after the
+// daemon failed to queue that range, keeping the checkpoint. Batching already
+// records each new tip while planning, but draining a range with batching off
+// does not, so without this a push that carries the newer commits only by tag
+// or a renamed branch would flush the range through the older tip alone. A
+// recorded tip that is not an ancestor of the head belongs to other history
+// and is left alone. The caller must hold the batch lock.
+func extendPendingTip(
+	ctx context.Context, root string, decision postCommitBatchDecision,
+) error {
+	if decision.statePath == "" || decision.Branch == "" || decision.Head == "" {
+		return nil
+	}
+	state := decision.state
+	entry, ok := state.Branches[decision.Branch]
+	if !ok || entry.Tip == decision.Head {
+		return nil
+	}
+	if entry.Tip != "" {
+		_, onChain, err := git.FirstParentDistance(ctx, root, entry.Tip, decision.Head)
+		if err != nil || !onChain {
+			return err
+		}
+	}
+	entry.Tip = decision.Head
 	state.Branches[decision.Branch] = entry
 	return savePostCommitBatchState(decision.statePath, state)
 }

@@ -2,12 +2,12 @@ package daemon
 
 import (
 	"database/sql"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/google/uuid"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
@@ -67,7 +67,9 @@ func restoreExperimentPanelPlan(
 			return fmt.Errorf("frozen experiment panel plan identity does not match member %q at index %d",
 				key.name, key.index)
 		}
-		applyExperimentJobPlan(&members[i], memberPlan)
+		if err := applyExperimentJobPlan(&members[i], memberPlan); err != nil {
+			return err
+		}
 		delete(plansByMember, key)
 	}
 	if len(plansByMember) != 0 {
@@ -77,11 +79,18 @@ func restoreExperimentPanelPlan(
 		plan.Synthesis.JobType != synthesis.JobType {
 		return errors.New("frozen experiment panel synthesis identity does not match rerun")
 	}
-	applyExperimentJobPlan(synthesis, plan.Synthesis)
-	return nil
+	return applyExperimentJobPlan(synthesis, plan.Synthesis)
 }
 
-func applyExperimentJobPlan(opts *storage.EnqueueOpts, plan experimentJobPlan) {
+func applyExperimentJobPlan(opts *storage.EnqueueOpts, plan experimentJobPlan) error {
+	snapshot := plan.PanelMemberConfigJSON
+	if storage.JobTypeForEnqueue(*opts) == storage.JobTypeSynthesis {
+		var err error
+		snapshot, err = restoreSynthesisExperimentConfig(snapshot, opts.PanelMemberConfigJSON)
+		if err != nil {
+			return err
+		}
+	}
 	opts.Agent = plan.Agent
 	opts.Model = plan.Model
 	opts.Provider = plan.Provider
@@ -90,7 +99,8 @@ func applyExperimentJobPlan(opts *storage.EnqueueOpts, plan experimentJobPlan) {
 	opts.MinSeverity = plan.MinSeverity
 	opts.BackupAgent = plan.BackupAgent
 	opts.BackupModel = plan.BackupModel
-	opts.PanelMemberConfigJSON = plan.PanelMemberConfigJSON
+	opts.PanelMemberConfigJSON = snapshot
+	return nil
 }
 
 // isRerunnableStatus reports whether a job in this status may be rerun. It
@@ -111,7 +121,7 @@ func isRerunnableStatus(status storage.JobStatus) bool {
 // the synthesis row into fresh queued jobs under a new panel_run_uuid, leaving
 // the original run intact as history. EnqueuePanelRun re-blocks the new
 // synthesis until the new members finish.
-func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID string) (*RerunJobOutput, error) {
+func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*RerunJobOutput, error) {
 	// Require the same terminal states as ReenqueueJob so a queued/running
 	// synthesis cannot be rerun into a second active run alongside the original.
 	if !isRerunnableStatus(job.Status) {
@@ -122,7 +132,10 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID string) (*Rerun
 			"panel rerun worktree path is stale or invalid",
 		)
 	}
-	members, err := s.db.GetPanelMembers(job.PanelRunUUID)
+	if job.PanelRunUUID == nil {
+		return nil, huma.Error400BadRequest("job is not part of a panel run")
+	}
+	members, err := s.db.GetPanelMembers(*job.PanelRunUUID)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("load panel members: %v", err))
@@ -147,13 +160,15 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID string) (*Rerun
 			)
 		}
 	}
+	// A split member reruns as the configured member, not as its parts.
+	members = configuredPanelMembers(members)
 	source, err := s.panelRerunSource(job)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("resolve panel rerun source: %v", err))
 	}
 
-	runUUID := uuid.NewString()
+	runUUID := uuid.New()
 	memberOpts := make([]storage.EnqueueOpts, len(members))
 	for i := range members {
 		diff, diffErr := s.db.GetJobDiffContent(members[i].ID)
@@ -167,6 +182,9 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID string) (*Rerun
 				fmt.Sprintf("load member dirty files: %v", filesErr))
 		}
 		memberOpts[i] = panelRerunMemberOpts(members[i], runUUID, diff, dirtyFiles, source)
+		if err := restoreSuppliedPanelExecution(&memberOpts[i], &members[i]); err != nil {
+			return nil, huma.Error500InternalServerError("restore supplied member settings", err)
+		}
 	}
 
 	synthDiff, err := s.db.GetJobDiffContent(job.ID)
@@ -180,7 +198,14 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID string) (*Rerun
 			fmt.Sprintf("load synthesis dirty files: %v", err))
 	}
 	synthOpts := panelRerunSynthesisOpts(job, runUUID, synthDiff, synthDirtyFiles, source)
-	synthOpts.Experiment, err = s.db.GetExperimentAssignmentInputForJobUUID(job.UUID)
+	if err := restoreSuppliedPanelExecution(&synthOpts, job); err != nil {
+		return nil, huma.Error500InternalServerError("restore supplied synthesis settings", err)
+	}
+	jobUUID := uuid.Nil()
+	if job.UUID != nil {
+		jobUUID = *job.UUID
+	}
+	synthOpts.Experiment, err = s.db.GetExperimentAssignmentInputForJobUUID(jobUUID)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("load panel experiment assignment: %v", err))
@@ -192,6 +217,9 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID string) (*Rerun
 
 	_, synthJob, replayed, err := s.db.EnqueuePanelRerun(memberOpts, synthOpts, requestID, job.ID)
 	if err != nil {
+		if errors.Is(err, storage.ErrCIPanelActive) || errors.Is(err, storage.ErrCIPanelTargetMissing) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("enqueue rerun panel: %v", err))
 	}
@@ -216,7 +244,10 @@ func (s *Server) panelRerunSource(job *storage.ReviewJob) (string, error) {
 	if job.Source != "" {
 		return job.Source, nil
 	}
-	if _, err := s.db.GetCIPanelByRunUUID(job.PanelRunUUID); err != nil {
+	if job.PanelRunUUID == nil {
+		return "", nil
+	}
+	if _, err := s.db.GetCIPanelByRunUUID(*job.PanelRunUUID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
 		}
@@ -228,16 +259,16 @@ func (s *Server) panelRerunSource(job *storage.ReviewJob) (string, error) {
 // panelRerunMemberOpts clones one member job into fresh EnqueueOpts for a new
 // run. It copies the full frozen target (commit/diff/patch/severity/worktree),
 // the resolved agent/model/provider/reasoning/review_type, the stored Prompt
-// only for prompt-native job types, and the member's panel identity
+// for prompt-native jobs and supplied reviews, and the member's panel identity
 // (name/index/config), reassigning only the run UUID. Review/range/dirty prompts
-// are rebuilt by the worker so reruns do not reuse stale prebuilt prompts. diff
+// without supplied inputs are rebuilt by the worker. diff
 // is the member's stored dirty diff (empty for commit/range targets).
-func panelRerunMemberOpts(m storage.ReviewJob, runUUID, diff string, dirtyFiles []string, source string) storage.EnqueueOpts {
+func panelRerunMemberOpts(m storage.ReviewJob, runUUID uuid.UUID, diff string, dirtyFiles []string, source string) storage.EnqueueOpts {
 	prompt := ""
-	if m.UsesStoredPrompt() {
+	if m.UsesStoredPrompt() || m.Source == storage.JobSourceReviewPrompt {
 		prompt = m.Prompt
 	}
-	return storage.EnqueueOpts{
+	opts := storage.EnqueueOpts{
 		RepoID:                m.RepoID,
 		CommitID:              m.CommitIDValue(),
 		GitRef:                m.GitRef,
@@ -254,7 +285,7 @@ func panelRerunMemberOpts(m storage.ReviewJob, runUUID, diff string, dirtyFiles 
 		DiffContent:           diff,
 		DirtyFiles:            dirtyFiles,
 		Prompt:                prompt,
-		PromptPrebuilt:        false,
+		PromptPrebuilt:        m.Source == storage.JobSourceReviewPrompt,
 		Source:                source,
 		OutputPrefix:          m.OutputPrefix,
 		Agentic:               m.Agentic,
@@ -263,20 +294,23 @@ func panelRerunMemberOpts(m storage.ReviewJob, runUUID, diff string, dirtyFiles 
 		MinSeverity:           m.MinSeverity,
 		BackupAgent:           m.BackupAgent,
 		BackupModel:           m.BackupModel,
-		PanelRunUUID:          runUUID,
+		PanelRunUUID:          &runUUID,
 		PanelRole:             storage.PanelRoleMember,
 		PanelName:             m.PanelName,
 		PanelMemberName:       m.PanelMemberName,
 		PanelMemberIndex:      m.PanelMemberIndex,
 		PanelMemberConfigJSON: m.PanelMemberConfigJSON,
+		NonVoting:             m.NonVoting,
 	}
+	restoreFallbackPrimary(&opts, jobFallbacks(&m))
+	return opts
 }
 
 // panelRerunSynthesisOpts clones the synthesis parent into fresh EnqueueOpts for
 // a new run. EnqueuePanelRun re-enforces JobType=synthesis, role=synthesis, and
 // ClaimBlocked, but they are set here too so the opts are self-describing.
-func panelRerunSynthesisOpts(job *storage.ReviewJob, runUUID, diff string, dirtyFiles []string, source string) storage.EnqueueOpts {
-	return storage.EnqueueOpts{
+func panelRerunSynthesisOpts(job *storage.ReviewJob, runUUID uuid.UUID, diff string, dirtyFiles []string, source string) storage.EnqueueOpts {
+	opts := storage.EnqueueOpts{
 		RepoID:                job.RepoID,
 		CommitID:              job.CommitIDValue(),
 		GitRef:                job.GitRef,
@@ -300,10 +334,27 @@ func panelRerunSynthesisOpts(job *storage.ReviewJob, runUUID, diff string, dirty
 		MinSeverity:           job.MinSeverity,
 		BackupAgent:           job.BackupAgent,
 		BackupModel:           job.BackupModel,
-		PanelRunUUID:          runUUID,
+		PanelRunUUID:          &runUUID,
 		PanelRole:             storage.PanelRoleSynthesis,
 		PanelName:             job.PanelName,
 		PanelMemberConfigJSON: job.PanelMemberConfigJSON,
+		CheckLogLabel:         job.CheckLogLabel,
 		ClaimBlocked:          true,
 	}
+	restoreFallbackPrimary(&opts, jobFallbacks(job))
+	return opts
+}
+
+func restoreFallbackPrimary(opts *storage.EnqueueOpts, s fallbackSnapshot) {
+	if s.Progress == nil {
+		return
+	}
+	primary := s.Progress.Primary
+	s.Progress = nil
+	raw, err := s.encode()
+	if err != nil {
+		return
+	}
+	opts.Agent, opts.Model, opts.Provider = primary.Agent, primary.Model, primary.Provider
+	opts.PanelMemberConfigJSON = raw
 }

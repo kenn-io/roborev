@@ -9,7 +9,6 @@ const (
 	develVersion    = "(devel)"
 	settingRevision = "vcs.revision"
 	settingModified = "vcs.modified"
-	settingVCSTime  = "vcs.time"
 	shortHashLen    = 7
 	dirtySuffix     = "-dirty"
 )
@@ -20,6 +19,12 @@ var readBuildInfo = debug.ReadBuildInfo
 // otherwise falls back to git commit hash from VCS info.
 // For dev builds with git describe version, use: make install
 var Version = defaultVersion
+
+// Distribution names the channel that delivered this binary. Package builds
+// set it via -ldflags to their package manager, such as "homebrew", and do
+// not replace themselves. Official direct downloads use "kenn" and, like an
+// empty value for source builds, may replace themselves.
+var Distribution string
 
 func init() {
 	// If Version was set via ldflags, use it
@@ -58,21 +63,6 @@ func getVersionFromVCS() string {
 	}
 
 	return revision
-}
-
-// Full returns the full version string with additional build info
-func Full() string {
-	info, ok := readBuildInfo()
-	if !ok {
-		return Version
-	}
-
-	vcsTime := buildSetting(info, settingVCSTime)
-	if vcsTime == "" {
-		return Version
-	}
-
-	return Version + " " + vcsTime
 }
 
 func buildSetting(info *debug.BuildInfo, key string) string {

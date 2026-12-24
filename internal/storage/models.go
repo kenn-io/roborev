@@ -1,21 +1,25 @@
 package storage
 
 import (
+	"encoding/json/v2"
+	"slices"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/internal/structuredreview"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 type Repo struct {
-	ID        int64     `json:"id"`
-	RootPath  string    `json:"root_path"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
-	Identity  string    `json:"identity,omitempty"` // Unique identity for sync (git remote URL, .roborev-id, or local path)
+	ID             int64     `json:"id"`
+	RootPath       string    `json:"root_path"`
+	Name           string    `json:"name"`
+	CreatedAt      time.Time `json:"created_at"`
+	IdentitySource string    `json:"-"`
+	Identity       string    `json:"identity,omitempty"` // Unique identity for sync (git remote URL, .roborev-id, or local path)
 }
 
 type Commit struct {
@@ -41,18 +45,40 @@ const (
 	JobStatusSkipped  JobStatus = "skipped"
 )
 
+// JobStatusNames returns every job status in lifecycle order.
+func JobStatusNames() []string {
+	return []string{
+		string(JobStatusQueued), string(JobStatusRunning), string(JobStatusDone), string(JobStatusFailed),
+		string(JobStatusCanceled), string(JobStatusApplied), string(JobStatusRebased), string(JobStatusSkipped),
+	}
+}
+
+// Valid reports whether s is a known job status.
+func (s JobStatus) Valid() bool {
+	return slices.Contains(JobStatusNames(), string(s))
+}
+
 // JobType classifies what kind of work a review job represents.
 const (
-	JobTypeReview    = "review"    // Single commit review
-	JobTypeRange     = "range"     // Commit range review
-	JobTypeDirty     = "dirty"     // Uncommitted changes review
-	JobTypeTask      = "task"      // Run/analyze/design/custom prompt
-	JobTypeInsights  = "insights"  // Historical review insights analysis
-	JobTypeCompact   = "compact"   // Consolidated review verification
-	JobTypeFix       = "fix"       // Background fix using worktree
-	JobTypeClassify  = "classify"  // Routing classifier that decides whether to enqueue a design review
-	JobTypeSynthesis = "synthesis" // Panel synthesis job: produces the canonical review from member reviews
+	JobTypeReview     = "review"      // Single commit review
+	JobTypeGoalReview = "goal_review" // Superpowers intent and open Kata graph review
+	JobTypeRange      = "range"       // Commit range review
+	JobTypeDirty      = "dirty"       // Uncommitted changes review
+	JobTypeTask       = "task"        // Run/analyze/design/custom prompt
+	JobTypeInsights   = "insights"    // Historical review insights analysis
+	JobTypeCompact    = "compact"     // Consolidated review verification
+	JobTypeFix        = "fix"         // Background fix using worktree
+	JobTypeClassify   = "classify"    // Routing classifier that decides whether to enqueue a design review
+	JobTypeSynthesis  = "synthesis"   // Panel synthesis job: produces the canonical review from member reviews
 )
+
+// JobTypeNames returns every job type.
+func JobTypeNames() []string {
+	return []string{
+		JobTypeReview, JobTypeGoalReview, JobTypeRange, JobTypeDirty, JobTypeTask,
+		JobTypeInsights, JobTypeCompact, JobTypeFix, JobTypeClassify, JobTypeSynthesis,
+	}
+}
 
 // Panel roles classify a review_jobs row within a panel run. These values
 // must equal the bare string literals used in the panel SQL predicates.
@@ -63,20 +89,28 @@ const (
 
 // Job source values identify daemon-created automation rows.
 const (
-	JobSourceAutoDesign = "auto_design"
-	JobSourceCI         = "ci"
-	JobSourcePostCommit = "post_commit"
+	JobSourceScheduled    = "scheduled"
+	JobSourceRebuttal     = "rebuttal"
+	JobSourceAutoDesign   = "auto_design"
+	JobSourceCI           = "ci"
+	JobSourceCIBranch     = "ci_branch"
+	JobSourceReviewPrompt = "review_prompt"
+	JobSourcePostCommit   = "post_commit"
 )
 
 type ReviewJob struct {
+	WebURL              string     `json:"web_url,omitempty"`              // Response-only browser link; not persisted.
+	OriginalReviewUUID  *uuid.UUID `json:"original_review_uuid,omitempty"` // Response-only rebuttal version token.
 	ID                  int64      `json:"id"`
 	RepoID              int64      `json:"repo_id"`
 	CommitID            *int64     `json:"commit_id,omitempty"`  // nil for ranges
 	GitRef              string     `json:"git_ref"`              // SHA or "start..end" for ranges
 	Branch              string     `json:"branch,omitempty"`     // Branch name at time of job creation
+	CheckLogLabel       string     `json:"-"`                    // Local checker log grouping
 	CIBaseBranch        string     `json:"-"`                    // PR base branch for CI jobs; daemon-internal, used only for event/hook branch matching
 	SessionID           string     `json:"session_id,omitempty"` // Reused prior session or captured current session ID
-	ResumeSourceJobUUID string     `json:"resume_source_job_uuid,omitempty"`
+	SessionCLI          string     `json:"-"`                    // CLI that created the Gemini-compatible session ID
+	ResumeSourceJobUUID *uuid.UUID `json:"resume_source_job_uuid,omitempty"`
 	Agent               string     `json:"agent"`
 	Model               string     `json:"model,omitempty"`              // Effective model for this run (for opencode: provider/model format)
 	Provider            string     `json:"provider,omitempty"`           // Effective provider for this run (e.g., anthropic, openai)
@@ -93,13 +127,17 @@ type ReviewJob struct {
 	Error               string     `json:"error,omitempty"`
 	Prompt              string     `json:"prompt,omitempty"`
 	RetryCount          int        `json:"retry_count"`
-	DiffContent         *string    `json:"diff_content,omitempty"`  // For dirty reviews (uncommitted changes)
-	DirtyFiles          []string   `json:"dirty_files,omitempty"`   // Unfiltered dirty file names for prompt metadata
-	Agentic             bool       `json:"agentic"`                 // Enable agentic mode (allow file edits)
-	PromptPrebuilt      bool       `json:"prompt_prebuilt"`         // Prompt was set at enqueue time and should be used as-is
+	DiffContent         *string    `json:"diff_content,omitempty"` // For dirty reviews (uncommitted changes)
+	DirtyFiles          []string   `json:"dirty_files,omitempty"`  // Unfiltered dirty file names for prompt metadata
+	Agentic             bool       `json:"agentic"`                // Enable agentic mode (allow file edits)
+	PromptPrebuilt      bool       `json:"prompt_prebuilt"`        // Prompt was set at enqueue time and should be used as-is
+	RubricSHA256        *string    `json:"rubric_sha256,omitempty"`
 	ReviewType          string     `json:"review_type,omitempty"`   // Review type (e.g., "security") - changes system prompt
 	PatchID             string     `json:"patch_id,omitempty"`      // Stable patch-id for rebase tracking
 	OutputPrefix        string     `json:"output_prefix,omitempty"` // Prefix to prepend to review output
+	AnalysisType        string     `json:"analysis_type,omitempty"`
+	AnalysisFiles       []string   `json:"analysis_files,omitempty"`
+	AnalysisCommitSHA   string     `json:"analysis_commit_sha,omitempty"`
 	SkipReason          string     `json:"skip_reason,omitempty"`   // Reason a design review was skipped (status=skipped only)
 	Source              string     `json:"source,omitempty"`        // Automation source; empty for explicit/user rows
 	ParentJobID         *int64     `json:"parent_job_id,omitempty"` // Job being fixed (for fix jobs)
@@ -113,17 +151,18 @@ type ReviewJob struct {
 	BackupModel string `json:"backup_model,omitempty"`
 	// Panel relation (subagent review panels). Synced columns group member
 	// + synthesis jobs of one panel run; ClaimBlocked is local-only.
-	PanelRunUUID          string `json:"panel_run_uuid,omitempty"`
-	PanelRole             string `json:"panel_role,omitempty"` // "" (non-panel), "member", or "synthesis"
-	PanelName             string `json:"panel_name,omitempty"`
-	PanelMemberName       string `json:"panel_member_name,omitempty"`
-	PanelMemberIndex      int    `json:"panel_member_index,omitempty"`
-	PanelMemberConfigJSON string `json:"panel_member_config_json,omitempty"`
-	ClaimBlocked          bool   `json:"claim_blocked,omitempty"` // local-only scheduling gate
-	TokenUsage            string `json:"token_usage,omitempty"`   // JSON blob from agentsview (token consumption)
+	PanelRunUUID          *uuid.UUID `json:"panel_run_uuid,omitempty"`
+	PanelRole             string     `json:"panel_role,omitempty"` // "" (non-panel), "member", or "synthesis"
+	PanelName             string     `json:"panel_name,omitempty"`
+	PanelMemberName       string     `json:"panel_member_name,omitempty"`
+	PanelMemberIndex      int        `json:"panel_member_index,omitempty"`
+	PanelMemberConfigJSON string     `json:"panel_member_config_json,omitempty"`
+	NonVoting             bool       `json:"non_voting,omitempty"`    // Advisory panel member: excluded from synthesis and verdict
+	ClaimBlocked          bool       `json:"claim_blocked,omitempty"` // local-only scheduling gate
+	TokenUsage            string     `json:"token_usage,omitempty"`   // JSON blob from agentsview (token consumption)
 	// Sync fields
-	UUID            string     `json:"uuid,omitempty"`              // Globally unique identifier for sync
-	SourceMachineID string     `json:"source_machine_id,omitempty"` // Machine that created this job
+	UUID            *uuid.UUID `json:"uuid,omitempty"`              // Globally unique identifier for sync
+	SourceMachineID *uuid.UUID `json:"source_machine_id,omitempty"` // Machine that owns the current attempt
 	UpdatedAt       *time.Time `json:"updated_at,omitempty"`        // Last modification time
 	SyncedAt        *time.Time `json:"synced_at,omitempty"`         // Last sync time
 
@@ -136,8 +175,9 @@ type ReviewJob struct {
 	// PanelSummary is the member breakdown for a synthesis (parent) row,
 	// attached by the listing handler for collapsed panel display. Nil for
 	// non-panel jobs and member rows.
-	PanelSummary *PanelSummary          `json:"panel_summary,omitempty"`
-	Experiments  []ExperimentAssignment `json:"experiments,omitempty"`
+	PanelSummary  *PanelSummary          `json:"panel_summary,omitempty"`
+	FindingCounts *FindingCounts         `json:"finding_counts,omitempty"`
+	Experiments   []ExperimentAssignment `json:"experiments,omitempty"`
 	// FrozenExperimentPlan is loaded only while a worker executes this job.
 	// The assignment JSON remains the persisted source of truth.
 	FrozenExperimentPlan *ExperimentAssignmentInput `json:"-"`
@@ -146,6 +186,15 @@ type ReviewJob struct {
 	// session-reuse candidate validation. Dirty jobs keep GitRef="dirty" and
 	// carry their base HEAD through this field.
 	ReusableSessionTarget string `json:"-"`
+
+	// SortKey holds the values ListJobs ordered this row by, before its ID.
+	// A caller resumes the listing after the last row with JobSortPosition.
+	SortKey []any `json:"-"`
+
+	BudgetRoutingLocked       bool   `json:"-"` // Local retry/failover scheduling guard
+	BudgetOriginalAgent       string `json:"-"` // Pre-budget choice restored on manual rerun
+	BudgetOriginalBackupAgent string `json:"-"`
+	BudgetOriginalBackupModel string `json:"-"`
 }
 
 // HookBranch returns the branch used for event and hook matching. CI jobs use
@@ -158,11 +207,11 @@ func (j ReviewJob) HookBranch() string {
 }
 
 // IsCIReview returns true if this job was enqueued by the CI poller:
-// CI jobs are tagged Source=ci by CreateCIPanelRun and record the PR base
-// branch. Either marker counts so older rows without ci_base_branch are
-// still recognized as CI.
+// PR jobs are tagged Source=ci by CreateCIPanelRun and record the PR base
+// branch; default-branch commit jobs use Source=ci_branch. Any marker counts
+// so older rows without ci_base_branch are still recognized as CI.
 func (j ReviewJob) IsCIReview() bool {
-	return j.Source == JobSourceCI || j.CIBaseBranch != ""
+	return j.Source == JobSourceCI || j.Source == JobSourceCIBranch || j.CIBaseBranch != ""
 }
 
 // IsDirtyJob returns true if this is a dirty review (uncommitted changes).
@@ -209,23 +258,23 @@ func (j ReviewJob) IsTaskJob() bool {
 }
 
 // UsesStoredPrompt returns true if this job type uses a pre-stored prompt
-// (task, insights, compact, or fix). These job types have prompts built at enqueue
-// time, not constructed by the worker from git data.
+// (goal review, task, insights, compact, or fix). These jobs capture their prompt
+// at enqueue time instead of constructing it from Git data in the worker.
 func (j ReviewJob) UsesStoredPrompt() bool {
-	return j.JobType == JobTypeTask ||
+	return j.IsGoalReviewJob() || j.JobType == JobTypeTask ||
 		j.JobType == JobTypeInsights ||
 		j.JobType == JobTypeCompact ||
 		j.JobType == JobTypeFix
 }
 
-// IsReviewJob returns true if this is an actual code review
-// (single commit, range, or dirty) rather than a task, insights,
-// compact, or fix job. The legacy fallback uses positive review
+// IsReviewJob returns true for code reviews (single commit, range, or dirty)
+// and goal reviews, rather than task, insights, compact, or fix jobs.
+// The legacy fallback uses positive review
 // signals (CommitID, dirty ref, range ref) to avoid misclassifying
 // old stored-prompt jobs that happen to have a GitRef.
 func (j ReviewJob) IsReviewJob() bool {
 	if j.JobType != "" {
-		return j.JobType == JobTypeReview ||
+		return j.IsGoalReviewJob() || j.JobType == JobTypeReview ||
 			j.JobType == JobTypeRange ||
 			j.JobType == JobTypeDirty
 	}
@@ -243,6 +292,16 @@ func (j ReviewJob) IsReviewJob() bool {
 	return false
 }
 
+// IsReadableReview reports whether this job produces review findings for a reader.
+func (j ReviewJob) IsReadableReview() bool {
+	return j.IsReviewJob() || j.IsSynthesisJob() || j.JobType == JobTypeCompact
+}
+
+// IsGoalReviewJob reports whether this job reviews intent artifacts and Kata.
+func (j ReviewJob) IsGoalReviewJob() bool {
+	return j.JobType == JobTypeGoalReview
+}
+
 // IsFixJob returns true if this is a background fix job.
 func (j ReviewJob) IsFixJob() bool {
 	return j.JobType == JobTypeFix
@@ -255,6 +314,13 @@ func (j ReviewJob) IsFixJob() bool {
 func (j ReviewJob) IsSynthesisJob() bool {
 	return j.JobType == JobTypeSynthesis
 }
+
+// NonVotingBanner opens every non-voting member review so a reader sees at
+// once that the result is advisory and did not shape the panel verdict. It is
+// composed when the review is loaded, from the job's synced non_voting column,
+// so it renders the same on every machine.
+const NonVotingBanner = "> **Non-voting reviewer.** This review is advisory only: " +
+	"it was excluded from panel synthesis and did not affect the verdict.\n\n"
 
 // LegacyCommentLookupTarget returns the legacy commit-comment lookup key for
 // this job. Only single-commit review rows are eligible: dirty jobs may carry a
@@ -303,6 +369,7 @@ func (StructuredOutput) Schema(huma.Registry) *huma.Schema {
 }
 
 type Review struct {
+	WebURL    string    `json:"web_url,omitempty"` // Response-only browser link; not persisted.
 	ID        int64     `json:"id"`
 	JobID     int64     `json:"job_id"`
 	Agent     string    `json:"agent"`
@@ -312,17 +379,38 @@ type Review struct {
 	Closed    bool      `json:"closed"`
 
 	// Sync fields
-	UUID               string     `json:"uuid,omitempty"`                  // Globally unique identifier for sync
+	UUID               *uuid.UUID `json:"uuid,omitempty"`                  // Globally unique identifier for sync
 	UpdatedAt          *time.Time `json:"updated_at,omitempty"`            // Last modification time
-	UpdatedByMachineID string     `json:"updated_by_machine_id,omitempty"` // Machine that last modified this review
+	UpdatedByMachineID *uuid.UUID `json:"updated_by_machine_id,omitempty"` // Machine that last modified this review
 	SyncedAt           *time.Time `json:"synced_at,omitempty"`             // Last sync time
 
 	// Stored verdict: 1=pass, 0=fail, NULL=legacy (not yet backfilled)
-	VerdictBool      *int             `json:"verdict_bool,omitempty"`
-	StructuredOutput StructuredOutput `json:"structured_output,omitempty"`
+	VerdictBool      *int                `json:"verdict_bool,omitempty"`
+	StructuredOutput StructuredOutput    `json:"structured_output,omitempty"`
+	FileCoverage     *ReviewFileCoverage `json:"file_coverage,omitempty"`
 
 	// Joined fields
 	Job *ReviewJob `json:"job,omitempty"`
+}
+
+// FoldedOutput returns a compact display without changing the stored review.
+func (r Review) FoldedOutput() (string, bool) {
+	if r.Job == nil || r.StructuredOutput == nil {
+		return r.Output, false
+	}
+	raw, err := json.Marshal(r.StructuredOutput)
+	if err != nil {
+		return r.Output, false
+	}
+	doc, err := structuredreview.Decode(raw)
+	if err != nil {
+		return r.Output, false
+	}
+	full, folded := doc.Markdown(r.Job.MinSeverity), doc.FoldedMarkdown(r.Job.MinSeverity)
+	if full == folded || !strings.HasSuffix(r.Output, full) {
+		return r.Output, false
+	}
+	return strings.TrimSuffix(r.Output, full) + folded, true
 }
 
 type Response struct {
@@ -335,9 +423,72 @@ type Response struct {
 	CreatedAt time.Time `json:"created_at"`
 
 	// Sync fields
-	UUID            string     `json:"uuid,omitempty"`              // Globally unique identifier for sync
-	SourceMachineID string     `json:"source_machine_id,omitempty"` // Machine that created this response
+	UUID            *uuid.UUID `json:"uuid,omitempty"`              // Globally unique identifier for sync
+	SourceMachineID *uuid.UUID `json:"source_machine_id,omitempty"` // Machine that created this response
 	SyncedAt        *time.Time `json:"synced_at,omitempty"`         // Last sync time
+}
+
+// CompareResponses orders responses by creation time and stable sync identity,
+// falling back to the database-local ID only when UUIDs do not distinguish them.
+func CompareResponses(left Response, right Response) int {
+	if comparison := left.CreatedAt.Compare(right.CreatedAt); comparison != 0 {
+		return comparison
+	}
+	leftHasUUID := left.UUID != nil
+	rightHasUUID := right.UUID != nil
+	if leftHasUUID != rightHasUUID {
+		if leftHasUUID {
+			return -1
+		}
+		return 1
+	}
+	if leftHasUUID {
+		if comparison := strings.Compare(left.UUID.String(), right.UUID.String()); comparison != 0 {
+			return comparison
+		}
+	}
+	if left.ID < right.ID {
+		return -1
+	}
+	if left.ID > right.ID {
+		return 1
+	}
+	return 0
+}
+
+// SearchReviewSource is the allowlisted canonical data used to derive one
+// review search document. It deliberately excludes prompts, diffs, patches,
+// logs, paths, remote identities, and token data.
+type SearchReviewSource struct {
+	ReviewID int64
+	JobID    int64
+	RepoID   int64
+
+	ReviewUUID string
+	JobUUID    string
+
+	RepoName string
+	Branch   string
+
+	GitRef    string
+	CommitSHA string
+
+	CommitSubject string
+
+	ReviewType string
+	PanelRole  string
+
+	PanelRunUUID string
+
+	Agent   string
+	Verdict string
+
+	Closed     bool
+	FinishedAt time.Time
+
+	Output           string
+	StructuredOutput StructuredOutput
+	Responses        []Response
 }
 
 // AutoDesignStatus carries per-outcome counters for the automatic
@@ -371,11 +522,27 @@ type DaemonStatus struct {
 	UpdateDrainExpiresAt string            `json:"update_drain_expires_at,omitempty"`
 	Network              string            `json:"network,omitempty"`
 	Address              string            `json:"address,omitempty"`
-	Port                 int               `json:"port,omitempty"`
-	MachineID            string            `json:"machine_id,omitempty"`            // Local machine ID for remote job detection
+	Port                 int               `json:"port,omitempty,omitzero"`
+	MachineID            *uuid.UUID        `json:"machine_id,omitempty"`            // Local machine ID for remote job detection
 	ConfigReloadedAt     string            `json:"config_reloaded_at,omitempty"`    // Last config reload timestamp (RFC3339Nano)
 	ConfigReloadCounter  uint64            `json:"config_reload_counter,omitempty"` // Monotonic reload counter (for sub-second detection)
 	WebCapabilities      []string          `json:"web_capabilities"`
+	// ReviewAgentsAvailable reports whether a manual review can run.
+	ReviewAgentsAvailable bool `json:"review_agents_available"`
+	// AutomaticReviewAgentsAvailable reports whether an automatic (post-commit)
+	// review can run for eligible repositories, or with the global config when
+	// none exist.
+	AutomaticReviewAgentsAvailable bool `json:"automatic_review_agents_available"`
+	// ReviewAgentsChecking is set while the first agent check is running, when
+	// neither kind of review is known to run or to be blocked.
+	ReviewAgentsChecking bool `json:"review_agents_checking,omitempty"`
+	// ReviewAgentSignIn is the instruction for signing in when a signed-out
+	// review agent keeps manual reviews from running.
+	ReviewAgentSignIn string `json:"review_agent_sign_in,omitempty"`
+	// AutomaticReviewAgent names the single agent selected for automatic reviews.
+	AutomaticReviewAgent string `json:"automatic_review_agent,omitempty"`
+	// AutomaticReviewAgentSignIn is the same for automatic reviews.
+	AutomaticReviewAgentSignIn string `json:"automatic_review_agent_sign_in,omitempty"`
 
 	AutoDesign *AutoDesignStatus `json:"auto_design,omitempty"` // Auto design review counters; nil when disabled everywhere
 }
@@ -383,18 +550,49 @@ type DaemonStatus struct {
 // HealthStatus represents the overall daemon health
 type HealthStatus struct {
 	Healthy      bool              `json:"healthy"`
+	Ready        bool              `json:"ready" doc:"Daemon can process work; CI review failures remain unhealthy while recovery runs"`
 	Uptime       string            `json:"uptime"`
 	Version      string            `json:"version"`
 	Components   []ComponentHealth `json:"components"`
 	RecentErrors []ErrorEntry      `json:"recent_errors"`
 	ErrorCount   int               `json:"error_count_24h"`
+	Search       *SearchHealth     `json:"search,omitempty"`
+}
+
+// SearchHealth is a compact, sanitized snapshot of search reconciliation.
+type SearchHealth struct {
+	Credential           string     `json:"credential,omitempty" enum:"missing,rejected,ok" doc:"Embedding credential availability; ok means a key resolved, not provider acceptance"`
+	CredentialSource     string     `json:"credential_source,omitempty" doc:"Credential source (inline, env:NAME, or file:path), never its value"`
+	CredentialReason     string     `json:"credential_reason,omitempty" doc:"Sanitized reason semantic search is unavailable because of credentials"`
+	Indexed              int64      `json:"indexed"`
+	MirrorComplete       bool       `json:"mirror_complete"`
+	MirrorBacklog        *int64     `json:"mirror_backlog,omitempty"`
+	EmbeddingsConfigured bool       `json:"embeddings_configured"`
+	Embedded             int64      `json:"embedded"`
+	Skipped              int64      `json:"skipped"`
+	EmbeddingBacklog     int64      `json:"embedding_backlog"`
+	VectorState          string     `json:"vector_state"`
+	ActiveGeneration     string     `json:"active_generation,omitempty"`
+	LastSuccessAt        *time.Time `json:"last_success_at,omitempty"`
+	LastProgressAt       *time.Time `json:"last_progress_at,omitempty"`
+	RatePerSecond        *float64   `json:"rate_per_second,omitempty"`
+	ETASeconds           *int64     `json:"eta_seconds,omitempty"`
+	LastError            string     `json:"last_error,omitempty"`
+	LastErrorStatus      int        `json:"last_error_status,omitempty"`
 }
 
 // ComponentHealth represents the health of a single component
 type ComponentHealth struct {
-	Name    string `json:"name"`
-	Healthy bool   `json:"healthy"`
-	Message string `json:"message,omitempty"`
+	Name     string             `json:"name"`
+	Healthy  bool               `json:"healthy"`
+	Message  string             `json:"message,omitempty"`
+	Recovery *ComponentRecovery `json:"recovery,omitempty"`
+}
+
+// ComponentRecovery describes current retry work, not a successful health check.
+type ComponentRecovery struct {
+	ObservedAt time.Time `json:"observed_at"`
+	Deadline   time.Time `json:"deadline"`
 }
 
 // ErrorEntry represents a single error log entry (mirrors daemon.ErrorEntry for API)
@@ -404,4 +602,13 @@ type ErrorEntry struct {
 	Component string    `json:"component"`
 	Message   string    `json:"message"`
 	JobID     int64     `json:"job_id,omitempty"`
+}
+
+// RubricID formats the review type and digest prefix for display. It returns
+// empty unless the digest is 64 lowercase hex characters, the SHA-256 form.
+func RubricID(reviewType string, digest *string) string {
+	if digest == nil || len(*digest) != 64 || strings.Trim(*digest, "0123456789abcdef") != "" || reviewType == "" {
+		return ""
+	}
+	return reviewType + "@" + (*digest)[:16]
 }

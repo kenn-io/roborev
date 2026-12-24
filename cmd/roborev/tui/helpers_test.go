@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,25 +12,70 @@ import (
 	"charm.land/glamour/v2/styles"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
+	"github.com/rivo/uniseg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/tui/helplayout"
+	"go.kenn.io/kit/tui/helprender"
 
 	"go.kenn.io/roborev/internal/storage"
 )
 
-var testANSIRegex = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+func TestRenderMarkdownLinesPreservesAngleBrackets(t *testing.T) {
+	t.Parallel()
+	const input = `Expected <input value="**literal**">`
+	text := "Expected Array<User>, got Promise<User>. Close <div> before `</main>`.\n\nvector<std::string>\n\n" +
+		input + "\n\n<file::memory:?cache=shared> <example::path/to/resource>\n\n" +
+		"<section>Details</section>\n\n```\nList<Item>\n```\n\n<https://example.org/types>"
+	lines := renderMarkdownLines(text, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
+	got := strings.Join(lines, "\n")
+	for _, want := range []string{"Array<User>", "Promise<User>", "vector<std::string>", "<div>", "</main>", "<section>Details</section>", "List<Item>", "https://example.org/types"} {
+		assert.Contains(t, got, want)
+	}
+	assert.Contains(t, got, input)
+	assert.NotContains(t, got, "<https://")
+	assert.Contains(t, got, "file::memory:?cache=shared")
+	assert.NotContains(t, got, "<file::")
+	assert.NotContains(t, got, "<example::")
+}
 
-func stripTestANSI(s string) string {
-	return testANSIRegex.ReplaceAllString(s, "")
+func TestRenderMarkdownLinesLiteralHTML(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{
+		"<pre>\n# build step\n</pre>",
+		`Expected <input value="&lt;admin&gt;">`,
+		`Expected <input value="a\*b">`,
+	} {
+		lines := renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
+		for i := range lines {
+			lines[i] = strings.TrimSpace(lines[i])
+		}
+		assert.Contains(t, strings.Join(lines, "\n"), input)
+	}
+}
+
+func TestRenderMarkdownLinesRendersMarkdownAfterLeadingTag(t *testing.T) {
+	t.Parallel()
+	const input = "- <p> is **never** closed; call `Close`\n\n<User>\nis **required**\n\n<div> is **open**"
+	got := strings.Join(renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii), "\n")
+	for _, want := range []string{"• <p> is ", "<User>", "<div> is "} {
+		assert.Contains(t, got, want)
+	}
+	for _, raw := range []string{"`Close`", "- <p>"} {
+		assert.NotContains(t, got, raw)
+	}
+	colored := strings.Join(renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.TrueColor), "\n")
+	assert.NotContains(t, colored, "**")
 }
 
 func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
+	t.Parallel()
 	// Verify that single newlines in plain text are preserved (not collapsed into one paragraph)
 	lines := renderMarkdownLines("Line 1\nLine 2\nLine 3", 80, 80, styles.DarkStyleConfig, 2, termenv.TrueColor)
 
 	found := 0
 	for _, line := range lines {
-		trimmed := strings.TrimSpace(stripTestANSI(line))
+		trimmed := strings.TrimSpace(stripANSI(line))
 		if trimmed == "Line 1" || trimmed == "Line 2" || trimmed == "Line 3" {
 			found++
 		}
@@ -38,12 +84,14 @@ func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
 }
 
 func TestRenderMarkdownLinesFallsBackOnEmpty(t *testing.T) {
+	t.Parallel()
 	lines := renderMarkdownLines("", 80, 80, styles.DarkStyleConfig, 2, termenv.TrueColor)
 	// Should not panic and should produce some output (even if empty)
 	assert.NotNil(t, lines)
 }
 
 func TestMarkdownCacheBehavior(t *testing.T) {
+	t.Parallel()
 	baseText := "Hello\nWorld"
 	baseWidth := 80
 	baseID := int64(1)
@@ -86,7 +134,7 @@ func TestMarkdownCacheBehavior(t *testing.T) {
 			if tt.expectedMatch != "" {
 				var combined strings.Builder
 				for _, line := range lines2 {
-					combined.WriteString(stripTestANSI(line))
+					combined.WriteString(stripANSI(line))
 				}
 				assert.Contains(t, combined.String(), tt.expectedMatch)
 			}
@@ -95,6 +143,7 @@ func TestMarkdownCacheBehavior(t *testing.T) {
 }
 
 func TestMarkdownCachePromptSeparateFromReview(t *testing.T) {
+	t.Parallel()
 	c := &markdownCache{}
 
 	// Review and prompt caches are independent
@@ -108,6 +157,7 @@ func TestMarkdownCachePromptSeparateFromReview(t *testing.T) {
 }
 
 func TestRenderViewSafety_NilCache(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		view   viewKind
@@ -152,6 +202,7 @@ func TestRenderViewSafety_NilCache(t *testing.T) {
 }
 
 func TestScrollPageUpAfterPageDown(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		view viewKind
@@ -216,6 +267,7 @@ func TestScrollPageUpAfterPageDown(t *testing.T) {
 }
 
 func TestTruncateLongLinesOnlyTruncatesCodeBlocks(t *testing.T) {
+	t.Parallel()
 	longLine := "a very long line that exceeds the width by a lot and should be truncated down to size"
 	input := "short\n```\n" + longLine + "\n```\n" + longLine
 	out := truncateLongLines(input, 20, 2)
@@ -229,6 +281,7 @@ func TestTruncateLongLinesOnlyTruncatesCodeBlocks(t *testing.T) {
 }
 
 func TestTruncateLongLinesFenceEdgeCases(t *testing.T) {
+	t.Parallel()
 	longLine := strings.Repeat("x", 50)
 	tests := []struct {
 		name      string
@@ -296,6 +349,7 @@ func TestTruncateLongLinesFenceEdgeCases(t *testing.T) {
 }
 
 func TestTruncateLongLinesPreservesNewlines(t *testing.T) {
+	t.Parallel()
 	// Ensure blank lines and structure are preserved
 	input := "line1\n\n\nline4"
 	out := truncateLongLines(input, 80, 2)
@@ -303,6 +357,7 @@ func TestTruncateLongLinesPreservesNewlines(t *testing.T) {
 }
 
 func TestRenderMarkdownLinesPreservesLongProse(t *testing.T) {
+	t.Parallel()
 	// Long prose lines should be word-wrapped by glamour, not truncated.
 	// All words must appear in the rendered output.
 	longProse := "This is a very long prose line with important content that should be word-wrapped by glamour rather than truncated so that no information is lost from the rendered output"
@@ -310,7 +365,7 @@ func TestRenderMarkdownLinesPreservesLongProse(t *testing.T) {
 
 	var combined strings.Builder
 	for _, line := range lines {
-		combined.WriteString(stripTestANSI(line))
+		combined.WriteString(stripANSI(line))
 		combined.WriteByte(' ')
 	}
 	for _, word := range []string{"important", "word-wrapped", "truncated", "information", "rendered"} {
@@ -319,6 +374,7 @@ func TestRenderMarkdownLinesPreservesLongProse(t *testing.T) {
 }
 
 func TestSanitizeEscapes(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		input string
@@ -422,6 +478,7 @@ func TestSanitizeEscapes(t *testing.T) {
 }
 
 func TestRenderMarkdownLinesNoOverflow(t *testing.T) {
+	t.Parallel()
 	// A long diff line should be truncated by renderMarkdownLines, not wrapped
 	longLine := strings.Repeat("x", 200)
 	text := "Review:\n\n```\n" + longLine + "\n```\n"
@@ -429,7 +486,7 @@ func TestRenderMarkdownLinesNoOverflow(t *testing.T) {
 	lines := renderMarkdownLines(text, width, width, styles.DarkStyleConfig, 2, termenv.TrueColor)
 
 	for i, line := range lines {
-		stripped := stripTestANSI(line)
+		stripped := stripANSI(line)
 		if len(stripped) > width+10 { // small tolerance for trailing spaces
 			assert.LessOrEqual(t, len(stripped), width+10, "line %d exceeds width %d: len=%d %q", i, width, len(stripped), stripped)
 		}
@@ -437,6 +494,7 @@ func TestRenderMarkdownLinesNoOverflow(t *testing.T) {
 }
 
 func TestRenderMarkdownLinesNoColor(t *testing.T) {
+	t.Parallel()
 	// When colorProfile is Ascii, stripTrailingPadding removes all SGR
 	// sequences (colors, bold, underline, reset) so no formatting can
 	// bleed across lines.
@@ -449,63 +507,192 @@ func TestRenderMarkdownLinesNoColor(t *testing.T) {
 	assert.Empty(t, matches, "expected no SGR sequences with Ascii profile, got: %v", matches)
 }
 
-func TestReflowHelpRows(t *testing.T) {
+func TestHelpOutputParity(t *testing.T) { //nolint:paralleltest // t.Setenv of NO_COLOR and ROBOREV_COLOR_MODE
+	// Expectations came from the local renderer at 5c372165 before migration.
 	tests := []struct {
-		name     string
-		items    []helpItem
-		width    int
-		wantRows int
+		name        string
+		rows        [][]helplayout.HelpItem
+		width       int
+		wantLight   string
+		wantDark    string
+		wantVisible string
 	}{
 		{
-			name:     "all fit in one row",
-			items:    []helpItem{{"a", "one"}, {"b", "two"}},
-			width:    80,
-			wantRows: 1,
+			name: "ragged_unicode_key_only",
+			rows: [][]helplayout.HelpItem{
+				{{Key: "a", Description: "one"}, {Key: "b", Description: "two"}, {Key: "esc", Description: ""}},
+				{{Key: "界", Description: "字"}, {Key: "q", Description: ""}},
+				{{Key: "z", Description: ""}},
+			},
+			width:       80,
+			wantLight:   "\x1b[38;2;108;108;108ma\x1b[m \x1b[38;2;168;168;168mone\x1b[m\x1b[38;2;168;168;168m▕\x1b[m \x1b[38;2;108;108;108mb\x1b[m \x1b[38;2;168;168;168mtwo\x1b[m\x1b[38;2;168;168;168m▕\x1b[m \x1b[38;2;108;108;108mesc\x1b[m\n\x1b[38;2;108;108;108m界\x1b[m \x1b[38;2;168;168;168m字\x1b[m\x1b[38;2;168;168;168m▕\x1b[m \x1b[38;2;108;108;108mq\x1b[m         \n\x1b[38;2;108;108;108mz\x1b[m                ",
+			wantDark:    "\x1b[38;2;148;148;148ma\x1b[m \x1b[38;2;88;88;88mone\x1b[m\x1b[38;2;108;108;108m▕\x1b[m \x1b[38;2;148;148;148mb\x1b[m \x1b[38;2;88;88;88mtwo\x1b[m\x1b[38;2;108;108;108m▕\x1b[m \x1b[38;2;148;148;148mesc\x1b[m\n\x1b[38;2;148;148;148m界\x1b[m \x1b[38;2;88;88;88m字\x1b[m\x1b[38;2;108;108;108m▕\x1b[m \x1b[38;2;148;148;148mq\x1b[m         \n\x1b[38;2;148;148;148mz\x1b[m                ",
+			wantVisible: "a one▕ b two▕ esc\n界 字▕ q         \nz                ",
 		},
 		{
-			name:     "split into two rows",
-			items:    []helpItem{{"a", "one"}, {"b", "two"}, {"c", "three"}, {"d", "four"}},
-			width:    28, // 4 cols aligned = 29 chars, won't fit in 28
-			wantRows: 2,
+			name:        "exact_fit",
+			rows:        [][]helplayout.HelpItem{{{Key: "a", Description: "one"}, {Key: "b", Description: "two"}}},
+			width:       12,
+			wantLight:   "\x1b[38;2;108;108;108ma\x1b[m \x1b[38;2;168;168;168mone\x1b[m\x1b[38;2;168;168;168m▕\x1b[m \x1b[38;2;108;108;108mb\x1b[m \x1b[38;2;168;168;168mtwo\x1b[m",
+			wantDark:    "\x1b[38;2;148;148;148ma\x1b[m \x1b[38;2;88;88;88mone\x1b[m\x1b[38;2;108;108;108m▕\x1b[m \x1b[38;2;148;148;148mb\x1b[m \x1b[38;2;88;88;88mtwo\x1b[m",
+			wantVisible: "a one▕ b two",
 		},
 		{
-			name:     "width zero returns unchanged",
-			items:    []helpItem{{"a", "one"}, {"b", "two"}, {"c", "three"}},
-			width:    0,
-			wantRows: 1,
+			name:        "below_fit",
+			rows:        [][]helplayout.HelpItem{{{Key: "a", Description: "one"}, {Key: "b", Description: "two"}}},
+			width:       11,
+			wantLight:   "\x1b[38;2;108;108;108ma\x1b[m \x1b[38;2;168;168;168mone\x1b[m\n\x1b[38;2;108;108;108mb\x1b[m \x1b[38;2;168;168;168mtwo\x1b[m",
+			wantDark:    "\x1b[38;2;148;148;148ma\x1b[m \x1b[38;2;88;88;88mone\x1b[m\n\x1b[38;2;148;148;148mb\x1b[m \x1b[38;2;88;88;88mtwo\x1b[m",
+			wantVisible: "a one\nb two",
 		},
 		{
-			name:     "single wide item gets own row",
-			items:    []helpItem{{"very-long-item-label", "description"}},
-			width:    20,
-			wantRows: 1,
+			name:        "overwide",
+			rows:        [][]helplayout.HelpItem{{{Key: "long", Description: "description"}, {Key: "q", Description: ""}}},
+			width:       5,
+			wantLight:   "\x1b[38;2;108;108;108mlong\x1b[m \x1b[38;2;168;168;168mdescription\x1b[m\n\x1b[38;2;108;108;108mq\x1b[m               ",
+			wantDark:    "\x1b[38;2;148;148;148mlong\x1b[m \x1b[38;2;88;88;88mdescription\x1b[m\n\x1b[38;2;148;148;148mq\x1b[m               ",
+			wantVisible: "long description\nq               ",
+		},
+		{
+			name:        "present_empty",
+			rows:        [][]helplayout.HelpItem{nil, {{Key: "a", Description: "one"}, {Key: "", Description: ""}}, {}, {{Key: "b", Description: "two"}}},
+			width:       80,
+			wantLight:   "\x1b[38;2;108;108;108ma\x1b[m \x1b[38;2;168;168;168mone\x1b[m\x1b[38;2;168;168;168m▕\x1b[m \x1b[38;2;108;108;108m\x1b[m\n\x1b[38;2;108;108;108mb\x1b[m \x1b[38;2;168;168;168mtwo\x1b[m  ",
+			wantDark:    "\x1b[38;2;148;148;148ma\x1b[m \x1b[38;2;88;88;88mone\x1b[m\x1b[38;2;108;108;108m▕\x1b[m \x1b[38;2;148;148;148m\x1b[m\n\x1b[38;2;148;148;148mb\x1b[m \x1b[38;2;88;88;88mtwo\x1b[m  ",
+			wantVisible: "a one▕ \nb two  ",
+		},
+		{
+			name:        "zero_width",
+			rows:        [][]helplayout.HelpItem{nil, {{Key: "a", Description: "one"}, {Key: "b", Description: "two"}}, {}},
+			width:       0,
+			wantLight:   "            \n\x1b[38;2;108;108;108ma\x1b[m \x1b[38;2;168;168;168mone\x1b[m\x1b[38;2;168;168;168m▕\x1b[m \x1b[38;2;108;108;108mb\x1b[m \x1b[38;2;168;168;168mtwo\x1b[m\n            ",
+			wantDark:    "            \n\x1b[38;2;148;148;148ma\x1b[m \x1b[38;2;88;88;88mone\x1b[m\x1b[38;2;108;108;108m▕\x1b[m \x1b[38;2;148;148;148mb\x1b[m \x1b[38;2;88;88;88mtwo\x1b[m\n            ",
+			wantVisible: "            \na one▕ b two\n            ",
+		},
+		{
+			name:        "negative_width",
+			rows:        [][]helplayout.HelpItem{nil, {{Key: "a", Description: "one"}, {Key: "b", Description: "two"}}, {}},
+			width:       -1,
+			wantLight:   "            \n\x1b[38;2;108;108;108ma\x1b[m \x1b[38;2;168;168;168mone\x1b[m\x1b[38;2;168;168;168m▕\x1b[m \x1b[38;2;108;108;108mb\x1b[m \x1b[38;2;168;168;168mtwo\x1b[m\n            ",
+			wantDark:    "            \n\x1b[38;2;148;148;148ma\x1b[m \x1b[38;2;88;88;88mone\x1b[m\x1b[38;2;108;108;108m▕\x1b[m \x1b[38;2;148;148;148mb\x1b[m \x1b[38;2;88;88;88mtwo\x1b[m\n            ",
+			wantVisible: "            \na one▕ b two\n            ",
+		},
+		{
+			name:        "all_empty_positive",
+			rows:        [][]helplayout.HelpItem{nil, {}},
+			width:       80,
+			wantLight:   "",
+			wantDark:    "",
+			wantVisible: "",
+		},
+		{
+			name:        "all_empty_zero",
+			rows:        [][]helplayout.HelpItem{nil, {}},
+			width:       0,
+			wantLight:   "\n",
+			wantDark:    "\n",
+			wantVisible: "\n",
+		},
+		{
+			name:        "all_empty_negative",
+			rows:        [][]helplayout.HelpItem{nil, {}},
+			width:       -1,
+			wantLight:   "\n",
+			wantDark:    "\n",
+			wantVisible: "\n",
 		},
 	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			rows := reflowHelpRows([][]helpItem{tc.items}, tc.width)
-			assert.Len(t, rows, tc.wantRows)
+	for _, mode := range []string{"light", "dark"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("NO_COLOR", "")
+			t.Setenv("ROBOREV_COLOR_MODE", mode)
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					want := tc.wantLight
+					if mode == "dark" {
+						want = tc.wantDark
+					}
+					got := helprender.RenderHelpTable(convertAndReflowHelpRows(tc.rows, tc.width), helpTableStyles)
+					assert.Equal(t, want, got)
+					assert.Equal(t, tc.wantVisible, stripANSI(got))
+				})
+			}
 		})
 	}
 }
 
-func TestRenderHelpTableLinesWithinWidth(t *testing.T) {
-	// Real help row sets used by the TUI views.
-	helpSets := map[string][][]helpItem{
-		"queue": {
-			{{"x", "cancel"}, {"r", "rerun"}, {"l", "log"}, {"p", "prompt"}, {"c", "comment"}, {"y", "copy"}, {"m", "commit"}, {"F", "fix"}},
-			{{"↑/↓", "nav"}, {"enter", "review"}, {"a", "closed"}, {"f", "filter"}, {"h", "hide"}, {"s", "show classify"}, {"T", "tasks"}, {"?", "help"}, {"q", "quit"}},
+func TestReflowHelpRows(t *testing.T) {
+	t.Parallel()
+	a := helplayout.HelpItem{Key: "a", Description: "one"}
+	b := helplayout.HelpItem{Key: "b", Description: "two"}
+	// helplayout.ReflowRows has its own tests; these pin what the wrapper
+	// adds: passthrough at nonpositive widths, dropping empty source rows,
+	// the column gap, and leaving the caller's rows alone.
+	tests := []struct {
+		name   string
+		rows   [][]helplayout.HelpItem
+		widths []int
+		want   [][]helplayout.HelpItem
+	}{
+		{
+			name:   "exact fit and unchanged grouping",
+			rows:   [][]helplayout.HelpItem{{a, b}},
+			widths: []int{-1, 0, 12, 80},
+			want:   [][]helplayout.HelpItem{{a, b}},
 		},
+		{
+			name:   "one below exact fit",
+			rows:   [][]helplayout.HelpItem{{a, b}},
+			widths: []int{11},
+			want:   [][]helplayout.HelpItem{{a}, {b}},
+		},
+		{
+			name:   "all empty source rows",
+			rows:   [][]helplayout.HelpItem{nil, {}, nil},
+			widths: []int{-1, 0, 1, 80},
+		},
+		{
+			name:   "mixed source rows preserve present empty item",
+			rows:   [][]helplayout.HelpItem{nil, {a}, {}, {{Key: "", Description: ""}}, {b}, nil},
+			widths: []int{-1, 0, 1, 80},
+			want:   [][]helplayout.HelpItem{{a}, {{Key: "", Description: ""}}, {b}},
+		},
+	}
+	for _, tc := range tests {
+		for _, width := range tc.widths {
+			t.Run(fmt.Sprintf("%s/width=%d", tc.name, width), func(t *testing.T) {
+				before := slices.Clone(tc.rows)
+				for i, row := range tc.rows {
+					before[i] = slices.Clone(row)
+				}
+				want := tc.want
+				if width <= 0 {
+					want = tc.rows
+				}
+				got := convertAndReflowHelpRows(tc.rows, width)
+				assert.Equal(t, want, got)
+				assert.Equal(t, before, tc.rows, "must not mutate caller rows")
+			})
+		}
+	}
+}
+
+func TestRenderHelpTableLinesWithinWidth(t *testing.T) {
+	t.Parallel()
+	queue := newModel(testEndpoint, withExternalIODisabled())
+	queue.tasksEnabled = true
+	// Queue, tasks and release-notes rows come from the views; review and
+	// filter rows are built inline in their renderers, so they are copied.
+	helpSets := map[string][][]helplayout.HelpItem{
+		"queue":         queue.queueHelpRows(),
+		"tasks":         taskHelpRows(),
+		"release-notes": releaseNotesHelpRows(),
 		"review": {
-			{{"p", "prompt"}, {"c", "comment"}, {"m", "commit"}, {"a", "closed"}, {"y", "copy"}, {"F", "fix"}},
-			{{"↑/↓", "scroll"}, {"←/→", "prev/next"}, {"?", "commands"}, {"esc", "back"}},
+			{{Key: "p", Description: "prompt"}, {Key: "c", Description: "comment"}, {Key: "m", Description: "commit"}, {Key: "a", Description: "closed"}, {Key: "y", Description: "copy"}, {Key: "F", Description: "fix"}},
+			{{Key: "↑/↓", Description: "scroll"}, {Key: "←/→", Description: "prev/next"}, {Key: "?", Description: "commands"}, {Key: "esc", Description: "back"}},
 		},
 		"filter": {
-			{{"↑/↓", "nav"}, {"→/←", "expand/collapse"}, {"↵", "select"}, {"esc", "cancel"}, {"type to search", ""}},
-		},
-		"tasks": {
-			{{"enter", "view"}, {"P", "parent"}, {"p", "patch"}, {"A", "apply"}, {"l", "log"}, {"x", "cancel"}, {"?", "help"}, {"T/esc", "back"}},
+			{{Key: "↑/↓", Description: "nav"}, {Key: "→/←", Description: "expand/collapse"}, {Key: "↵", Description: "select"}, {Key: "esc", Description: "cancel"}, {Key: "type to search", Description: ""}},
 		},
 	}
 
@@ -514,8 +701,8 @@ func TestRenderHelpTableLinesWithinWidth(t *testing.T) {
 	for name, rows := range helpSets {
 		for _, width := range widths {
 			t.Run(fmt.Sprintf("%s/width=%d", name, width), func(t *testing.T) {
-				rendered := renderHelpTable(rows, width)
-				reflowed := reflowHelpRows(rows, width)
+				rendered := helprender.RenderHelpTable(convertAndReflowHelpRows(rows, width), helpTableStyles)
+				reflowed := convertAndReflowHelpRows(rows, width)
 
 				// Rendered line count must match reflowed row count.
 				lines := strings.Split(strings.TrimRight(rendered, "\n"), "\n")
@@ -523,7 +710,7 @@ func TestRenderHelpTableLinesWithinWidth(t *testing.T) {
 
 				// No rendered line should exceed the target width.
 				for _, line := range lines {
-					visible := stripTestANSI(line)
+					visible := stripANSI(line)
 					visW := runewidth.StringWidth(visible)
 					assert.LessOrEqual(t, visW, width)
 				}
@@ -533,11 +720,12 @@ func TestRenderHelpTableLinesWithinWidth(t *testing.T) {
 }
 
 func TestQueueHelpRowsTasksWorkflowToggle(t *testing.T) {
+	t.Parallel()
 	disabled := newModel(testEndpoint, withExternalIODisabled()).queueHelpRows()
 	assert.NotEmpty(t, disabled, "expected queue help rows")
 	for _, row := range disabled {
 		for _, item := range row {
-			assert.False(t, item.key == "F" || item.key == "T")
+			assert.False(t, item.Key == "F" || item.Key == "T")
 		}
 	}
 
@@ -548,10 +736,10 @@ func TestQueueHelpRowsTasksWorkflowToggle(t *testing.T) {
 	foundT := false
 	for _, row := range enabled {
 		for _, item := range row {
-			if item.key == "F" {
+			if item.Key == "F" {
 				foundF = true
 			}
-			if item.key == "T" {
+			if item.Key == "T" {
 				foundT = true
 			}
 		}
@@ -559,18 +747,34 @@ func TestQueueHelpRowsTasksWorkflowToggle(t *testing.T) {
 	assert.False(t, !foundF || !foundT)
 }
 
+func TestQueueHelpRowsDistinguishesRerunActions(t *testing.T) {
+	t.Parallel()
+	rows := newModel(testEndpoint, withExternalIODisabled()).queueHelpRows()
+	labels := make(map[string]string)
+	for _, row := range rows {
+		for _, item := range row {
+			labels[item.Key] = item.Description
+		}
+	}
+
+	assert.Equal(t, "rerun", labels["r"])
+	assert.Equal(t, "rerun new agent", labels["R"])
+}
+
 func TestHelpLinesShowDisabledTasksShortcuts(t *testing.T) {
+	t.Parallel()
 	disabled := strings.Join(helpLines(false, false), "\n")
-	assert.Contains(t, stripTestANSI(disabled), "Trigger fix for selected review (disabled)")
-	assert.Contains(t, stripTestANSI(disabled), "Trigger fix (opens inline panel) (disabled)")
-	assert.Contains(t, stripTestANSI(disabled), "Open Tasks view (disabled)")
-	assert.Contains(t, stripTestANSI(disabled), "advanced.tasks_enabled = false")
+	assert.Contains(t, stripANSI(disabled), "Trigger fix for selected review (disabled)")
+	assert.Contains(t, stripANSI(disabled), "Trigger fix (opens inline panel) (disabled)")
+	assert.Contains(t, stripANSI(disabled), "Open Tasks view (disabled)")
+	assert.Contains(t, stripANSI(disabled), "advanced.tasks_enabled = false")
 
 	enabled := strings.Join(helpLines(true, false), "\n")
-	assert.NotContains(t, stripTestANSI(enabled), "(disabled)")
+	assert.NotContains(t, stripANSI(enabled), "(disabled)")
 }
 
 func TestSanitizeForDisplay(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		input    string
@@ -632,6 +836,7 @@ func TestSanitizeForDisplay(t *testing.T) {
 }
 
 func TestPatchFiles(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		patch string
@@ -729,6 +934,7 @@ func TestPatchFiles(t *testing.T) {
 }
 
 func TestShortRef(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		ref  string
@@ -785,6 +991,7 @@ func TestShortRef(t *testing.T) {
 }
 
 func TestShortJobRef(t *testing.T) {
+	t.Parallel()
 	fullSHA1 := "abc1234567890def1234567890abcdef12345678"
 	fullSHA2 := "fed9876543210abc9876543210fedcba98765432"
 	commitID := int64(1)
@@ -816,6 +1023,11 @@ func TestShortJobRef(t *testing.T) {
 			want: "analyze",
 		},
 		{
+			name: "recorded analysis type",
+			job:  storage.ReviewJob{GitRef: "analyze", AnalysisType: "refactor"},
+			want: "refactor",
+		},
+		{
 			name: "dirty review",
 			job: storage.ReviewJob{
 				GitRef:      fullSHA1,
@@ -834,16 +1046,18 @@ func TestShortJobRef(t *testing.T) {
 }
 
 func TestDirtyPatchFilesError(t *testing.T) {
+	t.Parallel()
 	// dirtyPatchFiles should return an error when git diff fails
 	// (e.g., invalid repo path), not silently return nil.
 	missingPath := filepath.Join(t.TempDir(), "missing")
-	_, err := dirtyPatchFiles(missingPath, []string{"file.go"})
+	_, err := dirtyPatchFiles(t.Context(), missingPath, []string{"file.go"})
 	require.Error(t, err)
 
 	assert.Contains(t, err.Error(), "git diff")
 }
 
 func TestWrapLine(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		line  string
@@ -938,6 +1152,7 @@ func TestWrapLine(t *testing.T) {
 }
 
 func TestStripTrailingPadding(t *testing.T) {
+	t.Parallel()
 	bold := "\x1b[1m"
 	underline := "\x1b[4m"
 	reset := "\x1b[0m"
@@ -996,6 +1211,48 @@ func TestStripTrailingPadding(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := stripTrailingPadding(tt.line, tt.noColor)
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// Glyphs a terminal draws as one character out of several runes.
+var multiRuneGlyphs = []struct {
+	name  string
+	glyph string
+}{
+	{"family", "\U0001F468\u200d\U0001F469\u200d\U0001F467\u200d\U0001F466"},
+	{"rainbow flag", "\U0001F3F3\ufe0f\u200d\U0001F308"},
+	{"thumb with a skin tone", "\U0001F44D\U0001F3FD"},
+	{"flag", "\U0001F1EF\U0001F1F5"},
+}
+
+func TestWrapTextKeepsGlyphsWhole(t *testing.T) {
+	t.Parallel()
+	for _, tt := range multiRuneGlyphs {
+		t.Run(tt.name, func(t *testing.T) {
+			assert := assert.New(t)
+			text := strings.Repeat(tt.glyph, 10)
+
+			boundaries := map[int]bool{0: true}
+			for g := uniseg.NewGraphemes(text); g.Next(); {
+				_, to := g.Positions()
+				boundaries[to] = true
+			}
+
+			for width := 2; width <= 12; width++ {
+				lines := wrapText(text, width)
+				require.Equal(t, text, strings.Join(lines, ""),
+					"width %d: the lines must rejoin into the text", width)
+
+				offset := 0
+				for i, line := range lines {
+					assert.LessOrEqual(runewidth.StringWidth(line), width,
+						"width %d: line %d is wider than asked", width, i)
+					offset += len(line)
+					assert.True(boundaries[offset],
+						"width %d: the break after line %d falls inside a glyph", width, i)
+				}
+			}
 		})
 	}
 }

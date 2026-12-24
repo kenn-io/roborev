@@ -1,14 +1,14 @@
 {
-  "version": "0.67.0",
+  "version": "0.80.0",
   "name": "roborev",
   "displayName": "roborev",
   "description": "Agent skills for roborev code review, fix, refine, and response workflows.",
   "author": {
     "name": "roborev",
-    "url": "https://github.com/roborev-dev"
+    "url": "https://github.com/kenn-io"
   },
   "homepage": "https://roborev.io",
-  "repository": "https://github.com/roborev-dev/roborev",
+  "repository": "https://github.com/kenn-io/roborev",
   "license": "MIT",
   "keywords": [
     "code-review",
