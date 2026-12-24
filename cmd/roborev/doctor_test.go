@@ -277,7 +277,7 @@ func TestDoctorHookToolsUseDaemonView(t *testing.T) {
 	got = findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.hooks")
 	require.Len(t, got.Details, 1)
 	assert.Contains(t, got.Details[0], `hook 2 (event "goal_review.*"): event never fires`)
-	assert.Contains(t, got.Details[0], "review.remapped, or review.*")
+	assert.Contains(t, got.Details[0], "use one of review.completed, review.failed, or review.*")
 }
 
 func TestDoctorHooksReportSourceThatMatchesNoReview(t *testing.T) {

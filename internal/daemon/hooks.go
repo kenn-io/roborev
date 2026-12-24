@@ -308,7 +308,7 @@ var reviewEvents = []string{
 // HookEvents lists the events delivered to this hook type.
 func HookEvents(kind string) []string {
 	if kind == "kata" || kind == "beads" {
-		return reviewEvents
+		return []string{"review.completed", "review.failed"}
 	}
 	return append(reviewEvents, "goal_review.enqueued", "goal_review.started", "goal_review.completed",
 		"goal_review.failed", "goal_review.canceled", "goal_review.closed", "goal_review.reopened",
