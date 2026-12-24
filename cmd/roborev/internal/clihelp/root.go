@@ -1,4 +1,4 @@
-package main
+package clihelp
 
 import (
 	"strings"
@@ -7,8 +7,8 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// applyRootHelp configures documentation after the entire command tree exists.
-func applyRootHelp(root *cobra.Command) {
+// Apply configures documentation after the entire command tree exists.
+func Apply(root *cobra.Command, stableCommandPath func(*cobra.Command) string, canonicalCommandText func(string) string) {
 	cobra.AddTemplateFunc("roborevGlobalFlags", roborevGlobalFlags)
 	root.Long = roborevRootHelp
 	root.Example = "  roborev doctor\n  roborev review HEAD\n  roborev show --job 42"

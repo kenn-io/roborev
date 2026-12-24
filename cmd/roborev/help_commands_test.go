@@ -11,6 +11,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/cmd/roborev/internal/clihelp"
 )
 
 func walkVisibleHelp(cmd *cobra.Command, visit func(*cobra.Command)) {
@@ -293,7 +295,7 @@ func TestHelpPreservesConceptsAroundExamples(t *testing.T) {
 		Long: "Explain the existing panel policy.\nExamples:\n  # A specific revision\n  roborev review HEAD\n\nPanel selection remains configured per repository.\n\n  roborev review --branch",
 	}
 	root.AddCommand(review)
-	applyRootHelp(root)
+	clihelp.Apply(root, stableCommandPath, canonicalCommandText)
 	assert.Contains(review.Long, "Explain the existing panel policy.")
 	assert.Contains(review.Long, "Panel selection remains configured per repository.")
 	assert.Contains(review.Long, "The daemon records a job ID")

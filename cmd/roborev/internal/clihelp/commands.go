@@ -1,4 +1,4 @@
-package main
+package clihelp
 
 // Entries add concepts and prerequisites that are absent from existing command
 // descriptions. Commands with substantial descriptions retain their own text.
