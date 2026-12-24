@@ -1,9 +1,7 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
-	"log"
 	"os"
 	"path/filepath"
 	"testing"
@@ -59,8 +57,8 @@ func TestMergedPanelDelivery(t *testing.T) {
 
 func TestMergedPanelRetry(t *testing.T) {
 	for _, tc := range []struct {
-		name                                                              string
-		enabled, merged, advanced, missing, listed, retargeted, wantRetry bool
+		name                                                     string
+		enabled, merged, advanced, listed, retargeted, wantRetry bool
 	}{
 		{name: "merged", enabled: true, merged: true, wantRetry: true},
 		{name: "retargeted open PR", enabled: true, listed: true, retargeted: true, wantRetry: true},
@@ -68,7 +66,6 @@ func TestMergedPanelRetry(t *testing.T) {
 		{name: "default", merged: true},
 		{name: "closed", enabled: true},
 		{name: "advanced", enabled: true, merged: true, advanced: true},
-		{name: "missing range", enabled: true, merged: true, missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const repo = "acme/api"
@@ -105,13 +102,9 @@ func TestMergedPanelRetry(t *testing.T) {
 			now := time.Now()
 			_, err := h.DB.ReserveReviewAttempt(repo, 7, head, now.Add(-time.Hour))
 			require.NoError(t, err)
-			run := testUUIDPtr("missing")
-			if !tc.missing {
-				panel, _, _ := h.seedCIPanelRun(t, repo, 7, head, base+".."+head, []jobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "unavailable"}})
-				require.NoError(t, h.DB.MarkPanelRetired(panel.ID, storage.PanelRetireReasonDeferredRetry))
-				run = &panel.PanelRunUUID
-			}
-			require.NoError(t, h.DB.DeferReviewAttempt(repo, 7, head, "transient", "unavailable", run, now.Add(-time.Minute), false))
+			panel, _, _ := h.seedCIPanelRun(t, repo, 7, head, base+".."+head, []jobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "unavailable"}})
+			require.NoError(t, h.DB.MarkPanelRetired(panel.ID, storage.PanelRetireReasonDeferredRetry))
+			require.NoError(t, h.DB.DeferReviewAttempt(repo, 7, head, "transient", "unavailable", &panel.PanelRunUUID, now.Add(-time.Minute), false))
 			var open []ghPR
 			if tc.listed {
 				open = []ghPR{{Number: 7, HeadRefOid: head, BaseRefName: "target"}}
@@ -146,21 +139,9 @@ func TestMergedPanelCleanup(t *testing.T) {
 	specs := []jobSpec{{Agent: "test", ReviewType: "review"}}
 	failed, _, _ := h.seedBlockedPanelRun(t, repo, 1, "head", "base..head", specs)
 	require.NoError(t, h.DB.MarkPanelPosted(failed.ID, storage.PanelOutcomeGiveupPosted, "failure", "gave up"))
-	retired, _, old := h.seedBlockedPanelRun(t, repo, 2, "head", "base..head", specs)
-	require.NoError(t, h.DB.MarkPanelRetired(retired.ID, storage.PanelRetireReasonDeferredRetry))
-	_, _, current := h.seedBlockedPanelRun(t, repo, 2, "head", "base..head", specs)
 
 	require.NoError(t, h.Poller.cleanupClosedPRPanels(t.Context(), repo, nil))
 	attempt, err := h.DB.GetReviewAttempt(repo, 1, "head")
 	require.NoError(t, err)
 	assert.Nil(t, attempt)
-	assert.Equal(t, storage.JobStatusCanceled, h.jobStatus(t, old[0].ID))
-	assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, current[0].ID))
-
-	var output bytes.Buffer
-	original := log.Writer()
-	log.SetOutput(&output)
-	t.Cleanup(func() { log.SetOutput(original) })
-	require.NoError(t, h.Poller.cleanupClosedPRPanels(t.Context(), repo, nil))
-	assert.NotContains(t, output.String(), "canceled panel run for closed PR")
 }
