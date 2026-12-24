@@ -42,7 +42,7 @@ const exportReviewHasVerdictExpr = "(rv.verdict_bool IS NOT NULL OR json_extract
 
 // exportableReviewExpr defines the review rows included in exports and counts.
 const exportableReviewExpr = `j.status = 'done'
- AND COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis')
+ AND COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis','goal_review')
  AND COALESCE(j.panel_role, '') != 'member'
  AND ` + exportReviewHasVerdictExpr
 
