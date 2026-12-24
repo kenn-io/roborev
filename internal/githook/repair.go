@@ -103,12 +103,7 @@ func repairHook(dir, name, binary string, keepWorking bool) (bool, error) {
 	if !managed {
 		return false, err
 	}
-	if keepWorking {
-		if current := WorkingBinary(filepath.Join(dir, name)); current != "" {
-			binary = current
-		}
-	}
-	if err := InstallWithOptions(dir, name, InstallOptions{BinaryPath: binary}); err != nil {
+	if err := InstallWithOptions(dir, name, InstallOptions{BinaryPath: binary, KeepWorking: keepWorking}); err != nil {
 		return true, err
 	}
 	if migrate {

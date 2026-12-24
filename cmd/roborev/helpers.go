@@ -144,11 +144,10 @@ func autoInstallHooks(ctx context.Context, repoPath string) {
 		marker := githook.VersionMarker(name)
 		missing := githook.MissingInDir(hooksDir, name)
 		if missing || githook.NeedsUpgradeInDir(hooksDir, name, marker) {
-			binary := githook.WorkingBinary(filepath.Join(hooksDir, name))
-			if binary == "" && missing {
-				binary = githook.WorkingBinary(filepath.Join(hooksDir, "post-commit"))
+			opts := githook.InstallOptions{KeepWorking: true}
+			if missing {
+				opts.BinaryPath = githook.WorkingBinary(filepath.Join(hooksDir, "post-commit"))
 			}
-			opts := githook.InstallOptions{BinaryPath: binary}
 			if err := githook.InstallWithOptions(hooksDir, name, opts); err != nil {
 				// Non-shell hooks are a persistent condition;
 				// don't warn on every invocation.

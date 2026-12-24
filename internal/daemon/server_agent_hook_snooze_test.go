@@ -83,6 +83,20 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	require.NoError(t, os.Remove(sub))
 	missing := serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", setBody)
 	assert.Equal(http.StatusBadRequest, missing.Code)
+
+	_, err = db.SetAgentHookSnooze(mainRoot, sub, "feature/api", until)
+	require.NoError(t, err)
+	off = serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", offBody)
+	require.Equal(t, http.StatusOK, off.Code, off.Body.String())
+	active, err := db.ListActiveAgentHookSnoozes(time.Now())
+	require.NoError(t, err)
+	assert.Empty(active)
+
+	relative, err := json.Marshal(AgentHookSnoozeRequest{
+		RepoPath: mainRoot, WorktreePath: ".", Enabled: true, SnoozedUntil: until,
+	})
+	require.NoError(t, err)
+	assert.Equal(http.StatusBadRequest, serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", relative).Code)
 }
 
 func TestAgentHookSourceReportsMissingReviewGuidelines(t *testing.T) {

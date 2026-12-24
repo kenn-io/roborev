@@ -1056,7 +1056,9 @@ func TestWebRepositoriesPostCommitHook(t *testing.T) {
 	active.WriteNamedHook("post-commit", githook.GeneratePostCommitWithBinary(shim))
 	_, err = addWebRepository(ctx, server, active.Path())
 	require.NoError(t, err)
-	assert.Equal(t, shim, githook.WorkingBinary(filepath.Join(active.Path(), ".git", "hooks", "post-commit")))
+	for _, name := range githook.HookNames {
+		assert.Equal(t, shim, githook.WorkingBinary(filepath.Join(active.Path(), ".git", "hooks", name)), name)
+	}
 
 	removed := testutil.NewGitRepo(t)
 	removed.CommitFile("a.txt", "a\n", "init")

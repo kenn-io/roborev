@@ -2518,11 +2518,14 @@ func (s *Server) humaSetAgentHookSnooze(
 		)
 	}
 
-	root, err := gitrepo.Root(ctx, req.WorktreePath)
-	if err != nil {
+	if !filepath.IsAbs(req.WorktreePath) {
+		return nil, huma.Error400BadRequest("worktree_path must be absolute")
+	}
+	if root, err := gitrepo.Root(ctx, req.WorktreePath); err == nil {
+		req.WorktreePath = root
+	} else if req.Enabled {
 		return nil, huma.Error400BadRequest("worktree_path must be a directory in a Git checkout")
 	}
-	req.WorktreePath = root
 	resp := &AgentHookSnoozeOutput{}
 	if !req.Enabled {
 		err := s.db.ClearAgentHookSnooze(
@@ -3568,7 +3571,7 @@ func PostCommitBranchExcluded(root, branch string) bool {
 func isBranchExcluded(
 	repoCfg *config.RepoConfig, branch, source string,
 ) bool {
-	if repoCfg != nil && slices.Contains(repoCfg.ExcludedBranches, branch) {
+	if repoCfg.IsBranchExcluded(branch) {
 		return true
 	}
 	if source != storage.JobSourcePostCommit || repoCfg == nil ||

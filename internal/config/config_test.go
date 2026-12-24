@@ -691,9 +691,9 @@ func TestIsBranchExcluded(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := newTempRepo(t, tt.repoConfig)
-			// For "no config file", we just don't write anything.
-
-			assert.Equal(t, tt.want, IsBranchExcluded(tmpDir, tt.branch))
+			cfg, err := LoadRepoConfig(tmpDir)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.IsBranchExcluded(tt.branch))
 		})
 	}
 }
