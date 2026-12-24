@@ -3773,8 +3773,8 @@ func TestRunFixWithSeenDiscoveryAbortsOnAgentLimit(t *testing.T) {
 }
 
 func TestFixJobDirect_RetryCommitError(t *testing.T) {
-	for _, committed := range []bool{true, false} {
-		t.Run(fmt.Sprintf("committed=%t", committed), func(t *testing.T) {
+	for _, outcome := range []string{"committed", "reverted", "uncommitted"} {
+		t.Run(outcome, func(t *testing.T) {
 			retryErr := errors.New("connection lost")
 			repo := createTestRepo(t, map[string]string{"file": "base"})
 			calls := 0
@@ -3785,7 +3785,10 @@ func TestFixJobDirect_RetryCommitError(t *testing.T) {
 					if calls == 1 {
 						return "applied fix", os.WriteFile(filepath.Join(repoPath, "file"), []byte("fixed"), 0o644)
 					}
-					if committed {
+					switch outcome {
+					case "reverted":
+						repo.Run("restore", "file")
+					case "committed":
 						repo.Run("commit", "-am", "fix: apply change")
 					}
 					return "", retryErr
@@ -3797,7 +3800,8 @@ func TestFixJobDirect_RetryCommitError(t *testing.T) {
 				RepoRoot: repo.Dir, Agent: ag, Output: &out,
 				Enqueue: func(sha string) { queued = sha },
 			}, "fix things")
-			if !committed {
+			assert.Equal(t, outcome == "uncommitted", strings.Contains(out.String(), "Warning: Changes were made but not committed. Please review and commit manually."))
+			if outcome != "committed" {
 				require.ErrorIs(t, err, retryErr)
 				assert.Empty(t, queued)
 				return

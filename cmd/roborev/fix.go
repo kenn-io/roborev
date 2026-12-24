@@ -543,14 +543,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 	commitPrompt := prompt.BuildFixCommit(params.Metadata, params.FixGuidelines, autofix.FormatCommitScope(before, changed))
 	retryOutput, retryErr := run(retryAgent, commitGoalObjective, commitPrompt)
-	if retryReport := strings.TrimSpace(retryOutput); retryReport != "" {
-		if initialReport := strings.TrimSpace(agentOutput); initialReport != "" {
-			agentOutput = "Initial fix report:\n" + initialReport +
-				"\n\nCommit retry report:\n" + retryReport
-		} else {
-			agentOutput = retryOutput
-		}
-	}
+	agentOutput = combineFixReports(agentOutput, retryOutput)
 	if retryErr != nil {
 		// Stop the loop on an exhausted agent, even if it committed.
 		cls := classifyFixAgentError(params.Agent, retryErr, params.Classify)
@@ -573,9 +566,24 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 	if retryErr != nil {
+		if len(autofix.ChangedFiles(before, after)) > 0 {
+			fmt.Fprintln(out, "Warning: Changes were made but not committed. Please review and commit manually.")
+		}
 		return nil, fmt.Errorf("commit agent failed: %w", retryErr)
 	}
 	return uncommittedResult()
+}
+
+func combineFixReports(initial, retry string) string {
+	retryReport := strings.TrimSpace(retry)
+	if retryReport == "" {
+		return initial
+	}
+	initialReport := strings.TrimSpace(initial)
+	if initialReport == "" {
+		return retry
+	}
+	return "Initial fix report:\n" + initialReport + "\n\nCommit retry report:\n" + retryReport
 }
 
 // resolveFixModel determines the model for a fix operation, skipping
