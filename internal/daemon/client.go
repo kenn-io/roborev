@@ -45,10 +45,10 @@ type Client interface {
 	// WaitForReview waits for a job to complete and returns the review
 	WaitForReview(ctx context.Context, jobID int64) (*storage.Review, error)
 
-	// FindJobForCommit finds a job for a specific commit in a repo
+	// FindJobForCommit finds the newest non-CI job for a specific commit in a repo
 	FindJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error)
 
-	// FindPendingJobForRef finds a queued or running job for any git ref
+	// FindPendingJobForRef finds a queued or running non-CI job for any git ref
 	FindPendingJobForRef(ctx context.Context, repoPath, gitRef string) (*storage.ReviewJob, error)
 
 	// FindPostCommitRangeReviewForHead finds a post-commit range review for the
@@ -373,6 +373,16 @@ func (c *HTTPClient) WaitForReview(ctx context.Context, jobID int64) (*storage.R
 	}
 }
 
+// Ref lookups return newest first. CI can share the exact ref with a local review.
+func firstNonCIJob(jobs []storage.ReviewJob) *storage.ReviewJob {
+	for i := range jobs {
+		if !jobs[i].IsCIReview() {
+			return &jobs[i]
+		}
+	}
+	return nil
+}
+
 func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error) {
 	// Normalize repo path to main repo root to handle worktrees consistently.
 	// The daemon stores jobs using the main repo root, so we need to match that.
@@ -391,7 +401,8 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 		GitRef:        &sha,
 		Repo:          []string{normalizedRepo},
 		SharedHistory: new(true),
-		Limit:         new(int64(1)),
+		Limit:         new(int64(0)),
+		OmitPrompt:    new(generated.ListJobsQueryOmitPromptTrue),
 	}})
 	if err != nil {
 		return nil, err
@@ -410,7 +421,7 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 	}
 
 	if len(result.Jobs) > 0 {
-		return &result.Jobs[0], nil
+		return firstNonCIJob(result.Jobs), nil
 	}
 
 	// Fallback: if repo filter yielded no results, try git_ref only.
@@ -444,7 +455,7 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 		if resolved, err := pathresolve.EvalSymlinks(jobRepo); err == nil {
 			jobRepo = resolved
 		}
-		if jobRepo == normalizedRepo {
+		if jobRepo == normalizedRepo && !job.IsCIReview() {
 			return job, nil
 		}
 	}
@@ -471,7 +482,8 @@ func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef 
 			Repo:          []string{normalizedRepo},
 			SharedHistory: new(true),
 			Status:        &status,
-			Limit:         new(int64(1)),
+			Limit:         new(int64(0)),
+			OmitPrompt:    new(generated.ListJobsQueryOmitPromptTrue),
 		}})
 		if err != nil {
 			return nil, err
@@ -491,8 +503,8 @@ func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef 
 		}
 		resp.Body.Close()
 
-		if len(result.Jobs) > 0 {
-			return &result.Jobs[0], nil
+		if job := firstNonCIJob(result.Jobs); job != nil {
+			return job, nil
 		}
 	}
 

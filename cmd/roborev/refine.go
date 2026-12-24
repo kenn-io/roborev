@@ -697,7 +697,11 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				} else {
 					// Check the exact range after pending jobs so we also catch
 					// a review that finished between the two lookups.
-					review, err = client.GetReviewBySHA(ctx, repoPath, rangeRef)
+					var latest *storage.ReviewJob
+					review, latest, err = lookupRefineReview(ctx, client, repoPath, rangeRef)
+					if err == nil && latest != nil && latest.Status == storage.JobStatusDone {
+						review, err = client.GetReviewByJobID(ctx, latest.ID)
+					}
 					if err != nil {
 						return fmt.Errorf("fetch branch review: %w", err)
 					}
@@ -1598,15 +1602,14 @@ func findPendingJobForBranch(ctx context.Context, client daemon.Client, repoPath
 	return nil, nil
 }
 
-// resolvePendingReviewRef recovers a review before another branch review can
-// replace the pending fix's stall chain. The SHA lookup catches completed
-// results; the job lookup covers queued, running, and completed reviews.
-func resolvePendingReviewRef(ctx context.Context, client daemon.Client, repoPath, gitRef string) (*storage.Review, *storage.ReviewJob, error) {
+// A newer CI job can mask a local review even when the SHA lookup returns
+// nothing: the daemon selects the newest job before looking for its result.
+func lookupRefineReview(ctx context.Context, client daemon.Client, repoPath, gitRef string) (*storage.Review, *storage.ReviewJob, error) {
 	review, err := client.GetReviewBySHA(ctx, repoPath, gitRef)
 	if err != nil {
 		return nil, nil, err
 	}
-	if review != nil {
+	if review != nil && (review.Job == nil || !review.Job.IsCIReview()) {
 		return review, nil, nil
 	}
 
@@ -1614,8 +1617,20 @@ func resolvePendingReviewRef(ctx context.Context, client daemon.Client, repoPath
 	if err != nil {
 		return nil, nil, err
 	}
-	if job == nil || !job.IsReadableReview() {
+	if job == nil || !isRefineReview(*job) {
 		return nil, nil, nil
+	}
+
+	return nil, job, nil
+}
+
+// resolvePendingReviewRef recovers a review before another branch review can
+// replace the pending fix's stall chain. The SHA lookup catches completed
+// results; the job lookup covers queued, running, and completed reviews.
+func resolvePendingReviewRef(ctx context.Context, client daemon.Client, repoPath, gitRef string) (*storage.Review, *storage.ReviewJob, error) {
+	review, job, err := lookupRefineReview(ctx, client, repoPath, gitRef)
+	if err != nil || job == nil {
+		return review, nil, err
 	}
 
 	switch job.Status {

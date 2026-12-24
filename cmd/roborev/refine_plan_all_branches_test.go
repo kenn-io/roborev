@@ -274,3 +274,51 @@ func TestRefineReusesOpenRangeFailureAcrossClones(t *testing.T) {
 		})
 	}
 }
+
+func TestRefineIgnoresCIReviews(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	base := repo.HeadSHA()
+	head := repo.CommitFile("next.go", "package source\n", "Feature")
+	db := testutil.OpenTestDB(t)
+	owner, err := db.GetOrCreateRepo(repo.Dir, "", "")
+	require.NoError(t, err)
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	daemonFromHandler(t, server.Handler())
+	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
+	require.NoError(t, err)
+	enqueue := func(ref, source string) int64 {
+		t.Helper()
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner.ID, GitRef: ref, JobType: storage.JobTypeReview, Agent: "test", Source: source})
+		require.NoError(t, err)
+		return job.ID
+	}
+	ref := base + ".." + head
+	ci := enqueue(ref, storage.JobSourceCI)
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, ci, "worker", "", "No issues found."))
+	review, _, err := resolvePendingReviewRef(t.Context(), client, repo.Dir, ref)
+	require.NoError(t, err)
+	assert.Nil(t, review)
+	localRange := enqueue(ref, "")
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, localRange, "worker", "", "High: missing cancellation check"))
+	_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: owner.ID, GitRef: ref, JobType: storage.JobTypeSynthesis, PanelRole: storage.PanelRoleSynthesis, Agent: "test", Source: storage.JobSourceCI})
+	require.NoError(t, err)
+	pending, err := client.FindPendingJobForRef(t.Context(), repo.Dir, ref)
+	require.NoError(t, err)
+	assert.Nil(t, pending)
+	review, _, err = resolvePendingReviewRef(t.Context(), client, repo.Dir, ref)
+	require.NoError(t, err)
+	require.NotNil(t, review)
+	assert.Equal(t, localRange, review.JobID)
+
+	local := enqueue(head, "")
+	enqueue(head, storage.JobSourceCIBranch)
+	job, err := findPendingJobForBranch(t.Context(), client, repo.Dir, []string{head})
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	assert.Equal(t, local, job.ID)
+}
