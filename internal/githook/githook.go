@@ -33,7 +33,7 @@ type BinaryResolution struct {
 type InstallOptions struct {
 	Force       bool
 	BinaryPath  string
-	KeepWorking bool // Prefer the hook’s working executable over BinaryPath.
+	KeepWorking bool // Prefer the hook's working executable over BinaryPath.
 }
 
 type binaryResolverDeps struct {

@@ -59,8 +59,8 @@ func hooksPathCommand(goos, root, dir string) string {
 
 // RepairRepoHooks rewrites roborev-managed hooks in repoPath so they invoke
 // binaryPath. With keepWorking, a hook keeps the path WorkingBinary returns.
-// Only hook files containing roborev marker comments are modified; unmanaged hooks are left alone. Returns whether any managed
-// hooks were found. A repoPath that is not a git repository is not an
+// Only hook files containing roborev marker comments are modified; unmanaged
+// hooks are left alone. Returns whether any managed hooks were found. A repoPath that is not a git repository is not an
 // error: it reports (false, nil) so callers can sweep registered repos
 // that may have been deleted.
 func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string, keepWorking bool) (bool, error) {

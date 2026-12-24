@@ -65,9 +65,7 @@ roborev daemon status
 is installed, the repository is registered, a review agent is configured, and
 skills are installed. A `disabled` post-commit hook is installed, but automatic
 reviews are off because the current branch is excluded or someone paused or
-removed the repository in the web UI. Tell the user the reason in `details`, and
-don't turn reviews back on unless they ask.
-
+removed the repository in the web UI; `details` says which.
 Summarize what is already done and skip those steps below.
 `roborev quickstart` without `--json` also prints a configuration playbook you
 can use in steps 5 and 7.
