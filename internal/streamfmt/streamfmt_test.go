@@ -618,6 +618,7 @@ func TestSanitizeControlKeepNewlines(t *testing.T) {
 		input string
 		want  string
 	}{
+		{"C1 and bidi controls", "exe\u009b2J.\u202epng", "exe.png"},
 		{"plain", "hello", "hello"},
 		{"newlines preserved", "line1\nline2", "line1\nline2"},
 		{"crlf normalized", "line1\r\nline2\rline3", "line1\nline2\nline3"},

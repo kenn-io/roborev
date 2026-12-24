@@ -11,9 +11,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -355,16 +355,12 @@ func sanitizeSearchExcerpt(value string) string {
 }
 
 func sanitizeSearchText(value string, preserveLayout bool) string {
-	value = xansi.Strip(value)
-	return strings.Map(func(r rune) rune {
-		if !unicode.IsControl(r) {
-			return r
-		}
-		if preserveLayout && (r == '\n' || r == '\t') {
-			return r
-		}
-		return -1
-	}, value)
+	value = streamfmt.SanitizeBlock(value)
+	if preserveLayout {
+		return value
+	}
+	value = strings.ReplaceAll(value, "\n", "")
+	return strings.ReplaceAll(value, "\t", "")
 }
 
 func pointerText(value *string, fallback string) string {

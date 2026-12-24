@@ -433,7 +433,7 @@ func TestShowOutputFormat(t *testing.T) {
 
 			mockReviewDaemon(t, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("Test review output"),
-				ID:          1, JobID: 42, Output: "Test review output", Agent: "codex",
+				ID:          1, JobID: 42, Output: "exe\u009b2J.\u202epng", Agent: "codex",
 			})
 
 			chdir(t, repo.Dir)
@@ -444,6 +444,7 @@ func TestShowOutputFormat(t *testing.T) {
 			expected := tt.wantOutputFunc(shortSHA)
 
 			assert.Contains(t, output, expected)
+			assert.Contains(t, output, "exe.png")
 			if tt.notOutput != "" {
 				assert.NotContains(t, output, tt.notOutput)
 			}

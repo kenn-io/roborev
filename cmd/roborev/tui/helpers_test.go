@@ -382,7 +382,7 @@ func TestSanitizeEscapes(t *testing.T) {
 	}{
 		{
 			name:  "SGR preserved",
-			input: "\x1b[31mred\x1b[0m",
+			input: "\x1b[31mr\u009b2Je\u202ed\x1b[0m",
 			want:  "\x1b[31mred\x1b[0m",
 		},
 		{
@@ -426,12 +426,9 @@ func TestSanitizeEscapes(t *testing.T) {
 			want:  "helloworld",
 		},
 		{
-			// Incomplete CSI without a final byte is preserved: each line
-			// is sanitized independently so there is no cross-line completion,
-			// and stripping partial CSI would also catch legitimate trailing SGR.
-			name:  "unterminated CSI at end of string preserved",
+			name:  "unterminated CSI at end of string stripped",
 			input: "hello\x1b[31",
-			want:  "hello\x1b[31",
+			want:  "hello",
 		},
 		{
 			name:  "unterminated OSC stripped (no terminator)",
@@ -439,9 +436,9 @@ func TestSanitizeEscapes(t *testing.T) {
 			want:  "hello",
 		},
 		{
-			name:  "bare CSI introducer at end of string preserved",
+			name:  "bare CSI introducer at end of string stripped",
 			input: "hello\x1b[",
-			want:  "hello\x1b[",
+			want:  "hello",
 		},
 		{
 			name:  "carriage return stripped (prevents line overwrite)",

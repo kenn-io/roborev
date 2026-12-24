@@ -9,68 +9,25 @@ import (
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
+	"go.kenn.io/kit/tui/termtext"
 )
 
-// ansiEscapePattern matches ANSI escape sequences (colors, cursor
-// movement, etc.). Handles CSI sequences (\x1b[...X) and OSC
-// sequences terminated by BEL (\x07) or ST (\x1b\\).
-var ansiEscapePattern = regexp.MustCompile(
-	`\x1b\[[0-9;?]*[a-zA-Z]` +
-		`|\x1b\]([^\x07\x1b]|\x1b[^\\])*(\x07|\x1b\\)`,
-)
+// Kit removes U+009B but leaves its CSI parameters and final byte visible.
+var unicodeCSI = regexp.MustCompile("\u009b[0-?]*[ -/]*[@-~]")
 
 // StripANSI removes ANSI escape sequences from s.
 func StripANSI(s string) string {
-	return ansiEscapePattern.ReplaceAllString(s, "")
+	return termtext.StripANSI(unicodeCSI.ReplaceAllString(s, ""))
 }
 
-// nonCSIEscRe matches non-CSI escape sequences: OSC, DCS, and bare ESC.
-var nonCSIEscRe = regexp.MustCompile(
-	// OSC: ESC ] ... (terminated by BEL or ST)
-	`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?` +
-		`|` +
-		// DCS: ESC P ... ST
-		`\x1bP[^\x1b]*(?:\x1b\\)?` +
-		`|` +
-		// Bare ESC followed by single char (e.g. ESC c for RIS)
-		`\x1b[^[\]P]`,
-)
+// SanitizeBlock prepares untrusted multiline text for terminal display.
+func SanitizeBlock(s string) string {
+	return termtext.SanitizeBlock(unicodeCSI.ReplaceAllString(s, ""))
+}
 
-// csiRe matches all well-formed CSI sequences per ECMA-48:
-// ESC [ <parameter bytes 0x30-0x3F>* <intermediate bytes 0x20-0x2F>*
-// <final byte 0x40-0x7E>
-var csiRe = regexp.MustCompile(
-	`\x1b\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]`,
-)
-
-// sgrRe matches SGR (Select Graphic Rendition) sequences:
-// ESC [ <digits and semicolons only> m
-var sgrRe = regexp.MustCompile(`^\x1b\[[0-9;]*m$`)
-
-// SanitizeEscapes strips non-SGR terminal escape sequences and
-// dangerous C0 control characters from a line, preventing untrusted
-// content from injecting OSC/CSI/DCS control codes or spoofing output
-// via \r/\b overwrites. SGR sequences (colors/styles), tabs, and
-// newlines are preserved.
+// SanitizeEscapes preserves colors and styles from the terminal renderer.
 func SanitizeEscapes(line string) string {
-	line = nonCSIEscRe.ReplaceAllString(line, "")
-	line = csiRe.ReplaceAllStringFunc(line, func(seq string) string {
-		if sgrRe.MatchString(seq) {
-			return seq
-		}
-		return ""
-	})
-	// Strip C0 control characters (0x00-0x1F) except tab (0x09),
-	// newline (0x0A), and ESC (0x1B, already handled above).
-	// Characters like \r and \b can overwrite displayed content.
-	var b strings.Builder
-	for _, r := range line {
-		if r < 0x20 && r != '\t' && r != '\n' && r != 0x1b {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return termtext.SanitizeStyledBlock(unicodeCSI.ReplaceAllString(line, ""))
 }
 
 // SanitizeLines applies SanitizeEscapes to every line in the slice.
@@ -251,7 +208,7 @@ func RenderMarkdownLines(
 	glamourStyle gansi.StyleConfig, tabWidth int,
 	colorProfile termenv.Profile,
 ) []string {
-	text = TruncateLongLines(text, maxWidth, tabWidth)
+	text = TruncateLongLines(SanitizeBlock(text), maxWidth, tabWidth)
 	r, err := glamour.NewTermRenderer(
 		glamour.WithStyles(glamourStyle),
 		glamour.WithWordWrap(wrapWidth),

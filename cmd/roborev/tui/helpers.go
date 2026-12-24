@@ -617,49 +617,9 @@ func parseFence(line string) (byte, int, bool) {
 	return ch, n, wsOnly
 }
 
-// nonCSIEscRe matches non-CSI escape sequences: OSC, DCS, and bare ESC.
-var nonCSIEscRe = regexp.MustCompile(
-	// OSC: ESC ] ... (terminated by BEL or ST)
-	`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?` +
-		`|` +
-		// DCS: ESC P ... ST
-		`\x1bP[^\x1b]*(?:\x1b\\)?` +
-		`|` +
-		// Bare ESC followed by single char (e.g. ESC c for RIS)
-		`\x1b[^[\]P]`,
-)
-
-// csiRe matches all well-formed CSI sequences per ECMA-48:
-// ESC [ <parameter bytes 0x30-0x3F>* <intermediate bytes 0x20-0x2F>* <final byte 0x40-0x7E>
-var csiRe = regexp.MustCompile(`\x1b\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]`)
-
-// sgrRe matches SGR (Select Graphic Rendition) sequences specifically:
-// ESC [ <digits and semicolons only> m
-var sgrRe = regexp.MustCompile(`^\x1b\[[0-9;]*m$`)
-
-// sanitizeEscapes strips non-SGR terminal escape sequences and dangerous C0
-// control characters from a line, preventing untrusted content from injecting
-// OSC/CSI/DCS control codes or spoofing output via \r/\b overwrites.
-// SGR sequences (colors/styles), tabs, and newlines are preserved.
+// sanitizeEscapes preserves colors and styles from the terminal renderer.
 func sanitizeEscapes(line string) string {
-	line = nonCSIEscRe.ReplaceAllString(line, "")
-	line = csiRe.ReplaceAllStringFunc(line, func(seq string) string {
-		if sgrRe.MatchString(seq) {
-			return seq
-		}
-		return ""
-	})
-	// Strip C0 control characters (0x00-0x1F) except tab (0x09), newline
-	// (0x0A), and ESC (0x1B, already handled above). Characters like \r
-	// and \b can overwrite displayed content, enabling output spoofing.
-	var b strings.Builder
-	for _, r := range line {
-		if r < 0x20 && r != '\t' && r != '\n' && r != 0x1b {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return streamfmt.SanitizeEscapes(line)
 }
 
 // sanitizeLines applies sanitizeEscapes to every line in the slice.
@@ -776,7 +736,7 @@ func preserveHTMLBlocks(parent ast.Node) {
 func renderMarkdownLines(text string, wrapWidth, maxWidth int, glamourStyle gansi.StyleConfig, tabWidth int, colorProfile termenv.Profile) []string {
 	// Truncate long lines before glamour so they don't get word-wrapped.
 	// Use maxWidth (terminal width) so content fills the available space.
-	text = truncateLongLines(text, maxWidth, tabWidth)
+	text = truncateLongLines(sanitizeForDisplay(text), maxWidth, tabWidth)
 	inlines := parser.DefaultInlineParsers()
 	for i, p := range inlines {
 		switch p.Value {
