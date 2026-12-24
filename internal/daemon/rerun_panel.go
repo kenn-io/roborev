@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -24,11 +25,22 @@ func validatePanelRerunProviders(cfg *config.Config, members []storage.EnqueueOp
 		if err := validateFallbackProviders(snapshot.Fallbacks, cfg); err != nil {
 			return err
 		}
-		if err := validateSavedProvider(nil, cfg, opts.Agent, opts.Provider, opts.Model); err != nil {
+		if err := validateSavedProvider(rerunCandidate(cfg, opts.Agent, snapshot.Fallbacks), cfg, opts.Agent, opts.Provider, opts.Model); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// rerunCandidate returns the primary of a job with fallbacks, which queues even
+// when unavailable. Nil makes the provider check require the saved agent.
+func rerunCandidate(cfg *config.Config, name string, fallbacks []config.FallbackTarget) agent.Agent {
+	if len(fallbacks) == 0 {
+		return nil
+	}
+	// An unknown name yields nil, so the provider check reports it.
+	selected, _ := agent.ReviewCandidate(name, nil, cfg)
+	return selected
 }
 
 func restoreExperimentPanelPlan(

@@ -283,3 +283,26 @@ func TestFrozenPanelCodexFailover(t *testing.T) {
 	require.NoError(t, applyFrozenExperimentSettings(next, assignment))
 	assert.Equal(t, "openai", next.Provider)
 }
+
+func TestPanelCodexFallbackExcludesWorkflowBackup(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	cfg := openRouterConfig()
+	cfg.CodexCmd, cfg.PiCmd, cfg.DefaultBackupAgent = "missing-codex", "missing-pi", "test"
+	m := config.ResolvedMember{Agent: "codex", Provider: "openrouter", Model: "vendor/model", ModelExplicit: true, Fallbacks: []config.FallbackTarget{{Agent: "pi"}}}
+	_, err := panelMemberOpts(targetDescriptor{}, "review", uuid.New(), []config.ResolvedMember{m}, nil, cfg)
+	require.ErrorIs(t, err, errNoCIAgent)
+}
+
+func TestPanelCodexRerunWithAvailableFallback(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	tc := newWorkerTestContext(t, 1)
+	cfg := openRouterConfig()
+	cfg.CodexCmd, cfg.PiCmd = "missing-codex", "go"
+	m := config.ResolvedMember{Agent: "codex", Provider: "openrouter", Model: "vendor/model", ModelExplicit: true, Fallbacks: []config.FallbackTarget{{Agent: "pi"}}}
+	members, err := panelMemberOpts(targetDescriptor{repoID: tc.Repo.ID, gitRef: "abc1234"}, "review", uuid.New(), []config.ResolvedMember{m}, nil, cfg)
+	require.NoError(t, err)
+	job, err := tc.DB.EnqueueJob(members[0])
+	require.NoError(t, err)
+	opts := panelRerunMemberOpts(*job, uuid.New(), "", nil, "")
+	require.NoError(t, validatePanelRerunProviders(cfg, []storage.EnqueueOpts{opts}, storage.EnqueueOpts{Agent: "test"}))
+}

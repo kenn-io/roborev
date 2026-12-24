@@ -815,6 +815,15 @@ func panelPrimaryWithFallbacks(r agent.WorkflowConfig, targets []config.Fallback
 	return agent.ReviewCandidate(r.PreferredAgent, r.RepoConfig, r.GlobalConfig)
 }
 
+// fallbackResolution drops the workflow backup from a custom Codex provider's
+// resolution, since that backup can't take the provider.
+func fallbackResolution(r agent.WorkflowConfig, provider string) agent.WorkflowConfig {
+	if customCodexProvider(r.PreferredAgent, provider) {
+		r.BackupAgent = ""
+	}
+	return r
+}
+
 func resolvePanelMemberExecution(
 	m config.ResolvedMember, descriptor targetDescriptor, repoCfg *config.RepoConfig, cfg *config.Config,
 ) (string, string, string, string, error) {
@@ -838,7 +847,7 @@ func resolvePanelMemberExecution(
 		strings.TrimSpace(resolution.BackupAgent) != ""
 	var selected agent.Agent
 	if len(m.Fallbacks) > 0 {
-		selected, err = panelPrimaryWithFallbacks(resolution, m.Fallbacks)
+		selected, err = panelPrimaryWithFallbacks(fallbackResolution(resolution, m.Provider), m.Fallbacks)
 	} else if m.Provider != "" && agent.CanonicalName(resolution.PreferredAgent) == "codex" {
 		selected, err = agent.GetAvailableExactWithConfigFromConfig(repoCfg, resolution.PreferredAgent, cfg)
 	} else if strictWorkflowAgent {
