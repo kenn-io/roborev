@@ -106,6 +106,10 @@ Values are automatically coerced to the correct type:
 | boolean | true/false, 1/0 | `true` |
 | string array | comma-separated | `"org/repo1,org/repo2"` |
 
+In `auto_design_review.trigger_paths`, `auto_design_review.skip_paths`, and
+`schedule.paths`, commas inside braces belong to the glob. For example,
+`**/*.{proto,thrift},docs/**` sets two patterns.
+
 Writes are atomic (temp file + rename) and preserve file permissions: `0600` for
 global config (which may contain secrets) and `0644` for repo config.
 

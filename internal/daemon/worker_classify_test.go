@@ -65,16 +65,12 @@ func TestWorkerPoolResolveDesignFollowUpGenericDefaultAgentCanAutoDetect(t *test
 func TestProcessClassifyJob_DesignPromotionUsesThoroughDesignAgentConfig(t *testing.T) {
 	tc := newWorkerTestContext(t, 0)
 
-	const primaryAgent = "classify-design-thorough-primary"
-	agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{
-		name:    primaryAgent,
-		command: "roborev-missing-classify-design-thorough-primary",
-	})
+	const primaryAgent = "codex"
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "classify-design-auto-detect"})
 	t.Setenv("PATH", "")
 
 	require.NoError(t, os.WriteFile(filepath.Join(tc.Repo.RootPath, ".roborev.toml"), []byte(`
-design_agent_thorough = "classify-design-thorough-primary"
+design_agent_thorough = "`+primaryAgent+`"
 design_model_thorough = "classify-thorough-model"
 `), 0o644))
 

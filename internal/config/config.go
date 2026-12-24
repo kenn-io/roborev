@@ -614,8 +614,15 @@ func validateAgentReferences(cfg any) error {
 	})
 }
 
+func isAgentKey(tag string) bool {
+	if tag == "agent" || strings.HasSuffix(tag, "_agent") {
+		return true
+	}
+	return strings.Contains(tag, "_agent_")
+}
+
 // walkAgentReferences calls visit for every agent name a config struct sets:
-// string fields tagged "agent" or "*_agent", "agents" slices, and the keys of
+// agent settings (including reasoning overrides), "agents" slices, and the keys of
 // "reviews" maps. The path is the dotted TOML key that holds the name.
 func walkAgentReferences(value reflect.Value, path string, visit func(path, name string) error) error {
 	if !value.IsValid() {
@@ -644,8 +651,7 @@ func walkAgentReferences(value reflect.Value, path string, visit func(path, name
 		}
 		field := value.Field(i)
 
-		if field.Kind() == reflect.String &&
-			(tag == "agent" || strings.HasSuffix(tag, "_agent")) {
+		if field.Kind() == reflect.String && isAgentKey(tag) {
 			if err := visit(fieldPath, field.String()); err != nil {
 				return err
 			}
@@ -2807,23 +2813,15 @@ func writeGlobalFile(path string, data []byte, validate bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-config-*.toml")
+	f, err := atomicfile.Create(path, atomicfile.WithPerm(0o600), atomicfile.WithFollowLink())
 	if err != nil {
 		return err
 	}
-	tmpPath := f.Name()
-	defer os.Remove(tmpPath)
-
+	defer func() { _ = f.Abort() }()
 	if _, err := f.Write(data); err != nil {
-		f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		return err
-	}
+	tmpPath := f.TempName()
 	if validate {
 		if _, err := LoadGlobalFrom(tmpPath); err != nil {
 			if strings.Contains(err.Error(), tmpPath) {
@@ -2832,7 +2830,7 @@ func writeGlobalFile(path string, data []byte, validate bool) error {
 			return err
 		}
 	}
-	return atomicfile.Replace(tmpPath, path)
+	return f.Commit()
 }
 
 func preserveLegacyEmbeddingAPIKeyEnvTOML(data []byte, cfg *Config) ([]byte, error) {
@@ -2975,28 +2973,7 @@ func SaveRepoConfigTo(path string, cfg *RepoConfig) error {
 }
 
 func writeRepoFile(path string, data []byte) error {
-	mode := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		mode = info.Mode()
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-repo-config-*.toml")
-	if err != nil {
-		return err
-	}
-	tmpPath := f.Name()
-	defer os.Remove(tmpPath)
-
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpPath, mode); err != nil {
-		return err
-	}
-	return atomicfile.Replace(tmpPath, path)
+	return atomicfile.WriteFile(path, data, atomicfile.WithPerm(0o644), atomicfile.WithPreserveMode(), atomicfile.WithFollowLink())
 }
 
 func filterUnintendedZeroRepoConfigKeys(

@@ -620,7 +620,7 @@ func HasWorkflowAgentOverrideFromConfig(
 			return true
 		}
 		if allowAnalyzeFallback {
-			if globalCustomDefined {
+			if globalCustomDefined && !repoCustomDefined {
 				return customReviewTypeField(
 					globalCfg.Review.Types, workflow, true,
 				) != ""
@@ -701,7 +701,7 @@ func ResolveWorkflowModelFromConfig(
 			return s
 		}
 		if allowAnalyzeFallback {
-			if globalCustomDefined {
+			if globalCustomDefined && !repoCustomDefined {
 				return customReviewTypeField(
 					globalCfg.Review.Types, workflow, false,
 				)
@@ -860,7 +860,7 @@ func getWorkflowValue(repo *RepoConfig, global *Config, workflow, level string, 
 		if s := globalWorkflowField(global, workflow, "", isAgent); s != "" {
 			return s
 		}
-		if allowAnalyzeFallback {
+		if allowAnalyzeFallback && !repoCustomDefined {
 			if s := customReviewTypeField(global.Review.Types, workflow, isAgent); s != "" {
 				return s
 			}
