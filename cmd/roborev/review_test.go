@@ -837,7 +837,7 @@ func TestReviewInclusiveEndpoints(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"HEAD~2", "HEAD"}, "HEAD~2^..HEAD"},
+		{[]string{"HEAD~2", "HEAD"}, first + "^.." + third},
 		{[]string{"HEAD~1", "HEAD"}, first + ".." + third},
 		{[]string{"HEAD", "HEAD"}, second + ".." + third},
 		{[]string{"HEAD~1..HEAD"}, second + ".." + third},
@@ -846,6 +846,33 @@ func TestReviewInclusiveEndpoints(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.want, (<-reqCh).GitRef)
 	}
+}
+
+func TestReviewSiblingCommits(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueue(t, mux)
+	repo.CommitFile("base", "base", "base")
+	left := repo.CommitFile("left", "left", "left")
+	repo.Run("checkout", "-b", "right", "HEAD~1")
+	right := repo.CommitFile("right", "right", "right")
+
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--quiet", left, right)
+	require.ErrorContains(t, err, "is not an ancestor")
+	_, _, err = executeReviewCmd("--repo", repo.Dir, "--quiet", left+".."+right)
+	require.NoError(t, err)
+	assert.Equal(t, left+".."+right, (<-reqCh).GitRef)
+}
+
+func TestReviewRebaseValidation(t *testing.T) {
+	repo := newTestGitRepo(t)
+	require.NoError(t, os.Mkdir(filepath.Join(repo.Dir, ".git", "rebase-merge"), 0o755))
+	for _, args := range [][]string{{"--since="}, {"--dirty", "HEAD"}, {"a", "b", "c"}, {"--sha="}, {""}} {
+		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir}, args...)...)
+		require.Error(t, err, "%q", args)
+	}
+	out, _, err := executeReviewCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Skipping: rebase in progress")
 }
 
 func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
@@ -867,6 +894,9 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	}{
 		{[]string{"--branch", "--dirty"}, "cannot use --branch with --dirty"},
 		{[]string{"HEAD", "HEAD", "missing"}, "<start> <end>"},
+		{[]string{"--dirty", "--sha=HEAD"}, "cannot specify commits with --dirty"},
+		{[]string{"--branch", "--sha=HEAD"}, "cannot specify commits with --branch"},
+		{[]string{"--since=HEAD~1", "--sha=HEAD"}, "cannot specify commits with --since"},
 		{[]string{"--dirty", "HEAD"}, "cannot specify commits with --dirty"},
 		{[]string{"--since="}, "--since requires a commit"},
 		{[]string{"--branch="}, "--branch= requires a branch name"},
@@ -876,7 +906,7 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 		{[]string{""}, "commit argument cannot be empty"},
 		{[]string{"HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
 		{[]string{"--sha=HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
-		{[]string{"HEAD", "HEAD~1"}, "no commits in range HEAD^..HEAD~1"},
+		{[]string{"HEAD", "HEAD~1"}, "HEAD is not an ancestor of HEAD~1"},
 	} {
 		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir}, tc.args...)...)
 		require.ErrorContains(t, err, tc.want)

@@ -164,28 +164,33 @@ Examples:
 				return usageErr(cmd, fmt.Errorf("--base requires --branch (to review a branch against a base, use --branch --base <branch>)"))
 			}
 
+			if len(args) > 2 {
+				return usageErr(cmd, fmt.Errorf("review takes at most two commits (to review a range, use roborev review <start> <end>; both ends are included)"))
+			}
+			hasCommit := len(args) > 0 || cmd.Flags().Changed("sha")
+			if dirty && hasCommit {
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --dirty"))
+			}
+			if err := cliflags.CheckReviewSelection(cmd.Flags()); err != nil {
+				return usageErr(cmd, err)
+			}
+			if branch != "" && hasCommit {
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --branch (to review a specific branch, use --branch=<name>)"))
+			}
+			if since != "" && hasCommit {
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --since"))
+			}
+
+			if slices.Contains(args, "") || (cmd.Flags().Changed("sha") && sha == "") {
+				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
+			}
+
 			// Skip during rebase to avoid reviewing every replayed commit
 			if git.IsRebaseInProgress(root) {
 				if !quiet {
 					cmd.Println("Skipping: rebase in progress")
 				}
 				return nil // Intentional skip, exit 0
-			}
-
-			if len(args) > 2 {
-				return usageErr(cmd, fmt.Errorf("review takes at most two commits (to review a range, use roborev review <start> <end>; both ends are included)"))
-			}
-			if dirty && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("cannot specify commits with --dirty"))
-			}
-			if err := cliflags.CheckReviewSelection(cmd.Flags()); err != nil {
-				return usageErr(cmd, err)
-			}
-			if branch != "" && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("cannot specify commits with --branch (to review a specific branch, use --branch=<name>)"))
-			}
-			if since != "" && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("cannot specify commits with --since"))
 			}
 
 			// Validate --type against the effective global and repository config.
@@ -209,16 +214,28 @@ Examples:
 				reviewType = canonical[0]
 			}
 
-			if slices.Contains(args, "") || (cmd.Flags().Changed("sha") && sha == "") {
-				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
-			}
 			gitRef := sha
 			switch len(args) {
 			case 1:
 				gitRef = args[0]
 			case 2:
+				start, err := git.ResolveCommitCtx(ctx, root, args[0])
+				if err != nil {
+					return usageErr(cmd, fmt.Errorf("cannot resolve commit %q: %w", args[0], err))
+				}
+				end, err := git.ResolveCommitCtx(ctx, root, args[1])
+				if err != nil {
+					return usageErr(cmd, fmt.Errorf("cannot resolve commit %q: %w", args[1], err))
+				}
+				ancestor, err := git.IsAncestor(root, start, end)
+				if err != nil {
+					return err
+				}
+				if !ancestor {
+					return usageErr(cmd, fmt.Errorf("%s is not an ancestor of %s (pass the older commit first)", args[0], args[1]))
+				}
 				// Include the first commit by starting at its parent.
-				gitRef = args[0] + "^.." + args[1]
+				gitRef = start + "^.." + end
 			}
 			if strings.Contains(gitRef, "..") {
 				// Leave unresolved ranges (such as a root commit's missing parent) to the review backend.
