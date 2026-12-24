@@ -166,36 +166,44 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	require.NoError(t, err)
 	fork, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/fork/project.git", "remote")
 	require.NoError(t, err)
-	fail := func(owner int64, ref, branch string) int64 {
-		t.Helper()
-		return completeRefineReview(t, db, storage.EnqueueOpts{RepoID: owner, GitRef: ref, Branch: branch, JobType: storage.JobTypeReview}, "High: missing cancellation check")
-	}
-	fail(fork.ID, head, "feature")
-	want := fail(other.ID, head, "feature")
+	opts := storage.EnqueueOpts{RepoID: fork.ID, GitRef: head, Branch: "feature", JobType: storage.JobTypeReview}
+	completeRefineReview(t, db, opts, "High: fork finding")
+	opts.RepoID = other.ID
+	want := completeRefineReview(t, db, opts, "High: missing cancellation check")
+	opts.GitRef, opts.ReviewType, opts.Source = base, "design", storage.JobSourceAutoDesign
+	pass := completeRefineReview(t, db, opts, "No issues found.")
+	opts.GitRef = head
+	completeRefineReview(t, db, opts, "High: automatic finding")
+	opts.Source = storage.JobSourceAutoDesignDuplicate
+	completeRefineReview(t, db, opts, "High: duplicate finding")
 	completeRefineReview(t, db, storage.EnqueueOpts{RepoID: other.ID, GitRef: head, Branch: "feature", JobType: storage.JobTypeReview, ReviewType: "security"}, "No issues found.")
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
 	daemonFromHandler(t, server.Handler())
 	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
 	require.NoError(t, err)
-	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, nil)
+	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{base, head}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, review)
 	require.Equal(t, want, review.JobID)
-
+	passing, err := client.GetReviewByJobID(t.Context(), pass)
+	require.NoError(t, err)
+	assert.False(t, passing.Closed)
+	opts.Source = ""
+	manual := completeRefineReview(t, db, opts, "High: requested design finding")
 	// The other clone has a private commit, a branch missing locally,
 	// and a main branch that already contains the feature.
-	fail(other.ID, "0123456789012345678901234567890123456789", "feature")
-	fail(other.ID, head, "missing")
-	fail(other.ID, head, "main")
+	for _, ref := range []struct{ sha, branch string }{{"0123456789012345678901234567890123456789", "feature"}, {head, "missing"}, {head, "main"}} {
+		completeRefineReview(t, db, storage.EnqueueOpts{RepoID: other.ID, GitRef: ref.sha, Branch: ref.branch, JobType: storage.JobTypeReview}, "High: missing cancellation check")
+	}
 	for _, all := range []bool{false, true} {
 		cmd, out := newTestCmd(t)
 		cmd.SetContext(t.Context())
 		require.NoError(t, runRefineList(cmd, refineOptions{allBranches: all}))
 		assert.Contains(t, out.String(), fmt.Sprintf("Job #%d\n", want))
-		assert.Contains(t, out.String(), "Found 1 failed review")
+		assert.Contains(t, out.String(), fmt.Sprintf("Job #%d\n", manual))
+		assert.Contains(t, out.String(), "Found 2 failed review")
 	}
-
 	const name = "refine-shared-test"
 	agent.Register(&agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, _, sha, _ string, _ io.Writer) (string, error) {
 		assert.Equal(t, head, sha)
@@ -209,7 +217,6 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 		require.NoError(t, runRefinePlanOnly(cmd, opts))
 		assert.Contains(t, out.String(), "Check cancellation before starting work")
 	}
-
 	// Stop at discovery without allowing a fix iteration.
 	cmd, _ := newTestCmd(t)
 	cmd.SetContext(t.Context())
@@ -375,46 +382,5 @@ func TestRefineBranchReviewWithNewerCI(t *testing.T) {
 				assert.Empty(t, prompts)
 			}
 		})
-	}
-}
-
-func TestRefineIgnoresAutomaticDesignReviews(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
-	repo.Run("branch", "-M", "main")
-	repo.CheckoutNewBranch("feature")
-	head := repo.CommitFile("next.go", "package source\n", "Feature")
-	chdir(t, repo.Dir)
-	db := testutil.OpenTestDB(t)
-	owner, err := db.GetOrCreateRepo(repo.Dir, "", "")
-	require.NoError(t, err)
-	opts := storage.EnqueueOpts{RepoID: owner.ID, GitRef: head, Branch: "feature", JobType: storage.JobTypeReview, ReviewType: "design", Source: storage.JobSourceAutoDesign}
-	pass := completeRefineReview(t, db, opts, "No issues found.")
-	opts.Source = storage.JobSourceAutoDesignDuplicate
-	completeRefineReview(t, db, opts, "High: duplicate finding")
-	server := daemon.NewServer(db, config.DefaultConfig(), "")
-	t.Cleanup(func() { _ = server.Close() })
-	daemonFromHandler(t, server.Handler())
-	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
-	require.NoError(t, err)
-	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, nil)
-	require.NoError(t, err)
-	assert.Nil(t, review)
-	passing, err := client.GetReviewByJobID(t.Context(), pass)
-	require.NoError(t, err)
-	require.NotNil(t, passing)
-	assert.False(t, passing.Closed)
-
-	opts.Source = ""
-	manual := completeRefineReview(t, db, opts, "High: requested design finding")
-	opts.ReviewType = ""
-	code := completeRefineReview(t, db, opts, "High: code finding")
-	opts.ReviewType, opts.Source = "design", storage.JobSourceAutoDesign
-	opts.GitRef = repo.Run("rev-parse", "HEAD^")
-	completeRefineReview(t, db, opts, "High: automatic finding")
-	for _, branch := range []string{"feature", ""} {
-		jobs, err := queryRefineFailures(t.Context(), repo.Dir, branch)
-		require.NoError(t, err)
-		require.Len(t, jobs, 2)
-		assert.ElementsMatch(t, []int64{manual, code}, []int64{jobs[0].ID, jobs[1].ID})
 	}
 }
