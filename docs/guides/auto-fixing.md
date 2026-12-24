@@ -81,8 +81,10 @@ flowchart TD
     applies
 1. If the new commit fails review, addresses those findings too
 1. Once all per-commit reviews pass, runs a **whole-branch review**
-1. If the branch review passes, exits successfully
-1. If the branch review fails, addresses those findings and loops back
+1. If the branch review passes and no other failed reviews remain, exits
+    successfully
+1. If the branch review fails or another failed review remains, addresses those
+    findings and loops back
 
 If the agent makes no changes for a review, that review is skipped and refine
 moves on to the next failed review.
