@@ -123,7 +123,7 @@ func copilotReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string,
 	}
 
 	// copilot authenticates with a GitHub token, so it is exempt from the
-	// GitHub half of the forge credential strip (see forge_env.go).
+	// GitHub half of the forge credential strip (see launch/forge_env.go).
 	res := launch.RunBufferedCLI(ctx, launch.BufferedCLISpec{
 		Command:        a.Command,
 		Args:           args,

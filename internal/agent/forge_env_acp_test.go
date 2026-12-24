@@ -37,7 +37,7 @@ func newTerminalTestClient(t *testing.T, repoRoot string) *acpClient {
 }
 
 // TestACPCreateTerminalStripsForgeCredentials covers the ACP terminal launch
-// path, which forge_env.go singles out as the most direct exfiltration channel
+// path, which launch/forge_env.go singles out as the most direct exfiltration channel
 // and which has no WithGitHubCredentials() opt-out. The subtests run with and
 // without params.Env: the empty case is the one a regression that skips the
 // cmd.Env assignment would slip through.

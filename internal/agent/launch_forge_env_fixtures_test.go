@@ -28,6 +28,6 @@ func forgeCredentialTestEnv(t *testing.T) {
 	for key, value := range forgeCredentialValues() {
 		t.Setenv(key, value)
 	}
-	// A provider credential, kept on purpose (see forge_env.go).
+	// A provider credential, kept on purpose (see launch/forge_env.go).
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/run/secrets/sa.json")
 }

@@ -349,7 +349,7 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 
 	// The agent chooses this command line, so it is the most direct
 	// exfiltration channel there is: never hand it forge credentials
-	// (see forge_env.go). cmd.Environ() rather than os.Environ() so the PWD
+	// (see launch/forge_env.go). cmd.Environ() rather than os.Environ() so the PWD
 	// fix-up for cmd.Dir above survives. The strip is not logged here: the
 	// agent process launch in acp_agent.go already named the removed variables
 	// from the same environment, and a review can open many terminals.

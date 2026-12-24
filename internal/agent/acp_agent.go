@@ -253,7 +253,7 @@ func (a *ACPAgent) runPrompt(
 	cmd := procutil.CommandContext(ctx, a.Command, a.Args...)
 	procutil.HideConsole(cmd)
 	// ACP agents do not go through ConfigureSubprocess, so strip forge
-	// credentials here too (see forge_env.go). There is no opt-out, so log
+	// credentials here too (see launch/forge_env.go). There is no opt-out, so log
 	// what was removed to keep a resulting auth failure diagnosable.
 	cmd.Env = append(launch.StripUntrustedEnvLogged(cmd.Environ(), "acp agent "+a.Command), launch.HookSuppressEnvEntry)
 	if launch.IsCIReview(ctx) {
