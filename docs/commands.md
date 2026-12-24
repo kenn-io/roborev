@@ -331,8 +331,8 @@ job gets the `skipped` status with a reason, and `--wait` prints
 neither a pass nor a failure. Changes to dependency lockfiles still count,
 because the prompt lists them.
 
-To review a range, pass its oldest commit, then its newest. The review includes
-both, and passing the same commit twice reviews that commit. `roborev review`
+To review a range, pass its oldest commit, then a later commit on the same line of history. The review includes both.
+Passing the same commit twice reviews that commit. `roborev review`
 exits with a usage error, without starting a review, when you pass:
 
 - more than two commits
