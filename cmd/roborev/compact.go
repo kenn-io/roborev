@@ -433,6 +433,10 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 				}
 				continue
 			}
+			source.Comments, err = compactComments(ctx, jr)
+			if err != nil {
+				return fmt.Errorf("fetch comments for job %d: %w", jr.jobID, err)
+			}
 			lineage := compactBranch(jr.job)
 			idx, ok := groupIndex[lineage]
 			if !ok {
@@ -560,6 +564,22 @@ func compactSourceFor(jr jobReview) (review.CompactSource, error) {
 		source.Findings = append(source.Findings, review.CompactFinding{Finding: finding})
 	}
 	return source, nil
+}
+
+// compactComments returns the user's comments on a source review, which closes
+// once it is compacted.
+func compactComments(ctx context.Context, jr jobReview) ([]review.CompactComment, error) {
+	commitID, gitRef := jr.job.LegacyCommentLookupTarget()
+	responses, err := fetchComments(ctx, getDaemonEndpoint().BaseURL(), jr.jobID, commitID, gitRef)
+	if err != nil {
+		return nil, err
+	}
+	_, comments, _ := prompt.SplitResponses(responses)
+	var result []review.CompactComment
+	for _, comment := range comments {
+		result = append(result, review.CompactComment{Author: comment.Responder, Text: comment.Response})
+	}
+	return result, nil
 }
 
 func buildCompactOutputPrefix(jobCount int, branch string, jobIDs []int64) string {

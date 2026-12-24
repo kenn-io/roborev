@@ -246,6 +246,9 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		var requests [][]int64
 		var projections []string
 		_ = newMockDaemonBuilder(t).
+			WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"responses": []storage.Response{}})
+			}).
 			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 				projection := r.URL.Query().Get("include_findings")
 				projections = append(projections, projection)
@@ -327,8 +330,15 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		id := uuid.New()
 		verdict := "F"
 		jobs := []storage.ReviewJob{{ID: 1, JobType: storage.JobTypeCompact, GitRef: "compact-fixture", Verdict: &verdict}}
+		comments := []storage.Response{
+			{ID: 1, Responder: "alice", Response: "do not change this, intentional"},
+			{ID: 2, Responder: "roborev-fix", Response: "No changes made."},
+		}
 		var enqueued []daemon.EnqueueRequest
-		_ = newMockDaemonBuilder(t).WithJobs(jobs).WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
+		_ = newMockDaemonBuilder(t).WithJobs(jobs).WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "1", r.URL.Query().Get("job_id"))
+			writeJSON(w, map[string]any{"responses": comments})
+		}).WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
 				JobIDs []int64 `json:"job_ids"`
 			}
@@ -355,6 +365,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, manifest.Sources, 1)
 		assert.Equal(t, int64(1), manifest.Sources[0].JobID)
+		assert.Equal(t, []review.CompactComment{{Author: "alice", Text: "do not change this, intentional"}}, manifest.Sources[0].Comments)
 		repo.Run("checkout", "--detach")
 		enqueued = nil
 		require.NoError(t, runCompact(cmd, compactOptions{quiet: true, agentName: "test"}))
@@ -419,6 +430,9 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 			var observed []string
 			var completed []string
 			_ = newMockDaemonBuilder(t).
+				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
+					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+				}).
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 					id := r.URL.Query().Get("id")
 					if id == "" {

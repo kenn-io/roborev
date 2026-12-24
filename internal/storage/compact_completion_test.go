@@ -62,6 +62,49 @@ func TestCompactCompletionRollsBackAndRecovers(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestCompactCompletionKeepsUserComments(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/compact-comments")
+	commit := createCommit(t, db, repo.ID, "shared-commit")
+	result := ReviewCompletion{StructuredOutput: jsontext.Value(`{"schema_version":3,"summary":"review","verdict":"fail","findings":[{"severity":"low","problem":"issue","fix":"fix"}]}`)}
+	var sources []CompactSourceIdentity
+	for range 2 {
+		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "shared-commit", Agent: "test"})
+		require.NoError(t, err)
+		claimJob(t, db, "worker")
+		require.NoError(t, db.CompleteJobResult(job.ID, "test", result))
+		row, err := db.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		digest, err := StructuredOutputDigest(row.StructuredOutput)
+		require.NoError(t, err)
+		sources = append(sources, CompactSourceIdentity{JobID: job.ID, ReviewUUID: *row.UUID, ContentDigest: digest})
+	}
+	_, err := db.AddCommentToJob(sources[1].JobID, "alice", "do not change this, intentional")
+	require.NoError(t, err)
+	_, err = db.AddCommentToJob(sources[1].JobID, "roborev-fix", "No changes made.")
+	require.NoError(t, err)
+	_, err = db.AddCommentWithSource(commit.ID, "bob", "a comment on the commit", ResponseSourceRemoteBrowser)
+	require.NoError(t, err)
+	compact, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "compact", Agent: "test", JobType: JobTypeCompact})
+	require.NoError(t, err)
+	claimJob(t, db, "worker")
+
+	require.NoError(t, db.CompleteCompactJobResult(t.Context(), compact.ID, "test", result, sources))
+
+	comments, err := db.GetCommentsForJob(compact.ID)
+	require.NoError(t, err)
+	got := make(map[string][2]string)
+	for _, c := range comments {
+		got[c.Responder] = [2]string{c.Source, c.Response}
+	}
+	require.Len(t, comments, 2, "tool notes stay behind and the shared commit comment is copied once")
+	assert.Equal(t, map[string][2]string{
+		"alice": {ResponseSourceLocal, fmt.Sprintf("[Comment on job %d] do not change this, intentional", sources[1].JobID)},
+		"bob":   {ResponseSourceRemoteBrowser, fmt.Sprintf("[Comment on job %d] a comment on the commit", sources[0].JobID)},
+	}, got)
+}
+
 func TestCompactCompletionRejectsStaleAndClosedSources(t *testing.T) {
 	t.Parallel()
 	t.Run("stale and closed", func(t *testing.T) {

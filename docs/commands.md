@@ -1341,6 +1341,10 @@ a valid checkout, before the job starts, the job fails the same way instead of
 checking evidence against the main checkout. Run `roborev compact` again from a
 valid checkout.
 
+Your comments on the sources go to the agent that checks the findings. They are
+also copied to the compact review, so `roborev fix` still sees that you asked to
+keep something as it is.
+
 A compact review stays open like any other review, so a later `roborev compact`
 can select it as a source, recheck its findings against the newer code, and
 replace it. A failed or canceled compact can be rerun; a completed one cannot,
