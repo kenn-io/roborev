@@ -487,17 +487,25 @@ func TestMaintenanceCleanJobLogs(t *testing.T) {
 }
 
 func TestSyncStatusReportsIntervalInEffect(t *testing.T) {
-	for _, tc := range []struct{ configured, want string }{
-		{"", "1h"},
-		{"soon", "1h"},
-		{"-5m", "1h"},
-		{"90s", "90s"},
+	for _, tc := range []struct {
+		configured, want string
+		withWorker       bool
+	}{
+		{"", "1h", true},
+		{"soon", "1h", true},
+		{"-5m", "1h", true},
+		{"90s", "90s", true},
+		{"", "1h", false},
 	} {
 		t.Run(tc.configured, func(t *testing.T) {
-			server, _, _ := newTestServer(t)
+			server, db, _ := newTestServer(t)
 			cfg := config.DefaultConfig()
 			cfg.Sync.Enabled = true
 			cfg.Sync.Interval = tc.configured
+			if tc.withWorker {
+				// Not started, so it never connects to PostgreSQL.
+				server.syncWorker = storage.NewSyncWorker(db, cfg.Sync)
+			}
 			server.configWatcher.cfgMu.Lock()
 			server.configWatcher.cfg = cfg
 			server.configWatcher.cfgMu.Unlock()
@@ -506,6 +514,7 @@ func TestSyncStatusReportsIntervalInEffect(t *testing.T) {
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			var result SyncStatusOutput
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result.Body))
+			assert.Equal(t, tc.withWorker, result.Body.Enabled)
 			assert.Equal(t, tc.want, result.Body.Interval)
 		})
 	}
