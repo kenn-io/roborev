@@ -848,33 +848,6 @@ func TestReviewInclusiveEndpoints(t *testing.T) {
 	}
 }
 
-func TestReviewSiblingCommits(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
-	repo.CommitFile("base", "base", "base")
-	left := repo.CommitFile("left", "left", "left")
-	repo.Run("checkout", "-b", "right", "HEAD~1")
-	right := repo.CommitFile("right", "right", "right")
-
-	_, _, err := executeReviewCmd("--repo", repo.Dir, "--quiet", left, right)
-	require.ErrorContains(t, err, "is not an ancestor")
-	_, _, err = executeReviewCmd("--repo", repo.Dir, "--quiet", left+".."+right)
-	require.NoError(t, err)
-	assert.Equal(t, left+".."+right, (<-reqCh).GitRef)
-}
-
-func TestReviewRebaseValidation(t *testing.T) {
-	repo := newTestGitRepo(t)
-	require.NoError(t, os.Mkdir(filepath.Join(repo.Dir, ".git", "rebase-merge"), 0o755))
-	for _, args := range [][]string{{"--since="}, {"--dirty", "HEAD"}, {"a", "b", "c"}, {"--sha="}, {""}} {
-		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir}, args...)...)
-		require.Error(t, err, "%q", args)
-	}
-	out, _, err := executeReviewCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	assert.Contains(t, out, "Skipping: rebase in progress")
-}
-
 func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 
@@ -886,8 +859,8 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 
 	hooksDir := filepath.Join(repo.Dir, ".git", "hooks")
 
-	repo.CommitFile("one", "one", "first")
-	repo.CommitFile("two", "two", "second")
+	first := repo.CommitFile("one", "one", "first")
+	second := repo.CommitFile("two", "two", "second")
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -907,7 +880,7 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 		{[]string{""}, "commit argument cannot be empty"},
 		{[]string{"HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
 		{[]string{"--sha=HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
-		{[]string{"HEAD", "HEAD~1"}, "HEAD is not an ancestor of HEAD~1"},
+		{[]string{"HEAD", "HEAD~1"}, "no commits in range " + second + "^.." + first},
 	} {
 		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir}, tc.args...)...)
 		require.ErrorContains(t, err, tc.want)
@@ -1289,11 +1262,4 @@ func TestReviewDirtyStagedTrackedKataFile(t *testing.T) {
 	repo.WriteFile(".kata.local.toml", "[project]\n")
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
 	require.ErrorContains(t, err, "no changes to review (diff is empty)")
-}
-
-func TestReviewEmptyBase(t *testing.T) {
-	repo, _ := setupTestEnvironment(t)
-	repo.CommitFile("one", "one", "first")
-	_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--base=")
-	require.ErrorContains(t, err, "--base requires a branch name")
 }

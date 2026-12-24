@@ -12,7 +12,6 @@ func CheckReviewSelection(flags *pflag.FlagSet) error {
 	for _, check := range []struct{ name, message string }{
 		{"since", "--since requires a commit"},
 		{"branch", "--branch= requires a branch name (to review the current branch, use --branch)"},
-		{"base", "--base requires a branch name"},
 	} {
 		if flags.Changed(check.name) && flags.Lookup(check.name).Value.String() == "" {
 			return errors.New(check.message)

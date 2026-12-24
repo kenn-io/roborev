@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -160,6 +161,14 @@ Examples:
 			if _, err := config.NormalizeMinSeverity(minSeverity); err != nil {
 				return validationErr(cmd, fmt.Errorf("--min-severity: %w", err))
 			}
+			// Skip during rebase to avoid reviewing every replayed commit
+			if git.IsRebaseInProgress(root) {
+				if !quiet {
+					cmd.Println("Skipping: rebase in progress")
+				}
+				return nil // Intentional skip, exit 0
+			}
+
 			if cmd.Flags().Changed("base") && branch == "" {
 				return usageErr(cmd, fmt.Errorf("--base requires --branch (to review a branch against a base, use --branch --base <branch>)"))
 			}
@@ -183,14 +192,6 @@ Examples:
 				return usageErr(cmd, fmt.Errorf("cannot specify commits with --sha"))
 			case slices.Contains(args, "") || (cmd.Flags().Changed("sha") && sha == ""):
 				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
-			}
-
-			// Skip during rebase to avoid reviewing every replayed commit
-			if git.IsRebaseInProgress(root) {
-				if !quiet {
-					cmd.Println("Skipping: rebase in progress")
-				}
-				return nil // Intentional skip, exit 0
 			}
 
 			// Validate --type against the effective global and repository config.
@@ -226,13 +227,6 @@ Examples:
 				end, err := git.ResolveCommitCtx(ctx, root, args[1])
 				if err != nil {
 					return usageErr(cmd, fmt.Errorf("cannot resolve commit %q: %w", args[1], err))
-				}
-				ancestor, err := git.IsAncestor(root, start, end)
-				if err != nil {
-					return err
-				}
-				if !ancestor {
-					return usageErr(cmd, fmt.Errorf("%s is not an ancestor of %s (pass the older commit first)", args[0], args[1]))
 				}
 				// Include the first commit by starting at its parent.
 				gitRef = start + "^.." + end
@@ -706,7 +700,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	if err != nil {
 		return fmt.Errorf("review failed: %w", err)
 	}
-	fmt.Fprintln(out, result.Output)
+	fmt.Fprintln(out, streamfmt.SanitizeBlock(result.Output))
 
 	if !quiet {
 		fmt.Fprintln(out) // Final newline

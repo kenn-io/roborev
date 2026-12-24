@@ -1048,7 +1048,7 @@ func ResolveBranchTarget(ctx context.Context, repoPath, name string) (string, st
 		}
 		return "", "", fmt.Errorf("%s To choose one, specify a full ref such as refs/remotes/origin/main, or a commit SHA", bytes.TrimSpace(line))
 	}
-	commit, err := PeelCommitCtx(ctx, repoPath, strings.TrimSpace(string(out)))
+	commit, err := peelCommit(ctx, repoPath, out)
 	if err != nil {
 		return "", "", err
 	}
@@ -1146,12 +1146,11 @@ func ResolveCommitCtx(ctx context.Context, repoPath, ref string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return PeelCommitCtx(ctx, repoPath, strings.TrimSpace(string(sha)))
+	return peelCommit(ctx, repoPath, sha)
 }
 
-// PeelCommitCtx returns the commit named by a resolved object SHA.
-func PeelCommitCtx(ctx context.Context, repoPath, sha string) (string, error) {
-	out, err := gitRunner.Output(ctx, repoPath, "rev-parse", "--verify", "--end-of-options", sha+"^{commit}")
+func peelCommit(ctx context.Context, repoPath string, sha []byte) (string, error) {
+	out, err := gitRunner.Output(ctx, repoPath, "rev-parse", "--verify", "--end-of-options", strings.TrimSpace(string(sha))+"^{commit}")
 	return strings.TrimSpace(string(out)), err
 }
 

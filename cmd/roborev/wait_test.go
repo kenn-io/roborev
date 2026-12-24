@@ -332,6 +332,21 @@ func TestWaitMultipleJobIDs(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestWaitMultipleSkippedJobs(t *testing.T) {
+	newWaitEnv(t, newMultiJobMockHandler(map[int64]mockJobResult{
+		10: {job: storage.ReviewJob{ID: 10, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
+		20: {job: storage.ReviewJob{ID: 20, Status: storage.JobStatusSkipped, SkipReason: "excluded files"}},
+	}))
+
+	stdout, err := runWait(t, "--job", "20", "10")
+	require.NoError(t, err)
+	assert.Equal(t, "Job 20: skipped: excluded files\nJob 10: skipped: no changes\n", stdout)
+
+	stdout, err = runWait(t, "--quiet", "--job", "20", "10")
+	require.NoError(t, err)
+	assert.Empty(t, stdout)
+}
+
 func TestWaitMultipleJobIDsOneFailsReportsOutput(t *testing.T) {
 	setupFastPolling(t)
 
