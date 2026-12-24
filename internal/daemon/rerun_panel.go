@@ -350,11 +350,6 @@ func restoreFallbackPrimary(opts *storage.EnqueueOpts, s fallbackSnapshot) {
 		return
 	}
 	primary := s.Progress.Primary
-	s.Progress = nil
-	raw, err := s.encode()
-	if err != nil {
-		return
-	}
 	opts.Agent, opts.Model, opts.Provider = primary.Agent, primary.Model, primary.Provider
-	opts.PanelMemberConfigJSON = raw
+	opts.PanelMemberConfigJSON = s.raw
 }

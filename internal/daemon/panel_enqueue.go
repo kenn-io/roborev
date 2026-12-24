@@ -787,8 +787,12 @@ func panelPrimaryWithFallbacks(r agent.WorkflowConfig, targets []config.Fallback
 		backups = append(backups, target.Agent)
 	}
 	backups = append(backups, r.BackupAgent)
-	if _, err := agent.GetPreferredOrBackupWithConfigFromConfig(r.RepoConfig, r.PreferredAgent, r.GlobalConfig, backups...); err != nil {
+	selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(r.RepoConfig, r.PreferredAgent, r.GlobalConfig, backups...)
+	if err != nil {
 		return nil, err
+	}
+	if r.AgentMatches(selected.Name(), r.PreferredAgent) {
+		return selected, nil
 	}
 	// Queue the primary so the worker tries the list before the backup.
 	return agent.ReviewCandidate(r.PreferredAgent, r.RepoConfig, r.GlobalConfig)
