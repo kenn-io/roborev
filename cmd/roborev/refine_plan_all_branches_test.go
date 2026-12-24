@@ -230,6 +230,20 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	assert.ErrorContains(t, err, "refine failed on 1 branch(es): feature")
 }
 
+func TestRefineKeepsOnlyLocalBranchlessCompactReviews(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	verdict := "F"
+	local := storage.ReviewJob{ID: 1, RepoPath: repo.Dir, JobType: storage.JobTypeCompact, Status: storage.JobStatusDone, Verdict: &verdict}
+	other := local
+	other.ID, other.RepoPath = 2, t.TempDir()
+	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{local, other}).Build()
+
+	jobs, err := queryRefineBranchFailures(t.Context(), repo.Dir, "main")
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, local.ID, jobs[0].ID)
+}
+
 func TestRefineReusesOpenRangeFailureAcrossClones(t *testing.T) {
 	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()

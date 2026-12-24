@@ -2505,8 +2505,8 @@ func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([
 		if o.gitRef != "" {
 			conditions = append(conditions, refReviewSQL)
 		}
-		conditions = append(conditions, `(j.repo_id = ? OR
-			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','compact','synthesis')))`)
+		conditions = append(conditions, `(j.repo_id = ? OR j.job_type = 'compact' OR
+			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','synthesis')))`)
 		args = append(args, o.historyCheckout)
 	}
 	return conditions, args
