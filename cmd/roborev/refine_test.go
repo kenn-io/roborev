@@ -290,6 +290,14 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			wantJobID: 100,
 		},
 		{
+			name: "oldest failure on the same commit",
+			setup: func(c *mockDaemonClient) {
+				c.WithReview("commit1", 100, "High: first bug", false).WithReview("commit1", 200, "High: second bug", false)
+			},
+			commits:   []string{"commit1"},
+			wantJobID: 100,
+		},
+		{
 			name: "skips only one failure on the same commit",
 			setup: func(c *mockDaemonClient) {
 				c.WithReview("commit1", 100, "High: first bug", false).WithReview("commit1", 200, "High: second bug", false)

@@ -535,6 +535,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 
 	// A final fix can still have a deferred review. Recover and observe it
 	// without permitting another fix or enqueueing a new branch review.
+refineLoop:
 	for iteration := 1; iteration <= opts.maxIterations || stall.pendingFixSHA != ""; {
 		// Get commits on current branch
 		commits, err := git.GetCommitsSince(repoPath, mergeBase)
@@ -552,18 +553,27 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			reviewCommits = slices.DeleteFunc(slices.Clone(commits), func(sha string) bool { return skippedFixes[sha] })
 		}
 
-		// A passing range can still leave individual commit reviews open.
-		afterRangePass := func() error {
-			currentFailedReview, err = findFailedReviewForBranch(ctx, client, repoPath, reviewCommits, skippedReviews)
+		// Check pending jobs first so reviews that finish during the check
+		// are visible when we list completed reviews.
+		afterRangePass := func(rangeRef string) (pending bool, err error) {
+			refs := append(slices.Clone(reviewCommits), rangeRef)
+			job, err := findPendingJobForBranch(ctx, client, repoPath, refs)
 			if err != nil {
-				return fmt.Errorf("error finding reviews: %w", err)
+				return false, fmt.Errorf("error checking pending jobs: %w", err)
+			}
+			stall.reset()
+			currentFailedReview = nil
+			if job != nil {
+				return true, nil
+			}
+			currentFailedReview, err = findFailedReviewForBranch(ctx, client, repoPath, refs, skippedReviews)
+			if err != nil {
+				return false, fmt.Errorf("error finding reviews: %w", err)
 			}
 			if currentFailedReview == nil {
 				fmt.Println("\nAll reviews passed! Branch is ready.")
-			} else {
-				stall.reset()
 			}
-			return nil
+			return false, nil
 		}
 
 		// Recover and observe the pending fix before selecting any other
@@ -619,7 +629,11 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 					if pendingReview.Verdict() == "P" && reviewRangeCoversRefineRange(
 						ctx, repoPath, pendingRef, mergeBase, headSHA,
 					) {
-						if err := afterRangePass(); err != nil || currentFailedReview == nil {
+						pending, err := afterRangePass(rangeRef)
+						if pending {
+							continue refineLoop
+						}
+						if err != nil || currentFailedReview == nil {
 							return err
 						}
 						break
@@ -772,7 +786,11 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				}
 				verdict := review.Verdict()
 				if verdict == "P" {
-					if err := afterRangePass(); err != nil || currentFailedReview == nil {
+					pending, err := afterRangePass(rangeRef)
+					if pending {
+						continue refineLoop
+					}
+					if err != nil || currentFailedReview == nil {
 						return err
 					}
 				} else {
@@ -1595,16 +1613,9 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 // Returns the first pending job found (oldest commit first), or nil if all jobs are complete.
 func findPendingJobForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string) (*storage.ReviewJob, error) {
 	for _, sha := range commits {
-		job, err := client.FindJobForCommit(ctx, repoPath, sha)
-		if err != nil {
-			return nil, err
-		}
-		if job == nil {
-			continue
-		}
-		// Check if job is still pending (queued or running)
-		if job.Status == storage.JobStatusQueued || job.Status == storage.JobStatusRunning {
-			return job, nil
+		job, err := client.FindPendingJobForRef(ctx, repoPath, sha)
+		if err != nil || job != nil {
+			return job, err
 		}
 	}
 	return nil, nil

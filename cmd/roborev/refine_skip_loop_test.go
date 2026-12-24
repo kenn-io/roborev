@@ -80,7 +80,7 @@ func TestRefineSkipTrivialRereview(t *testing.T) {
 					switch {
 					case id == 9:
 						jobs = []storage.ReviewJob{{ID: 9, Status: storage.JobStatusDone}}
-					case id == 8 || (ref != "" && ref == fixSHA()):
+					case id == 8 || (ref != "" && ref == fixSHA() && r.URL.Query().Get("status") == ""):
 						fixLookups++
 						jobs = []storage.ReviewJob{{ID: 8, GitRef: fixSHA(), Status: storage.JobStatusDone}}
 					case id == 7 || (id == 0 && ref == "" && !original.Closed):

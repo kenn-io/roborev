@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,6 +27,7 @@ import (
 // refineHistoryDaemon supplies real HTTP comment persistence and a failed
 // re-review after each fix, without running an external reviewer.
 type refineHistoryDaemon struct {
+	jobs                              map[int64]storage.ReviewJob
 	reviews                           map[int64]*storage.Review
 	addReview                         func(int64, string, string)
 	comments                          map[int64][]storage.Response
@@ -51,10 +54,22 @@ type refineHistoryDaemon struct {
 	allowBranchReview                 bool
 }
 
+func writeOpenRefineJobs(w http.ResponseWriter, jobs map[int64]storage.ReviewJob, reviews map[int64]*storage.Review) {
+	var open []storage.ReviewJob
+	for id, job := range jobs {
+		if job.Status == storage.JobStatusDone && !reviews[id].Closed {
+			open = append(open, job)
+		}
+	}
+	slices.SortFunc(open, func(a, b storage.ReviewJob) int { return cmp.Compare(b.ID, a.ID) })
+	writeJobs(w, open)
+}
+
 func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 	t.Helper()
 	jobs := map[int64]storage.ReviewJob{}
 	d := &refineHistoryDaemon{
+		jobs:             jobs,
 		reviews:          map[int64]*storage.Review{},
 		comments:         map[int64][]storage.Response{},
 		posted:           map[int64][]storage.Response{},
@@ -124,13 +139,7 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 			ref := r.URL.Query().Get("git_ref")
 			status := r.URL.Query().Get("status")
 			if ref == "" && status == "done" {
-				var open []storage.ReviewJob
-				for _, job := range jobs {
-					if job.Status == storage.JobStatusDone && !d.reviews[job.ID].Closed {
-						open = append(open, job)
-					}
-				}
-				writeJobs(w, open)
+				writeOpenRefineJobs(w, jobs, d.reviews)
 				return
 			}
 			if d.completePendingFixReviewOnLookup && d.pendingFixReviewMissed && d.pendingFixReviewJobID > 0 && ref == d.pendingFixReviewRef && status == "" {
@@ -611,27 +620,49 @@ func TestIncompletePanelRefine(t *testing.T) {
 	assert.False(t, d.reviews[7].Closed)
 }
 
-func TestRefineCommitFailsDuringPassingBranchReview(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
-	base := repo.HeadSHA()
-	head := repo.CommitFile("next.go", "package source\n", "Add next source")
-	d := newRefineHistoryDaemon(t, head)
-	d.reviews[7].Closed = true
-	d.allowBranchReview = true
-	d.onReview = func(r *storage.Review) {
-		if r.Job.GitRef == base+".."+head {
-			r.VerdictBool = new(1)
-			d.addReview(100, head, "High: late cancellation failure")
-		}
+func TestRefineFailuresDuringPassingBranchReview(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		pending, sameRange bool
+	}{
+		{name: "completed commit"},
+		{name: "pending commit behind a pass", pending: true},
+		{name: "older failure on the same range", sameRange: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			base := repo.HeadSHA()
+			head := repo.CommitFile("next.go", "package source\n", "Add next source")
+			d := newRefineHistoryDaemon(t, head)
+			d.reviews[7].Closed = true
+			d.allowBranchReview = true
+			d.onReview = func(r *storage.Review) {
+				if r.JobID == 8 {
+					r.VerdictBool = new(1)
+					if tc.sameRange {
+						d.addReview(6, r.Job.GitRef, "High: late cancellation failure")
+						return
+					}
+					d.addReview(100, head, "High: late cancellation failure")
+					if tc.pending {
+						d.recovery = "pending"
+						job := d.jobs[100]
+						job.Status = storage.JobStatusRunning
+						d.jobs[100] = job
+						d.addReview(101, head, "No issues found.")
+					}
+				}
+			}
+			var prompt string
+			err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{
+				NameStr: "refine-late-failure",
+				ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
+					prompt = p
+					return "No changes", nil
+				},
+			})
+			require.ErrorContains(t, err, "max iterations")
+			assert.Contains(t, prompt, "late cancellation failure")
+		})
 	}
-	var prompt string
-	err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{
-		NameStr: "refine-late-failure",
-		ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
-			prompt = p
-			return "No changes", nil
-		},
-	})
-	require.ErrorContains(t, err, "max iterations")
-	assert.Contains(t, prompt, "late cancellation failure")
 }
