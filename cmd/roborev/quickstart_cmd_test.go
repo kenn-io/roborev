@@ -280,11 +280,13 @@ func TestDetectStateMissingHookOnExcludedBranch(t *testing.T) {
 
 func TestDetectStateAutomaticReviews(t *testing.T) {
 	setupFastPolling(t)
-	for _, tc := range []struct{ name, cfg, state, reason string }{
-		{"pattern", `excluded_branch_patterns = ["ma*"]`, "", "excluded"},
-		{"removed", "", "removed", "removed"},
-		{"paused", "", "paused", "paused"},
-		{"offline", "", "", ""},
+	for _, tc := range []struct{ name, cfg, state string }{
+		{"pattern", `excluded_branch_patterns = ["ma*"]`, ""},
+		{"removed", "", "removed"},
+		{"paused", "", "paused"},
+		{"paused and excluded", `excluded_branches = ["main"]`, "paused"},
+		{"removed and excluded", `excluded_branches = ["main"]`, "removed"},
+		{"offline", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
@@ -299,12 +301,17 @@ func TestDetectStateAutomaticReviews(t *testing.T) {
 				}).Build()
 			}
 			got := quickstartCheckByID(t, detectState(t.Context(), repo, true), "post_commit_hook")
-			if tc.reason == "" {
+			if tc.state == "" && tc.cfg == "" {
 				assert.Equal(t, statusOK, got.Status)
 				assert.Equal(t, "post-commit hook installed", got.Details)
 			} else {
 				assert.Equal(t, checkStatus("disabled"), got.Status)
-				assert.Contains(t, got.Details, tc.reason)
+				if tc.cfg != "" {
+					assert.Contains(t, got.Details, "excluded")
+				}
+				if tc.state != "" {
+					assert.Contains(t, got.Details, tc.state)
+				}
 			}
 		})
 	}

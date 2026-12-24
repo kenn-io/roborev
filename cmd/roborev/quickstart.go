@@ -65,22 +65,22 @@ func detectState(ctx context.Context, repoRoot string, inGitRepo bool) quickstar
 	registered, repo := checkRepoRegistered(ctx, repoRoot, inGitRepo, daemonUp)
 	hook := checkPostCommitHook(ctx, repoRoot, inGitRepo)
 	if inGitRepo {
-		var reason, state string
+		var reasons []string
+		var state string
 		if repo != nil && repo.ReviewState != nil {
 			state = *repo.ReviewState
 		}
 		switch state {
 		case storage.RepoReviewsPaused:
-			reason = "automatic reviews are paused for this repository; resume them in the web UI under Settings"
+			reasons = append(reasons, "automatic reviews are paused for this repository; resume them in the web UI under Settings")
 		case storage.RepoReviewsRemoved:
-			reason = "automatic reviews are off because this repository was removed in the web UI"
-		default:
-			if branch := gitrepo.CurrentBranch(ctx, repoRoot); branch != "" && daemon.PostCommitBranchExcluded(repoRoot, branch) {
-				reason = fmt.Sprintf("branch %q is excluded from automatic reviews in .roborev.toml", branch)
-			}
+			reasons = append(reasons, "automatic reviews are off because this repository was removed in the web UI")
 		}
-		if reason != "" {
-			hook.Details += "; " + reason
+		if branch := gitrepo.CurrentBranch(ctx, repoRoot); branch != "" && daemon.PostCommitBranchExcluded(repoRoot, branch) {
+			reasons = append(reasons, fmt.Sprintf("branch %q is excluded from automatic reviews in .roborev.toml", branch))
+		}
+		if len(reasons) > 0 {
+			hook.Details += "; " + strings.Join(reasons, "; ")
 			if hook.Status == statusOK {
 				hook.Status = "disabled"
 			}
