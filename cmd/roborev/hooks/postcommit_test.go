@@ -1324,7 +1324,8 @@ func TestPostCommitLogsSuccess(t *testing.T) {
 	doctor := setup.DoctorCmd()
 	doctor.SetArgs([]string{"--json"})
 	doctor.SetOut(&out)
-	_ = doctor.Execute() // other checks can fail in a bare test environment
+	doctor.SilenceUsage = true // as under the real root command
+	_ = doctor.Execute()       // other checks can fail in a bare test environment
 	var report struct {
 		Checks []struct{ ID, Status string } `json:"checks"`
 	}
