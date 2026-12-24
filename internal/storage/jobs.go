@@ -3347,10 +3347,10 @@ func truncateSkipReasonRunes(s string, n int) string {
 // autoDesignSlotAvailable keeps local producers from creating duplicate jobs.
 const autoDesignSlotAvailable = `NOT EXISTS (
 	SELECT 1 FROM review_jobs WHERE repo_id = ? AND review_type = ? AND source = 'auto_design'
-	AND commit_id = ?
+	AND commit_id = ? AND git_ref <> 'dirty'
 ) AND NOT EXISTS (
 	SELECT 1 FROM review_jobs WHERE repo_id = ? AND review_type = ? AND source = 'auto_design'
-	AND git_ref = ? AND git_ref <> 'dirty'
+	AND git_ref = ?
 )`
 
 const designJobTypeSQL = `CASE WHEN git_ref = 'dirty' THEN 'dirty' WHEN instr(git_ref, '..') > 0 THEN 'range' ELSE 'review' END`
@@ -3405,7 +3405,7 @@ func (db *DB) insertAutoDesignJob(ctx context.Context, p EnqueueOpts, status Job
 		SELECT ?, ?, git_ref, ?, ?, ?, ?, COALESCE(?, `+designJobTypeSQL+`),
 		       ?, 'auto_design', ?, ?, ?, ?, ?, ?, ?, ?
 		FROM (SELECT ? AS git_ref)
-		WHERE `+autoDesignSlotAvailable+` RETURNING id`,
+		WHERE git_ref = 'dirty' OR `+autoDesignSlotAvailable+` RETURNING id`,
 		p.RepoID, nullableCommitID(p.CommitID), p.Branch, agentName, nullString(p.Model), status, nullString(p.JobType),
 		p.ReviewType, uuid.New(), machineID, now, now, finished, nullString(reason), files, nullString(p.WorktreePath), p.GitRef,
 		p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
@@ -3845,7 +3845,7 @@ func (db *DB) HasAutoDesignSlotForCommit(repoID int64, sha string) (bool, error)
 		WHERE rj.repo_id = ?
 		  AND rj.review_type = 'design'
 		  AND rj.source = 'auto_design'
-		  AND (c.sha = ? OR (rj.commit_id IS NULL AND rj.git_ref = ?))
+		  AND rj.git_ref <> 'dirty' AND (c.sha = ? OR (rj.commit_id IS NULL AND rj.git_ref = ?))
 	`, repoID, sha, sha).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("query auto-design slot: %w", err)

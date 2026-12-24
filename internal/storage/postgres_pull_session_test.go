@@ -99,7 +99,9 @@ func TestIntegration_AutoDesignDirtyIndexUpgrade(t *testing.T) { //nolint:parall
 	env := newIntegrationEnv(t)
 	ctx := t.Context()
 	seedPullHistory(t, env.Pool, 2)
-	_, err := env.Pool.pool.Exec(ctx, `DELETE FROM schema_version WHERE version > 27;
+	_, err := env.Pool.pool.Exec(ctx, `DELETE FROM schema_version WHERE version > 28;
+ DROP INDEX idx_review_jobs_auto_design_dedup;
+ CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup ON review_jobs(repo_id,commit_id,review_type) WHERE source='auto_design';
  DROP INDEX idx_review_jobs_auto_design_dedup_ref;
  CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref ON review_jobs(repo_id,git_ref,review_type) WHERE source='auto_design'`)
 	require.NoError(t, err)
@@ -115,7 +117,10 @@ func TestIntegration_AutoDesignDirtyIndexUpgrade(t *testing.T) { //nolint:parall
 	before := indexOID()
 	require.NoError(t, env.Pool.EnsureSchema(ctx))
 	assert.Equal(t, before, indexOID())
-	result, err := env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET source='auto_design',review_type='design',git_ref='dirty',job_type='dirty' WHERE git_ref='main'`)
+	var repoID int64
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, "SELECT repo_id FROM review_jobs LIMIT 1").Scan(&repoID))
+	base := createTestCommit(t, env.Pool.pool, TestCommitOpts{RepoID: repoID})
+	result, err := env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET commit_id=$1,source='auto_design',review_type='design',git_ref='dirty',job_type='dirty' WHERE git_ref='main'`, base)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, result.RowsAffected())
 }

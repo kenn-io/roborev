@@ -2299,6 +2299,27 @@ func TestEnqueueAutoDesignJob_BasicAndDedup(t *testing.T) {
 	assert.Zero(t, id2)
 }
 
+func TestDirtyDesignSharesCommitWithReview(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/dirty-design")
+	commit := createCommit(t, db, repo.ID, "abc")
+	opts := EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "dirty", ReviewType: "design", DiffContent: "+first"}
+	id, err := db.EnqueueAutoDesignJob(opts)
+	require.NoError(t, err)
+	require.NotZero(t, id)
+	has, err := db.HasAutoDesignSlotForCommit(repo.ID, commit.SHA)
+	require.NoError(t, err)
+	assert.False(t, has)
+	id, err = db.EnqueueAutoDesignJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, ReviewType: "design"})
+	require.NoError(t, err)
+	assert.NotZero(t, id)
+	opts.DiffContent = "+second"
+	id, err = db.EnqueueAutoDesignJob(opts)
+	require.NoError(t, err)
+	assert.NotZero(t, id)
+}
+
 func TestHasAutoDesignSlotForCommit(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)

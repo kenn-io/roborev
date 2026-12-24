@@ -490,9 +490,7 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 	}
 
 	// Repair a missing commit index after an interrupted v12 migration.
-	if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup
-		ON review_jobs(repo_id, commit_id, review_type)
-		WHERE source = 'auto_design'`); err != nil {
+	if _, err := p.pool.Exec(ctx, autoDesignCommitIndex); err != nil {
 		return fmt.Errorf("ensure auto-design dedup index: %w", err)
 	}
 	// v24 needs the column during archive restoration, but records its version
@@ -514,6 +512,10 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 	}
 	return p.migrateJobColumns(ctx, currentVersion)
 }
+
+const autoDesignCommitIndex = `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup
+		ON review_jobs(repo_id, commit_id, review_type)
+		WHERE source = 'auto_design' AND git_ref <> 'dirty'`
 
 func (p *PgPool) migrateJobColumns(ctx context.Context, currentVersion int) error {
 	if currentVersion < 25 {
@@ -565,8 +567,8 @@ func (p *PgPool) migrateJobColumns(ctx context.Context, currentVersion int) erro
 	`).Scan(&dupes); err != nil {
 			return fmt.Errorf("count auto-design duplicates: %w", err)
 		}
-		if _, err = tx.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref`); err != nil {
-			return fmt.Errorf("drop auto-design ref index: %w", err)
+		if _, err = tx.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref, idx_review_jobs_auto_design_dedup; `+autoDesignCommitIndex); err != nil {
+			return fmt.Errorf("rebuild auto-design indexes: %w", err)
 		}
 		ddl := `CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref
  ON review_jobs(repo_id, git_ref, review_type)
@@ -582,7 +584,7 @@ func (p *PgPool) migrateJobColumns(ctx context.Context, currentVersion int) erro
 			return fmt.Errorf("v29 schema version: %w", err)
 		}
 		if err = tx.Commit(ctx); err != nil {
-			return fmt.Errorf("commit auto-design ref index: %w", err)
+			return fmt.Errorf("commit auto-design indexes: %w", err)
 		}
 	}
 	return nil

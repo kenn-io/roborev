@@ -228,12 +228,10 @@ func autoDesignInput(ctx context.Context, job *storage.ReviewJob) (autotype.Inpu
 }
 
 func autoDesignOpts(parent *storage.ReviewJob) storage.EnqueueOpts {
-	opts := storage.EnqueueOpts{RepoID: parent.RepoID, GitRef: parent.GitRef, Branch: parent.Branch, JobType: parent.JobType, ReviewType: "design", WorktreePath: parent.WorktreePath}
+	opts := storage.EnqueueOpts{RepoID: parent.RepoID, CommitID: parent.CommitIDValue(), GitRef: parent.GitRef, Branch: parent.Branch, JobType: parent.JobType, ReviewType: "design", WorktreePath: parent.WorktreePath}
 	if parent.GitRef == "dirty" {
 		opts.DiffContent = derefString(parent.DiffContent)
 		opts.DirtyFiles = parent.DirtyFiles
-	} else {
-		opts.CommitID = parent.CommitIDValue()
 	}
 	return opts
 }

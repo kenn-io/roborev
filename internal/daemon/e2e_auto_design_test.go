@@ -510,6 +510,7 @@ trigger_message_patterns = ["^refactor: split parser"]
 	patch := strings.Repeat("+line\n", 30)
 	t.Run("dirty", func(t *testing.T) {
 		server, db, _ := newTestServer(t)
+		enqueueAutoDesignHTTP(t, server, repo, tip, "", nil)
 		changes := []struct{ diff, file string }{
 			{patch, "file.txt"},
 			{patch + "+more\n", "other.txt"},
@@ -528,7 +529,10 @@ trigger_message_patterns = ["^refactor: split parser"]
 			require.NoError(t, err)
 			assert.Equal(t, "dirty", job.JobType)
 			assert.Equal(t, storage.JobStatusQueued, job.Status)
-			assert.Nil(t, job.CommitID)
+			require.NotNil(t, job.CommitID)
+			commit, err := db.GetCommitByID(*job.CommitID)
+			require.NoError(t, err)
+			assert.Equal(t, tip, commit.SHA)
 			diff, err := db.GetJobDiffContent(job.ID)
 			require.NoError(t, err)
 			assert.Equal(t, change.diff, diff)
@@ -566,7 +570,7 @@ trigger_message_patterns = ["^refactor: split parser"]
 				assert.Contains(job.SkipReason, "trivial")
 			}
 			if tc.ref == "dirty" {
-				assert.Nil(job.CommitID)
+				assert.NotNil(job.CommitID)
 				got, err := db.GetJobDiffContent(id)
 				require.NoError(t, err)
 				assert.Equal(tc.diff, got)
@@ -596,10 +600,18 @@ func TestE2EAutoDesign_HTTP_ClassifierSubjects(t *testing.T) {
 			enqueueAutoDesignHTTP(t, e.srv, e.repo, ref, diff, files)
 			job := e.requireAutoDesign(ref)
 			require.Equal(t, storage.JobTypeClassify, job.JobType)
+			base := e.repo.HeadSHA()
+			e.repo.CommitFile("later.txt", "later", "later")
 			require.Equal(t, "review.started", e.runWorkersUntilEvent(ref).Type)
 			promoted, err := e.db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			assert.Equal(t, kind, promoted.JobType)
+			if kind == "dirty" {
+				require.NotNil(t, promoted.CommitID)
+				commit, err := e.db.GetCommitByID(*promoted.CommitID)
+				require.NoError(t, err)
+				assert.Equal(t, base, commit.SHA)
+			}
 			got, err := e.db.GetJobDiffContent(job.ID)
 			require.NoError(t, err)
 			assert.Equal(t, diff, got)

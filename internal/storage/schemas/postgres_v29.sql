@@ -1,4 +1,4 @@
--- PostgreSQL schema v29. EnsureSchema excludes dirty reviews from ref deduplication.
+-- PostgreSQL schema v29. EnsureSchema excludes dirty reviews from commit and ref deduplication.
 -- Note: Version is managed by EnsureSchema(), not this file.
 
 CREATE SCHEMA IF NOT EXISTS roborev;
