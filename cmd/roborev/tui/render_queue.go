@@ -1299,8 +1299,7 @@ func commandLineForJob(job *storage.ReviewJob) string {
 
 // stripControlChars keeps table cells on one line without tabs.
 func stripControlChars(s string) string {
-	s = strings.ReplaceAll(sanitizeForDisplay(s), "\n", "")
-	return strings.ReplaceAll(s, "\t", "")
+	return streamfmt.SanitizeCell(s)
 }
 
 // migrateColumnConfig resets stale column_order and hidden_columns

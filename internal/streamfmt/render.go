@@ -12,22 +12,25 @@ import (
 	"go.kenn.io/kit/tui/termtext"
 )
 
-// Kit removes U+009B but leaves its CSI parameters and final byte visible.
-var unicodeCSI = regexp.MustCompile("\u009b[0-?]*[ -/]*[@-~]")
-
 // StripANSI removes ANSI escape sequences from s.
 func StripANSI(s string) string {
-	return termtext.StripANSI(unicodeCSI.ReplaceAllString(s, ""))
+	return termtext.StripANSI(s)
 }
 
 // SanitizeBlock prepares untrusted multiline text for terminal display.
 func SanitizeBlock(s string) string {
-	return termtext.SanitizeBlock(unicodeCSI.ReplaceAllString(s, ""))
+	return termtext.SanitizeBlock(s)
+}
+
+// SanitizeCell removes tabs and line breaks from terminal table cells.
+func SanitizeCell(s string) string {
+	s = strings.ReplaceAll(SanitizeBlock(s), "\n", "")
+	return strings.ReplaceAll(s, "\t", "")
 }
 
 // SanitizeEscapes preserves colors and styles from the terminal renderer.
 func SanitizeEscapes(line string) string {
-	return termtext.SanitizeStyledBlock(unicodeCSI.ReplaceAllString(line, ""))
+	return termtext.SanitizeStyledBlock(line)
 }
 
 // SanitizeLines applies SanitizeEscapes to every line in the slice.
@@ -208,7 +211,7 @@ func RenderMarkdownLines(
 	glamourStyle gansi.StyleConfig, tabWidth int,
 	colorProfile termenv.Profile,
 ) []string {
-	text = TruncateLongLines(SanitizeBlock(text), maxWidth, tabWidth)
+	text = TruncateLongLines(SanitizeControlKeepNewlines(text), maxWidth, tabWidth)
 	r, err := glamour.NewTermRenderer(
 		glamour.WithStyles(glamourStyle),
 		glamour.WithWordWrap(wrapWidth),

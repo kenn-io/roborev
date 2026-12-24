@@ -2816,8 +2816,8 @@ func TestRunFixList(t *testing.T) {
 				ID:            42,
 				RepoPath:      repo.Dir,
 				GitRef:        repo.HeadSHA(),
-				Branch:        "feature-branch",
-				CommitSubject: "Fix the widget",
+				Branch:        "feature\u202e-branch",
+				CommitSubject: "Fix the \u202ewidget",
 				Agent:         "claude-code",
 				Model:         "claude-3-opus",
 				Status:        storage.JobStatusDone,
@@ -2825,7 +2825,7 @@ func TestRunFixList(t *testing.T) {
 				FinishedAt:    &finishedAt,
 				Verdict:       &verdict,
 			}}).
-			WithReview(42, "Found 3 issues:\n- Missing error handling\n- Unused variable").
+			WithReview(42, "Found \u202e3 issues:\n- Missing error handling\n- Unused variable").
 			Build()
 			// serverAddr is patched by daemonFromHandler called inside Build()
 

@@ -143,7 +143,7 @@ func TestServiceSemanticUsesCosineFloorAndVersionedChunkExcerpt(t *testing.T) {
 func TestServiceLexicalExcerptIsPlainSanitizedAndRuneBounded(t *testing.T) {
 	ctx := t.Context()
 	index := openGenerationTestIndex(t)
-	output := `if a < b && name != "x" needle` + " \x1b[31mcolored\x1b[0m \x02 " + strings.Repeat("tail ", 300)
+	output := `if a < b && name != "x" needle` + " \x1b[31mcol\u202eored\x1b[0m \x02 " + strings.Repeat("tail ", 300)
 	doc := queryTestDocument(1, "group", output, queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -155,6 +155,7 @@ func TestServiceLexicalExcerptIsPlainSanitizedAndRuneBounded(t *testing.T) {
 	require.Len(t, result.Hits, 1)
 	excerpt := result.Hits[0].Excerpt
 	assert.Contains(t, excerpt, `if a < b && name != "x" needle`)
+	assert.Contains(t, excerpt, "colored")
 	assert.NotContains(t, excerpt, "\x1b")
 	assert.NotContains(t, excerpt, "\x02")
 	assert.LessOrEqual(t, utf8.RuneCountInString(excerpt), excerptRuneLimit)

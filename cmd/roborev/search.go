@@ -347,20 +347,11 @@ func formatSearchCoverage(coverage generated.SearchCoverage) string {
 }
 
 func sanitizeSearchSingleLine(value string) string {
-	return sanitizeSearchText(value, false)
+	return streamfmt.SanitizeCell(value)
 }
 
 func sanitizeSearchExcerpt(value string) string {
-	return sanitizeSearchText(value, true)
-}
-
-func sanitizeSearchText(value string, preserveLayout bool) string {
-	value = streamfmt.SanitizeBlock(value)
-	if preserveLayout {
-		return value
-	}
-	value = strings.ReplaceAll(value, "\n", "")
-	return strings.ReplaceAll(value, "\t", "")
+	return streamfmt.SanitizeBlock(value)
 }
 
 func pointerText(value *string, fallback string) string {

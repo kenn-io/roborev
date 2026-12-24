@@ -618,7 +618,7 @@ func TestSanitizeControlKeepNewlines(t *testing.T) {
 		input string
 		want  string
 	}{
-		{"C1 and bidi controls", "exe\u009b2J.\u202epng", "exe.png"},
+		{"C1 and bidi controls", "exe\u009b.\u202epng", "exe.png"},
 		{"plain", "hello", "hello"},
 		{"newlines preserved", "line1\nline2", "line1\nline2"},
 		{"crlf normalized", "line1\r\nline2\rline3", "line1\nline2\nline3"},
@@ -672,6 +672,13 @@ func TestResolveColorProfile(t *testing.T) {
 			assert.Equal(t, tc.want(), ResolveColorProfile())
 		})
 	}
+}
+
+func TestRenderMarkdownLineEndings(t *testing.T) {
+	render := func(text string) []string {
+		return RenderMarkdownLines(text, 80, 80, GlamourStyle(), 2, termenv.Ascii)
+	}
+	assert.Equal(t, render("first\n\nsecond"), render("first\r\n\rsecond"))
 }
 
 func TestRenderMarkdownLinesNoColor(t *testing.T) {

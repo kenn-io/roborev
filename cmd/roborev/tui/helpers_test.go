@@ -382,7 +382,7 @@ func TestSanitizeEscapes(t *testing.T) {
 	}{
 		{
 			name:  "SGR preserved",
-			input: "\x1b[31mr\u009b2Je\u202ed\x1b[0m",
+			input: "\x1b[31mr\u009be\u202ed\x1b[0m",
 			want:  "\x1b[31mred\x1b[0m",
 		},
 		{

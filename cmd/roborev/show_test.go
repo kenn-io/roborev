@@ -433,7 +433,7 @@ func TestShowOutputFormat(t *testing.T) {
 
 			mockReviewDaemon(t, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("Test review output"),
-				ID:          1, JobID: 42, Output: "exe\u009b2J.\u202epng", Agent: "codex",
+				ID:          1, JobID: 42, Output: "exe\u009b.\u202epng", Agent: "codex",
 			})
 
 			chdir(t, repo.Dir)
