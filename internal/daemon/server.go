@@ -4904,7 +4904,7 @@ func (s *Server) humaSyncNow(
 				return
 			}
 
-			stats, err := s.syncWorker.SyncNowWithProgress(
+			stats, err := s.syncWorker.SyncNowWithProgress(ctx,
 				func(p storage.SyncProgress) bool {
 					if !writeHumaNDJSON(writer, map[string]any{
 						"type":        "progress",
@@ -4933,7 +4933,7 @@ func (s *Server) humaSyncNow(
 			return
 		}
 
-		stats, err := s.syncWorker.SyncNow()
+		stats, err := s.syncWorker.SyncNowWithProgress(ctx, nil)
 		if err != nil {
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
 			hctx.SetStatus(http.StatusInternalServerError)

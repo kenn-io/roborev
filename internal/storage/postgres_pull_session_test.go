@@ -112,13 +112,26 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 }
 
 func TestIntegration_StopDuringInitialPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	testStopDuringPull(t, false)
+}
+
+func TestIntegration_StopDuringPeriodicPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	testStopDuringPull(t, true)
+}
+
+func testStopDuringPull(t *testing.T, periodic bool) {
+	t.Helper()
 	env := newIntegrationEnv(t)
 	seedPullHistory(t, env.Pool, 102)
 	db := openTestDB(t)
 	cfg := testSyncConfig()
 	cfg.PostgresURL = env.pgURL
 	cfg.MachineName = "local"
+	if periodic {
+		cfg.Interval = "100ms"
+	}
 	worker := NewSyncWorker(db, cfg)
+	require.NoError(t, worker.SetSkipInitialSync(periodic))
 	firstPage := make(chan struct{})
 	resume := make(chan struct{})
 	worker.SetAfterPullWrite(func() {
@@ -135,6 +148,13 @@ func TestIntegration_StopDuringInitialPull(t *testing.T) { //nolint:paralleltest
 	case <-time.After(10 * time.Second):
 		require.FailNow(t, "initial sync did not commit a page")
 	}
+
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO experiment_definitions
+(experiment_id, definition_hash, definition_json, first_seen_at, source_machine_id)
+VALUES ('final-push', 'local-hash', '{}', ?, ?)`, time.Now().UTC().Format(time.RFC3339), machineID)
+	require.NoError(t, err)
 
 	// Hold the next page in PostgreSQL until shutdown cancels its query.
 	tx, err := env.Pool.pool.Begin(t.Context())
@@ -158,6 +178,9 @@ func TestIntegration_StopDuringInitialPull(t *testing.T) { //nolint:paralleltest
 		require.FailNow(t, "shutdown waited for the blocked download")
 	}
 	require.NoError(t, tx.Rollback(t.Context()))
+	var hash string
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), "SELECT definition_hash FROM roborev.experiment_definitions WHERE experiment_id = 'final-push'").Scan(&hash))
+	require.Equal(t, "local-hash", hash)
 	var jobs int
 	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM review_jobs").Scan(&jobs))
 	require.Equal(t, 100, jobs)

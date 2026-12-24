@@ -766,3 +766,26 @@ func TestSyncConnectStopsOnRefusedPasswordFile(t *testing.T) {
 	_, err := worker.connect(time.Second)
 	require.ErrorContains(t, err, "sync.postgres_url: secretref: file: file is missing")
 }
+
+func TestSyncNowCanceledWhileWaitingForPull(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		worker := NewSyncWorker(nil, testSyncConfig())
+		worker.running = true
+		worker.pgPool = &PgPool{}
+		worker.lockSync()
+		defer worker.syncMu.Release(1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := worker.SyncNowWithProgress(ctx, nil)
+			done <- err
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		require.Len(t, done, 1)
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}

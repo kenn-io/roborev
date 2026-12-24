@@ -441,12 +441,12 @@ type SyncProgress struct {
 // Returns an error if the worker is not running or not connected.
 // Loops until all pending items are pushed (not just one batch).
 func (w *SyncWorker) SyncNow() (*SyncStats, error) {
-	return w.SyncNowWithProgress(nil)
+	return w.SyncNowWithProgress(context.Background(), nil)
 }
 
 // SyncNowWithProgress is like SyncNow but calls progressFn after each batch.
 // If not connected, attempts to connect first.
-func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*SyncStats, error) {
+func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func(SyncProgress) bool) (*SyncStats, error) {
 	w.mu.Lock()
 	if !w.running {
 		w.mu.Unlock()
@@ -484,11 +484,13 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		log.Printf("Sync: connected to PostgreSQL (triggered by sync now)")
 	}
 
-	w.lockSync()
+	if err := w.syncMu.Acquire(parent, 1); err != nil {
+		return nil, err
+	}
 	w.pullWrote = false
 	defer w.finishSync()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
 
 	w.passError = nil
@@ -505,6 +507,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	for batchNum < batchLimit {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
+		if parent.Err() != nil {
+			return nil, parent.Err()
+		}
 		if err != nil {
 			if reportableSyncError(w.passError) && reportableSyncError(err) {
 				break
@@ -581,6 +586,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 
 	// Pull remote changes
 	pulled, err := w.pullChangesWithStats(ctx, pool)
+	if parent.Err() != nil {
+		return nil, parent.Err()
+	}
 	if err != nil {
 		w.observeFailure(err)
 		return nil, fmt.Errorf("pull: %w", err)
@@ -878,17 +886,13 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 		case <-stopCh:
 			return
 		case <-ticker.C:
-			if err := w.doSync(); err != nil {
+			if err := w.doSync(ctx); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				log.Printf("Sync: error: %v", err)
-				// Check if connection is still alive - grab pool under lock
-				w.mu.Lock()
-				pool := w.pgPool
-				w.mu.Unlock()
-				if pool != nil {
-					// The sync loop owns this probe outside any request lifetime.
-					if err := w.pingPool(context.Background(), pool); err != nil {
-						return // Connection lost, exit to reconnect
-					}
+				if w.probeCurrentPool(ctx) != nil {
+					return
 				}
 			}
 		}
@@ -945,8 +949,8 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 
 // doSync performs a single sync cycle (push then pull)
 // Loops until all pending items are pushed.
-func (w *SyncWorker) doSync() error {
-	return w.syncPass(context.Background(), syncPassTimeout, &pushCursor{})
+func (w *SyncWorker) doSync(ctx context.Context) error {
+	return w.syncPass(ctx, syncPassTimeout, &pushCursor{})
 }
 
 func (w *SyncWorker) syncPass(parent context.Context, timeout time.Duration, cur *pushCursor) error {
@@ -972,6 +976,10 @@ func (w *SyncWorker) syncPass(parent context.Context, timeout time.Duration, cur
 		cur.acknowledged += stats.Jobs + stats.Reviews + stats.Responses
 		if err == nil {
 			err = ctx.Err()
+		}
+		if parent.Err() != nil {
+			w.syncMu.Release(1)
+			return parent.Err()
 		}
 		w.observeFailure(err)
 		batchFailed := reportableSyncError(w.passError)
@@ -1196,6 +1204,9 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		// Batch insert jobs
 		if len(preparedJobs) > 0 {
 			success, err := pool.BatchUpsertJobs(ctx, preparedJobs)
+			if ctx.Err() == context.Canceled {
+				return stats, ctx.Err()
+			}
 			if err != nil {
 				if !syncDataError(err) || w.passError == nil {
 					w.passError = &syncSourceError{err}
@@ -1295,6 +1306,9 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 	if len(responses) > 0 {
 		success, err := pool.BatchInsertResponses(ctx, responses)
+		if ctx.Err() == context.Canceled {
+			return stats, ctx.Err()
+		}
 		if err != nil {
 			if !syncDataError(err) || w.passError == nil {
 				w.passError = &syncSourceError{err}
@@ -1404,6 +1418,9 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 		if !ok {
 			var err error
 			repoID, err = pool.GetOrCreateRepo(ctx, j.RepoIdentity)
+			if ctx.Err() == context.Canceled {
+				return nil
+			}
 			if err != nil {
 				if !syncDataError(err) || w.passError == nil {
 					w.passError = &syncSourceError{err}
@@ -1425,6 +1442,9 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 		}
 	}
 	ids, success, err := pool.GetOrCreateCommits(ctx, commits)
+	if ctx.Err() == context.Canceled {
+		return nil
+	}
 	if err != nil {
 		if !syncDataError(err) || w.passError == nil {
 			w.passError = &syncSourceError{err}
