@@ -727,7 +727,7 @@ func (s *Server) resolveJob(ctx context.Context, ref ReviewRef, matches func(*st
 		}
 		for i := range page.Jobs {
 			job := &page.Jobs[i]
-			if job.Source == storage.JobSourceAutoDesign && job.Status == storage.JobStatusSkipped {
+			if job.Source == storage.JobSourceAutoDesign {
 				continue
 			}
 			if matches(job) {

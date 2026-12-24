@@ -76,6 +76,8 @@ const refReviewSQL = `j.job_type IN ('review','range','dirty','synthesis','compa
 		  AND COALESCE(j.panel_role, '') != 'member'
 		  AND NOT (COALESCE(j.source, '') = 'auto_design' AND j.status = 'skipped')`
 
+const latestRefReviewSQL = refReviewSQL + ` AND COALESCE(j.source, '') != 'auto_design'`
+
 // GetReviewByCommitSHA finds the review for a commit SHA (searches git_ref
 // field). It first resolves the latest review-producing JOB for the ref (newest
 // enqueued first), then returns that job's review. The first query is restricted
@@ -103,7 +105,7 @@ func (db *DB) ReviewByRef(ctx context.Context, sha string, ids []int64) (*Review
 	err := db.QueryRowContext(ctx, `
 		SELECT j.id
 		FROM review_jobs j
-		WHERE `+filter+` AND j.git_ref = ? AND `+refReviewSQL+`
+		WHERE `+filter+` AND j.git_ref = ? AND `+latestRefReviewSQL+`
 		ORDER BY `+sqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
 		LIMIT 1
 	`, append(args, sha)...).Scan(&jobID)

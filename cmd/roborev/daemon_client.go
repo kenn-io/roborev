@@ -237,7 +237,7 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 // Fix and task jobs, including rebuttals, copy the reviewed commit's ref but
 // produce no review of that commit.
 func reviewsCommit(job storage.ReviewJob) bool {
-	return job.JobType != storage.JobTypeFix && job.JobType != storage.JobTypeTask && job.Source != storage.JobSourceAutoDesign
+	return job.JobType != storage.JobTypeFix && job.JobType != storage.JobTypeTask
 }
 
 // getCommentsForJob fetches comments for a job
