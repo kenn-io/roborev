@@ -150,7 +150,7 @@ func resolveSuppliedReviewExecution(in singleAgentInputs) (resolvedSingleAgent, 
 }
 
 func suppliedReviewRerunOpts(job *storage.ReviewJob, cfg *config.Config, selectedAgent string) (storage.ReenqueueOpts, error) {
-	if strings.TrimSpace(selectedAgent) != "" && (job.Provider == "" || agent.CanonicalName(selectedAgent) != agent.CanonicalName(job.Agent)) {
+	if strings.TrimSpace(selectedAgent) != "" {
 		return storage.ReenqueueOpts{}, fmt.Errorf("supplied review settings cannot change agents on rerun; enqueue a new review")
 	}
 	snapshot, err := readSuppliedReviewSnapshot(job)

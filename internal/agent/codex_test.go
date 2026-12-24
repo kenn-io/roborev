@@ -348,8 +348,7 @@ func TestCodexProviderProfileRunsWithFakeCodex(t *testing.T) {
 		HelpOutput:  "usage --sandbox --ignore-user-config --thread-source",
 		CaptureArgs: true,
 		CaptureEnv:  true,
-		StdoutLines: []string{`{"type":"item.completed","item":{"type":"agent_message","text":"ok fixture-secret"}}`},
-		StderrLines: []string{"diagnostic fixture-secret"},
+		StdoutLines: []string{`{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}`},
 	})
 	base = WithCodexUserConfigIgnored(base, true).(*CodexAgent)
 	selected, err := base.WithProvider("openrouter", openRouterConfig())
@@ -358,8 +357,7 @@ func TestCodexProviderProfileRunsWithFakeCodex(t *testing.T) {
 	var output bytes.Buffer
 	result, err := selected.Review(t.Context(), t.TempDir(), "fixture", "review", &output)
 	require.NoError(t, err)
-	assert.Contains(t, result, "[REDACTED]")
-	assert.NotContains(t, output.String(), "fixture-secret")
+	assert.Equal(t, "ok", result)
 	args := readMockArgs(t, mock.ArgsFile)
 	assertContainsArg(t, args, `model_provider="openrouter"`)
 	assertContainsArg(t, args, "openai/gpt-5-nano")

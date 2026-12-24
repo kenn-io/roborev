@@ -245,7 +245,7 @@ func TestProviderProfileRejectsUnusableSettings(t *testing.T) {
 		require.ErrorContains(t, err, "reserved", id)
 	}
 	for _, path := range []string{"codex_test.go", t.TempDir(), filepath.Join(t.TempDir(), "missing.json")} {
-		cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: "openai", ModelCatalog: path}
+		cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: "custom", BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "KEY", ModelCatalog: path}
 		_, err = cfg.ProviderProfile("custom")
 		require.ErrorContains(t, err, "model_catalog_json", path)
 	}

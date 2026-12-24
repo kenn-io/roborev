@@ -52,10 +52,6 @@ operations, and token backfill. Most JSON endpoints are represented in the
 generated client; endpoints that stream or return raw bytes are exposed through
 raw helper methods.
 
-`POST /api/enqueue` accepts an agent, provider, model, and reasoning level.
-Codex provider IDs select trusted daemon profiles. A non-OpenAI Codex provider
-requires an explicit model.
-
 ### Agent health
 
 `/api/health` reports the `agents` component as unhealthy when the daemon cannot

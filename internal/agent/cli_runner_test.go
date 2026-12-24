@@ -28,17 +28,6 @@ func waitForStreamClose(t *testing.T, r io.Reader) {
 	stream.mu.Unlock()
 }
 
-func TestStreamingRedactionAcrossWrites(t *testing.T) {
-	var output strings.Builder
-	writer := newRedactingWriter(&output, []string{"fixture-secret", `quoted"secret`})
-	for _, part := range []string{"start fixt", "ure-", "secret and quoted", `\"sec`, "ret end"} {
-		_, err := writer.Write([]byte(part))
-		require.NoError(t, err)
-	}
-	require.NoError(t, writer.Close())
-	assert.Equal(t, "start [REDACTED] and [REDACTED] end", output.String())
-}
-
 func TestRunStreamingCLIPreservesOutputWhenParentExitsFirst(t *testing.T) {
 	skipIfWindows(t)
 

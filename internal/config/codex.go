@@ -48,8 +48,6 @@ func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, err
 		}
 	}
 	switch {
-	case profile.ModelProvider == "openai" && profile.BaseURL == "" && profile.WireAPI == "" && profile.EnvKey == "":
-		return profile, nil
 	case provider == "openai" || profile.ModelProvider == "openai" || profile.ModelProvider == "ollama" || profile.ModelProvider == "lmstudio":
 		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q uses a reserved name or model_provider", provider)
 	case profile.BaseURL == "" || profile.WireAPI == "" || profile.EnvKey == "":

@@ -27,7 +27,6 @@ type CodexAgent struct {
 	SuppressSkillInstructions bool           // Whether to suppress Codex skill instructions
 	IgnoreUserConfig          bool           // Whether to pass --ignore-user-config
 	ConfigOverrides           []string       // Extra `-c key=value` overrides injected from roborev config
-	providerEnvKey            string         // Environment variable holding the selected provider credential
 	omitThreadSource          bool           // True when this Codex CLI rejects --thread-source
 	userAuthOverrides         []string       // Sign-in keys forwarded from the ignored user config
 	sandbox                   *CodexSandbox
@@ -99,7 +98,6 @@ func (a *CodexAgent) WithProvider(provider string, cfg config.CodexConfig) (*Cod
 		}
 	}
 	clone.ConfigOverrides = append(clone.ConfigOverrides, overrides...)
-	clone.providerEnvKey = profile.EnvKey
 	return clone, nil
 }
 
@@ -502,7 +500,6 @@ func (a *CodexAgent) review(
 		Stdin:        strings.NewReader(prompt),
 		Output:       output,
 		StreamStderr: true,
-		Redact:       []string{os.Getenv(a.providerEnvKey)},
 		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
 			return a.parseStreamJSON(io.TeeReader(r, stdoutDiagnostics), sw, schemaPath != "")
 		},
