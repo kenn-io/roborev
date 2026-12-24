@@ -159,13 +159,14 @@ func TestFindJobForCommit(t *testing.T) {
 			expectFound: true,
 		},
 		{
-			name:      "skips newer fix and task jobs that share the commit ref",
+			name:      "skips automatic design, fix, and task jobs for the same commit",
 			commitSHA: "def456",
 			setupTest: func(t *testing.T) (string, []MockStep) {
 				repoDir := normalizeTestPath(t, t.TempDir())
 				return repoDir, []MockStep{
 					{
 						Jobs: []storage.ReviewJob{
+							{ID: 5, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeReview, ReviewType: "design", Source: storage.JobSourceAutoDesign, Status: storage.JobStatusDone},
 							{ID: 4, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeTask, Source: storage.JobSourceRebuttal},
 							{ID: 3, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeFix},
 							{ID: 2, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeReview},
