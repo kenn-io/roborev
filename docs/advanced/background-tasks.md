@@ -47,7 +47,7 @@ jobs and their status.
 | `Up`/`k`, `Down`/`j` | Navigate tasks |
 | `Enter` / `l` | View output (live for running, result for done, error for failed) |
 | `p` | View patch diff |
-| `A` | Apply patch to working tree |
+| `A` | Apply and commit patch on the review's branch |
 | `R` | Re-run fix against current HEAD (rebase) |
 | `x` | Cancel queued/running job |
 | `s` | Save patch to disk |
@@ -64,17 +64,19 @@ Press `A` on a completed fix job to apply the generated patch and commit it in
 the reviewed clone, on the review's branch. The parent review is automatically
 closed when the patch is applied.
 
-If the commit would go to a folder other than the one the TUI runs in, such as
-another clone or worktree, the TUI names that folder and waits for `y` or
-`Enter`. To fix in your current clone instead, cancel and run
-`roborev fix <review-job-id>` there.
+If that branch is checked out in a folder other than the one the TUI runs in,
+such as another clone or worktree, the TUI names the folder and asks before
+committing there. If the branch isn't checked out anywhere in the reviewed
+clone, the TUI asks before creating a temporary worktree for the commit. Press
+`y` or `Enter` to continue, or `n` or `Esc` to cancel. To fix the code in your
+current folder instead, cancel and run `roborev fix <review-job-id>` there.
 
-If the patch conflicts with the current state of your working tree (e.g. because
-new commits landed after the review), `A` starts a new fix job by itself,
-against the current tip of the review's branch. The agent receives the original
-patch as context and produces a new patch targeting the current code. When that
-job finishes, press `A` on it to apply the new patch. Pressing `R` as well
-starts a second agent run.
+If the patch conflicts with the current state of the branch (e.g. because new
+commits landed after the review), `A` starts a new fix job by itself, against
+the current tip of the review's branch. The agent receives the original patch as
+context and produces a new patch targeting the current code. When that job
+finishes, press `A` on it to apply the new patch. Pressing `R` as well starts a
+second agent run.
 
 ## See Also
 
