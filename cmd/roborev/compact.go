@@ -363,10 +363,11 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	}
 
 	compactBranch := func(job *storage.ReviewJob) string {
+		name := branchFilter
 		if opts.allBranches {
-			return job.Branch
+			name = job.Branch
 		}
-		return branchFilter
+		return strings.TrimPrefix(name, "refs/heads/")
 	}
 	if cfg, err := config.LoadRepoConfig(roots.worktreeRoot); err == nil && cfg != nil {
 		jobs = slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {

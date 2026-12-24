@@ -397,7 +397,7 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 			chdir(t, repo.Dir)
 			verdict := "F"
 			jobs := []storage.ReviewJob{
-				{ID: 1, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "alpha", Verdict: &verdict},
+				{ID: 1, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "refs/heads/alpha", Verdict: &verdict},
 				{ID: 2, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "beta", Verdict: &verdict},
 			}
 			var fetched []int64
