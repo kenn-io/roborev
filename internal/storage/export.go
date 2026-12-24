@@ -427,7 +427,7 @@ func (r Repo) githubWebHost(githubRepo string) string {
 	if r.IdentitySource == "explicit" {
 		return public // written by hand in .roborev-id, not a remote
 	}
-	host, path, _ := strings.Cut(config.HistoryRemoteIdentity(r.Identity), "/")
+	host, path, _ := strings.Cut(config.RemoteIdentity(r.Identity), "/")
 	if !strings.EqualFold(path, githubRepo) {
 		return public
 	}

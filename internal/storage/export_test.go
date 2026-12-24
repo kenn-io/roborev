@@ -1052,6 +1052,7 @@ func TestExportReviewsLinksPullRequestToItsServer(t *testing.T) {
 		{"enterprise HTTPS port", "https://github.example.com:8443/Acme/Widgets.git", "https://github.example.com:8443/acme/widgets/pull/42"},
 		{"enterprise HTTPS without a domain", "https://github/acme/widgets.git", "https://github/acme/widgets/pull/42"},
 		{"enterprise SSH", "git@github.example.com:acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
+		{"enterprise SSH without a user", "github.example.com:acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
 		{"enterprise SSH port", "ssh://git@github.example.com:2222/acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
 		{"SSH alias", "git@github-work:acme/widgets.git", public},
 		{"GitHub SSH over HTTPS port", "ssh://git@ssh.github.com:443/acme/widgets.git", public},
