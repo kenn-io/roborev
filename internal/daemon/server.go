@@ -2521,7 +2521,8 @@ func (s *Server) humaSetAgentHookSnooze(
 	if !filepath.IsAbs(req.WorktreePath) {
 		return nil, huma.Error400BadRequest("worktree_path must be absolute")
 	}
-	if root, err := gitrepo.Root(ctx, req.WorktreePath); err == nil {
+	requestPath := req.WorktreePath
+	if root, err := gitrepo.Root(ctx, requestPath); err == nil {
 		req.WorktreePath = root
 	} else if req.Enabled {
 		return nil, huma.Error400BadRequest("worktree_path must be a directory in a Git checkout")
@@ -2529,7 +2530,7 @@ func (s *Server) humaSetAgentHookSnooze(
 	resp := &AgentHookSnoozeOutput{}
 	if !req.Enabled {
 		err := s.db.ClearAgentHookSnooze(
-			req.RepoPath, req.WorktreePath, req.Branch,
+			ctx, req.RepoPath, req.WorktreePath, requestPath, req.Branch,
 		)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound("repository is not tracked")
@@ -2548,7 +2549,7 @@ func (s *Server) humaSetAgentHookSnooze(
 		)
 	}
 	snooze, err := s.db.SetAgentHookSnooze(
-		req.RepoPath, req.WorktreePath, req.Branch, req.SnoozedUntil,
+		ctx, req.RepoPath, req.WorktreePath, requestPath, req.Branch, req.SnoozedUntil,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, huma.Error404NotFound("repository is not tracked")

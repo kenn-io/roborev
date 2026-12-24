@@ -21,7 +21,7 @@ func TestAgentHookSnoozeIsScopedAndExpires(t *testing.T) {
 	until := now.Add(8 * time.Hour)
 
 	set, err := db.SetAgentHookSnooze(
-		repoPath, worktreePath, "feature/snooze", until,
+		t.Context(), repoPath, worktreePath, worktreePath, "feature/snooze", until,
 	)
 	require.NoError(t, err)
 	assert.Equal("feature/snooze", set.Branch)
@@ -47,7 +47,7 @@ func TestAgentHookSnoozeIsScopedAndExpires(t *testing.T) {
 	assert.Nil(expired)
 
 	require.NoError(t, db.ClearAgentHookSnooze(
-		repoPath, worktreePath, "feature/snooze",
+		t.Context(), repoPath, worktreePath, worktreePath, "feature/snooze",
 	))
 	cleared, err := db.ActiveAgentHookSnooze(
 		repoPath, worktreePath, "feature/snooze", now,
@@ -70,23 +70,23 @@ func TestListActiveAgentHookSnoozes(t *testing.T) {
 		require.NoError(t, err)
 	}
 	_, err := db.SetAgentHookSnooze(
-		zetaPath, filepath.Join(base, "zeta-worktree"), "topic/z", now.Add(2*time.Hour),
+		t.Context(), zetaPath, filepath.Join(base, "zeta-worktree"), filepath.Join(base, "zeta-worktree"), "topic/z", now.Add(2*time.Hour),
 	)
 	require.NoError(t, err)
 	_, err = db.SetAgentHookSnooze(
-		alphaPath, alphaPath, "main", now.Add(time.Hour),
+		t.Context(), alphaPath, alphaPath, alphaPath, "main", now.Add(time.Hour),
 	)
 	require.NoError(t, err)
 	_, err = db.SetAgentHookSnooze(
-		alphaPath, alphaPath, "release", now.Add(75*time.Minute),
+		t.Context(), alphaPath, alphaPath, alphaPath, "release", now.Add(75*time.Minute),
 	)
 	require.NoError(t, err)
 	_, err = db.SetAgentHookSnooze(
-		alphaPath, filepath.Join(base, "alpha-worktree"), "topic/a", now.Add(90*time.Minute),
+		t.Context(), alphaPath, filepath.Join(base, "alpha-worktree"), filepath.Join(base, "alpha-worktree"), "topic/a", now.Add(90*time.Minute),
 	)
 	require.NoError(t, err)
 	_, err = db.SetAgentHookSnooze(
-		alphaPath, filepath.Join(base, "expired"), "old", now,
+		t.Context(), alphaPath, filepath.Join(base, "expired"), filepath.Join(base, "expired"), "old", now,
 	)
 	require.NoError(t, err)
 
@@ -123,7 +123,7 @@ func TestOpenAddsAgentHookSnoozesToExistingDatabase(t *testing.T) {
 	_, err = db.GetOrCreateRepo(repoPath)
 	require.NoError(t, err)
 	_, err = db.SetAgentHookSnooze(
-		repoPath, repoPath, "main", time.Now().Add(time.Hour),
+		t.Context(), repoPath, repoPath, repoPath, "main", time.Now().Add(time.Hour),
 	)
 	require.NoError(t, err)
 }

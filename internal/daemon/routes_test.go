@@ -188,7 +188,7 @@ func TestHumaGetStatusIncludesActiveSnoozes(t *testing.T) {
 	repo := testutil.CreateTestRepo(t, db)
 	until := time.Now().Add(time.Hour).UTC()
 	_, err := db.SetAgentHookSnooze(
-		repo.RootPath, repo.RootPath, "main", until,
+		t.Context(), repo.RootPath, repo.RootPath, repo.RootPath, "main", until,
 	)
 	require.NoError(t, err)
 

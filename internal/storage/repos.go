@@ -815,11 +815,16 @@ func (db *DB) MergeRepos(sourceRepoID, targetRepoID int64) (int64, error) {
 	// deadline so merging cannot shorten an active quiet period.
 	_, err = conn.ExecContext(ctx, `
 		INSERT INTO agent_hook_snoozes
-			(repo_id, worktree_path, branch, snoozed_until, updated_at)
-		SELECT ?, worktree_path, branch, snoozed_until, updated_at
+			(repo_id, worktree_path, branch, snoozed_until, updated_at, request_path)
+		SELECT ?, worktree_path, branch, snoozed_until, updated_at, request_path
 		FROM agent_hook_snoozes
 		WHERE repo_id = ?
 		ON CONFLICT(repo_id, worktree_path, branch) DO UPDATE SET
+			request_path = CASE
+				WHEN julianday(excluded.snoozed_until) > julianday(agent_hook_snoozes.snoozed_until)
+				THEN excluded.request_path
+				ELSE agent_hook_snoozes.request_path
+			END,
 			snoozed_until = CASE
 				WHEN julianday(excluded.snoozed_until) >
 					julianday(agent_hook_snoozes.snoozed_until)
