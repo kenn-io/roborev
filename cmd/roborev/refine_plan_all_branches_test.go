@@ -154,17 +154,22 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	require.NoError(t, err)
 	fork, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/fork/project.git", "remote")
 	require.NoError(t, err)
-	fail := func(owner int64, ref, branch string) int64 {
+	complete := func(owner int64, ref, branch, reviewType, output string) int64 {
 		t.Helper()
-		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner, GitRef: ref, Branch: branch, JobType: storage.JobTypeReview, Agent: "test"})
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner, GitRef: ref, Branch: branch, ReviewType: reviewType, JobType: storage.JobTypeReview, Agent: "test"})
 		require.NoError(t, err)
 		_, err = db.ClaimJob("worker")
 		require.NoError(t, err)
-		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", "High: missing cancellation check"))
+		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", output))
 		return job.ID
+	}
+	fail := func(owner int64, ref, branch string) int64 {
+		t.Helper()
+		return complete(owner, ref, branch, "", "High: missing cancellation check")
 	}
 	fail(fork.ID, head, "feature")
 	want := fail(other.ID, head, "feature")
+	complete(other.ID, head, "feature", "security", "No issues found.")
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
 	daemonFromHandler(t, server.Handler())
