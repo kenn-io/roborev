@@ -4781,3 +4781,20 @@ func TestFixBackupAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultBranchReviewLists(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	base := repo.HeadSHA()
+	head := repo.CommitFile("f.txt", "y", "Update file")
+	job := storage.ReviewJob{ID: 42, RepoPath: repo.Dir, Branch: currentBranch(t, repo), GitRef: base + ".." + head,
+		Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F")}
+	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job}).WithReview(42, "Missing validation").Build()
+	for _, list := range []func(*cobra.Command) error{
+		func(cmd *cobra.Command) error { return runFixList(cmd, "", false, false, false, false) },
+		func(cmd *cobra.Command) error { return runRefineList(cmd, refineOptions{}) },
+	} {
+		out, err := runWithOutput(t, repo.Dir, list)
+		require.NoError(t, err)
+		assert.Contains(t, out, base[:7]+".."+head[:7])
+	}
+}
