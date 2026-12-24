@@ -832,6 +832,27 @@ func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *c
 	return nil
 }
 
+func (p *CIPoller) panelMergeBase(ctx context.Context, ghRepo, repoPath string, pr ghPR, completeMerged bool) (string, error) {
+	baseRef := "origin/" + pr.BaseRefName
+	hasBaseSHA := completeMerged && pr.BaseRefOid != ""
+	var mergeBase string
+	var err error
+	if !pr.Merged || !hasBaseSHA {
+		mergeBase, err = p.callMergeBase(repoPath, baseRef, pr.HeadRefOid)
+	}
+	if hasBaseSHA && (pr.Merged || err != nil || mergeBase == pr.HeadRefOid) {
+		baseRef = pr.BaseRefOid
+		if err := p.callGitFetchPRHead(ctx, ghRepo, repoPath, baseRef); err != nil {
+			return "", fmt.Errorf("fetch PR base %s: %w", baseRef, err)
+		}
+		mergeBase, err = p.callMergeBase(repoPath, baseRef, pr.HeadRefOid)
+	}
+	if err != nil {
+		return "", fmt.Errorf("merge-base %s %s: %w", baseRef, pr.HeadRefOid, err)
+	}
+	return mergeBase, nil
+}
+
 // enqueuePanelRun runs the post-gate panel enqueue for a PR HEAD: find/clone the
 // repo, fetch, compute the frozen merge-base range, supersede older runs,
 // resolve members + synthesis, build the panel opts, create the run, and set the
@@ -855,17 +876,9 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 		return false, &ciPRHeadError{prNumber: pr.Number, headSHA: pr.HeadRefOid, err: err}
 	}
 
-	baseRef := "origin/" + pr.BaseRefName
-	mergeBase, err := p.callMergeBase(repo.RootPath, baseRef, pr.HeadRefOid)
-	if cfg.CI.CompleteMergedReviews && pr.BaseRefOid != "" && (pr.Merged || err != nil || mergeBase == pr.HeadRefOid) {
-		baseRef = pr.BaseRefOid
-		if err := p.callGitFetchPRHead(ctx, ghRepo, repo.RootPath, baseRef); err != nil {
-			return false, fmt.Errorf("fetch PR base %s: %w", baseRef, err)
-		}
-		mergeBase, err = p.callMergeBase(repo.RootPath, baseRef, pr.HeadRefOid)
-	}
+	mergeBase, err := p.panelMergeBase(ctx, ghRepo, repo.RootPath, pr, cfg.CI.CompleteMergedReviews)
 	if err != nil {
-		return false, fmt.Errorf("merge-base %s %s: %w", baseRef, pr.HeadRefOid, err)
+		return false, err
 	}
 	gitRef := mergeBase + ".." + pr.HeadRefOid // frozen range for the whole run
 
