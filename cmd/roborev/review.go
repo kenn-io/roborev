@@ -17,7 +17,6 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/cmd/roborev/internal/cliflags"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -161,29 +160,24 @@ Examples:
 			if _, err := config.NormalizeMinSeverity(minSeverity); err != nil {
 				return validationErr(cmd, fmt.Errorf("--min-severity: %w", err))
 			}
-			// Skip during rebase to avoid reviewing every replayed commit
-			if git.IsRebaseInProgress(root) {
-				if !quiet {
-					cmd.Println("Skipping: rebase in progress")
-				}
-				return nil // Intentional skip, exit 0
-			}
-
-			if cmd.Flags().Changed("base") && branch == "" {
-				return usageErr(cmd, fmt.Errorf("--base requires --branch (to review a branch against a base, use --branch --base <branch>)"))
-			}
-
-			if len(args) > 2 {
-				return usageErr(cmd, fmt.Errorf("review takes at most two commits (to review a range, use roborev review <start> <end>; both ends are included)"))
-			}
 			hasCommit := len(args) > 0 || cmd.Flags().Changed("sha")
-			if dirty && hasCommit {
-				return usageErr(cmd, fmt.Errorf("cannot specify commits with --dirty"))
-			}
-			if err := cliflags.CheckReviewSelection(cmd.Flags()); err != nil {
-				return usageErr(cmd, err)
-			}
 			switch {
+			case cmd.Flags().Changed("base") && branch == "":
+				return usageErr(cmd, fmt.Errorf("--base requires --branch (to review a branch against a base, use --branch --base <branch>)"))
+			case len(args) > 2:
+				return usageErr(cmd, fmt.Errorf("review takes at most two commits (to review a range, use roborev review <start> <end>; both ends are included)"))
+			case dirty && hasCommit:
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --dirty"))
+			case cmd.Flags().Changed("since") && since == "":
+				return usageErr(cmd, fmt.Errorf("--since requires a commit"))
+			case cmd.Flags().Changed("branch") && branch == "":
+				return usageErr(cmd, fmt.Errorf("--branch= requires a branch name (to review the current branch, use --branch)"))
+			case branch != "" && dirty:
+				return usageErr(cmd, fmt.Errorf("cannot use --branch with --dirty"))
+			case branch != "" && since != "":
+				return usageErr(cmd, fmt.Errorf("cannot use --branch with --since"))
+			case since != "" && dirty:
+				return usageErr(cmd, fmt.Errorf("cannot use --since with --dirty"))
 			case branch != "" && hasCommit:
 				return usageErr(cmd, fmt.Errorf("cannot specify commits with --branch (to review a specific branch, use --branch=<name>)"))
 			case since != "" && hasCommit:
@@ -192,6 +186,14 @@ Examples:
 				return usageErr(cmd, fmt.Errorf("cannot specify commits with --sha"))
 			case slices.Contains(args, "") || (cmd.Flags().Changed("sha") && sha == ""):
 				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
+			}
+
+			// Skip during rebase to avoid reviewing every replayed commit
+			if git.IsRebaseInProgress(root) {
+				if !quiet {
+					cmd.Println("Skipping: rebase in progress")
+				}
+				return nil // Intentional skip, exit 0
 			}
 
 			// Validate --type against the effective global and repository config.

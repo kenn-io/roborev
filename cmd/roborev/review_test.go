@@ -848,6 +848,15 @@ func TestReviewInclusiveEndpoints(t *testing.T) {
 	}
 }
 
+func TestReviewRebaseValidation(t *testing.T) {
+	repo, _ := setupTestEnvironment(t)
+	require.NoError(t, os.Mkdir(filepath.Join(repo.Dir, ".git", "rebase-merge"), 0o755))
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "HEAD")
+	require.ErrorContains(t, err, "cannot specify commits with --dirty")
+	_, _, err = executeReviewCmd("--repo", repo.Dir, "HEAD")
+	require.NoError(t, err)
+}
+
 func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 
