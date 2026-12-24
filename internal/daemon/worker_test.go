@@ -2487,6 +2487,47 @@ func TestProcessJob_FixRemovedWorktree(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(tc.TmpDir, "fixed.txt"))
 }
 
+func TestProcessJob_FixHasNoVerdict(t *testing.T) {
+	t.Parallel()
+	const agentName = "fix-no-verdict"
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: agentName,
+		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+			require.NoError(t, os.WriteFile(filepath.Join(path, "fixed.txt"), []byte("fixed"), 0o600))
+			return "Fixed it", nil
+		},
+	})
+	tc := newWorkerTestContext(t, 1)
+	parent := tc.createAndClaimJob(t, testutil.GetHeadSHA(t, tc.TmpDir), "parent-worker")
+	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, parent.ID, "test", "review prompt", "High: missing check"))
+	_, eventCh := tc.Broadcaster.Subscribe("")
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: parent.GitRef, Agent: agentName, Prompt: "Fix the finding",
+		Agentic: true, JobType: storage.JobTypeFix, ParentJobID: parent.ID,
+	})
+	require.NoError(t, err)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+
+	tc.Pool.processJob(testWorkerID, claimed)
+
+	jobs, err := tc.DB.ListJobs("done", "", 0, 0, storage.WithJobType(storage.JobTypeFix))
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.Equal(t, job.ID, jobs[0].ID)
+	assert.Nil(t, jobs[0].Verdict)
+	_, ok := waitForEvent(t, eventCh, time.Second)
+	require.True(t, ok)
+	completed, ok := waitForEvent(t, eventCh, time.Second)
+	require.True(t, ok)
+	require.Equal(t, "review.completed", completed.Type)
+	assert.Empty(t, completed.Verdict)
+	var verdict sql.NullInt64
+	require.NoError(t, tc.DB.QueryRowContext(t.Context(), "SELECT verdict_bool FROM reviews WHERE job_id = ?", job.ID).Scan(&verdict))
+	assert.False(t, verdict.Valid)
+}
+
 func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	t.Parallel()
 	const agentName = "task-free-form"
