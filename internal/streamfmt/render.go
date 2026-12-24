@@ -25,9 +25,12 @@ func StripANSI(s string) string {
 	return ansiEscapePattern.ReplaceAllString(s, "")
 }
 
+// Kit removes U+009B but leaves its CSI parameters and final byte visible.
+var unicodeCSI = regexp.MustCompile("\u009b[0-?]*[ -/]*[@-~]")
+
 // SanitizeBlock prepares untrusted multiline text for terminal display.
 func SanitizeBlock(s string) string {
-	return termtext.SanitizeBlock(s)
+	return termtext.SanitizeBlock(unicodeCSI.ReplaceAllString(s, ""))
 }
 
 // SanitizeCell removes tabs and line breaks from terminal table cells.
@@ -38,7 +41,7 @@ func SanitizeCell(s string) string {
 
 // SanitizeEscapes preserves colors and styles from the terminal renderer.
 func SanitizeEscapes(line string) string {
-	return termtext.SanitizeStyledBlock(line)
+	return termtext.SanitizeStyledBlock(unicodeCSI.ReplaceAllString(line, ""))
 }
 
 // SanitizeLines applies SanitizeEscapes to every line in the slice.
