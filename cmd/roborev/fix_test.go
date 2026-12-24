@@ -4469,7 +4469,7 @@ func TestFixBatchSkipsReviewClosedDuringEarlierBatch(t *testing.T) {
 	testFixBatchRefresh(t, false)
 }
 
-func TestFixBatchSkipsFailedRefresh(t *testing.T) {
+func TestFixBatchReturnsRefreshErrorWhenQuiet(t *testing.T) {
 	testFixBatchRefresh(t, true)
 }
 
@@ -4502,16 +4502,19 @@ func testFixBatchRefresh(t *testing.T, failRefresh bool) {
 		t.Helper()
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			tracker := &fixSessionTracker{base: tester, out: io.Discard}
-			return runFixBatch(cmd, ids, "", false, false, false, 1, fixOptions{agentName: "test"}, tracker)
+			return runFixBatch(cmd, ids, "", false, false, false, 1, fixOptions{agentName: "test", quiet: failRefresh}, tracker)
 		})
-		require.NoError(t, err)
+		if failRefresh {
+			require.ErrorContains(t, err, "fetch review 20:")
+		} else {
+			require.NoError(t, err)
+		}
 		return out
 	}
 	out := run()
 	require.Len(t, tester.Calls(), 1)
 	assert.Contains(t, tester.Calls()[0].Prompt, "original batch findings")
 	if failRefresh {
-		assert.Contains(t, out, "Warning: skipping job 20")
 		return
 	}
 	assert.Contains(t, out, "Skipping job 20 (review closed)")
