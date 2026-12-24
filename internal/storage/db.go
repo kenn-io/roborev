@@ -270,8 +270,7 @@ func Open(dbPath string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	gated := newWriteGateConnector(connector)
-	db := sql.OpenDB(gated)
+	db := sql.OpenDB(newWriteGateConnector(connector))
 
 	wrapped := &DB{DB: db}
 

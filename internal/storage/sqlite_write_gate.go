@@ -18,9 +18,7 @@ var errWriteGateTimeout = errors.New("sqlite write queue timed out")
 
 // writeGate queues this database's writers in arrival order. Its wait budget
 // matches busy_timeout; SQLite still handles contention from other processes.
-type writeGate struct {
-	queue *semaphore.Weighted
-}
+type writeGate struct{ queue *semaphore.Weighted }
 
 func (g *writeGate) acquire(ctx context.Context) error {
 	wait, cancel := context.WithTimeout(ctx, sqliteWriteWait)
