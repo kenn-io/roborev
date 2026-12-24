@@ -4840,3 +4840,44 @@ func TestFixBatchContinuesAfterMissingReview(t *testing.T) {
 	assert.Contains(t, out.String(), "Warning: skipping job 10:")
 	assert.Contains(t, out.String(), "Batch 2/2 (jobs 20)")
 }
+
+func TestEnqueueIfNeededSkipsHookRange(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{".roborev.toml": `post_commit_review = "branch"`})
+	sha := repo.HeadSHA()
+	var calls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/enqueue" {
+			calls.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			writeJSON(w, map[string]int{"id": 99})
+			return
+		}
+		if r.URL.Query().Get("job_type") == storage.JobTypeRange {
+			writeJobs(w, []storage.ReviewJob{{ID: 42, JobType: storage.JobTypeRange, GitRef: "base.." + sha, Source: storage.JobSourcePostCommit, Status: storage.JobStatusQueued}})
+			return
+		}
+		writeJobs(w, nil)
+	}))
+	defer ts.Close()
+	patchServerAddr(t, ts.URL)
+	require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Dir, sha))
+	assert.Zero(t, calls.Load())
+}
+
+func TestEnqueueIfNeededRangeLookupError(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{".roborev.toml": `post_commit_review = "branch"`})
+	var calls atomic.Int32
+	ts := newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("job_type") == storage.JobTypeRange {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		writeJobs(w, nil)
+	}).WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, map[string]int{"id": 99})
+	}).Build()
+	require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Dir, repo.HeadSHA()))
+	assert.EqualValues(t, 1, calls.Load())
+}
