@@ -862,6 +862,19 @@ func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
 	assert.False(t, agentCalled)
 }
 
+func TestReadRefineRepoStateRejectsHiddenUntrackedSubmoduleFiles(t *testing.T) {
+	parent, _ := newRepoWithSubmodule(t)
+	parent.Run("-C", "vendor/sub", "config", "status.showUntrackedFiles", "no")
+	path := filepath.Join(parent.Dir, "vendor", "sub", "notes.txt")
+	require.NoError(t, os.WriteFile(path, []byte("draft\n"), 0o644))
+
+	_, err := readRefineRepoState(t.Context(), parent.Dir)
+	require.ErrorContains(t, err, "dirty git submodules: vendor/sub")
+	contents, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "draft\n", string(contents))
+}
+
 func TestChangedRefineSubmodulesDetects(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
