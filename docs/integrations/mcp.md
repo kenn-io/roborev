@@ -237,8 +237,8 @@ member. A skipped job has no review and no verdict; its job row carries
 
 `roborev_get_review` returns `review_state` as `pending`, `not_queued`,
 `failed`, `canceled`, or `skipped` with a note when a job has no output.
-`web_url` appears only when the
-daemon has a browser listener. An unknown `job_id` returns `not_found`.
+`web_url` appears only when the daemon has a browser listener. An unknown
+`job_id` returns `not_found`.
 
 Every tool declares its read-only, destructive, idempotent, and open-world
 hints. Reads are non-destructive and idempotent. Search is open-world because
