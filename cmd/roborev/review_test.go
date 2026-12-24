@@ -870,6 +870,7 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 		{[]string{"--dirty", "HEAD"}, "cannot specify commits with --dirty"},
 		{[]string{"--since="}, "--since requires a commit"},
 		{[]string{"--branch="}, "--branch= requires a branch name"},
+		{[]string{"--local", "--agent=test", "--sha="}, "commit argument cannot be empty"},
 		{[]string{"HEAD~1", ""}, "commit argument cannot be empty"},
 		{[]string{"--local", "", "HEAD"}, "commit argument cannot be empty"},
 		{[]string{""}, "commit argument cannot be empty"},

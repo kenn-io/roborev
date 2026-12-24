@@ -222,7 +222,7 @@ Examples:
 				reviewType = canonical[0]
 			}
 
-			if slices.Contains(args, "") {
+			if slices.Contains(args, "") || (cmd.Flags().Changed("sha") && sha == "") {
 				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
 			}
 			gitRef := sha
