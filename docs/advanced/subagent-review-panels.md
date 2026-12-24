@@ -291,7 +291,7 @@ timeout = "3m"
 |-----|------|-------------|
 | `agent` | string | Agent for this member. Empty means use the workflow default. |
 | `model` | string | Model for this member. Empty means use the workflow model resolution. |
-| `provider` | string | Provider for agents that support provider selection, currently used by Pi. |
+| `provider` | string | Model provider for a Codex or Pi member. A Codex provider other than `openai` needs a model and does not fall back to another agent. See [Choosing a Provider](/docs/commands/#choosing-a-provider). |
 | `reasoning` | string | Reasoning level for this member. Empty means use review reasoning. |
 | `review_type` | string | `default`, `security`, `design`, `lookahead`, `test-value`, `exhaustive`, or the name of a [custom review type](custom-review-types.md). `review` and `general` are accepted as aliases for `default`. |
 | `instructions` | string | Additional instructions appended only to this member prompt. |

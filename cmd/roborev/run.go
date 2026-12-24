@@ -91,7 +91,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&agentName, "agent", "", "agent to use (default: from config)")
-	cmd.Flags().StringVar(&provider, "provider", "", "")
+	cmd.Flags().StringVar(&provider, "provider", "", "model provider: a Codex provider (openai, openrouter, or a profile from global config) or a Pi provider (e.g. anthropic)")
 	cmd.Flags().StringVar(&model, "model", "", "model for agent (format varies: opencode uses provider/model, others use model name)")
 	cmd.Flags().StringVar(&reasoning, "reasoning", "", "reasoning level: legacy presets fast, standard, thorough (default), maximum; exact tiers low, medium, high, xhigh, max")
 	cmd.Flags().BoolVar(&wait, "wait", false, "wait for job to complete and show result")

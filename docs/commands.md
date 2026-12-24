@@ -297,6 +297,7 @@ roborev review --branch --panel none          # Force single-agent review
 | `--base <branch>` | Base branch for `--branch` comparison (default: auto-detect) |
 | `--agent <name>` | Use a specific agent for review: a built-in (`codex`, `claude-code`, `gemini`, `copilot`, `opencode`, `cursor`, `kiro`, `kilo`, `droid`, `pi`, `grok`, `muse`, `omp`) or a configured ACP agent |
 | `-m, --model <model>` | Model to use (format varies by agent) |
+| `--provider <name>` | Model provider for Codex or Pi. See [Choosing a Provider](#choosing-a-provider) |
 | `--type <type>` | Review type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`, `goal`); `goal` reviews Superpowers intent artifacts |
 | `--spec <path>` | Design spec for `--type goal`; omit for unambiguous discovery |
 | `--plan <path>` | Linked implementation plan for `--type goal` |
@@ -333,6 +334,38 @@ For spec-only review, linked plan selection, automatic polling and the Kata
 candidate gate, see
 [Superpowers Intent Reviews](/docs/integrations/goal-review/). Goal reviews
 support Pi and Claude Code and reject commit selectors and panels.
+
+### Choosing a Provider
+
+Use `--provider` with `roborev review` or `roborev run` to send one job through
+a different model provider:
+
+```bash
+roborev review --agent codex --provider openrouter --model <model>
+roborev run --agent codex --provider openrouter --model <model> "Explain the architecture"
+```
+
+- **Codex** accepts `openai`, `openrouter`, or a profile you define in
+    `~/.roborev/config.toml`. Every provider except `openai` needs `--model`,
+    and the job doesn't fall back to another agent. See
+    [Custom Codex Config](/docs/configuration/#custom-codex-config-model-providers)
+    for profiles and credentials.
+- **Pi** accepts its own provider names, such as `anthropic`.
+- **Other agents** reject `--provider`.
+
+roborev rejects a Codex provider before queueing the job if the profile is
+unknown or its credential is missing from the daemon's environment.
+
+With `--local`, roborev reads the credential from your shell instead.
+
+For panel reviews, set `provider` on the
+[subagent](/docs/advanced/subagent-review-panels/#subagents). If a default panel
+is configured, add `--panel none` to use `--provider` with Codex.
+
+Rerunning a Codex job with the same agent keeps its provider and model. If that
+provider can no longer run, the rerun is rejected and the job is left as it was.
+Rerunning with a different agent drops both. To change only the provider or
+model, submit a new job.
 
 ## Waiting for Reviews
 
@@ -1960,6 +1993,8 @@ cat review-checklist.txt | roborev run --wait
 | `--wait` | Wait for completion and display result |
 | `--quiet` | Only show progress/elapsed time |
 | `--agent <name>` | Use specific agent |
+| `--model <model>` | Model to use (format varies by agent) |
+| `--provider <name>` | Model provider for Codex or Pi. See [Choosing a Provider](#choosing-a-provider) |
 | `--reasoning <level>` | Set reasoning depth |
 | `--agentic, --yolo` | Enable agentic mode (can modify files) |
 | `--no-context` | Don't include repository context |

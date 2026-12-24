@@ -473,7 +473,7 @@ Examples:
 	cmd.Flags().StringVar(&reviewType, "type", "", "review type (security, design, lookahead, test-value, exhaustive, goal)")
 	cmd.Flags().StringVar(&specFile, "spec", "", "Superpowers design spec for --type goal")
 	cmd.Flags().StringVar(&planFile, "plan", "", "Superpowers implementation plan for --type goal")
-	cmd.Flags().StringVar(&provider, "provider", "", "")
+	cmd.Flags().StringVar(&provider, "provider", "", "model provider: a Codex provider (openai, openrouter, or a profile from global config) or a Pi provider (e.g. anthropic)")
 	cmd.Flags().StringVar(&minSeverity, "min-severity", "", "minimum severity threshold: critical, high, medium, low")
 	cmd.Flags().StringVar(&panel, "panel", "", "review panel to fan out to (config panel name; 'none' forces single-agent)")
 	registerAgentCompletion(cmd)
