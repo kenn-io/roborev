@@ -2951,7 +2951,12 @@ func IsUnsupportedCommitTrailerError(stderr string) bool {
 
 // IsWorkingTreeClean returns true if the working tree has no uncommitted or untracked changes
 func IsWorkingTreeClean(repoPath string) bool {
-	cmd := newGitCmd("-C", repoPath, "status", "--porcelain")
+	return IsWorkingTreeCleanCtx(context.Background(), repoPath)
+}
+
+// IsWorkingTreeCleanCtx checks for changes and untracked files until ctx is canceled.
+func IsWorkingTreeCleanCtx(ctx context.Context, repoPath string) bool {
+	cmd := newGitCmdContext(ctx, "-C", repoPath, "status", "--porcelain")
 	output, err := cmd.Output()
 	if err != nil {
 		return false // Assume dirty if we can't check

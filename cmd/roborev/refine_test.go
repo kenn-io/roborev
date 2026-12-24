@@ -8,10 +8,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1355,4 +1357,122 @@ func TestRefineInvalidUTF8WorktreeRoot(t *testing.T) {
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
 	}
+}
+
+func TestRefineInterruptedAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix interrupt delivery")
+	}
+	const child = "ROBOREV_TEST_REFINE_INTERRUPT"
+	phase := os.Getenv(child)
+	if phase == "" {
+		exe, err := os.Executable()
+		require.NoError(t, err)
+		for _, phase := range []string{"fix", "term", "hup", "pipe", "plan", "plan-only"} {
+			t.Run(phase, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, exe, "-test.run=^TestRefineInterruptedAgent$")
+				repo := newPlanTestRepo(t, map[string]string{"main.go": "package main\n", ".roborev.toml": "refine_backup_agent = \"test\"\n"})
+				base := repo.HeadSHA()
+				head := repo.CommitFile("next.go", "package main\n", "Add source")
+
+				allBranches := phase == "plan-only"
+				if allBranches {
+					repo.Run("branch", "-M", "feature")
+					repo.Run("checkout", "-b", "main", base)
+				}
+				expected := repo.HeadSHA()
+				cmd.Dir = repo.Dir
+				cmd.Env = append(os.Environ(), "REFINE_BASE="+base, "REFINE_HEAD="+head, "XDG_RUNTIME_DIR="+t.TempDir(), child+"="+phase, "TMPDIR="+t.TempDir())
+				var output strings.Builder
+				cmd.Stderr = &output
+				if strings.HasSuffix(phase, "pipe") {
+					// Give the child the only reader so it can close it during the fix.
+					reader, writer, err := os.Pipe()
+					require.NoError(t, err)
+					cmd.Stdout = writer
+					cmd.ExtraFiles = []*os.File{reader}
+					err = cmd.Start()
+					reader.Close()
+					writer.Close()
+					require.NoError(t, err)
+				} else {
+					cmd.Stdout = &output
+					require.NoError(t, cmd.Start())
+				}
+				err := cmd.Wait()
+				out := output.String()
+				require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
+				assert.Equal(t, 1, strings.Count(out, "agent started"))
+				assert.Equal(t, 1, strings.Count(repo.Run("worktree", "list", "--porcelain"), "worktree "))
+				assert.Equal(t, expected, repo.HeadSHA())
+				assert.Empty(t, repo.Run("status", "--porcelain"))
+				assert.NotContains(t, out, "Planning error:")
+				assert.NotContains(t, out, "Will retry")
+				assert.NotContains(t, out, "switching to backup")
+			})
+		}
+		return
+	}
+
+	// Background CI shards inherit ignored SIGINT. Enable it in this child
+	// so refine sees the same signal disposition as a foreground command.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt, syscall.SIGHUP)
+	defer signal.Stop(interrupt)
+
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	registerTestBackup(t, &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		t.Fatal("backup ran after interrupt")
+		return "", nil
+	}})
+	base, head := os.Getenv("REFINE_BASE"), os.Getenv("REFINE_HEAD")
+	if phase == "plan-only" {
+		verdict := "F"
+		job := storage.ReviewJob{ID: 7, GitRef: head, Branch: "feature", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: &verdict}
+		review := &storage.Review{ID: 7, JobID: 7, Job: &job, Output: "High: missing cancellation check"}
+		review.VerdictBool = testutil.ReviewFixtureVerdict(review.Output)
+		_ = newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job}).
+			WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, review)
+			}).
+			WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"responses": []storage.Response{}})
+			}).Build()
+	} else {
+		newRefineHistoryDaemon(t, head)
+	}
+	const name = "interrupt-refine-test"
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(ctx context.Context, dir, _, _ string, _ io.Writer) (string, error) {
+		fmt.Fprintln(os.Stderr, "agent started")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("unfinished"), 0o600))
+		self, err := os.FindProcess(os.Getpid())
+		require.NoError(t, err)
+		if strings.HasSuffix(phase, "pipe") {
+			require.NoError(t, os.NewFile(3, "stdout reader").Close())
+			_, err := fmt.Fprintln(os.Stdout, "progress")
+			require.Error(t, err)
+		}
+		sig := os.Interrupt
+		if phase == "hup" {
+			sig = syscall.SIGHUP
+		}
+		if phase == "term" {
+			sig = syscall.SIGTERM
+		}
+		require.NoError(t, self.Signal(sig))
+		<-ctx.Done()
+		return "", ctx.Err()
+	}})
+	cmd := refineCmd()
+	args := []string{"--since", base, "--agent", name}
+	if phase == "plan-only" {
+		args = []string{"--all-branches", "--plan-only", "--agent", name}
+	} else if phase == "plan" {
+		args = append(args, "--plan")
+	}
+	cmd.SetArgs(args)
+	t.Fatalf("refine returned after interrupt: %v", cmd.Execute())
 }
