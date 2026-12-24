@@ -1309,11 +1309,7 @@ func resolveRerunOpts(
 			agent.CanonicalName(selectedAgent), resolution.RepoConfig, cfg,
 		)
 		if storageName == job.Agent && (job.AnalysisType != "" || (job.Provider != "" && agent.CanonicalName(job.Agent) == "codex")) {
-			model := job.Model
-			if job.AnalysisType == "" && job.Provider == "openai" && job.RequestedModel == "" {
-				model = resolution.ModelForSelectedAgent(storageName, "")
-			}
-			return storage.ReenqueueOpts{Agent: storageName, Model: model, Provider: job.Provider}, nil
+			return storage.ReenqueueOpts{Agent: storageName, Model: job.Model, Provider: job.Provider}, nil
 		}
 		// Keep the original request as provenance, but do not carry its
 		// model or provider override into a different agent's execution.
@@ -1351,7 +1347,7 @@ func resolveRerunOpts(
 		provider = strings.TrimSpace(job.Provider)
 		model = strings.TrimSpace(job.Model)
 	}
-	if requested != "" || (agent.CanonicalName(job.Agent) == "codex" && provider != "" && provider != "openai") {
+	if requested != "" || (agent.CanonicalName(job.Agent) == "codex" && provider != "" && model != "") {
 		return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 	}
 

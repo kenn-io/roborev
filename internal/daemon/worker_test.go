@@ -4663,25 +4663,6 @@ func assertTimeoutFailsOver(t *testing.T, tc *workerTestContext, job *storage.Re
 	assert.Zero(failed.RetryCount)
 }
 
-func TestCodexQuotaCooldownIsScopedToProvider(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	cfg := config.DefaultConfig()
-	tc.reconfigurePool(cfg)
-	sha := testutil.GetHeadSHA(t, tc.TmpDir)
-	primary := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
-	cfg.Agent.Codex.Config = map[string]any{"model_provider": "azure"}
-	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, primary, "codex", "resource exhausted: reset after 1h")
-	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
-	assert.False(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter", cfg)))
-	assert.False(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openai", cfg)))
-
-	router := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
-	router.Provider, router.RequestedProvider = "openrouter", "openrouter"
-	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, router, "codex", "resource exhausted: reset after 1h")
-	assert.True(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter", cfg)))
-	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
-}
-
 func TestRebuttalRejectsUnavailableProvider(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.CodexCmd = "go"

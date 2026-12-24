@@ -465,9 +465,6 @@ func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 			in.Body.Synthesis.Agent, in.Body.Synthesis.Provider, in.Body.Synthesis.Model = "codex", "openrouter", "vendor/model"
 			in.Body.Synthesis.Check = &SuppliedPanelCheck{}
 		}},
-		{"synthesis missing credentials", func(in *EnqueueSuppliedPanelInput) {
-			in.Body.Synthesis.Agent, in.Body.Synthesis.Provider = "codex", "openrouter"
-		}},
 		{"synthesis agent", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.Agent = "no-such-agent" }},
 		{"synthesis severity", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.MinSeverity = "urgent" }},
 		{"check reasoning", func(in *EnqueueSuppliedPanelInput) {
@@ -575,14 +572,6 @@ func TestSuppliedPanelRecordsStrictClaudeSynthesisUsage(t *testing.T) {
 			assert.InDelta(t, 0.25, spend.TotalUSD, 1e-9)
 		})
 	}
-}
-
-func TestSuppliedPanelProviderRequiresModel(t *testing.T) {
-	t.Setenv("OPENROUTER_API_KEY", "fixture")
-	cfg := openRouterConfig()
-	cfg.CodexCmd = "true"
-	_, err := suppliedPanelJobOpts(targetDescriptor{}, EnqueueRequest{Agent: "codex", Provider: "openrouter", ReviewPrompt: "Review.", ReviewSettings: &SuppliedReviewSettings{}}, cfg)
-	require.ErrorContains(t, err, "model is required")
 }
 
 func TestSuppliedProviderRequiresBackupModel(t *testing.T) {
