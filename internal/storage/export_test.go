@@ -1050,6 +1050,7 @@ func TestExportReviewsLinksPullRequestToItsServer(t *testing.T) {
 		{"public HTTPS", "https://github.com/acme/widgets.git", public},
 		{"enterprise HTTPS", "https://github.example.com/acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
 		{"enterprise HTTPS port", "https://github.example.com:8443/Acme/Widgets.git", "https://github.example.com:8443/acme/widgets/pull/42"},
+		{"enterprise HTTPS without a domain", "https://github/acme/widgets.git", "https://github/acme/widgets/pull/42"},
 		{"enterprise SSH", "git@github.example.com:acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
 		{"enterprise SSH port", "ssh://git@github.example.com:2222/acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
 		{"SSH alias", "git@github-work:acme/widgets.git", public},
@@ -1075,6 +1076,13 @@ func TestExportReviewsLinksPullRequestToItsServer(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, page.Reviews, 1)
 			assert.Equal(t, tt.want, derefString(page.Reviews[0].PRURL))
+
+			_, err = db.ExecContext(t.Context(), `UPDATE repos SET identity_source = 'explicit' WHERE id = ?`, repo.ID)
+			require.NoError(t, err)
+			page, err = db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
+			require.NoError(t, err)
+			require.Len(t, page.Reviews, 1)
+			assert.Equal(t, public, derefString(page.Reviews[0].PRURL), "a hand-written identity names no server")
 		})
 	}
 }

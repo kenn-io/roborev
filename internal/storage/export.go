@@ -424,13 +424,20 @@ func (r Repo) exportName() string {
 // GitHub Enterprise server link there, and github.com otherwise.
 func (r Repo) githubWebHost(githubRepo string) string {
 	const public = "github.com"
-	host, path, _ := strings.Cut(config.HistoryRemoteIdentity(r.Identity), "/")
-	if !strings.HasPrefix(r.Identity, "https://") {
-		host, _, _ = strings.Cut(host, ":") // an SSH port says nothing about the web server
+	if r.IdentitySource == "explicit" {
+		return public // written by hand in .roborev-id, not a remote
 	}
-	// A name without a dot is an alias from the SSH config, and ssh.github.com
-	// serves GitHub's SSH over port 443.
-	if !strings.EqualFold(path, githubRepo) || !strings.Contains(host, ".") || host == "ssh.github.com" {
+	host, path, _ := strings.Cut(config.HistoryRemoteIdentity(r.Identity), "/")
+	if !strings.EqualFold(path, githubRepo) {
+		return public
+	}
+	if strings.HasPrefix(r.Identity, "https://") {
+		return host
+	}
+	// An SSH port says nothing about the web server. A name without a dot is an
+	// alias from the SSH config, and ssh.github.com serves SSH over port 443.
+	host, _, _ = strings.Cut(host, ":")
+	if !strings.Contains(host, ".") || host == "ssh.github.com" {
 		return public
 	}
 	return host
