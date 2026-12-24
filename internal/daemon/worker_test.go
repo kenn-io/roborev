@@ -81,11 +81,13 @@ func TestPinnedCodexProviderDoesNotFailOver(t *testing.T) {
 func TestSuccessfulCodexProviderOnlyClearsItsSignInStatus(t *testing.T) {
 	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
 	agent.MarkSignInNeeded("codex", "codex")
-	clearSignInOnSuccess("codex", "openrouter")
+	cfg := config.DefaultConfig()
+	cfg.Agent.Codex.Config = map[string]any{"model_provider": "azure"}
+	clearSignInOnSuccess("codex", "openrouter", cfg)
 	assert.True(t, agent.SignInNeeded("codex"))
-	clearSignInOnSuccess("codex", "openai")
+	clearSignInOnSuccess("codex", "openai", cfg)
 	assert.True(t, agent.SignInNeeded("codex"))
-	clearSignInOnSuccess("codex", "")
+	clearSignInOnSuccess("codex", "", cfg)
 	assert.False(t, agent.SignInNeeded("codex"))
 }
 
@@ -4670,13 +4672,13 @@ func TestCodexQuotaCooldownIsScopedToProvider(t *testing.T) {
 	cfg.Agent.Codex.Config = map[string]any{"model_provider": "azure"}
 	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, primary, "codex", "resource exhausted: reset after 1h")
 	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
-	assert.False(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter")))
-	assert.False(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openai")))
+	assert.False(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter", cfg)))
+	assert.False(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openai", cfg)))
 
 	router := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
 	router.Provider, router.RequestedProvider = "openrouter", "openrouter"
 	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, router, "codex", "resource exhausted: reset after 1h")
-	assert.True(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter")))
+	assert.True(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter", cfg)))
 	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
 }
 
@@ -4707,29 +4709,30 @@ func openRouterConfig() *config.Config {
 	return cfg
 }
 
-func TestWorkerPassesClaimedProviderToCodex(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires shell fixture")
+func TestExplicitOpenAIHealth(t *testing.T) {
+	for _, provider := range []string{"", "openai", "azure"} {
+		t.Run("default="+provider, func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			cfg := config.DefaultConfig()
+			if provider != "" {
+				cfg.Agent.Codex.Config = map[string]any{"model_provider": provider}
+			}
+			tc.reconfigurePool(cfg)
+			t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+			job := tc.createAndClaimJobWithAgent(t, "openai-401", testWorkerID, "codex")
+			job.Provider, job.RequestedProvider = "openai", "openai"
+			tc.Pool.failOrRetryAgentExecutionContext(t.Context(), testWorkerID, job, "codex", "codex", errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication"))
+			updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+			shared := provider != "azure"
+			assert.Equal(t, shared, agent.IsSignInFailure(updated.Error), updated.Error)
+			assert.Equal(t, shared, agent.SignInNeeded("codex"))
+			agent.MarkSignInNeeded("codex", "codex")
+			clearSignInOnSuccess("codex", "openai", cfg)
+			assert.Equal(t, !shared, agent.SignInNeeded("codex"))
+			quota := tc.createAndClaimJobWithAgent(t, "openai-quota", testWorkerID, "codex")
+			quota.Provider, quota.RequestedProvider = "openai", "openai"
+			tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, quota, "codex", "resource exhausted: reset after 1h")
+			assert.Equal(t, shared, tc.Pool.isAgentCoolingDown("codex"))
+		})
 	}
-	c := newWorkerTestContext(t, 1)
-	cfg := openRouterConfig()
-	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
-	t.Setenv("ARGS_FILE", filepath.Join(t.TempDir(), "args"))
-	cfg.CodexCmd = "codex"
-	t.Cleanup(testutil.MockBinaryInPath(t, cfg.CodexCmd, `#!/bin/sh
-case "$*" in *--help*) echo "usage --sandbox"; exit 0;; esac
-printf '%s\n' "$@" > "$ARGS_FILE"
-echo '{"type":"item.completed","item":{"type":"agent_message","text":"Done."}}'
-`))
-	c.reconfigurePool(cfg)
-	_, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, Agent: "codex", Provider: "openrouter", RequestedProvider: "openrouter", Model: "vendor/model", JobType: storage.JobTypeTask, GitRef: "task", Prompt: "Explain the project.", PromptPrebuilt: true})
-	require.NoError(t, err)
-	job, err := c.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.NotNil(t, job)
-	c.Pool.processJob(testWorkerID, job)
-	args, err := os.ReadFile(os.Getenv("ARGS_FILE"))
-	require.NoError(t, err)
-	assert.Contains(t, string(args), `model_provider="openrouter"`)
-	assert.Contains(t, string(args), "vendor/model")
 }

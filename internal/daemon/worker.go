@@ -1359,7 +1359,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// Skip immediately if the agent is in quota cooldown.
 	// Resolve alias so "claude" checks cooldown for "claude-code".
 	canonicalAgent := agent.CanonicalName(job.Agent)
-	if wp.isAgentCoolingDown(providerCooldownKey(canonicalAgent, job.Provider)) {
+	if wp.isAgentCoolingDown(providerCooldownKey(canonicalAgent, job.Provider, cfg)) {
 		// A review with nothing to review needs no agent, so it is skipped
 		// rather than failed for the agent's cooldown.
 		if wp.skipUnreviewableWithoutAgent(ctx, workerID, job, cfg) {
@@ -2152,7 +2152,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				return
 			} else {
 				completed = true
-				clearSignInOnSuccess(agentName, job.Provider)
+				clearSignInOnSuccess(agentName, job.Provider, cfg)
 			}
 		}
 
@@ -2388,9 +2388,15 @@ func applyCodexReviewSettings(a agent.Agent, job *storage.ReviewJob, cfg *config
 	return a
 }
 
-func providerCooldownKey(agentName, provider string) string {
+func separateCodexProvider(agentName, provider string, cfg *config.Config) bool {
+	defaultProvider, _ := cfg.Agent.Codex.Config["model_provider"].(string)
+	return agent.CanonicalName(agentName) == "codex" && provider != "" &&
+		(provider != "openai" || (defaultProvider != "" && defaultProvider != "openai"))
+}
+
+func providerCooldownKey(agentName, provider string, cfg *config.Config) string {
 	name := agent.CanonicalName(agentName)
-	if name == "codex" && provider != "" {
+	if separateCodexProvider(name, provider, cfg) {
 		return name + ":" + provider
 	}
 	return name
@@ -2418,8 +2424,8 @@ func applyJobProvider(a agent.Agent, provider, model string, cfg *config.Config)
 	}
 }
 
-func clearSignInOnSuccess(agentName, provider string) {
-	if agent.CanonicalName(agentName) != "codex" || provider == "" {
+func clearSignInOnSuccess(agentName, provider string, cfg *config.Config) {
+	if !separateCodexProvider(agentName, provider, cfg) {
 		agent.ClearSignInNeeded(agentName)
 	}
 }
@@ -2493,7 +2499,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	}
 	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
 		(classification.SignIn || agent.IsSignInError(errorMsg)) {
-		if agent.CanonicalName(agentName) == "codex" && job.Provider != "" {
+		if separateCodexProvider(agentName, job.Provider, wp.cfgGetter.Config()) {
 			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName,
 				fmt.Sprintf("Codex provider %q authentication failed; check the daemon credential", job.Provider))
 			return
@@ -2550,7 +2556,7 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 			dur = until
 		}
 	}
-	wp.cooldownAgent(providerCooldownKey(agentName, job.Provider), time.Now().Add(dur))
+	wp.cooldownAgent(providerCooldownKey(agentName, job.Provider, wp.cfgGetter.Config()), time.Now().Add(dur))
 	log.Printf("[%s] Agent %s limit exhausted, cooldown %v", workerID, agentName, dur)
 }
 

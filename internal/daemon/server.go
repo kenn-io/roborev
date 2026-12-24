@@ -1273,7 +1273,7 @@ func resolveRerunOpts(
 	// would use now. If none is available, it keeps its stored agent.
 	if selectedAgent == "" && job.IsReviewJob() && !job.IsGoalReviewJob() &&
 		job.Source != storage.JobSourceReviewPrompt && agent.IsSignInFailure(job.Error) &&
-		(agent.CanonicalName(job.Agent) != "codex" || job.RequestedProvider == "" || job.RequestedProvider == "openai") {
+		!separateCodexProvider(job.Agent, job.RequestedProvider, cfg) {
 		picked, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 			resolution.RepoConfig, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
@@ -3690,7 +3690,7 @@ func (s *Server) enqueueSingleAgent(
 	if early != nil {
 		return early, nil
 	}
-	if err := validateExecutionProvider(execution.selected, in.cfg, execution.Agent, in.req.Provider, in.requestedModel); err != nil {
+	if err := validateExecutionProvider(execution.selected, in.cfg, execution.Agent, in.req.Provider, execution.Model); err != nil {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
 

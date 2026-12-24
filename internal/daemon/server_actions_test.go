@@ -1395,6 +1395,11 @@ func TestRerunSignInFailureKeepsPinnedOpenRouter(t *testing.T) {
 	assert.Empty(t, opts.Agent)
 	assert.Equal(t, "openrouter", opts.Provider)
 	assert.Equal(t, "openai/gpt-5-nano", opts.Model)
+	cfg.Agent.Codex.Config = map[string]any{"model_provider": "azure"}
+	job.Provider, job.RequestedProvider = "openai", "openai"
+	opts, err = resolveRerunOpts(job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Empty(t, opts.Agent)
 }
 
 func TestResolveRerunAgentAfterFailure(t *testing.T) {

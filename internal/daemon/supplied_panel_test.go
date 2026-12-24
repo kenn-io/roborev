@@ -584,3 +584,13 @@ func TestSuppliedPanelProviderRequiresModel(t *testing.T) {
 	_, err := suppliedPanelJobOpts(targetDescriptor{}, EnqueueRequest{Agent: "codex", Provider: "openrouter", ReviewPrompt: "Review.", ReviewSettings: &SuppliedReviewSettings{}}, cfg)
 	require.ErrorContains(t, err, "model is required")
 }
+
+func TestSuppliedProviderRequiresBackupModel(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture")
+	cfg := openRouterConfig()
+	cfg.CodexCmd = "go"
+	cfg.ClaudeCodeCmd = filepath.Join(t.TempDir(), "missing")
+	req := EnqueueRequest{Agent: "claude-code", Model: "primary", Provider: "openrouter", ReviewPrompt: "Review.", ReviewSettings: &SuppliedReviewSettings{BackupAgent: "codex"}}
+	_, err := suppliedPanelJobOpts(targetDescriptor{}, req, cfg)
+	require.ErrorContains(t, err, "model is required")
+}
