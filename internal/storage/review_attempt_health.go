@@ -45,7 +45,7 @@ func (db *DB) GetFailedReviewAttemptStates(repos []string) ([]FailedReviewAttemp
 	return states, tx.Commit()
 }
 
-func readFailedReviewWork(q querier, state *FailedReviewAttemptState) error {
+func readFailedReviewWork(q Querier, state *FailedReviewAttemptState) error {
 	a := state.Attempt
 	panel, err := getActiveCIPanelByPRSHA(q, a.GithubRepo, a.PRNumber, a.HeadSHA)
 	if errors.Is(err, sql.ErrNoRows) {

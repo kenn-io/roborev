@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -187,7 +188,7 @@ func checkStoredExperiments(ctx context.Context, global *config.Config, repo *co
 			if err != nil {
 				continue
 			}
-			report, err := session.DecodeDaemonResponse[storage.ExperimentReport](resp, "read experiment definition")
+			report, err := session.DecodeDaemonResponse[reports.ExperimentReport](resp, "read experiment definition")
 			if err == nil && report.DefinitionHash != "" && report.DefinitionHash != arm.DefinitionHash {
 				return &cli.ExitError{Code: 1, Cause: storage.ExperimentDefinitionConflict(id), NoHelp: true}
 			}

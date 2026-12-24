@@ -165,7 +165,7 @@ func (db *DB) jobAttemptStatus(job *ReviewJob, workerID string) (JobStatus, erro
 	if err != nil {
 		return "", err
 	}
-	if !parseSQLiteTime(enqueuedAt).Equal(job.EnqueuedAt) {
+	if !ParseSQLiteTime(enqueuedAt).Equal(job.EnqueuedAt) {
 		return "", nil
 	}
 	return status, nil
@@ -219,7 +219,7 @@ func (db *DB) SaveJobPromptForAttempt(ctx context.Context, job *ReviewJob, worke
 		if rows == 0 {
 			return
 		}
-		if saveErr = setJobContent(ctx, tx, job.ID, jobContentPrompt, text); saveErr != nil {
+		if saveErr = SetJobContent(ctx, tx, job.ID, jobContentPrompt, text); saveErr != nil {
 			return
 		}
 		saveErr = tx.Commit()

@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -276,7 +277,7 @@ func TestHumaExportReviews(t *testing.T) {
 		Window        map[string]*string     `json:"window"`
 		Truncated     bool                   `json:"truncated"`
 		NextCursor    *string                `json:"next_cursor"`
-		Reviews       []storage.ExportReview `json:"reviews"`
+		Reviews       []reports.ExportReview `json:"reviews"`
 	}
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
 	assert.Equal(t, 2, body.SchemaVersion)
@@ -307,7 +308,7 @@ func TestHumaExportReviews(t *testing.T) {
 		DatabaseID uuid.UUID              `json:"database_id"`
 		Truncated  bool                   `json:"truncated"`
 		NextCursor *string                `json:"next_cursor"`
-		Reviews    []storage.ExportReview `json:"reviews"`
+		Reviews    []reports.ExportReview `json:"reviews"`
 	}
 	require.NoError(t, json.Unmarshal(rr2.Body.Bytes(), &page2))
 	assert.Equal(t, databaseID, page2.DatabaseID)
@@ -470,7 +471,7 @@ func TestHumaExportReviewsUpdatedSincePaginatesWithCursor(t *testing.T) {
 		var body struct {
 			Truncated  bool                   `json:"truncated"`
 			NextCursor *string                `json:"next_cursor"`
-			Reviews    []storage.ExportReview `json:"reviews"`
+			Reviews    []reports.ExportReview `json:"reviews"`
 		}
 		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
 		for _, review := range body.Reviews {
@@ -559,7 +560,7 @@ func TestHumaExportReviewsRejectsCursorAfterDatabaseRecreation(t *testing.T) {
 	var backfill struct {
 		DatabaseID string                 `json:"database_id"`
 		NextCursor *string                `json:"next_cursor"`
-		Reviews    []storage.ExportReview `json:"reviews"`
+		Reviews    []reports.ExportReview `json:"reviews"`
 	}
 	require.NoError(t, json.Unmarshal(backfillRR.Body.Bytes(), &backfill))
 	assert.NotEmpty(t, backfill.DatabaseID)
@@ -635,7 +636,7 @@ func TestHumaExportReviewsLimitIsBounded(t *testing.T) {
 			var body struct {
 				Truncated  bool                   `json:"truncated"`
 				NextCursor *string                `json:"next_cursor"`
-				Reviews    []storage.ExportReview `json:"reviews"`
+				Reviews    []reports.ExportReview `json:"reviews"`
 			}
 			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
 			assert.Len(t, body.Reviews, tc.want)
@@ -1143,7 +1144,7 @@ func TestHumaGetSummary(t *testing.T) {
 	)
 	require.Equal(t, http.StatusOK, rr.Code)
 
-	var summary storage.Summary
+	var summary reports.Summary
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &summary))
 	assert.GreaterOrEqual(t, summary.Overview.Total, 1)
 }
@@ -1186,7 +1187,7 @@ func TestReportsSharedHistory(t *testing.T) {
 	query := "?repo=" + url.QueryEscape(clone.RootPath) + "&shared_history=true"
 	rr := serveHuma(t, srv, http.MethodGet, "/api/summary"+query+"&findings=true", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var summary storage.Summary
+	var summary reports.Summary
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &summary))
 	assert.Equal(t, 1, summary.Overview.Total)
 	require.NotNil(t, summary.Findings)

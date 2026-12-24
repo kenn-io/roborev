@@ -59,12 +59,12 @@ func TestContentCodecsWorkAcrossSynctestBubbles(t *testing.T) {
 		var err error
 		compressed, err = sqlZstdCompress(nil, []driver.Value{"inside a bubble"})
 		require.NoError(t, err)
-		_, err = sqlZstdDecompress(nil, []driver.Value{compressed})
+		_, err = SqlZstdDecompress(nil, []driver.Value{compressed})
 		require.NoError(t, err)
 	})
 	_, err := sqlZstdCompress(nil, []driver.Value{"outside"})
 	require.NoError(t, err)
-	text, err := sqlZstdDecompress(nil, []driver.Value{compressed})
+	text, err := SqlZstdDecompress(nil, []driver.Value{compressed})
 	require.NoError(t, err)
 	assert.Equal(t, "inside a bubble", text)
 }

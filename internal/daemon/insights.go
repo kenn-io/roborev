@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 )
 
 const maxInsightsReviews = 100
@@ -33,7 +34,7 @@ func (s *Server) buildInsightsPrompt(
 	defer cancelKataBudget()
 	kataProbe := &findingKataProbe{}
 
-	measured, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, storage.SummaryOptions{
+	measured, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, reports.SummaryOptions{
 		RepoPath: repoRoot, Branch: branch, Since: since, AsOf: asOf,
 	}, "severity")
 	if err != nil {
@@ -211,7 +212,7 @@ func (s *Server) fetchPriorInsightsWithBudget(
 		Suggestion:  chosen.suggestion,
 	}
 	if chosen.scope != nil {
-		baseline, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, storage.SummaryOptions{
+		baseline, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, reports.SummaryOptions{
 			RepoPath: repoRoot, Branch: chosen.scope.Branch, Since: chosen.scope.Since, AsOf: chosen.scope.AsOf,
 		}, "severity")
 		if err != nil {
@@ -221,7 +222,7 @@ func (s *Server) fetchPriorInsightsWithBudget(
 		prior.Baseline = baseline
 		if !chosen.scope.AsOf.Before(since) && chosen.scope.AsOf.Before(asOf) {
 			postSince := chosen.scope.AsOf.Add(time.Nanosecond)
-			after, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, storage.SummaryOptions{
+			after, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, reports.SummaryOptions{
 				RepoPath: repoRoot, Branch: chosen.scope.Branch, Since: postSince, AsOf: asOf,
 			}, "severity")
 			if err != nil {

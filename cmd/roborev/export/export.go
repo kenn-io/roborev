@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemonapi"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -155,7 +155,7 @@ unstructured Markdown reviews).`),
 		},
 	}
 	cmd.Flags().StringVar(&opts.format, "format", "json", "output format")
-	cmd.Flags().StringVar(&opts.profile, "profile", string(storage.ExportProfileContent), "export profile (content or metadata)")
+	cmd.Flags().StringVar(&opts.profile, "profile", string(reports.ExportProfileContent), "export profile (content or metadata)")
 	cmd.Flags().StringVar(
 		&opts.schemaVersionRaw,
 		"schema-version",
@@ -189,8 +189,8 @@ func validateExportReviewsOpts(opts *exportReviewsOpts, limitSet bool) error {
 	if opts.format != "json" {
 		return cli.InvalidValue(fmt.Errorf("unsupported export format %q", opts.format))
 	}
-	if opts.profile != string(storage.ExportProfileContent) &&
-		opts.profile != string(storage.ExportProfileMetadata) {
+	if opts.profile != string(reports.ExportProfileContent) &&
+		opts.profile != string(reports.ExportProfileMetadata) {
 		return cli.InvalidValue(fmt.Errorf("unsupported export profile %q", opts.profile))
 	}
 	if opts.schemaVersionSet {

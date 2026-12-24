@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemonapi"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -133,7 +133,7 @@ func fetchAllExportCIMetrics(ep daemonapi.DaemonEndpoint, opts exportCIMetricsOp
 		}
 		if out == nil {
 			copy := page
-			copy.Panels = append([]storage.ExportCIPanel{}, page.Panels...)
+			copy.Panels = append([]reports.ExportCIPanel{}, page.Panels...)
 			out = &copy
 		} else {
 			out.Panels = append(out.Panels, page.Panels...)

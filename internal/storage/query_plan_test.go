@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func queryPlan(t *testing.T, q querier, query string, args ...any) string {
+func queryPlan(t *testing.T, q Querier, query string, args ...any) string {
 	t.Helper()
 	rows, err := q.Query("EXPLAIN QUERY PLAN "+query, args...)
 	require.NoError(t, err)

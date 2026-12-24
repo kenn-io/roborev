@@ -38,7 +38,7 @@ func normalizeStoredRepoPath(rootPath string) string {
 	return rootPath
 }
 
-func normalizeRepoPathBestEffort(rootPath string) string {
+func NormalizeRepoPathBestEffort(rootPath string) string {
 	normalized, err := normalizeRepoPath(rootPath)
 	if err == nil {
 		return normalized
@@ -53,7 +53,7 @@ func normalizeRepoPathPrefix(prefix string) string {
 	if prefix == "" {
 		return ""
 	}
-	return strings.TrimRight(normalizeRepoPathBestEffort(prefix), "/")
+	return strings.TrimRight(NormalizeRepoPathBestEffort(prefix), "/")
 }
 
 func isWindowsAbsPath(p string) bool {
@@ -90,7 +90,7 @@ func scanRepo(row sqlScanner) (*Repo, error) {
 	if err := row.Scan(&r.ID, &r.RootPath, &r.Name, &r.Identity, &r.IdentitySource, &createdAt); err != nil {
 		return nil, err
 	}
-	r.CreatedAt = parseSQLiteTime(createdAt)
+	r.CreatedAt = ParseSQLiteTime(createdAt)
 	return &r, nil
 }
 
@@ -227,7 +227,7 @@ func (db *DB) ListReposWithReviewCounts(opts ...ListReposOption) ([]RepoWithCoun
 	reviewCount := "0"
 	reviewJoin := ""
 	if o.reviewCounts {
-		reviewCount = "SUM(CASE WHEN " + exportableReviewExpr + " THEN 1 ELSE 0 END)"
+		reviewCount = "SUM(CASE WHEN " + ExportableReviewExpr + " THEN 1 ELSE 0 END)"
 		reviewJoin = "LEFT JOIN reviews rv ON rv.job_id = j.id"
 	}
 	query := fmt.Sprintf(`
@@ -313,7 +313,7 @@ func (db *DB) ListBranchesWithCounts(ctx context.Context, repoPaths []string, hi
 	scope := ""
 	var args []any
 	if history != nil {
-		clause, values := history.filter()
+		clause, values := history.Filter()
 		scope, args = " WHERE "+clause, values
 	} else if len(repoPaths) > 0 {
 		placeholders := make([]string, len(repoPaths))
@@ -610,7 +610,7 @@ func (db *DB) GetRepoStats(repoID int64) (*RepoStats, error) {
 		SELECT rv.output, rv.closed, rv.verdict_bool, j.commit_id, j.git_ref, j.job_type
 		FROM reviews rv
 		JOIN review_jobs j ON rv.job_id = j.id
-		WHERE j.repo_id = ? AND `+exportableReviewExpr+`
+		WHERE j.repo_id = ? AND `+ExportableReviewExpr+`
 	`, repoID)
 	if err != nil {
 		return nil, err

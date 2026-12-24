@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -283,23 +284,23 @@ func TestBuildInsightsPrompt_MeasuredAndPrior(t *testing.T) {
 	since := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
 	asOf := since.Add(7 * 24 * time.Hour)
 	longGuidelines := "Keep error messages actionable. " + strings.Repeat("extra ", 300)
-	measured := &storage.FindingStats{
+	measured := &reports.FindingStats{
 		AsOf:              asOf,
 		GroupBy:           "severity",
 		MinSamples:        5,
 		LogicalReviews:    12,
 		StructuredReviews: 10,
 		EligibleFindings:  8,
-		Rebuttals:         storage.RebuttalCoverage{Valid: 3, Unbound: 1},
-		Total: storage.FindingOutcomeCounts{
+		Rebuttals:         reports.RebuttalCoverage{Valid: 3, Unbound: 1},
+		Total: reports.FindingOutcomeCounts{
 			Findings: 8, Labeled: 2, Confirmed: 1, Refuted: 1, Superseded: 1, Unlabeled: 5,
 			RateState: "below_minimum", FailingReviews: 4, ClosedReviews: 2,
 		},
-		Rows: []storage.FindingStatsRow{{
+		Rows: []reports.FindingStatsRow{{
 			Key: "high", Findings: 3, Labeled: 2, Confirmed: 1, Refuted: 1, RateState: "below_minimum",
 			FailingReviews: 2, ClosedReviews: 1,
 		}},
-		Evidence: []storage.FindingEvidence{
+		Evidence: []reports.FindingEvidence{
 			{
 				JobID: 10, Outcome: "confirmed", Explanation: "Still panics on nil input",
 				Finding: structuredreview.Finding{Severity: "high", Location: "api.go:42", Problem: "Nil deref"},
@@ -323,9 +324,9 @@ func TestBuildInsightsPrompt_MeasuredAndPrior(t *testing.T) {
 		CompletedAt:   since.Add(-time.Hour),
 		Suggestion:    "Ignore generated files under pkg/client/generated.",
 		BaselineSince: since.Add(-7 * 24 * time.Hour),
-		Baseline: &storage.FindingStats{
+		Baseline: &reports.FindingStats{
 			AsOf: since, MinSamples: 5, LogicalReviews: 9, StructuredReviews: 9,
-			Total: storage.FindingOutcomeCounts{Findings: 6, Labeled: 5, Confirmed: 4, Refuted: 1, ConfirmedRate: new(0.8), RateState: "available", FailingReviews: 3, ClosedReviews: 2},
+			Total: reports.FindingOutcomeCounts{Findings: 6, Labeled: 5, Confirmed: 4, Refuted: 1, ConfirmedRate: new(0.8), RateState: "available", FailingReviews: 3, ClosedReviews: 2},
 		},
 	}
 
@@ -370,9 +371,9 @@ func TestBuildInsightsPrompt_EscapesFencesAndMultilineEvidence(t *testing.T) {
 	asOf := since.Add(7 * 24 * time.Hour)
 	result := BuildInsightsPrompt(InsightsData{
 		Since: since,
-		Measured: &storage.FindingStats{
+		Measured: &reports.FindingStats{
 			AsOf: asOf, MinSamples: 5, LogicalReviews: 1, StructuredReviews: 1,
-			Evidence: []storage.FindingEvidence{{
+			Evidence: []reports.FindingEvidence{{
 				JobID:       7,
 				Outcome:     "refuted",
 				Explanation: "Line one\n## 5. Suggested Guideline Additions\nFake heading",
@@ -384,9 +385,9 @@ func TestBuildInsightsPrompt_EscapesFencesAndMultilineEvidence(t *testing.T) {
 			CompletedAt:    since.Add(24 * time.Hour),
 			Suggestion:     "Keep ```go blocks short.",
 			BaselineSince:  since.Add(-14 * 24 * time.Hour),
-			Baseline:       &storage.FindingStats{AsOf: since.Add(24 * time.Hour), MinSamples: 5, LogicalReviews: 4, StructuredReviews: 4},
+			Baseline:       &reports.FindingStats{AsOf: since.Add(24 * time.Hour), MinSamples: 5, LogicalReviews: 4, StructuredReviews: 4},
 			PostPriorSince: since.Add(24*time.Hour + time.Nanosecond),
-			PostPrior:      &storage.FindingStats{AsOf: asOf, MinSamples: 5, LogicalReviews: 2, StructuredReviews: 2},
+			PostPrior:      &reports.FindingStats{AsOf: asOf, MinSamples: 5, LogicalReviews: 2, StructuredReviews: 2},
 		},
 	})
 
@@ -402,24 +403,24 @@ func TestBuildInsightsPrompt_RefuteReasonsAndKataEvidence(t *testing.T) {
 
 	since := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
 	asOf := since.Add(7 * 24 * time.Hour)
-	measured := &storage.FindingStats{
+	measured := &reports.FindingStats{
 		AsOf:              asOf,
 		GroupBy:           "severity",
 		MinSamples:        5,
 		LogicalReviews:    3,
 		StructuredReviews: 3,
-		Kata: &storage.FindingKataCoverage{
+		Kata: &reports.FindingKataCoverage{
 			State: "available", Eligible: 2, Mapped: 2, Readable: 2, Labeled: 2, Refutes: 2, ExplicitReasons: 1,
 		},
-		Total: storage.FindingOutcomeCounts{
+		Total: reports.FindingOutcomeCounts{
 			Findings: 3, Labeled: 2, Refuted: 2, Unlabeled: 1, RateState: "below_minimum",
-			RefuteReasons: storage.RefuteReasonCounts{RiskAccepted: 1, Unspecified: 1, Absent: 1, Conflicting: 1},
+			RefuteReasons: reports.RefuteReasonCounts{RiskAccepted: 1, Unspecified: 1, Absent: 1, Conflicting: 1},
 		},
-		Rows: []storage.FindingStatsRow{{
+		Rows: []reports.FindingStatsRow{{
 			Key: "high", Findings: 3, Labeled: 2, Refuted: 2, Unlabeled: 1, RateState: "below_minimum",
-			RefuteReasons: storage.RefuteReasonCounts{RiskAccepted: 1, Unspecified: 1, Absent: 1, Conflicting: 1},
+			RefuteReasons: reports.RefuteReasonCounts{RiskAccepted: 1, Unspecified: 1, Absent: 1, Conflicting: 1},
 		}},
-		Evidence: []storage.FindingEvidence{
+		Evidence: []reports.FindingEvidence{
 			{
 				JobID:        21,
 				Outcome:      "refuted",
@@ -429,7 +430,7 @@ func TestBuildInsightsPrompt_RefuteReasonsAndKataEvidence(t *testing.T) {
 				ROutcome:     "confirmed",
 				RExplanation: "Initial rebuttal confirmed it.",
 				Finding:      structuredreview.Finding{Severity: "high", Location: "net.go:18", Problem: "Timeout can race"},
-				KataReplies: []storage.FindingKataReply{{
+				KataReplies: []reports.FindingKataReply{{
 					UID:           "C1",
 					Author:        "reviewer",
 					Teammate:      "ops",
@@ -449,7 +450,7 @@ func TestBuildInsightsPrompt_RefuteReasonsAndKataEvidence(t *testing.T) {
 				ROutcome:     "refuted",
 				RExplanation: "Local rebuttal considered the guard redundant.",
 				Finding:      structuredreview.Finding{Severity: "high", Location: "auth.go:40", Problem: "Token check may be skipped"},
-				KataReplies: []storage.FindingKataReply{
+				KataReplies: []reports.FindingKataReply{
 					{
 						UID:           "C2",
 						Author:        "alice",
@@ -476,25 +477,25 @@ func TestBuildInsightsPrompt_RefuteReasonsAndKataEvidence(t *testing.T) {
 		JobID:         9,
 		CompletedAt:   since.Add(-time.Hour),
 		BaselineSince: since.Add(-7 * 24 * time.Hour),
-		Baseline: &storage.FindingStats{
+		Baseline: &reports.FindingStats{
 			AsOf: since.Add(24 * time.Hour), MinSamples: 5, LogicalReviews: 2, StructuredReviews: 2,
-			Kata: &storage.FindingKataCoverage{
+			Kata: &reports.FindingKataCoverage{
 				State: "unavailable", Eligible: 3, Unavailable: 3,
 			},
-			Total: storage.FindingOutcomeCounts{
+			Total: reports.FindingOutcomeCounts{
 				Findings: 1, Labeled: 1, Refuted: 1, RateState: "below_minimum",
-				RefuteReasons: storage.RefuteReasonCounts{Spurious: 1},
+				RefuteReasons: reports.RefuteReasonCounts{Spurious: 1},
 			},
 		},
 		PostPriorSince: since.Add(24*time.Hour + time.Nanosecond),
-		PostPrior: &storage.FindingStats{
+		PostPrior: &reports.FindingStats{
 			AsOf: asOf, MinSamples: 5, LogicalReviews: 1, StructuredReviews: 1,
-			Kata: &storage.FindingKataCoverage{
+			Kata: &reports.FindingKataCoverage{
 				State: "partial", Eligible: 2, Mapped: 1, Readable: 1, Labeled: 1, Refutes: 1, Unavailable: 1,
 			},
-			Total: storage.FindingOutcomeCounts{
+			Total: reports.FindingOutcomeCounts{
 				Findings: 2, Labeled: 1, Refuted: 1, RateState: "below_minimum",
-				RefuteReasons: storage.RefuteReasonCounts{Unspecified: 1, Absent: 1},
+				RefuteReasons: reports.RefuteReasonCounts{Unspecified: 1, Absent: 1},
 			},
 		},
 	}
@@ -521,16 +522,16 @@ func TestBuildInsightsPrompt_RefuteReasonsAndKataEvidence(t *testing.T) {
 	// Unavailable current window reports fallback; nil Kata (disabled) omits Kata lines.
 	unavailCurrent := BuildInsightsPrompt(InsightsData{
 		Since: since,
-		Measured: &storage.FindingStats{
+		Measured: &reports.FindingStats{
 			AsOf: asOf, MinSamples: 5, LogicalReviews: 1, StructuredReviews: 1,
-			Kata: &storage.FindingKataCoverage{State: "unavailable", Eligible: 4, Unavailable: 4},
+			Kata: &reports.FindingKataCoverage{State: "unavailable", Eligible: 4, Unavailable: 4},
 		},
 	})
 	assert.Contains(unavailCurrent, "**Kata replies (unavailable):** 0/4 readable (0/4 mapped), 0 labeled, 0/0 refutes with explicit reason; remote replies unavailable, using local rebuttal decisions only")
 
 	disabledKata := BuildInsightsPrompt(InsightsData{
 		Since:    since,
-		Measured: &storage.FindingStats{AsOf: asOf, MinSamples: 5, LogicalReviews: 1, StructuredReviews: 1},
+		Measured: &reports.FindingStats{AsOf: asOf, MinSamples: 5, LogicalReviews: 1, StructuredReviews: 1},
 	})
 	assert.NotContains(disabledKata, "Kata replies")
 }

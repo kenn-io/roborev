@@ -220,7 +220,7 @@ func TestClaimJobReturnsClaimedRowWhenWorkerHasNewerOrphan(t *testing.T) {
 	// A clock rollback leaves the orphan with a later start than the next claim.
 	_, err = db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET started_at = ? WHERE id = ?`,
-		preciseTimestampAt(time.Now().Add(time.Hour)), orphan.ID,
+		PreciseTimestampAt(time.Now().Add(time.Hour)), orphan.ID,
 	)
 	require.NoError(t, err)
 
@@ -411,7 +411,7 @@ func TestHasClaimableJobMatchesClaim(t *testing.T) {
 		{name: "retry delay pending", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
 			job := enqueue(EnqueueOpts{})
 			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`,
-				preciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
+				PreciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
 			require.NoError(t, err)
 		}},
 		{name: "session busy", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
@@ -450,7 +450,7 @@ func TestClaimJobSkipsWriteLockWhileQueuedJobWaitsForRetry(t *testing.T) {
 	env := setupJobEnv(t, "/tmp/claim-retry-wait", "claim-retry-wait")
 	_, err := env.db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`,
-		preciseTimestampAt(time.Now().Add(time.Hour)), env.job.ID)
+		PreciseTimestampAt(time.Now().Add(time.Hour)), env.job.ID)
 	require.NoError(t, err)
 	lockConn, err := env.db.Conn(t.Context())
 	require.NoError(t, err)
@@ -975,7 +975,7 @@ func TestRetryJobBackoffDefersClaim(t *testing.T) {
 	// Once the gate is in the past, the same job is claimable. Set the
 	// column directly instead of sleeping a real backoff — we're testing
 	// the predicate, not the clock.
-	past := preciseTimestampAt(time.Now().Add(-time.Minute))
+	past := PreciseTimestampAt(time.Now().Add(-time.Minute))
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, past, job.ID)
 	require.NoError(t, err)
 
@@ -2558,7 +2558,7 @@ func TestClaimableForegroundReviews(t *testing.T) {
 	eligible, err := db.ClaimableForegroundReviews(t.Context())
 	require.NoError(t, err)
 	assert.Zero(t, eligible)
-	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET claim_blocked = 0, retry_not_before = ? WHERE id = ?`, preciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET claim_blocked = 0, retry_not_before = ? WHERE id = ?`, PreciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
 	require.NoError(t, err)
 	eligible, err = db.ClaimableForegroundReviews(t.Context())
 	require.NoError(t, err)

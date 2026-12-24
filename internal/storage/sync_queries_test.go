@@ -83,7 +83,7 @@ func TestParseSQLiteTime(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := parseSQLiteTime(tt.input)
+			got := ParseSQLiteTime(tt.input)
 			if tt.wantZero {
 				assert.True(t, got.IsZero())
 				return
@@ -292,7 +292,7 @@ func TestGetReviewsToSync_PendingLocalEdits(t *testing.T) {
 	assert.Empty(t, pending)
 	// A future server timestamp is not a local edit. The explicit local
 	// closure below must still queue an upload even if the clock is behind.
-	_, err = h.db.ExecContext(t.Context(), `UPDATE reviews SET updated_at = ? WHERE job_id = ?`, preciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
+	_, err = h.db.ExecContext(t.Context(), `UPDATE reviews SET updated_at = ? WHERE job_id = ?`, PreciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
 	require.NoError(t, err)
 	pending, err = h.db.GetReviewsToSync(h.machineID, 10)
 	require.NoError(t, err)
@@ -310,7 +310,7 @@ func TestGetReviewsToSync_PendingLocalEdits(t *testing.T) {
 // terminal row, including a skipped rerun, overwrites them even to empty: a
 // cleared token_usage binds as NULL, so a COALESCE merge would keep a prior
 // attempt's cost, and since command_line is not synced the cost fallback in
-// costEligible would then count it, or reattach it through a stale session id.
+// CostEligible would then count it, or reattach it through a stale session id.
 // A non-terminal (requeued or running) row preserves them until the
 // re-attempt completes.
 func TestUpsertPulledJobPerAttemptMarkers(t *testing.T) {
@@ -623,7 +623,7 @@ func TestReviewSyncAfterJobAcknowledgment(t *testing.T) {
 
 		// Start with a synced review so a later parent acknowledgment must
 		// republish only its metadata.
-		_, err = h.db.ExecContext(t.Context(), `UPDATE reviews SET synced_at = ? WHERE job_id = ?`, preciseTimestampAt(time.Now()), job.ID)
+		_, err = h.db.ExecContext(t.Context(), `UPDATE reviews SET synced_at = ? WHERE job_id = ?`, PreciseTimestampAt(time.Now()), job.ID)
 		require.NoError(t, err)
 		time.Sleep(time.Millisecond)
 		require.NoError(t, h.db.MarkJobsSynced([]JobSyncMark{NewJobSyncMark(jobs[0])}))

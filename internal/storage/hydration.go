@@ -153,15 +153,15 @@ func applyReviewJobScan(job *ReviewJob, fields reviewJobScanFields) {
 	job.Agentic = fields.Agentic != 0
 	job.PromptPrebuilt = fields.PromptPrebuilt != 0
 	if fields.EnqueuedAt != "" {
-		job.EnqueuedAt = parseSQLiteTime(fields.EnqueuedAt)
+		job.EnqueuedAt = ParseSQLiteTime(fields.EnqueuedAt)
 	}
 	if fields.StartedAt.Valid {
-		t := parseSQLiteTime(fields.StartedAt.String)
+		t := ParseSQLiteTime(fields.StartedAt.String)
 		job.StartedAt = &t
 		job.StartedAtRaw = fields.StartedAt.String
 	}
 	if fields.FinishedAt.Valid {
-		t := parseSQLiteTime(fields.FinishedAt.String)
+		t := ParseSQLiteTime(fields.FinishedAt.String)
 		job.FinishedAt = &t
 	}
 	if fields.Closed.Valid {
@@ -277,7 +277,7 @@ func applyReviewScan(review *Review, fields reviewScanFields) error {
 	if fields.NonVoting != 0 {
 		review.Output = NonVotingBanner + review.Output
 	}
-	review.CreatedAt = parseSQLiteTime(fields.CreatedAt)
+	review.CreatedAt = ParseSQLiteTime(fields.CreatedAt)
 	review.Closed = fields.Closed != 0
 	if fields.UUID.Valid {
 		review.UUID = &fields.UUID.V
@@ -316,7 +316,7 @@ func scanCommit(scanner sqlScanner) (*Commit, error) {
 	); err != nil {
 		return nil, err
 	}
-	commit.Timestamp = parseSQLiteTime(timestamp)
-	commit.CreatedAt = parseSQLiteTime(createdAt)
+	commit.Timestamp = ParseSQLiteTime(timestamp)
+	commit.CreatedAt = ParseSQLiteTime(createdAt)
 	return &commit, nil
 }

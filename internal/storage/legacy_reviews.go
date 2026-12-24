@@ -36,11 +36,11 @@ const legacyReviewColumns = `id, job_id, agent, output, created_at, closed,
 // It bounds retained review bodies and transaction size, not document size.
 const legacyReviewBatchSize = 100
 
-// migrateLegacyReviews retires prose records without inventing findings. A
+// MigrateLegacyReviews retires prose records without inventing findings. A
 // Markdown review that roborev wrote in a format it can read back exactly is
 // converted in place. The original row is retained even when conversion is
 // exact.
-func (db *DB) migrateLegacyReviews() error {
+func (db *DB) MigrateLegacyReviews() error {
 	machineID, err := db.GetMachineID()
 	if err != nil {
 		return err
@@ -359,7 +359,7 @@ type LegacyReviewSource struct {
 
 // legacySynthesisSources retains the successful, substantive input order used
 // by synthesis. Archived prose is read only as explicit conversion input.
-func legacySynthesisSources(q querier, jobID int64) ([]LegacyReviewSource, error) {
+func legacySynthesisSources(q Querier, jobID int64) ([]LegacyReviewSource, error) {
 	rows, err := q.Query(`SELECT j.agent, j.review_type,
  COALESCE(r.structured_output, l.structured_output, ''), COALESCE(NULLIF(r.output, ''), l.output, '')
  FROM review_jobs j LEFT JOIN reviews r ON r.job_id = j.id

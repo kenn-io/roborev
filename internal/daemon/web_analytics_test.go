@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 )
 
 func TestWebAnalyticsNormalizesFilters(t *testing.T) {
@@ -38,16 +39,16 @@ func TestWebAnalyticsNormalizesFilters(t *testing.T) {
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/analytics?"+query.Encode(), nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 
-	var snapshot storage.AnalyticsSnapshot
+	var snapshot reports.AnalyticsSnapshot
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &snapshot))
-	assert.Equal(t, storage.AnalyticsSchemaVersion, snapshot.SchemaVersion)
+	assert.Equal(t, reports.AnalyticsSchemaVersion, snapshot.SchemaVersion)
 	require.NotNil(t, snapshot.Filters.Since)
 	assert.Equal(t, base, *snapshot.Filters.Since)
 	assert.Equal(t, base.Add(time.Hour), snapshot.Filters.Until)
 	assert.Equal(t, []string{repo.Name, "unused-project"}, snapshot.Filters.Projects)
 	assert.Equal(t, []string{storage.JobSourcePostCommit}, snapshot.Filters.Sources)
 	assert.Equal(t, []string{"agent-a"}, snapshot.Filters.Agents)
-	assert.Equal(t, storage.AnalyticsBucketHour, snapshot.Filters.Bucket)
+	assert.Equal(t, reports.AnalyticsBucketHour, snapshot.Filters.Bucket)
 	assert.Equal(t, 1, snapshot.Summary.Reviews.Total)
 	assert.Equal(t, 1, snapshot.Summary.Attempts.Eligible)
 }
@@ -58,12 +59,12 @@ func TestWebAnalyticsDefaultsToThirtyDays(t *testing.T) {
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/analytics", nil)
 	after := time.Now().UTC()
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var snapshot storage.AnalyticsSnapshot
+	var snapshot reports.AnalyticsSnapshot
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &snapshot))
 	require.NotNil(t, snapshot.Filters.Since)
 	assert.WithinDuration(t, before.Add(-30*24*time.Hour), *snapshot.Filters.Since, time.Second)
 	assert.WithinDuration(t, after, snapshot.Filters.Until, time.Second)
-	assert.Equal(t, storage.AnalyticsBucketDay, snapshot.Filters.Bucket)
+	assert.Equal(t, reports.AnalyticsBucketDay, snapshot.Filters.Bucket)
 }
 
 func TestWebAnalyticsRejectsInvalidBoundsAndBucket(t *testing.T) {
@@ -95,17 +96,17 @@ func TestWebAnalyticsAcceptsLongHourlyRange(t *testing.T) {
 	response := serveHuma(t, server, http.MethodGet,
 		"/api/ui/analytics?"+query.Encode(), nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var snapshot storage.AnalyticsSnapshot
+	var snapshot reports.AnalyticsSnapshot
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &snapshot))
 	require.Len(t, snapshot.TimeSeries, 1001)
 	assert := assert.New(t)
-	assert.Equal(storage.AnalyticsSchemaVersion, snapshot.SchemaVersion)
+	assert.Equal(reports.AnalyticsSchemaVersion, snapshot.SchemaVersion)
 	assert.Equal(since, snapshot.TimeSeries[0].Start)
 	assert.Equal(since.Add(time.Hour), snapshot.TimeSeries[0].End)
 	assert.Equal(since.Add(1000*time.Hour), snapshot.TimeSeries[1000].Start)
 	assert.Equal(until, snapshot.TimeSeries[1000].End)
-	assert.Equal(storage.AnalyticsSummary{}, snapshot.TimeSeries[0].AnalyticsSummary)
-	assert.Equal(storage.AnalyticsSummary{}, snapshot.TimeSeries[1000].AnalyticsSummary)
+	assert.Equal(reports.AnalyticsSummary{}, snapshot.TimeSeries[0].AnalyticsSummary)
+	assert.Equal(reports.AnalyticsSummary{}, snapshot.TimeSeries[1000].AnalyticsSummary)
 }
 
 func TestWebAnalyticsExplicitUntilWithoutSinceIsAllTime(t *testing.T) {
@@ -114,10 +115,10 @@ func TestWebAnalyticsExplicitUntilWithoutSinceIsAllTime(t *testing.T) {
 	response := serveHuma(t, server, http.MethodGet,
 		"/api/ui/analytics?until="+url.QueryEscape(until.Format(time.RFC3339)), nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var snapshot storage.AnalyticsSnapshot
+	var snapshot reports.AnalyticsSnapshot
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &snapshot))
 	assert.Nil(t, snapshot.Filters.Since)
-	assert.Equal(t, storage.AnalyticsBucketMonth, snapshot.Filters.Bucket)
+	assert.Equal(t, reports.AnalyticsBucketMonth, snapshot.Filters.Bucket)
 }
 
 func TestWebAnalyticsReportsStorageFailureForValidBucket(t *testing.T) {

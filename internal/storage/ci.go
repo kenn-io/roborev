@@ -42,7 +42,7 @@ func (db *DB) CancelJobWithError(jobID int64, errMsg string) error {
 		UPDATE review_jobs
 		SET status = 'canceled', error = ?, finished_at = ?, updated_at = ?
 		WHERE id = ? AND status IN ('queued', 'running')
-	`, errMsg, preciseTimestampAt(finished), now, jobID)
+	`, errMsg, PreciseTimestampAt(finished), now, jobID)
 	if err != nil {
 		return err
 	}

@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/tokens"
 )
 
@@ -277,7 +278,7 @@ type ExportReviewsDocument struct {
 	Window        ExportReviewsWindow    `json:"window"`
 	Truncated     bool                   `json:"truncated" doc:"True when more matching rows are available immediately."`
 	NextCursor    *string                `json:"next_cursor" doc:"Opaque resume cursor emitted when reviews is non-empty; pass as cursor to resume after the last returned review."`
-	Reviews       []storage.ExportReview `json:"reviews"`
+	Reviews       []reports.ExportReview `json:"reviews"`
 }
 
 // ExportReviewsOutput is the response for GET /api/export/reviews.
@@ -346,7 +347,7 @@ type ExportCIMetricsDocument struct {
 	Window        ExportReviewsWindow     `json:"window"`
 	Truncated     bool                    `json:"truncated" doc:"True when more matching rows are available immediately."`
 	NextCursor    *string                 `json:"next_cursor" doc:"Opaque resume cursor emitted when panels is non-empty."`
-	Panels        []storage.ExportCIPanel `json:"panels"`
+	Panels        []reports.ExportCIPanel `json:"panels"`
 }
 
 // ExportCIMetricsOutput is the response for GET /api/export/ci-metrics.
@@ -377,7 +378,7 @@ type ExportCICostDocument struct {
 	Window        ExportReviewsWindow       `json:"window"`
 	Truncated     bool                      `json:"truncated" doc:"True when more matching rows are available immediately."`
 	NextCursor    *string                   `json:"next_cursor" doc:"Opaque resume cursor emitted when jobs is non-empty."`
-	Jobs          []storage.ExportCICostJob `json:"jobs"`
+	Jobs          []reports.ExportCICostJob `json:"jobs"`
 }
 
 // ExportCICostOutput is the response for GET /api/export/ci-costs.
@@ -710,7 +711,7 @@ type GetSummaryInput struct {
 
 // GetSummaryOutput is the response for GET /api/summary.
 type GetSummaryOutput struct {
-	Body *storage.Summary
+	Body *reports.Summary
 }
 
 // -- GET /api/cost --

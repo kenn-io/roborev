@@ -124,6 +124,7 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 | `internal/daemonapi/` | Finding and calling the daemon: runtime records, endpoints, HTTP client, request and response types |
 | `internal/daemon/server.go`, `routes.go` | HTTP API routes and handlers |
 | `internal/daemon/workerpool/worker.go` | Worker pool, job processing, retry and failover |
+| `internal/storage/reports/` | Read-only questions about stored reviews: exports, analytics, summaries, experiment results |
 | `internal/storage/migrations.go` | Numbered SQLite schema migrations |
 | `internal/storage/postgres.go` | PostgreSQL mirror and schema versioning (`internal/storage/schemas/postgres_v*.sql`) |
 | `internal/agent/agent.go`, `spec.go` | Agent interface and registry (`agent.go`); built-in agent specs, aliases and fallback order (`spec.go`; alias names also live in `internal/agentname`) |
