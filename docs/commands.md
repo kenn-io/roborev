@@ -338,11 +338,15 @@ when you pass:
 
 - more than two commits
 - an empty commit argument
+- a first commit that isn't an ancestor of the second, such as one on another
+    branch
 - a range that selects no commits
 - a positional commit together with `--sha`
 - a commit together with `--dirty`, `--branch`, or `--since`
 - an empty `--since=` or `--branch=`, for example from an unset shell variable.
     For the current branch, use `--branch` alone.
+- an empty `--base=` with `--branch`. To detect the base automatically, omit
+    `--base`.
 
 In a shallow clone, `roborev review <start> <end>` fails when the parent of
 `<start>` was not fetched. Fetch more history, or pass a `<start>` whose parent

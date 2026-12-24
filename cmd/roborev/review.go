@@ -237,7 +237,7 @@ Examples:
 					return err
 				}
 				if !ancestor {
-					return usageErr(cmd, fmt.Errorf("%s is not an ancestor of %s (pass the older commit first)", args[0], args[1]))
+					return usageErr(cmd, fmt.Errorf("%s is not an ancestor of %s (pass the older commit first; both must be on the same line of history)", args[0], args[1]))
 				}
 				// Include the first commit by starting at its parent.
 				gitRef = start + "^.." + end
