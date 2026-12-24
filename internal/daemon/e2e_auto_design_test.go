@@ -682,3 +682,32 @@ func TestE2EAutoDesign_Disabled_NoOp(t *testing.T) {
 	assert.EqualValues(t, 0, snap.TriggeredHeuristic)
 	assert.EqualValues(t, 0, snap.SkippedHeuristic)
 }
+
+func TestAutoDesignLinkedWorktreeRouting(t *testing.T) {
+	repo := testutil.InitTestRepo(t)
+	base := repo.CommitFile("start.txt", "start", "base")
+	head := repo.CommitFile("parser.go", strings.Repeat("line\n", 30), "update")
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.RunGit("worktree", "add", "-b", "feature", linked)
+	repo.WriteFile(".roborev.toml", `exclude_patterns = ["parser.go"]`)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`[auto_design_review]
+enabled = true
+large_diff_lines = 30
+`), 0o644))
+
+	for name, ref := range map[string]string{"commit": head, "range": base + ".." + head} {
+		t.Run(name, func(t *testing.T) {
+			srv, db, _ := newTestServer(t)
+			primary := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: ref, Agent: "test"})
+			var id int64
+			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT id FROM review_jobs WHERE source = 'auto_design'").Scan(&id))
+			design, err := db.GetJobByID(id)
+			require.NoError(t, err)
+			assert.Equal(t, storage.JobStatusQueued, design.Status)
+			if name == "range" {
+				assert.True(t, IsRefineReview(primary))
+				assert.False(t, IsRefineReview(*design))
+			}
+		})
+	}
+}

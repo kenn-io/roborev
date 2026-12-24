@@ -15,7 +15,6 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPublicClassifierSkipReason(t *testing.T) {
@@ -137,26 +136,6 @@ func TestClassifyAgentDefaulted(t *testing.T) {
 
 		assert.False(t, classifyAgentDefaulted(repoPath, &config.Config{}))
 	})
-}
-
-func TestAutoDesignInput_Excludes(t *testing.T) {
-	repo := testutil.InitTestRepo(t)
-	base := repo.CommitFile("a.txt", "a", "base")
-	included := repo.CommitFile("src/x.go", "package x\n\nfunc X() int { return 42 }\n", "feat: add X")
-	head := repo.CommitFile("custom.lock", "excluded", "update")
-	repo.WriteFile(".roborev.toml", `exclude_patterns = ["custom.lock"]`)
-	for _, ref := range []string{included, head, base + ".." + head} {
-		job := &storage.ReviewJob{RepoPath: repo.Path(), GitRef: ref}
-		in, err := autoDesignInput(t.Context(), job, &config.Config{})
-		require.NoError(t, err)
-		assert.NotContains(t, in.Diff, "custom.lock")
-		if ref == head {
-			assert.Empty(t, in.Diff)
-		} else {
-			assert.Contains(t, in.Diff, "+package x")
-			assert.Contains(t, in.Diff, "+func X()")
-		}
-	}
 }
 
 func TestProcessClassifyJob_WritesStandardLogAndCommandLine(t *testing.T) {

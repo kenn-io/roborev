@@ -110,7 +110,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		return
 	}
 
-	in, inputErr := autoDesignInput(ctx, job, cfg)
+	in, inputErr := autoDesignInput(ctx, job)
 	if inputErr != nil {
 		log.Printf("[%s] classify job %d: incomplete inputs: %v", workerID, job.ID, inputErr)
 	}
