@@ -1043,6 +1043,42 @@ func TestExportReviewsCISynthesisFields(t *testing.T) {
 	assert.Equal(t, "https://github.com/acme/widgets/pull/42", derefString(got.PRURL))
 }
 
+func TestExportReviewsLinksPullRequestToItsServer(t *testing.T) {
+	t.Parallel()
+	const public = "https://github.com/acme/widgets/pull/42"
+	for _, tt := range []struct{ name, identity, want string }{
+		{"public HTTPS", "https://github.com/acme/widgets.git", public},
+		{"enterprise HTTPS", "https://github.example.com/acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
+		{"enterprise HTTPS port", "https://github.example.com:8443/Acme/Widgets.git", "https://github.example.com:8443/acme/widgets/pull/42"},
+		{"enterprise SSH", "git@github.example.com:acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
+		{"enterprise SSH port", "ssh://git@github.example.com:2222/acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
+		{"SSH alias", "git@github-work:acme/widgets.git", public},
+		{"GitHub SSH over HTTPS port", "ssh://git@ssh.github.com:443/acme/widgets.git", public},
+		{"another repository", "https://gitlab.example.com/mirror/widgets.git", public},
+		{"no remote", "local:///widgets", public},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
+			require.NoError(t, db.SetRepoIdentity(repo.ID, tt.identity))
+			panelRun := testUUID("pr-url-run")
+			synthesis := seedPanelExportJob(t, db, repo.ID, panelRun, "synthesis", "", 0, "codex", "", "2026-06-29 00:00:03", "- Medium — synthesized")
+			_, err := db.ExecContext(t.Context(), `
+				INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, synthesis_job_id)
+				VALUES ('acme/widgets', 42, 'cccccccccccccccccccccccccccccccccccccccc', ?, ?)`,
+				panelRun, synthesis.JobID)
+			require.NoError(t, err)
+
+			page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
+
+			require.NoError(t, err)
+			require.Len(t, page.Reviews, 1)
+			assert.Equal(t, tt.want, derefString(page.Reviews[0].PRURL))
+		})
+	}
+}
+
 func TestExportReviewsPreservesLargeContent(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)

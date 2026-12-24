@@ -419,6 +419,23 @@ func (r Repo) exportName() string {
 	return r.Identity
 }
 
+// githubWebHost returns the web server of githubRepo (owner/name). It is the
+// host of r's remote when that remote names githubRepo, so pull requests on a
+// GitHub Enterprise server link there, and github.com otherwise.
+func (r Repo) githubWebHost(githubRepo string) string {
+	const public = "github.com"
+	host, path, _ := strings.Cut(config.HistoryRemoteIdentity(r.Identity), "/")
+	if !strings.HasPrefix(r.Identity, "https://") {
+		host, _, _ = strings.Cut(host, ":") // an SSH port says nothing about the web server
+	}
+	// A name without a dot is an alias from the SSH config, and ssh.github.com
+	// serves GitHub's SSH over port 443.
+	if !strings.EqualFold(path, githubRepo) || !strings.Contains(host, ".") || host == "ssh.github.com" {
+		return public
+	}
+	return host
+}
+
 func (db *DB) queryExportReviewRows(opts ExportReviewsOptions, cursor *exportCursor) (*sql.Rows, error) {
 	var ids []int64
 	if opts.Repo != "" {
@@ -587,7 +604,7 @@ func (row exportReviewRow) toExportReview(profile ExportProfile, machineID uuid.
 		review.ResumeSourceJobUUID = &row.resumeSourceJobUUID.V
 	}
 	if review.PRNumber != nil && row.ciGitHubRepo.Valid && row.ciGitHubRepo.String != "" {
-		review.PRURL = stringPtrNonEmpty("https://github.com/" + row.ciGitHubRepo.String + "/pull/" + fmt.Sprint(*review.PRNumber))
+		review.PRURL = stringPtrNonEmpty("https://" + row.repo.githubWebHost(row.ciGitHubRepo.String) + "/" + row.ciGitHubRepo.String + "/pull/" + fmt.Sprint(*review.PRNumber))
 	}
 	if profile == ExportProfileContent && row.output.Valid {
 		review.Content = new(row.output.String)
