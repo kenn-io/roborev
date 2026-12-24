@@ -35,7 +35,7 @@ import (
 // name and reviewer count; memberCount is 0 for a single-agent review.
 func describeEnqueue(job storage.ReviewJob, memberCount int, dirty bool) string {
 	if memberCount > 0 {
-		name := job.PanelName
+		name := sanitizeSearchSingleLine(job.PanelName)
 		if name == "" {
 			name = "panel"
 		}
@@ -43,9 +43,9 @@ func describeEnqueue(job storage.ReviewJob, memberCount int, dirty bool) string 
 			job.ID, name, memberCount, shortRef(job.GitRef))
 	}
 	if dirty {
-		return fmt.Sprintf("Enqueued dirty review job %d (agent: %s)", job.ID, job.Agent)
+		return fmt.Sprintf("Enqueued dirty review job %d (agent: %s)", job.ID, sanitizeSearchSingleLine(job.Agent))
 	}
-	return fmt.Sprintf("Enqueued job %d for %s (agent: %s)", job.ID, shortRef(job.GitRef), job.Agent)
+	return fmt.Sprintf("Enqueued job %d for %s (agent: %s)", job.ID, shortRef(job.GitRef), sanitizeSearchSingleLine(job.Agent))
 }
 
 func reviewCmd() *cobra.Command {
@@ -607,7 +607,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	}
 
 	if !quiet {
-		fmt.Fprintf(out, "Running %s review (model: %s, reasoning: %s)...\n\n", a.Name(), model, reasoning)
+		fmt.Fprintf(out, "Running %s review (model: %s, reasoning: %s)...\n\n", sanitizeSearchSingleLine(a.Name()), sanitizeSearchSingleLine(model), reasoning)
 	}
 
 	// Build prompt

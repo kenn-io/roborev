@@ -90,7 +90,7 @@ Examples:
 				}
 
 				path, _ := pathenv.LookPath(cmdName)
-				fmt.Printf("  ? %-14s %s (%s) ... ", name, cmdName, path)
+				fmt.Printf("  ? %-14s %s (%s) ... ", sanitizeSearchSingleLine(name), sanitizeSearchSingleLine(cmdName), sanitizeSearchSingleLine(path))
 
 				ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 				var result string
@@ -110,7 +110,7 @@ Examples:
 					for line := range strings.SplitSeq(err.Error(), "\n") {
 						line = strings.TrimSpace(line)
 						if line != "" {
-							fmt.Printf("    %s\n", line)
+							fmt.Printf("    %s\n", sanitizeSearchSingleLine(line))
 						}
 					}
 					failed++

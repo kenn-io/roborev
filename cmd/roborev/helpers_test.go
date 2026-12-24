@@ -472,7 +472,7 @@ func TestShortRef(t *testing.T) {
 		{"single SHA", fullSHA, "8ef9037"},
 		{"SHA range", fullSHA + "..abcdef1234567890", "8ef9037..abcdef1"},
 		{"symbolic endpoint", fullSHA + "..HEAD", "8ef9037..HEAD"},
-		{"branch endpoint", fullSHA + "..feature/long-name", "8ef9037..feature/long-name"},
+		{"branch endpoint", fullSHA + "..fe\u202eature/long-name", "8ef9037..feature/long-name"},
 		{"revision suffix", fullSHA + "^..feature/long-name", "8ef9037^..feature/long-name"},
 	}
 

@@ -368,7 +368,7 @@ func validateConfigForScope(resolver RepoResolver, scope configScope, warnings i
 func checkSettings(warnings io.Writer, repoPath string, repo *config.RepoConfig, global *config.Config) error {
 	warn := func(path string, keys []string) {
 		if len(keys) > 0 {
-			fmt.Fprintf(warnings, "Warning: %s: %s\n", unknownKeysCheck("", path, keys).Summary, strings.Join(keys, ", "))
+			fmt.Fprintf(warnings, "Warning: %s: %s\n", sanitizeSearchSingleLine(unknownKeysCheck("", path, keys).Summary), strings.Join(keys, ", "))
 		}
 	}
 	if global != nil {

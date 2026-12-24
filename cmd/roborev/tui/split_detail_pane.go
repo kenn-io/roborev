@@ -31,7 +31,7 @@ func (m model) reviewPaneHeaderLines(innerW int) []string {
 	}
 	var out []string
 	title := fmt.Sprintf("Review #%d %s (%s)", review.Job.ID,
-		m.getDisplayName(review.Job.RepoPath, review.Job.RepoName),
+		stripControlChars(m.getDisplayName(review.Job.RepoPath, review.Job.RepoName)),
 		formatAgentLabel(review.Agent, review.Job.Model))
 	out = append(out, xansi.Truncate(titleStyle.Render(title), innerW, ""))
 
@@ -325,9 +325,9 @@ func (m model) renderJobStatusCard(job storage.ReviewJob, innerW int) []string {
 			card = append(card, trunc(statusStyle.Render(label+": ")+val))
 		}
 	}
-	add("Repo", m.getDisplayName(job.RepoPath, job.RepoName))
+	add("Repo", stripControlChars(m.getDisplayName(job.RepoPath, job.RepoName)))
 	add("Ref", shortJobRef(job))
-	add("Branch", m.getBranchForJob(job))
+	add("Branch", stripControlChars(m.getBranchForJob(job)))
 	add("Agent", formatAgentLabel(job.Agent, job.Model))
 	if job.PanelRole == storage.PanelRoleMember {
 		add("Reviewer", panelMemberLabel(job))

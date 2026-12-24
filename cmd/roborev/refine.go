@@ -452,7 +452,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 	if opts.since != "" {
 		fmt.Printf("Refining commits since %s on branch %q\n", gitrepo.ShortSHA(mergeBase), currentBranch)
 	} else {
-		fmt.Printf("Refining branch %q (diverged from %s at %s)\n", currentBranch, base, gitrepo.ShortSHA(mergeBase))
+		fmt.Printf("Refining branch %q (diverged from %s at %s)\n", currentBranch, sanitizeSearchSingleLine(base), gitrepo.ShortSHA(mergeBase))
 	}
 
 	allowUnsafe := resolveAllowUnsafeAgents(opts.allowUnsafeAgents, opts.unsafeFlagChanged, cfg)
@@ -474,7 +474,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		addressAgent, resolution.PreferredAgent, resolution.BackupAgent,
 		opts.model, repoPath, cfg, "refine", resolvedReasoning,
 	)
-	fmt.Printf("Using agent: %s\n", addressAgent.Name())
+	fmt.Printf("Using agent: %s\n", sanitizeSearchSingleLine(addressAgent.Name()))
 	failover := func() agent.Agent {
 		backup := foregroundBackup(ctx, os.Stderr, resolution, addressAgent.Name())
 		if backup != nil {
@@ -1314,7 +1314,7 @@ func runRefineList(
 				truncateString(sanitizeSearchSingleLine(job.CommitSubject), 60),
 			)
 		}
-		cmd.Printf("  Agent:    %s\n", job.Agent)
+		cmd.Printf("  Agent:    %s\n", sanitizeSearchSingleLine(job.Agent))
 		if job.Model != "" {
 			cmd.Printf("  Model:    %s\n", job.Model)
 		}
@@ -1426,7 +1426,7 @@ func runRefineAllBranches(
 
 	fmt.Printf(
 		"Found %d branch(es) with failed reviews: %s\n",
-		len(branches), strings.Join(branches, ", "),
+		len(branches), sanitizeSearchSingleLine(strings.Join(branches, ", ")),
 	)
 
 	var failedBranches []string

@@ -205,7 +205,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 				median = formatDuration(a.MedianSecs)
 			}
 			fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\t%s\t%s\n",
-				a.Agent, a.Total, a.Passed, a.Failed, a.Errors, passRate, median)
+				sanitizeSearchSingleLine(a.Agent), a.Total, a.Passed, a.Failed, a.Errors, passRate, median)
 		}
 		w.Flush()
 		cmd.Println()
@@ -324,7 +324,7 @@ func printCISummary(cmd *cobra.Command, ci storage.CISummary) {
 	if len(ci.PRs) > 0 {
 		cmd.Println("  Per PR (recorded cost):")
 		for _, pr := range ci.PRs {
-			cmd.Printf("    %s#%d: %d runs (%d in busiest hour); %s\n", pr.GithubRepo, pr.PRNumber, pr.Runs, pr.PeakHourRuns, formatCICost(pr.Cost))
+			cmd.Printf("    %s#%d: %d runs (%d in busiest hour); %s\n", sanitizeSearchSingleLine(pr.GithubRepo), pr.PRNumber, pr.Runs, pr.PeakHourRuns, formatCICost(pr.Cost))
 		}
 	}
 	cmd.Println()
@@ -664,11 +664,11 @@ func printMemberFindingSummary(cmd *cobra.Command, stats *storage.MemberStats) {
 	}
 	fmt.Fprintln(w)
 	for i, row := range stats.Rows {
-		panel := row.PanelName
+		panel := sanitizeSearchSingleLine(row.PanelName)
 		if panel == "" {
 			panel = "(unnamed)"
 		}
-		member := row.MemberName
+		member := sanitizeSearchSingleLine(row.MemberName)
 		if member == "" {
 			member = "(unnamed)"
 		}

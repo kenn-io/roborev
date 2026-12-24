@@ -88,7 +88,7 @@ func TestListCommand(t *testing.T) {
 			WebURL:     "https://reviews.example/team/reviews/1",
 			GitRef:     "abc1234567890",
 			RepoName:   "myrepo",
-			Agent:      "test",
+			Agent:      "te\u202est",
 			Status:     storage.JobStatusDone,
 			Verdict:    &passVerdict,
 			StartedAt:  &started,
@@ -129,8 +129,8 @@ func TestListCommand(t *testing.T) {
 	tests := []listTestCase{
 		{
 			name:       "clean repository and file names",
-			handler:    jobsHandler([]storage.ReviewJob{{RepoName: "my\u202erepo", AnalysisFiles: []string{"a\u202e.go"}}}, false),
-			wantOutput: []string{"myrepo", "a.go"},
+			handler:    jobsHandler([]storage.ReviewJob{{RepoName: "my\u202erepo", Agent: "co\u202edex", AnalysisFiles: []string{"a\u202e.go"}}}, false),
+			wantOutput: []string{"myrepo", "a.go", "codex"},
 		},
 		{
 			name:       "tabular output shows jobs",
@@ -534,10 +534,22 @@ func TestListHints(t *testing.T) {
 				if tc.probe == "singular" {
 					lt.args, lt.wantOutput = []string{"--status", "failed"}, []string{"No jobs found."}
 				}
-				lt.repoSetup = func(t *testing.T) repoSetupResult { return repoSetupResult{workingDir: t.TempDir()} }
+				lt.repoSetup = func(t *testing.T) repoSetupResult {
+					dir := filepath.Join(t.TempDir(), "wo\u202erk")
+					require.NoError(t, os.Mkdir(dir, 0o755))
+					return repoSetupResult{workingDir: dir}
+				}
+			} else if tc.name == "auto branch" {
+				lt.repoSetup = func(t *testing.T) repoSetupResult {
+					repo := newTestGitRepo(t)
+					repo.CommitFile("a", "a", "initial")
+					repo.CheckoutNewBranch("ma\u202ein")
+					return repoSetupResult{workingDir: repo.Dir, repo: repo}
+				}
 			}
 			if tc.wantHint != "" {
 				lt.wantStderr = []string{tc.wantHint}
+				lt.notWantStderr = []string{"\u202e"}
 			} else {
 				lt.notWantStderr = []string{"hint:"}
 			}

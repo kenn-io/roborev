@@ -107,7 +107,7 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 
 func TestRunLaunchReceiptOutput(t *testing.T) {
 	t.Run("human output is unchanged", func(t *testing.T) {
-		server := newRunTestServer(t, mockServerConfig{})
+		server := newRunTestServer(t, mockServerConfig{enqueueJob: &storage.ReviewJob{ID: 1, Agent: "te\u202est", Status: storage.JobStatusQueued}})
 		patchServerAddr(t, server.URL)
 
 		cmd := runCmd()

@@ -112,7 +112,7 @@ func quietExit(cmd *cobra.Command, err error) error {
 }
 
 func shortRef(ref string) string {
-	return git.ShortRef(ref)
+	return git.ShortRef(sanitizeSearchSingleLine(ref))
 }
 
 // resolveReasoningWithFast returns the effective reasoning value, applying

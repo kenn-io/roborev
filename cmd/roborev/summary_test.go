@@ -305,9 +305,7 @@ func TestSummaryFindingRequest(t *testing.T) {
 
 func TestPrintMemberFindingSummary(t *testing.T) {
 	assert := assert.New(t)
-	cmd := summaryCmd()
-	var out bytes.Buffer
-	cmd.SetOut(&out)
+	cmd, out := newTestCmd(t)
 
 	// Single repo: omit Repo column; show spend + lower bound + skipped panel note.
 	single := &storage.FindingStats{
@@ -317,7 +315,7 @@ func TestPrintMemberFindingSummary(t *testing.T) {
 		Members: &storage.MemberStats{
 			SkippedPanelRuns: 1,
 			Rows: []storage.MemberStatsRow{{
-				RepoPath: "/synthetic/alpha", PanelName: "careful", MemberName: "correctness",
+				RepoPath: "/synthetic/alpha", PanelName: "ca\u202ereful", MemberName: "co\u202errectness",
 				Runs: 2, AttributedRuns: 1, SkippedRuns: 1, StructuredRuns: 1, FindingsRaised: 3,
 				Cited: 2, Agreed: 1, Solo: 1,
 				Cost:         storage.CostAggregate{TotalUSD: 1.50, JobsTotal: 2, JobsWithCost: 1},
@@ -420,12 +418,11 @@ func TestPrintFindingSummaryRefuteReasons(t *testing.T) {
 }
 
 func TestPrintSummaryOverview(t *testing.T) {
-	cmd := summaryCmd()
-	var out bytes.Buffer
-	cmd.SetOut(&out)
+	cmd, out := newTestCmd(t)
 	printSummary(cmd, storage.Summary{
 		RepoPath: "/src/pro\u202eject", Branch: "ma\u202ein",
-		Repos: []storage.RepoSummary{{Name: "ot\u202eher"}},
+		Agents: []storage.AgentStats{{Agent: "co\u202edex"}},
+		Repos:  []storage.RepoSummary{{Name: "ot\u202eher"}},
 		Overview: storage.OverviewStats{
 			Total: 21, Done: 1, Failed: 2, Canceled: 3, Skipped: 4, Queued: 5, Running: 6,
 		},
@@ -433,6 +430,7 @@ func TestPrintSummaryOverview(t *testing.T) {
 	})
 	assert.Contains(t, out.String(), "Review Summary: project (main)")
 	assert.Contains(t, out.String(), "other")
+	assert.Contains(t, out.String(), "codex")
 	assert.Contains(t, out.String(),
 		"Total: 21 | Done: 1 | Failed: 2 | Canceled: 3 | Skipped: 4 | Queued: 5 | Running: 6\n")
 	assert.Contains(t, out.String(), "Approx: ~$0.25  (0/1 jobs fully priced)")

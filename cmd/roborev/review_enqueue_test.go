@@ -20,18 +20,18 @@ func TestDescribeEnqueue(t *testing.T) {
 	}{
 		{
 			name: "single commit",
-			job:  storage.ReviewJob{ID: 42, GitRef: "abc1234def", Agent: "codex"},
+			job:  storage.ReviewJob{ID: 42, GitRef: "abc1234def", Agent: "co\u202edex"},
 			want: "Enqueued job 42 for abc1234 (agent: codex)",
 		},
 		{
 			name:  "single dirty",
-			job:   storage.ReviewJob{ID: 7, GitRef: "dirty", Agent: "codex"},
+			job:   storage.ReviewJob{ID: 7, GitRef: "dirty", Agent: "co\u202edex"},
 			dirty: true,
 			want:  "Enqueued dirty review job 7 (agent: codex)",
 		},
 		{
 			name:        "panel run",
-			job:         storage.ReviewJob{ID: 99, GitRef: "abc1234def", Agent: "codex", PanelName: "branch_final"},
+			job:         storage.ReviewJob{ID: 99, GitRef: "abc1234def", Agent: "co\u202edex", PanelName: "branch\u202e_final"},
 			memberCount: 3,
 			want:        "Enqueued job 99 (panel: branch_final, 3 reviewers) for abc1234",
 		},

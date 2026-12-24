@@ -74,7 +74,7 @@ Examples:
 			}
 			out := cmd.OutOrStdout()
 			if showPath {
-				_, err = fmt.Fprintln(out, resp.Header.Get("X-Log-Path"))
+				_, err = fmt.Fprintln(out, sanitizeSearchSingleLine(resp.Header.Get("X-Log-Path")))
 				return err
 			}
 			_, err = io.Copy(out, resp.Body)

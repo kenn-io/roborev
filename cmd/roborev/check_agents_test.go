@@ -16,9 +16,9 @@ import (
 )
 
 func TestCheckAgentsHonorsConfiguredCodexCommand(t *testing.T) {
-	setupConfigEnv(t, "codex_cmd = 'codex-proxy'\n", "")
+	setupConfigEnv(t, "codex_cmd = 'codex-\u202eproxy'\n", "")
 	t.Cleanup(testutil.MockExecutable(t, "codex", 1))
-	t.Cleanup(testutil.MockExecutable(t, "codex-proxy", 1))
+	t.Cleanup(testutil.MockExecutable(t, "codex-\u202eproxy", 1))
 
 	cmd := checkAgentsCmd()
 	cmd.SetArgs([]string{"--agent", "codex", "--timeout", "1"})
@@ -62,7 +62,7 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 				"for a in \"$@\"; do\n" +
 				"  if [ \"$a\" = --json-schema ]; then\n"
 			if tt.rejectSchema {
-				script += "    echo 'unknown option --json-schema' >&2\n    exit 1\n"
+				script += "    echo 'unk\u202enown option --json-schema' >&2\n    exit 1\n"
 			} else {
 				script += "    echo '{\"type\":\"result\",\"result\":\"{\\\"ok\\\":true}\"}'\n    exit 0\n"
 			}

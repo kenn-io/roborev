@@ -202,11 +202,11 @@ Examples:
 				}
 				if showFiles {
 					fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), sanitizeSearchSingleLine(j.RepoName), j.Agent, j.Status,
+						j.ID, shortRef(j.GitRef), sanitizeSearchSingleLine(j.RepoName), sanitizeSearchSingleLine(j.Agent), j.Status,
 						pointerText(j.Verdict, "-"), elapsed, sanitizeSearchSingleLine(strings.Join(j.AnalysisFiles, ", ")))
 				} else {
 					fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), sanitizeSearchSingleLine(j.RepoName), j.Agent, j.Status,
+						j.ID, shortRef(j.GitRef), sanitizeSearchSingleLine(j.RepoName), sanitizeSearchSingleLine(j.Agent), j.Status,
 						pointerText(j.Verdict, "-"), elapsed)
 				}
 			}
@@ -271,14 +271,14 @@ func normalizeListFile(repoRoot, file string) string {
 func listEmptyHint(ctx context.Context, cmd *cobra.Command, params generated.ListJobsQuery) {
 	switch {
 	case params.RepoPrefix != nil:
-		prefix := *params.RepoPrefix
+		prefix := sanitizeSearchSingleLine(*params.RepoPrefix)
 		params.RepoPrefix, params.OmitStats = nil, nil
 		params.IncludeTotals = new(generated.ListJobsQueryIncludeTotalsTrue)
 		if _, stats := queryHintJobs(ctx, params); stats.Total != nil && stats.RepoCount != nil && *stats.Total > 0 {
 			fmt.Fprintf(cmd.ErrOrStderr(), "hint: no matching jobs for repos under %s; the daemon has %d matching jobs in %s; see roborev repo list, then roborev job list --repo <path> --all-branches\n", prefix, *stats.Total, plural(int(*stats.RepoCount), "repo"))
 		}
 	case params.Branch != nil && !cmd.Flags().Changed("branch"):
-		branch := *params.Branch
+		branch := sanitizeSearchSingleLine(*params.Branch)
 		params.Branch, params.BranchIncludeEmpty = nil, nil
 		if jobs, _ := queryHintJobs(ctx, params); jobs > 0 {
 			fmt.Fprintf(cmd.ErrOrStderr(), "hint: no matching jobs on branch %s; other branches have matching jobs; run again with --all-branches\n", branch)

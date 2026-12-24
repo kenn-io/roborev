@@ -489,12 +489,14 @@ func TestReviewDetailsIdentifyPanelMember(t *testing.T) {
 	for _, name := range []string{"bugs", "maintainability"} {
 		t.Run(name, func(t *testing.T) {
 			job := makeJob(42, withPanelMember("R", name, 0), withReviewType("default"))
+			job.RepoName, job.Branch = "re\u202epo", "ma\u202ein"
 			m := setupRenderModel(viewReview, makeReview(1, &job, withReviewOutput("Review output")))
 			for _, output := range []string{
 				m.renderReviewView(),
 				strings.Join(m.reviewPaneHeaderLines(120), "\n"),
 				strings.Join(m.renderJobStatusCard(job, 120), "\n"),
 			} {
+				assert.NotContains(t, output, "\u202e")
 				assert.Contains(t, stripANSI(output), "Reviewer: "+name)
 				assert.Contains(t, stripANSI(output), "Review type: default")
 			}

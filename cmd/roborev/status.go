@@ -311,7 +311,7 @@ func statusCmd() *cobra.Command {
 						repoDisplay += " [remote]"
 					}
 					fmt.Fprintf(w, "  %d\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), repoDisplay, j.Agent, j.Status, elapsed)
+						j.ID, shortRef(j.GitRef), repoDisplay, sanitizeSearchSingleLine(j.Agent), j.Status, elapsed)
 				}
 				w.Flush()
 			}

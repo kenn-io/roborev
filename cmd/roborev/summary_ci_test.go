@@ -24,7 +24,7 @@ func TestPrintSummary_CI(t *testing.T) {
 		TurnaroundSamples: 1, TurnaroundP50Secs: 120, TurnaroundP90Secs: 120,
 		Cost:                storage.CostAggregate{TotalUSD: 5, JobsWithCost: 2, JobsTotal: 3},
 		RetiredUnpostedCost: storage.CostAggregate{TotalUSD: 0, JobsWithCost: 1, JobsTotal: 1, Complete: true},
-		PRs:                 []storage.CIPRSummary{{GithubRepo: "acme/api", PRNumber: 7, Runs: 8, PeakHourRuns: 3, Cost: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 2, JobsTotal: 3}}, {GithubRepo: "acme/web", PRNumber: 7, Runs: 1, PeakHourRuns: 1}},
+		PRs:                 []storage.CIPRSummary{{GithubRepo: "ac\u202eme/api", PRNumber: 7, Runs: 8, PeakHourRuns: 3, Cost: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 2, JobsTotal: 3}}, {GithubRepo: "acme/web", PRNumber: 7, Runs: 1, PeakHourRuns: 1}},
 	}
 	var out bytes.Buffer
 	cmd := &cobra.Command{}

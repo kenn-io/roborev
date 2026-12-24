@@ -67,9 +67,9 @@ func mcpInstallCmd() *cobra.Command {
 					continue
 				}
 				if opts.DryRun {
-					fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n%s\n", a, result.Path, result.Data)
+					fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n%s\n", a, sanitizeSearchSingleLine(result.Path), result.Data)
 				} else {
-					fmt.Fprintf(cmd.OutOrStdout(), "%s: MCP configured in %s\n", a, result.Path)
+					fmt.Fprintf(cmd.OutOrStdout(), "%s: MCP configured in %s\n", a, sanitizeSearchSingleLine(result.Path))
 				}
 			}
 			return errors.Join(errs...)

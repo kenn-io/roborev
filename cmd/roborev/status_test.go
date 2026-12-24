@@ -29,7 +29,7 @@ func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
 		},
 		OnGetJobs: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
 			jobs := []storage.ReviewJob{
-				{ID: 1, GitRef: "local", RepoName: "pro\u202eject", Source: storage.JobSourceAutoDesign, SourceMachineID: &local},
+				{ID: 1, GitRef: "local", RepoName: "pro\u202eject", Agent: "te\u202est", Source: storage.JobSourceAutoDesign, SourceMachineID: &local},
 				{ID: 2, GitRef: "remote", RepoName: "pro\u202eject", Source: storage.JobSourceAutoDesign, SourceMachineID: &remote},
 			}
 			writeJobs(w, jobs)
@@ -38,7 +38,7 @@ func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
 	})
 	defer md.Close()
 	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
-	assert.Regexp(t, `(?m)^\s*1\s+local\s+project\s*$`, output)
+	assert.Regexp(t, `(?m)^\s*1\s+local\s+project\s+test\s*$`, output)
 	assert.Regexp(t, `(?m)^\s*2\s+remote\s+project \[remote\]\s*$`, output)
 }
 

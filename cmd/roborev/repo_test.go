@@ -180,8 +180,9 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 	for _, action := range []string{"list", "show", "rename", "move", "delete", "merge"} {
 		t.Run(action, func(t *testing.T) {
 			root := filepath.ToSlash(t.TempDir())
-			newPath := filepath.ToSlash(t.TempDir())
-			source := map[string]any{"id": 11, "name": "source", "root_path": root, "created_at": "2026-01-01T00:00:00Z"}
+			newPath := filepath.ToSlash(filepath.Join(t.TempDir(), "wo\u202erk"))
+			require.NoError(t, os.Mkdir(newPath, 0o755))
+			source := map[string]any{"id": 11, "name": "source", "root_path": root + "\u202e", "created_at": "2026-01-01T00:00:00Z"}
 			target := map[string]any{"id": 22, "name": "target", "root_path": newPath, "created_at": "2026-01-01T00:00:00Z"}
 			var calls []string
 			NewMockDaemon(t, MockRefineHooks{
@@ -194,7 +195,7 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 					switch r.URL.Path {
 					case "/api/repos":
 						assert.Equal(t, "true", r.URL.Query().Get("review_counts"))
-						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repos": []map[string]any{{"name": "source", "root_path": root, "count": 3, "review_count": 1}}, "total_count": 3}))
+						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repos": []map[string]any{{"name": "source", "root_path": root + "\u202e", "count": 3, "review_count": 1}}, "total_count": 3}))
 					case "/api/repos/detail":
 						assert.Equal(t, "false", r.URL.Query().Get("by_path"))
 						identifier := r.URL.Query().Get("identifier")
@@ -234,7 +235,7 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 				"list":   {[]string{"list"}, []string{"GET /api/repos"}, []string{"Total: 1 repositories, 1 reviews", root + "  1"}},
 				"show":   {[]string{"show", "source"}, []string{"GET /api/repos/detail"}, []string{"Jobs:       3 total", "Reviews:    2 total"}},
 				"rename": {[]string{"rename", "source", "friendly"}, []string{"POST /api/repos/rename"}, []string{`Renamed repository to "friendly"`}},
-				"move":   {[]string{"move", "source", newPath}, []string{"GET /api/repos/detail", "POST /api/repos/move"}, []string{`Moved repository "source" to ` + newPath}},
+				"move":   {[]string{"move", "source", newPath}, []string{"GET /api/repos/detail", "POST /api/repos/move"}, []string{`Moved repository "source" to ` + strings.ReplaceAll(newPath, "\u202e", "")}},
 				"delete": {[]string{"delete", "--cascade", "--yes", "source"}, []string{"GET /api/repos/detail", "POST /api/repos/delete"}, []string{`Deleted repository "source" and 3 jobs`}},
 				"merge":  {[]string{"merge", "--yes", "source", "target"}, []string{"GET /api/repos/detail", "GET /api/repos/detail", "POST /api/repos/merge"}, []string{`Merged 3 jobs from "source" into "target"`}},
 			}
@@ -242,6 +243,7 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 			command := repoCmd()
 			command.SetArgs(tc.args)
 			output := captureStdout(t, func() { require.NoError(t, command.Execute()) })
+			assert.NotContains(t, output, "\u202e")
 			assert.Equal(t, tc.want, calls)
 			for _, want := range tc.output {
 				assert.Contains(t, output, want)
@@ -301,7 +303,7 @@ func TestRepoCommandsCancelBeforeMutation(t *testing.T) {
 						id = 22
 					}
 					w.Header().Set("Content-Type", "application/json")
-					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": id, "name": identifier, "root_path": "/src/" + identifier, "created_at": "2026-01-01T00:00:00Z"}, "total_jobs": 3}))
+					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": id, "name": identifier, "root_path": "/src/\u202e" + identifier, "created_at": "2026-01-01T00:00:00Z"}, "total_jobs": 3}))
 					return true
 				},
 			})
@@ -322,6 +324,7 @@ func TestRepoCommandsCancelBeforeMutation(t *testing.T) {
 			}
 			command.SetArgs(args)
 			output := captureStdout(t, func() { require.NoError(t, command.Execute()) })
+			assert.NotContains(t, output, "\u202e")
 			assert.Contains(t, output, "Cancelled")
 			if action == "merge" {
 				assert.Contains(t, output, "Source: source (/src/source)")
@@ -489,12 +492,13 @@ func TestRepoRenameRecoveryHintUsesStoredPath(t *testing.T) {
 	stalePath := filepath.Join(t.TempDir(), "removed-checkout")
 	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos/rename": func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 1, "name": "widgets", "root_path": stalePath, "created_at": "2026-01-01T00:00:00Z"}}))
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 1, "name": "widgets", "root_path": stalePath + "\u202e", "created_at": "2026-01-01T00:00:00Z"}}))
 	}}})
 	command := repoCmd()
 	command.SetArgs([]string{"rename", "unique", "widgets"})
 	_, output := captureStdoutStderr(t, func() { require.NoError(t, command.Execute()) })
-	assert.Contains(t, output, fmt.Sprintf("roborev repo move %q <new-path>", stalePath))
+	assert.Contains(t, output, "Note: "+stalePath+" no longer exists")
+	assert.Contains(t, output, fmt.Sprintf("roborev repo move %q <new-path>", stalePath+"\u202e"))
 }
 
 type fakeTrackedRepo struct {
