@@ -253,24 +253,30 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 		p.Error = err.Error()
 		return p
 	}
-	probe := func(o storage.EnqueueOpts) bool {
+	// firstTarget probes sign-ins and returns the target the job will start on:
+	// the primary, or the first listed fallback that can run in its place.
+	firstTarget := func(o storage.EnqueueOpts) signInProbeTarget {
+		primary := signInProbeTarget{o.Agent, o.Model}
 		fallbacks := jobFallbacks(&storage.ReviewJob{PanelMemberConfigJSON: o.PanelMemberConfigJSON}).Fallbacks
-		targets := []signInProbeTarget{{o.Agent, o.Model}, {o.BackupAgent, o.BackupModel}}
+		targets := []signInProbeTarget{primary, {o.BackupAgent, o.BackupModel}}
 		for _, f := range fallbacks {
 			targets = append(targets, signInProbeTarget{f.Agent, f.Model})
 		}
 		probeSignInIfRelevant(ctx, repoCfg, cfg, targets...)
+		if backupCanRun(repoCfg, o.Agent, o.Model, cfg) {
+			return primary
+		}
 		for _, f := range fallbacks {
 			if backupCanRun(repoCfg, f.Agent, f.Model, cfg) {
-				return true
+				return signInProbeTarget{f.Agent, f.Model}
 			}
 		}
-		return false
+		return primary
 	}
 	for _, o := range plan.memberOpts {
-		hasFallback := probe(o)
-		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
-		if !backupCanRun(repoCfg, o.Agent, o.Model, cfg) && !hasFallback && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
+		target := firstTarget(o)
+		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: target.name})
+		if !backupCanRun(repoCfg, target.name, target.model, cfg) && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
 			p.Error = fmt.Sprintf("panel member %q: %s", o.PanelMemberName, doctorMemberProblem(o))
 			return p
 		}
@@ -291,12 +297,7 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 			return p
 		}
 	}
-	hasFallback := probe(plan.synthOpts)
-	p.Synthesis = doctorSynthesis(ctx, repo, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model}, signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel}, cfg)
-	if hasFallback && !p.Synthesis.Available {
-		p.Synthesis.Available = true
-		p.Synthesis.Error = ""
-	}
+	p.Synthesis = doctorSynthesis(ctx, repo, firstTarget(plan.synthOpts), signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel}, cfg)
 	return p
 }
 

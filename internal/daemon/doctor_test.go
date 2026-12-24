@@ -617,6 +617,14 @@ synthesis_backup_model = "native"`, "claude auth login"},
 			require.NoError(t, err)
 			panel := planDoctorPanel(t.Context(), dir, "p", repoCfg, cfg)
 			assert.Empty(t, panel.Error)
+			switch tc.name {
+			case "member fallback":
+				require.Len(t, panel.Members, 1)
+				assert.Equal(t, "test", panel.Members[0].Agent, "name the reviewer that will run")
+			case "synthesis fallback":
+				assert.Equal(t, "test", panel.Synthesis.Name, "name the agent that will run")
+				assert.True(t, panel.Synthesis.Available)
+			}
 			if tc.wantError == "" {
 				assert.Empty(t, panel.Synthesis.Error)
 			} else {
