@@ -291,7 +291,7 @@ func TestDoctorHooksReportSourceThatMatchesNoReview(t *testing.T) {
 	got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.hooks")
 	assert.Equal(t, doctorWarn, got.Status)
 	assert.Equal(t, []string{
-		`hook 1 (event "review.completed"): source "ci-branch" matches no review; use one of ci, ci_branch, post_commit, auto_design, review_prompt, scheduled`,
+		`hook 1 (event "review.completed"): source "ci-branch" matches no review; use one of ci, ci_branch, post_commit, auto_design, review_prompt, scheduled, goal_watch, goal_gate`,
 	}, got.Details)
 }
 
