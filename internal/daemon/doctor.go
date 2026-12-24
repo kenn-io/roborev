@@ -249,7 +249,7 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 	for _, o := range plan.memberOpts {
 		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model}, signInProbeTarget{o.BackupAgent, o.BackupModel})
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
-		if agent.SignInNeededForModel(providerCooldownKey(o.Agent, o.Provider, cfg), o.Model) && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
+		if !separateCodexProvider(o.Agent, o.Provider, cfg) && agent.SignInNeededForModel(o.Agent, o.Model) && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
 			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent))
 			return p
 		}

@@ -2404,7 +2404,7 @@ func redactProviderKey(agentName, provider, details string, cfg *config.Config) 
 }
 
 func (wp *WorkerPool) isJobCoolingDown(job *storage.ReviewJob, cfg *config.Config) bool {
-	if !wp.isAgentCoolingDown(providerCooldownKey(job.Agent, job.Provider, cfg)) {
+	if !wp.isAgentCoolingDown(quotaPauseKey(job.Agent, job.Provider, cfg)) {
 		return false
 	}
 	// A quota may apply to only one model. Let each explicit target run.
@@ -2412,12 +2412,20 @@ func (wp *WorkerPool) isJobCoolingDown(job *storage.ReviewJob, cfg *config.Confi
 	return len(s.Fallbacks) == 0 && s.Progress == nil
 }
 
-func providerCooldownKey(agentName, provider string, cfg *config.Config) string {
+// quotaPauseKey names the account a job's quota belongs to. It resolves the
+// default Codex provider, so a pause stays with its provider when the default
+// changes.
+func quotaPauseKey(agentName, provider string, cfg *config.Config) string {
 	name := agent.CanonicalName(agentName)
-	if separateCodexProvider(name, provider, cfg) {
-		return name + ":" + provider
+	if name != "codex" {
+		return name
 	}
-	return name
+	defaultProvider, _ := cfg.Agent.Codex.Config["model_provider"].(string)
+	provider = cmp.Or(strings.TrimSpace(provider), strings.TrimSpace(defaultProvider), "openai")
+	if provider == "openai" {
+		return name
+	}
+	return name + ":" + provider
 }
 
 func applyJobProvider(a agent.Agent, provider, model string, cfg *config.Config) (agent.Agent, error) {
@@ -2579,7 +2587,7 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 			dur = until
 		}
 	}
-	wp.cooldownAgent(providerCooldownKey(agentName, job.Provider, wp.cfgGetter.Config()), time.Now().Add(dur))
+	wp.cooldownAgent(quotaPauseKey(agentName, job.Provider, wp.cfgGetter.Config()), time.Now().Add(dur))
 	log.Printf("[%s] Agent %s limit exhausted, cooldown %v", workerID, agentName, dur)
 }
 
@@ -3311,7 +3319,7 @@ func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob,
 	if target.Agent == "" {
 		backup := agent.CanonicalName(wp.resolveBackupAgent(job))
 		explicit = explicit || (job.JobType == storage.JobTypeSynthesis && backup == current.Agent)
-		if backup == "" || (!explicit && (backup == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(backup))) {
+		if backup == "" || (!explicit && (backup == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(quotaPauseKey(backup, "", wp.cfgGetter.Config())))) {
 			return false
 		}
 		target = config.FallbackTarget{Agent: backup, Model: wp.resolveBackupModel(job), Provider: s.Progress.Primary.Provider}

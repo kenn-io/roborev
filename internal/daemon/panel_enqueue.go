@@ -891,6 +891,10 @@ func resolvePanelMemberExecution(
 	if err := validateSavedProvider(selected, cfg, selectedName, m.Provider, model); err != nil {
 		return "", "", "", "", err
 	}
+	if customCodexProvider(selectedName, m.Provider) {
+		// The worker never uses the workflow backup for a custom provider.
+		return selectedName, model, "", "", nil
+	}
 	if len(m.Fallbacks) > 0 {
 		backupAgent, backupModel := workflowBackupExecution(resolution, repoCfg, cfg)
 		return selectedName, model, backupAgent, backupModel, nil

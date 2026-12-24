@@ -4747,7 +4747,12 @@ func TestExplicitOpenAIHealth(t *testing.T) {
 			quota := tc.createAndClaimJobWithAgent(t, "openai-quota", testWorkerID, "codex")
 			quota.Provider, quota.RequestedProvider = "openai", "openai"
 			tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, quota, "codex", "resource exhausted: reset after 1h")
-			assert.Equal(t, shared, tc.Pool.isAgentCoolingDown("codex"))
+			assert.Equal(t, shared, tc.Pool.isJobCoolingDown(&storage.ReviewJob{Agent: "codex"}, cfg))
+			for _, next := range []string{"openai", "azure"} {
+				cfg.Agent.Codex.Config = map[string]any{"model_provider": next}
+				assert.True(t, tc.Pool.isJobCoolingDown(&storage.ReviewJob{Agent: "codex", Provider: "openai"}, cfg))
+				assert.Equal(t, next == "openai", tc.Pool.isJobCoolingDown(&storage.ReviewJob{Agent: "codex"}, cfg))
+			}
 		})
 	}
 }

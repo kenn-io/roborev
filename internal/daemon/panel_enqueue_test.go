@@ -1123,6 +1123,22 @@ func TestCodexProviderUsesConfiguredBackupModel(t *testing.T) {
 	require.Equal(t, cfg.DefaultBackupModel, execution.Model)
 }
 
+func TestCodexProviderPanelDropsUnusableBackup(t *testing.T) {
+	cfg := openRouterConfig()
+	cfg.CodexCmd, cfg.DefaultBackupAgent, cfg.DefaultBackupModel = "go", "acp.missing", "backup"
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	m := config.ResolvedMember{Agent: "codex", AgentExplicit: true, Provider: "openrouter", Model: "vendor/model", ModelExplicit: true, ReviewType: "default"}
+	for _, fallbacks := range [][]config.FallbackTarget{nil, {{Agent: "test"}}} {
+		m.Fallbacks = fallbacks
+		_, _, backup, model, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+		require.NoError(t, err)
+		assert.Empty(t, backup+model)
+		_, _, backup, model, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, m)
+		require.NoError(t, err)
+		assert.Empty(t, backup+model)
+	}
+}
+
 func TestCodexProviderSkipsUnusedReviewBackup(t *testing.T) {
 	cfg := openRouterConfig()
 	cfg.CodexCmd, cfg.DefaultBackupAgent = "go", "copilot"

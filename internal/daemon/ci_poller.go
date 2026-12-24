@@ -1586,12 +1586,15 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(resolvedAgent) {
 		model = override
 	}
-	backupAgent, backupModel := backupExecutionForSelectedAgent(
-		resolution, resolvedAgent, repoCfg, cfg,
-	)
 	if err := validateSavedProvider(selected, cfg, resolvedAgent, member.Provider, model); err != nil {
 		return "", "", "", "", err
 	}
+	if customCodexProvider(resolvedAgent, member.Provider) {
+		return resolvedAgent, model, "", "", nil
+	}
+	backupAgent, backupModel := backupExecutionForSelectedAgent(
+		resolution, resolvedAgent, repoCfg, cfg,
+	)
 	return resolvedAgent, model, backupAgent, backupModel, nil
 }
 
