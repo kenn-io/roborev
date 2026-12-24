@@ -869,7 +869,8 @@ func discoverOpenJobIDs(
 
 // dropOtherCloneJobsMissingHere removes other clones' reviews of commits this
 // clone doesn't have, since shared history can include unfetched commits. This
-// checkout's reviews stay even when their commit is gone.
+// checkout's local reviews stay even when their commit is gone. The CI poller
+// can fetch a default-branch commit before the local branch advances.
 func dropOtherCloneJobsMissingHere(
 	ctx context.Context, roots currentRepoRoots, jobs []storage.ReviewJob,
 ) ([]storage.ReviewJob, error) {
@@ -880,7 +881,7 @@ func dropOtherCloneJobsMissingHere(
 		if checkErr != nil {
 			return false
 		}
-		if filepath.ToSlash(filepath.Clean(job.RepoPath)) == here {
+		if job.Source != storage.JobSourceCIBranch && filepath.ToSlash(filepath.Clean(job.RepoPath)) == here {
 			if job.SourceMachineID == nil {
 				return false
 			}

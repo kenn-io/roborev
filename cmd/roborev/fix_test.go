@@ -2733,7 +2733,10 @@ func TestRunFixList(t *testing.T) {
 				Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F")}
 			pr := job
 			pr.ID, pr.Source = 43, storage.JobSourceCI
-			jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{job, pr}}}
+			unpulled := job
+			unpulled.ID = 44
+			unpulled.GitRef = head + ".." + repo.Run("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "fetched")
+			jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{job, pr, unpulled}}}
 			newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).WithReview(42, "Missing validation").WithReview(43, "Missing validation").Build()
 			out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 				return runFixList(cmd, "", all, false, false, false)
@@ -2741,6 +2744,7 @@ func TestRunFixList(t *testing.T) {
 			require.NoError(t, err)
 			assert.Contains(t, out, "Job #42")
 			assert.NotContains(t, out, "Job #43")
+			assert.NotContains(t, out, "Job #44")
 		})
 	}
 

@@ -1335,7 +1335,7 @@ func runRefineList(
 		cmd.Println()
 	}
 
-	cmd.Println("To refine: roborev refine")
+	cmd.Println("To refine: roborev refine (on the default branch, add --since <commit>)")
 	return nil
 }
 
@@ -1573,11 +1573,8 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 		// Default-branch reviews cover the first-parent range. Other
 		// reviews can share that range, so fetch the matching job by ID.
 		for _, job := range failures {
-			if job.Source != storage.JobSourceCIBranch || !strings.HasSuffix(job.GitRef, ".."+sha) {
-				continue
-			}
-			parents, err := git.GetCommitParentsCtx(ctx, repoPath, sha)
-			if err != nil || len(parents) == 0 || job.GitRef != parents[0]+".."+sha {
+			endpoint, ok := refinePlanReviewEndpoint(job.GitRef)
+			if job.Source != storage.JobSourceCIBranch || !ok || endpoint != sha {
 				continue
 			}
 			review, err := client.GetReviewByJobID(ctx, job.ID)
