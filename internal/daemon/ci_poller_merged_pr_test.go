@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -51,24 +50,6 @@ func TestMergedPanelDelivery(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestMergedPanelSupersededCleanup(t *testing.T) {
-	const repo = "acme/api"
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.CompleteMergedReviews = true
-	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-		return panelPostTarget{Merged: true, HeadSHA: "new"}, nil
-	}
-	specs := []jobSpec{{Agent: "test", ReviewType: "review"}}
-	old, synth, members := h.seedBlockedPanelRun(t, repo, 1, "old", "base..old", specs)
-	require.NoError(t, h.DB.MarkPanelRetired(old.ID, storage.PanelRetireReasonSuperseded))
-	_, _, current := h.seedBlockedPanelRun(t, repo, 1, "new", "base..new", specs)
-
-	require.NoError(t, h.Poller.cleanupClosedPRPanels(t.Context(), repo, nil))
-	assert.Equal(t, storage.JobStatusCanceled, h.jobStatus(t, synth.ID))
-	assert.Equal(t, storage.JobStatusCanceled, h.jobStatus(t, members[0].ID))
-	assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, current[0].ID))
 }
 
 func TestMergedPanelRetry(t *testing.T) {
@@ -152,28 +133,6 @@ func TestMergedPanelCleanup(t *testing.T) {
 
 	require.NoError(t, h.Poller.cleanupClosedPRPanels(t.Context(), repo, nil))
 	attempt, err := h.DB.GetReviewAttempt(repo, 1, "head")
-	require.NoError(t, err)
-	assert.Nil(t, attempt)
-}
-
-func TestMergedPanelRetryEnqueueFailureExpires(t *testing.T) {
-	const repo = "acme/api"
-	h := newProcessPRHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.CompleteMergedReviews = true
-	h.Cfg.CI.AllowCodeowners = true
-	h.Poller.codeownersFn = func(context.Context, string, string) (map[string]struct{}, error) {
-		return nil, errors.New("CODEOWNERS unavailable")
-	}
-	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-		return panelPostTarget{Merged: true, AuthorLogin: "alice", HeadSHA: "head", BaseSHA: "base", BaseRefName: "main"}, nil
-	}
-	h.Poller.gitFetchFn = func(context.Context, string, []string) error { return errors.New("fetch failed") }
-	now := time.Now()
-	_, err := h.DB.ReserveReviewAttempt(repo, 7, "head", now.Add(-73*time.Hour))
-	require.NoError(t, err)
-	require.NoError(t, h.DB.DeferReviewAttempt(repo, 7, "head", "transient", "unavailable", nil, now.Add(-time.Minute), false))
-	require.NoError(t, h.Poller.retryDueReviewAttempts(t.Context(), repo, nil, h.Cfg))
-	attempt, err := h.DB.GetReviewAttempt(repo, 7, "head")
 	require.NoError(t, err)
 	assert.Nil(t, attempt)
 }
