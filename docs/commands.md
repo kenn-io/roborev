@@ -2380,6 +2380,10 @@ roborev job stream                   # Stream all events (JSONL)
 roborev job stream --repo .          # Filter to current repo
 ```
 
+If the local event stream ends, `roborev job stream` prints an error and exits
+with code 1. Run it again to keep streaming. You will miss any events sent
+before it reconnects. Ctrl-C exits with code 0.
+
 See: [PostgreSQL Sync](/docs/advanced/postgres-sync/),
 [Event Streaming](/docs/advanced/streaming/)
 

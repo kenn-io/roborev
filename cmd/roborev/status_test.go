@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -175,11 +173,21 @@ func withStatusWebRuntime(t *testing.T, discover func() (*daemon.RuntimeInfo, er
 	t.Cleanup(func() { statusDiscover = original })
 }
 
-func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
-	origEnsure := statusEnsureDaemon
-	statusEnsureDaemon = func() error { return daemon.ErrDaemonAccessDenied }
-	t.Cleanup(func() { statusEnsureDaemon = origEnsure })
+func TestStatusCmdReturnsRuntimeReadError(t *testing.T) {
+	isolateDaemonSelection(t)
+	readErr := &os.PathError{Op: "readdir", Path: "runtime", Err: os.ErrInvalid}
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, readErr }
+	cmd := statusCmd()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	var err error
+	output := captureStdout(t, func() { err = cmd.Execute() })
+	require.ErrorIs(t, err, readErr)
+	assert.NotContains(t, output, "Daemon: not running")
+}
 
+func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
 	output := captureStdout(t, func() {
 		cmd := statusCmd()
 		err := cmd.Execute()
@@ -191,14 +199,12 @@ func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
 	assert.Contains(t, output, "sandbox")
 	assert.Contains(t, output, "loopback or Unix socket")
 	assert.NotContains(t, output, "Daemon: not running")
-	assert.NotContains(t, output, "Start with: roborev daemon start")
+	assert.NotContains(t, output, "roborev daemon start")
 }
 
 func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {
-	origEnsure := statusEnsureDaemon
-	statusEnsureDaemon = func() error { return daemon.ErrDaemonAccessDenied }
-	t.Cleanup(func() { statusEnsureDaemon = origEnsure })
-
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
 	output := captureStdout(t, func() {
 		cmd := statusCmd()
 		cmd.SetArgs([]string{"--json"})
@@ -460,100 +466,48 @@ func TestStatusCmdShowsMissingSearchCredential(t *testing.T) {
 	assert.Contains(t, output, "no embedding API key (env EMBEDDING_KEY is unset)")
 }
 
-func TestStatusManagedRecoveryFailure(t *testing.T) {
-	for _, tc := range []struct {
-		name                      string
-		responsive, lockFailure   bool
-		exited                    bool
-		webOrigin, disabledReason string
-	}{
-		{name: "responsive after drain failure", responsive: true, webOrigin: "https://reviews.example.com"},
-		{name: "responsive after recovery lock failure", responsive: true, lockFailure: true, disabledReason: daemon.WebDisabledReasonConfig},
-		{name: "absent after recovery lock failure", lockFailure: true, exited: true},
-		{name: "unresponsive live process"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stubServiceRecovery(t)
-			oldEnsure, oldAddr, oldParsed := statusEnsureDaemon, serverAddr, parsedServerEndpoint
-			serverAddr, parsedServerEndpoint = "", nil
-			t.Cleanup(func() { statusEnsureDaemon, serverAddr, parsedServerEndpoint = oldEnsure, oldAddr, oldParsed })
+func TestStatusLeavesOldDaemonRunning(t *testing.T) {
+	md := statusDaemon(t, storage.DaemonStatus{Version: "v-old"}, storage.HealthStatus{Healthy: true})
+	defer md.Close()
+	ep, err := daemon.ParseEndpoint(md.Server.URL)
+	require.NoError(t, err)
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		return &daemon.RuntimeInfo{PID: os.Getpid(), Network: ep.Network, Address: ep.Address, Version: "v-old"}, nil
+	}
+	probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+		t.Fatal("status entered upgrade path")
+		return nil, nil
+	}
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, "v-old")
+}
+
+func TestStatusWithoutResponsiveDaemon(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		t.Run(fmt.Sprint(live), func(t *testing.T) {
+			starts, units := managedNoRuntime(t, "example.service")
+			old := listAllRuntimes
+			t.Cleanup(func() { listAllRuntimes = old })
 			pid := os.Getpid()
-			if tc.exited {
+			if !live {
 				pid = exitedDaemonPID(t)
 			}
-			runtime := &daemon.RuntimeInfo{PID: pid, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1", WebOrigin: tc.webOrigin, WebDisabledReason: tc.disabledReason}
-			oldList := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = oldList })
 			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-				if tc.responsive {
-					return nil, nil
-				}
-				return []*daemon.RuntimeInfo{runtime}, nil
+				return []*daemon.RuntimeInfo{{PID: pid, Network: "tcp", Address: "127.0.0.1:1"}}, nil
 			}
-			withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-				if tc.responsive {
-					return runtime, nil
-				}
-				return nil, os.ErrNotExist
-			})
-			original := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
-			findDaemonService = func(context.Context, int) (*daemonService, error) { return nil, nil }
-			var recoveryErr error
-			if tc.lockFailure {
-				// A data directory that is a file makes the start lock unusable.
-				dataDir := os.Getenv("ROBOREV_DATA_DIR")
-				blocked := filepath.Join(t.TempDir(), "file")
-				require.NoError(t, os.WriteFile(blocked, nil, 0o600))
-				t.Setenv("ROBOREV_DATA_DIR", blocked)
-				recoveryErr = recoverDaemon(original, nil, false)
-				t.Setenv("ROBOREV_DATA_DIR", dataDir)
-			}
-			cause := "drain rejected"
-			statusEnsureDaemon = func() error {
-				if tc.lockFailure {
-					return recoveryErr
-				}
-				return &managedRecoveryError{"fixture.service", errors.New(cause)}
-			}
-			cmd := statusCmd()
-			cmd.SetArgs([]string{"--json"})
-			var stderr bytes.Buffer
-			cmd.SetErr(&stderr)
-			stdout := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
-			var result statusJSONResult
-			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-			assert.Equal(t, !tc.exited, result.Running, "running must reflect process liveness after recovery fails")
-			if tc.lockFailure {
-				assert.Contains(t, result.Error, "wait for daemon recovery lock")
+			output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+			if live {
+				assert.Contains(t, output, "Daemon: running")
+				assert.Contains(t, output, "Status: unavailable")
+				assert.NotContains(t, output, "daemon not running")
+				assert.Contains(t, output, "roborev doctor")
 			} else {
-				assert.Contains(t, result.Error, "fixture.service")
-				assert.Contains(t, result.Error, cause)
+				assert.Contains(t, output, "Daemon: not running")
+				assert.Contains(t, output, "example.service")
 			}
-			assert.Equal(t, tc.webOrigin, result.WebURL)
-			assert.Equal(t, tc.disabledReason, result.WebDisabledReason)
-			assert.Nil(t, result.Daemon)
-			assert.Empty(t, stderr.String())
-			textCmd := statusCmd()
-			var textErr error
-			output := captureStdout(t, func() { textErr = textCmd.Execute() })
-			require.NoError(t, textErr)
-			state := "not running"
-			if !tc.exited {
-				state = "running"
-			}
-			assert.Contains(t, output, "Daemon: "+state+"\n")
-			assert.Contains(t, output, "Status: unavailable: ")
-			if tc.webOrigin != "" {
-				assert.Contains(t, output, "Web UI: https://reviews.example.com\n")
-			}
-			if tc.disabledReason != "" {
-				assert.Contains(t, output, "Web UI: disabled ([web] enabled = false)\n")
-			}
-			if tc.lockFailure {
-				assert.Contains(t, output, "wait for daemon recovery lock")
-			} else {
-				assert.Contains(t, output, cause)
-			}
+			assert.Zero(t, *starts)
+			assert.Empty(t, *units)
 		})
 	}
 }

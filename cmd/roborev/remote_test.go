@@ -53,9 +53,13 @@ func TestRemoteCLIStreamReconnectsWithFreshSignature(t *testing.T) {
 		case "/history/api/stream/events":
 			mu.Lock()
 			nonces = append(nonces, v.Nonce)
-			empty := len(nonces) <= 6
+			attempt := len(nonces)
 			mu.Unlock()
-			if empty {
+			if attempt >= 10 {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if attempt <= 6 || attempt == 9 {
 				return
 			}
 			_, _ = w.Write([]byte("{\"type\":\"review.completed\",\"job_id\":42}\n"))
@@ -91,15 +95,23 @@ func TestRemoteCLIStreamReconnectsWithFreshSignature(t *testing.T) {
 		return n, err
 	}))
 	require.NoError(t, cmd.Execute())
+	t.Run("refused on reconnect", func(t *testing.T) {
+		retry := streamCmdWithWait(func(context.Context, time.Duration) error { return nil })
+		retry.SilenceUsage = true
+		retry.SetErr(&bytes.Buffer{})
+		err := retry.Execute()
+		require.ErrorContains(t, err, "HTTP 401")
+		require.ErrorContains(t, err, "[remote_client]")
+	})
 	mu.Lock()
 	defer mu.Unlock()
-	require.Len(t, nonces, 8)
+	require.Len(t, nonces, 10)
 	assert := assert.New(t)
 	unique := map[string]bool{}
 	for _, nonce := range nonces {
 		unique[nonce] = true
 	}
-	assert.Len(unique, 8)
+	assert.Len(unique, 10)
 	assert.Equal(2, strings.Count(output.String(), "\n"))
 	assert.Equal([]time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second, 5 * time.Second, time.Second}, delays)
 	assert.Equal(1, strings.Count(notices.String(), "reconnect"), "the reconnect notice prints once per stream")
@@ -111,7 +123,7 @@ func TestRemoteCommandsRejectLocalOperations(t *testing.T) {
 	old := serverAddr
 	serverAddr = "https://reviews.example.com/history"
 	t.Cleanup(func() { serverAddr = old; parsedServerEndpoint = nil })
-	for _, name := range []string{"fix", "refine", "review", "daemon"} {
+	for _, name := range []string{"fix", "refine", "review", "daemon", "doctor"} {
 		require.Error(t, validateRemoteCommand(name))
 	}
 	for _, name := range []string{"list", "show", "wait"} {

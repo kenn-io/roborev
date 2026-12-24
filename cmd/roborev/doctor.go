@@ -293,6 +293,12 @@ func (d liveDoctorDaemon) Agents(ctx context.Context, repo string, names []strin
 	}
 	resp, err := d.client().DoctorAgents(ctx, &generated.DoctorAgentsRequestOptions{Query: query})
 	if err != nil {
+		var status interface{ StatusCode() int }
+		if errors.As(err, &status) {
+			if accessErr := daemonAccessError(status.StatusCode()); accessErr != nil {
+				return nil, accessErr
+			}
+		}
 		return nil, daemonRequestError("ask the daemon about agents", err)
 	}
 	return doctorAgentsFromAPI(resp), nil
