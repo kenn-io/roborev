@@ -1948,10 +1948,10 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 		}
 	}
 	synthSnapshot, err := synthesisJobConfig{
-		Check:                check,
-		ciACPExecutionConfig: ciACPExecutionConfig{ACP: synthACP},
-		Fallbacks:            in.synth.Fallbacks,
-		Instructions:         in.synth.Instructions,
+		Check:        check,
+		ACP:          synthACP,
+		Fallbacks:    in.synth.Fallbacks,
+		Instructions: in.synth.Instructions,
 	}.encode()
 	if err != nil {
 		return nil, storage.EnqueueOpts{}, fmt.Errorf("snapshot synthesis config: %w", err)

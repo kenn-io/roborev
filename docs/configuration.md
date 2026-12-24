@@ -1028,11 +1028,11 @@ synthesis_agent = "codex"
 synthesis_fallbacks = [{ agent = "claude-code" }]
 ```
 
-If a member or synthesis fails, roborev tries its fallbacks in order before
-the configured backup. Each entry requires an `agent` and can set a `model`
-and `provider`. A quota error can switch to another model on the same agent.
-A successful attempt ends the list. Rerunning the panel starts with the
-original agent and the full list.
+If a member or synthesis fails, roborev tries its fallbacks in order before the
+configured backup. Each entry requires an `agent` and can set a `model` and
+`provider`. A quota error can switch to another model on the same agent. A
+successful attempt ends the list. Rerunning the panel starts with the original
+agent and the full list.
 
 `default_panel` applies to manual daemon reviews when `--panel` is not set.
 `hook_review_panel` applies to automatic post-commit reviews. CI reviews can
