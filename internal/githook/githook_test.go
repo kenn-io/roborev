@@ -915,7 +915,7 @@ func TestInstallPreservesUnreadableHook(t *testing.T) {
 	if _, err := os.ReadFile(path); !errors.Is(err, fs.ErrPermission) {
 		t.Skip("cannot enforce write-only permissions")
 	}
-	assert.ErrorIs(t, InstallWithOptions(dir, hookPostCommit, InstallOptions{}), fs.ErrPermission)
+	require.ErrorIs(t, InstallWithOptions(dir, hookPostCommit, InstallOptions{}), fs.ErrPermission)
 	require.NoError(t, os.Chmod(path, 0o600))
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
