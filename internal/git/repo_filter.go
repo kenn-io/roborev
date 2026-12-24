@@ -10,6 +10,7 @@ import (
 
 type RepoConflictError struct {
 	Stored, Enclosing string
+	Worktree          bool
 }
 
 func (e *RepoConflictError) Error() string {
@@ -23,7 +24,7 @@ func ResolveRepoFilter(ctx context.Context, abs, path string, lookup func(string
 	if !filepath.IsAbs(abs) {
 		return lookup(abs)
 	}
-	root, err := registeredRoot(ctx, abs, path == ".", lookup)
+	root, err := RegisteredRoot(ctx, abs, path == ".", false, lookup)
 	if err != nil || root != "" || path == abs {
 		return root, err
 	}
@@ -33,32 +34,55 @@ func ResolveRepoFilter(ctx context.Context, abs, path string, lookup func(string
 	return "", nil
 }
 
-func registeredRoot(ctx context.Context, abs string, dot bool, lookup func(string) (string, error)) (string, error) {
+// RegisteredRoot checks the stored path before following links or using Git's root.
+// Repo commands leave an unmatched path to the caller and check dot for split histories.
+func RegisteredRoot(ctx context.Context, abs string, dot, repoCommand bool, lookup func(string) (string, error)) (string, error) {
 	root, _ := gitrepo.Root(ctx, abs)
-	if root == "" {
-		return lookup(abs)
-	}
 	var exact string
 	var err error
-	if abs != root {
+	if abs != root || (dot && repoCommand) {
 		exact, err = lookup(abs)
 		if err != nil {
 			return "", err
 		}
+		if exact == "" {
+			if target, linkErr := filepath.EvalSymlinks(abs); linkErr == nil && target != abs && target != root {
+				exact, err = lookup(target)
+				if err != nil {
+					return "", err
+				}
+			}
+		}
+	}
+	if root == "" {
+		return exact, nil
+	}
+	if repoCommand && dot && exact == "" && abs != root {
+		exact, err = lookup(root)
+		if err != nil {
+			return "", err
+		}
+	}
+	if repoCommand && exact == "" {
+		return "", nil
 	}
 	main, _ := gitrepo.MainRoot(ctx, root)
-	if dot && main != "" {
+	worktree := dot && repoCommand && exact == root
+	if dot && main != "" && (!repoCommand || worktree) {
 		root, main = main, root
 	}
+	if exact == root {
+		return exact, nil
+	}
 	enclosing, err := lookup(root)
-	if err == nil && enclosing == "" && main != "" && main != root {
+	if err == nil && enclosing == "" && main != "" && main != root && main != exact {
 		enclosing, err = lookup(main)
 	}
 	if err != nil || exact == "" {
 		return enclosing, err
 	}
 	if enclosing != "" && exact != enclosing {
-		return "", &RepoConflictError{Stored: exact, Enclosing: enclosing}
+		return "", &RepoConflictError{Stored: exact, Enclosing: enclosing, Worktree: worktree}
 	}
 	return exact, nil
 }

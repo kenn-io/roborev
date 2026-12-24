@@ -39,13 +39,16 @@ func (id Identifier) Get(ctx context.Context, api *roborevclient.Client) (*gener
 
 func (id Identifier) Lookup(ctx context.Context, api *roborevclient.Client) (*generated.GetRepoResponse, error) {
 	if id.PathCandidate != "" {
-		return LookupBare(ctx, api, id.Arg, id.PathCandidate)
+		return LookupBare(ctx, api, id.Arg, id.PathCandidate, false)
 	}
 	return Lookup(ctx, api, id.Arg, id.Root)
 }
 
 // History falls back to the main checkout only for read-only history requests.
 func (id Identifier) History(ctx context.Context, api *roborevclient.Client) (*generated.GetRepoResponse, error) {
+	if id.PathCandidate != "" {
+		return LookupBare(ctx, api, id.Arg, id.PathCandidate, true)
+	}
 	repo, err := id.Get(ctx, api)
 	if NotFound(err) && filepath.IsAbs(id.Root) {
 		if main, gitErr := git.MainCheckoutRoot(ctx, id.Root); gitErr == nil && main != id.Root {
@@ -89,7 +92,7 @@ func BareCandidate(ctx context.Context, identifier string) (string, bool) {
 }
 
 // LookupBare checks both the repository name and the local path for a bare argument.
-func LookupBare(ctx context.Context, api *roborevclient.Client, arg, pathCandidate string) (*generated.GetRepoResponse, error) {
+func LookupBare(ctx context.Context, api *roborevclient.Client, arg, pathCandidate string, history bool) (*generated.GetRepoResponse, error) {
 	byName, nameErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
 		Query: &generated.GetRepoQuery{Identifier: arg, ByPath: new(false)},
 	})
@@ -97,7 +100,12 @@ func LookupBare(ctx context.Context, api *roborevclient.Client, arg, pathCandida
 		return nil, nameErr
 	}
 
-	byPath, pathErr := Identifier{Arg: arg, Root: pathCandidate}.Get(ctx, api)
+	candidate := Identifier{Arg: arg, Root: pathCandidate}
+	get := candidate.Get
+	if history {
+		get = candidate.History
+	}
+	byPath, pathErr := get(ctx, api)
 	if pathErr != nil && !NotFound(pathErr) {
 		return nil, pathErr
 	}
@@ -149,17 +157,6 @@ func Fetch(ctx context.Context, api *roborevclient.Client, identifier string) (*
 	})
 }
 
-func fetchEnclosingRepo(ctx context.Context, api *roborevclient.Client, root string) (*generated.GetRepoResponse, error) {
-	enclosing, err := Fetch(ctx, api, root)
-	if NotFound(err) {
-		// A stored path can now be inside an unregistered worktree.
-		if main, gitErr := git.MainCheckoutRoot(ctx, root); gitErr == nil && main != root {
-			return Fetch(ctx, api, main)
-		}
-	}
-	return enclosing, err
-}
-
 // Lookup returns nil when the caller should use the resolved identifier.
 // A retired checkout can become an ordinary subdirectory of another repository.
 func Lookup(ctx context.Context, api *roborevclient.Client, arg, root string) (*generated.GetRepoResponse, error) {
@@ -170,38 +167,29 @@ func Lookup(ctx context.Context, api *roborevclient.Client, arg, root string) (*
 	if err != nil || path == root {
 		return nil, err
 	}
-	exact, err := Fetch(ctx, api, path)
-	var checkout string
-	if arg == "." {
-		checkout, _ = gitrepo.Root(ctx, path)
-		if NotFound(err) && checkout != "" && checkout != path && checkout != root {
-			path = checkout
-			exact, err = Fetch(ctx, api, path)
+	entries := make(map[string]*generated.GetRepoResponse)
+	matched, err := git.RegisteredRoot(ctx, path, arg == ".", true, func(candidate string) (string, error) {
+		entry, err := Fetch(ctx, api, candidate)
+		if NotFound(err) {
+			return "", nil
 		}
+		if err != nil {
+			return "", err
+		}
+		entries[candidate] = entry
+		return candidate, nil
+	})
+	if conflict, ok := errors.AsType[*git.RepoConflictError](err); ok {
+		exact, enclosing := entries[conflict.Stored], entries[conflict.Enclosing]
+		if exact.Repo.ID == enclosing.Repo.ID {
+			return exact, nil
+		}
+		if conflict.Worktree {
+			return nil, fmt.Errorf("worktree and main checkout have separate histories; pass the full path to select one: %s or %s", conflict.Stored, conflict.Enclosing)
+		}
+		return nil, nestedRepoError(exact, enclosing)
 	}
-	if NotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if checkout != "" && checkout != path {
-		root = checkout
-	}
-	enclosing, err := fetchEnclosingRepo(ctx, api, root)
-	if NotFound(err) {
-		return exact, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if exact.Repo.ID == enclosing.Repo.ID {
-		return exact, nil
-	}
-	if checkout == path {
-		return nil, fmt.Errorf("worktree and main checkout have separate histories; pass the full path to select one: %s or %s", path, root)
-	}
-	return nil, nestedRepoError(exact, enclosing)
+	return entries[matched], err
 }
 
 func nestedRepoError(exact, enclosing *generated.GetRepoResponse) error {

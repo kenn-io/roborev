@@ -981,6 +981,8 @@ func TestSyncedRepoSummary(t *testing.T) {
 	id, err := db.GetOrCreateRepoByIdentity(identity, "")
 	require.NoError(t, err)
 	findingStatsReview(t, db, id, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "bug", Fix: "repair"}})
+	other := createRepo(t, db, t.TempDir())
+	findingStatsReview(t, db, other.ID, JobTypeReview, []structuredreview.Finding{{Severity: "low", Problem: "other", Fix: "repair"}})
 	opts := SummaryOptions{RepoPath: identity}
 	summary, err := db.GetSummary(opts)
 	require.NoError(t, err)

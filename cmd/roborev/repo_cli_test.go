@@ -45,7 +45,7 @@ func TestRepoLinkedWorktreePaths(t *testing.T) {
 	}})
 	cmd := cli.RepoCmd()
 	cmd.SetArgs([]string{"show", canonical})
-	require.NoError(t, cmd.Execute())
+	assert.Contains(t, cli.CaptureOutput(t, cmd.Execute), "Repository: linked\n")
 	t.Chdir(canonical)
 	cmd = cli.RepoCmd()
 	cmd.SetArgs([]string{"delete", "--cascade", "--yes", "."})
@@ -240,6 +240,7 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 	require.NoError(t, os.Mkdir(src, 0o755))
 	t.Chdir(linked)
 
+	var named bool
 	cli.NewMockDaemon(t, cli.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{
 			"/api/search": func(w http.ResponseWriter, r *http.Request) {
@@ -247,7 +248,12 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 				cli.WriteSearchResponse(t, w, cli.EmptySearchResponse("issues", "lexical"))
 			},
 			"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
-				if path := r.URL.Query().Get("identifier"); path == src || path == linked {
+				path := r.URL.Query().Get("identifier")
+				if path == "linked" && named {
+					fmt.Fprint(w, `{"repo":{"id":2,"name":"linked","root_path":"/other"},"review_counts":true}`)
+					return
+				}
+				if path == src || path == linked || path == "linked" {
 					w.Header().Set("Content-Type", "application/problem+json")
 					w.WriteHeader(http.StatusNotFound)
 					fmt.Fprint(w, `{"status":404,"detail":"repository not found"}`)
@@ -275,6 +281,14 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 		cmd.SetArgs([]string{"show", path})
 		require.NoError(t, cmd.Execute())
 	}
+	t.Chdir(filepath.Dir(linked))
+	cmd = cli.RepoCmd()
+	cmd.SetArgs([]string{"show", "linked"})
+	assert.Contains(t, cli.CaptureOutput(t, cmd.Execute), "Repository: project\n")
+	named = true
+	cmd = cli.RepoCmd()
+	cmd.SetArgs([]string{"show", "linked"})
+	require.ErrorContains(t, cmd.Execute(), "matches both a name and a local repository path")
 }
 
 func TestRepoDeleteFromLinkedSubdirectory(t *testing.T) {
@@ -375,10 +389,13 @@ func TestRepoNestedStoredPath(t *testing.T) {
 	nested := filepath.Join(root, "component")
 	require.NoError(t, os.Mkdir(nested, 0o755))
 	t.Chdir(root)
+	alias := filepath.Join(t.TempDir(), "alias")
+	linkErr := os.Symlink(nested, alias)
 	for _, tc := range []struct {
 		name, missing, want string
 		args                []string
 	}{
+		{"link delete", alias, "", []string{"delete", alias, "--cascade", "--yes"}},
 		{"conflict", "", "", []string{"rename", nested, "retired"}},
 		{"relative rename", "", "", []string{"rename", "./component", "retired"}},
 		{"move", "", "", []string{"move", "./component", root}},
@@ -388,6 +405,9 @@ func TestRepoNestedStoredPath(t *testing.T) {
 		{"untracked parent", root, nested, []string{"rename", nested, "retired"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "link delete" && linkErr != nil {
+				t.Skip(linkErr)
+			}
 			if tc.name == "delete" {
 				t.Chdir(nested)
 			}

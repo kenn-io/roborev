@@ -596,6 +596,23 @@ func TestExplicitRepoFilters(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	daemonFromHandler(t, server.Handler())
 	repo := testutil.InitTestRepo(t)
+	t.Run("job list through link", func(t *testing.T) {
+		root, err := filepath.EvalSymlinks(repo.Root)
+		require.NoError(t, err)
+		nested := filepath.Join(root, "component")
+		require.NoError(t, os.Mkdir(nested, 0o755))
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(nested, alias); err != nil {
+			t.Skip(err)
+		}
+		for _, path := range []string{root, nested} {
+			_, err := db.GetOrCreateRepo(path)
+			require.NoError(t, err)
+		}
+		cmd := newRootCmd()
+		cmd.SetArgs([]string{"job", "list", "--repo", alias})
+		require.ErrorContains(t, cmd.Execute(), "inside registered repository")
+	})
 	const synced = "github.com/org/synced"
 	_, err := db.GetOrCreateRepoByIdentity(synced, "")
 	require.NoError(t, err)

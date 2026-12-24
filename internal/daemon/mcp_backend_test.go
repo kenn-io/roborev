@@ -675,6 +675,11 @@ func TestMCPJobRepoPaths(t *testing.T) {
 	require.NoError(t, os.Mkdir(sub, 0o755))
 	nested := filepath.Join(repo.Root, "nested")
 	require.NoError(t, os.Mkdir(nested, 0o755))
+	conflicts := []string{nested}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(nested, alias); err == nil {
+		conflicts = append(conflicts, alias)
+	}
 	const synced = "github.com/org/synced"
 	// The daemon runs inside a registered repository that relative paths must not reach.
 	t.Chdir(repo.Root)
@@ -710,9 +715,11 @@ func TestMCPJobRepoPaths(t *testing.T) {
 				return result
 			}
 			for _, tool := range []string{"roborev_list_jobs", "roborev_list_branches"} {
-				conflict := list(tool, nested)
-				require.True(t, conflict.IsError)
-				assert.Contains(t, conflict.Content[0].(*mcp.TextContent).Text, "inside registered repository")
+				for _, path := range conflicts {
+					conflict := list(tool, path)
+					require.True(t, conflict.IsError)
+					assert.Contains(t, conflict.Content[0].(*mcp.TextContent).Text, "inside registered repository")
+				}
 				failure := list(tool, filepath.Join(repo.Root, "missing"))
 				require.True(t, failure.IsError)
 				assert.Contains(t, failure.Content[0].(*mcp.TextContent).Text, mcpserver.ErrorCodeNotFound)
@@ -748,7 +755,11 @@ func TestMCPJobRepoPaths(t *testing.T) {
 				if id != job.ID {
 					branch = "stored"
 				}
-				assert.Contains(t, branches.Content[0].(*mcp.TextContent).Text, branch)
+				var got struct {
+					Branches []storage.BranchWithCount `json:"branches"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(branches.Content[0].(*mcp.TextContent).Text), &got))
+				assert.Equal(t, []storage.BranchWithCount{{Name: branch, Count: 1}}, got.Branches)
 				result := list("roborev_list_jobs", path)
 				require.False(t, result.IsError, result.Content)
 				var out struct {
