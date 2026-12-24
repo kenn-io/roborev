@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
@@ -884,12 +885,12 @@ func TestChangedRefineSubmodulesDetects(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent, submoduleSource := newRepoWithSubmodule(t)
-			before, err := snapshotRefineSubmodules(t.Context(), parent.Dir)
+			before, err := autofix.SnapshotSubmodules(t.Context(), parent.Dir)
 			require.NoError(t, err)
 
 			tc.change(t, parent, submoduleSource)
 
-			changed, err := changedRefineSubmodules(t.Context(), parent.Dir, before)
+			changed, err := autofix.ChangedSubmodules(t.Context(), parent.Dir, before)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"vendor/sub"}, changed)
 		})
