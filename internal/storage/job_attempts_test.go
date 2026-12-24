@@ -127,7 +127,7 @@ func TestJobAttemptObservesCancelWhileWaitingForCleanup(t *testing.T) {
 	defer oldCancel()
 	releaseOld, err := env.db.StartJobAttempt(oldCtx, job, "old-worker", oldCancel)
 	require.NoError(t, err)
-	changed, err := env.db.FailoverJob(job.ID, "old-worker", "test", "")
+	changed, err := env.db.FailoverJobToTarget(t.Context(), job.ID, "old-worker", "test", "", "", "")
 	require.NoError(t, err)
 	require.True(t, changed)
 	next := claimJob(t, env.db, "new-worker")
@@ -235,7 +235,7 @@ func TestRetryAndFailoverPreserveOnlyCIPrebuiltRubric(t *testing.T) {
 				var changed bool
 				switch action {
 				case "failover":
-					changed, err = env.db.FailoverJob(job.ID, "worker", "backup", "")
+					changed, err = env.db.FailoverJobToTarget(t.Context(), job.ID, "worker", "backup", "", "", "")
 				case "retry":
 					changed, err = env.db.RetryJob(job.ID, "worker", 1, 0)
 				case "reset":
