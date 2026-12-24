@@ -923,6 +923,26 @@ exit 1
 	assert.Equal(t, gitlinkBefore, parent.Run("ls-files", "--stage", "--", "vendor/sub"))
 }
 
+func TestCommitWithHookRetryPreservesHiddenFileBeforeSubmoduleBranchSwitch(t *testing.T) {
+	parent, _ := newRepoWithSubmodule(t)
+	parent.Run("-C", "vendor/sub", "config", "status.showUntrackedFiles", "no")
+	keep := filepath.Join(parent.Dir, "vendor/sub/keep.txt")
+	require.NoError(t, os.WriteFile(keep, []byte("keep\n"), 0o644))
+	hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout -b feature
+exit 1
+`
+	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+	requireCommitRefused(t, parent, "cannot run with dirty git submodules", "vendor/sub")
+	got, err := os.ReadFile(keep)
+	require.NoError(t, err)
+	assert.Equal(t, "keep\n", string(got))
+	assert.Empty(t, parent.Run("-C", "vendor/sub", "branch", "--list", "feature"))
+}
+
 func TestCommitWithHookRetrySubmoduleBranchOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name string
