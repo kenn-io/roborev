@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
@@ -3163,7 +3164,7 @@ func jobFallbacks(job *storage.ReviewJob) fallbackSnapshot {
 	if job.PanelMemberConfigJSON != "" && json.Unmarshal([]byte(job.PanelMemberConfigJSON), &snapshot) != nil {
 		return fallbackSnapshot{}
 	}
-	snapshot.raw = job.PanelMemberConfigJSON
+	snapshot.raw = cmp.Or(job.PanelMemberConfigJSON, "{}")
 	return snapshot
 }
 
@@ -3191,7 +3192,7 @@ func (wp *WorkerPool) jobCoolingDown(job *storage.ReviewJob, name string) bool {
 	}
 	// A quota may apply to only one model. Let each explicit target run.
 	s := jobFallbacks(job)
-	return s.Progress == nil
+	return len(s.Fallbacks) == 0 && s.Progress == nil
 }
 
 func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob, agentName string) bool {
@@ -3216,23 +3217,23 @@ func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob,
 			break
 		}
 	}
+	explicit := len(s.Fallbacks) > 0
 	if target.Agent == "" {
-		backup := wp.resolveBackupAgent(job)
-		if backup == "" {
+		backup := agent.CanonicalName(wp.resolveBackupAgent(job))
+		explicit = explicit || (job.JobType == storage.JobTypeSynthesis && backup == current.Agent)
+		if backup == "" || (!explicit && (backup == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(backup))) {
 			return false
 		}
 		target = config.FallbackTarget{Agent: backup, Model: wp.resolveBackupModel(job)}
-		if len(s.Fallbacks) > 0 {
-			if agent.CanonicalName(backup) == current.Agent && target.Model == current.Model {
-				return false
-			}
-		} else if agent.CanonicalName(backup) == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(backup) {
+		primary := s.Progress.Primary
+		primary.Agent = agent.CanonicalName(primary.Agent)
+		if target == current || target == primary {
 			return false
 		}
 		s.Progress.Next++
 	}
 	var snapshot string
-	if len(s.Fallbacks) != 0 {
+	if explicit {
 		var err error
 		snapshot, err = s.encode()
 		if err != nil {

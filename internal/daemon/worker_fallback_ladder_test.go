@@ -55,6 +55,7 @@ func TestPanelFallbacksAfterQuota(t *testing.T) {
 				assert.Equal(t, "pi", rerun.Agent)
 				assert.Equal(t, "a", rerun.Model)
 				assert.Empty(t, rerun.Provider)
+				assert.False(t, tc.Pool.jobCoolingDown(&storage.ReviewJob{Agent: rerun.Agent, PanelMemberConfigJSON: rerun.PanelMemberConfigJSON}, rerun.Agent))
 				assert.JSONEq(t, opts.PanelMemberConfigJSON, rerun.PanelMemberConfigJSON)
 			}
 			backup, err := tc.DB.ClaimJob(testWorkerID)
@@ -72,6 +73,7 @@ func TestPanelFallbackValidation(t *testing.T) {
 	require.ErrorContains(t, err, "opencode")
 	_, _, _, _, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, member)
 	require.ErrorContains(t, err, "opencode")
+	require.ErrorIs(t, err, errNoCIAgent)
 	member.ReviewType = "default"
 	require.NoError(t, agent.ValidateMemberFallbacks(member, agent.WorkflowConfig{}))
 }
@@ -97,5 +99,42 @@ func TestUnavailablePanelPrimaryKeepsFallbackOrder(t *testing.T) {
 			assert.Equal(t, backup, last)
 			assert.Equal(t, "last", lastModel)
 		}
+	}
+}
+
+func TestSynthesisBackupAfterQuota(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		backup    string
+		fallbacks []config.FallbackTarget
+	}{
+		{"different model", "b", nil},
+		{"different provider", "b", []config.FallbackTarget{{Agent: "pi", Model: "b", Provider: "second"}}},
+		{"already tried primary", "a", []config.FallbackTarget{{Agent: "pi", Model: "b"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			opts, err := panelSynthesisOpts(targetDescriptor{}, "full", uuid.New(), config.SynthesisSpec{Agent: "pi", Model: "a", Fallbacks: tt.fallbacks, BackupAgent: "pi", BackupModel: tt.backup}, nil, config.DefaultConfig())
+			require.NoError(t, err)
+			opts.RepoID, opts.GitRef, opts.ClaimBlocked = tc.Repo.ID, "abc1234", false
+			job, err := tc.DB.EnqueueJob(opts)
+			require.NoError(t, err)
+			for i := 0; i <= len(tt.fallbacks); i++ {
+				claimed, err := tc.DB.ClaimJob(testWorkerID)
+				require.NoError(t, err)
+				require.NotNil(t, claimed)
+				tc.Pool.failOrRetryInnerLocked(testWorkerID, claimed, claimed.Agent, "quota", true, &agent.LimitClassification{Kind: agent.LimitKindQuota})
+			}
+			next, err := tc.DB.GetJobByID(job.ID)
+			require.NoError(t, err)
+			if tt.backup == "a" {
+				assert.Equal(t, storage.JobStatusFailed, next.Status)
+				return
+			}
+			require.Equal(t, storage.JobStatusQueued, next.Status)
+			assert.Equal(t, tt.backup, next.Model)
+			assert.Empty(t, next.Provider)
+			assert.False(t, tc.Pool.jobCoolingDown(next, next.Agent))
+		})
 	}
 }

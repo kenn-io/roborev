@@ -1478,7 +1478,7 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 	if len(member.Fallbacks) > 0 {
 		primary, model, backup, backupModel, err := resolvePanelMemberExecution(member, targetDescriptor{}, repoCfg, cfg)
 		if err != nil {
-			return "", "", "", "", fmt.Errorf("panel member %q: %w", member.Name, err)
+			return "", "", "", "", fmt.Errorf("%w: panel member %q: %w", errNoCIAgent, member.Name, err)
 		}
 		return primary, model, backup, backupModel, nil
 	}
