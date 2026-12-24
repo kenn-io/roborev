@@ -105,6 +105,14 @@ func TestFormatterTTYRendersPlainText(t *testing.T) {
 	fix.assertContains(t, "Summary: Updates docs.")
 }
 
+func TestFormatterFlushCleansTerminalOutput(t *testing.T) {
+	fix := newFixture(true, "plain")
+	_, err := io.WriteString(fix.f, "exe\u009b.\u202epng")
+	require.NoError(t, err)
+	fix.f.Flush()
+	fix.assertContains(t, "exe.png")
+}
+
 func TestRenderLogWithPreservesUnknownEventJSONForOtherAgents(t *testing.T) {
 	tests := []struct {
 		name, agent, line string
@@ -618,6 +626,7 @@ func TestSanitizeControlKeepNewlines(t *testing.T) {
 		input string
 		want  string
 	}{
+		{"C1 and bidi controls", "exe\u009b.\u202epng", "exe.png"},
 		{"plain", "hello", "hello"},
 		{"newlines preserved", "line1\nline2", "line1\nline2"},
 		{"crlf normalized", "line1\r\nline2\rline3", "line1\nline2\nline3"},
@@ -671,6 +680,13 @@ func TestResolveColorProfile(t *testing.T) {
 			assert.Equal(t, tc.want(), ResolveColorProfile())
 		})
 	}
+}
+
+func TestRenderMarkdownLineEndings(t *testing.T) {
+	render := func(text string) []string {
+		return RenderMarkdownLines(text, 80, 80, GlamourStyle(), 2, termenv.Ascii)
+	}
+	assert.Equal(t, render("first\n\nsecond"), render("first\r\n\rsecond"))
 }
 
 func TestRenderMarkdownLinesNoColor(t *testing.T) {
