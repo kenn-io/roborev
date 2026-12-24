@@ -597,6 +597,22 @@ func TestPlanPostCommitBatchPrunesSquashMergedBranch(t *testing.T) {
 	assert.Contains(t, state.Branches, "target")
 }
 
+func TestPlanPostCommitBatchKeepsTipHeldThroughMerge(t *testing.T) {
+	repo := newTestGitRepo(t)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.CheckoutNewBranch("topic")
+	tip := repo.CommitFile("one.txt", "one", "one")
+	require.Equal(t, 1, planPostCommitBatch(t.Context(), repo.Dir, 3, false).Pending)
+
+	repo.Run("checkout", "-b", "target", base)
+	repo.Run("merge", "--no-ff", "-m", "merge topic", "topic")
+	repo.Run("branch", "-d", "topic")
+	planPostCommitBatch(t.Context(), repo.Dir, 3, false)
+
+	state := loadBatchState(t, repo.Dir)
+	assert.Equal(t, postCommitBatchEntry{Checkpoint: base, Tip: tip}, state.Branches["topic"])
+}
+
 func TestPlanPostCommitBatchPrunesGarbageCollectedTip(t *testing.T) {
 	repo := newTestGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")

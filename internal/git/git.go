@@ -454,7 +454,7 @@ func LocalBranchSet(
 
 // UnheldBranchTips reports missing commits and tips outside every local branch.
 func UnheldBranchTips(ctx context.Context, repoPath string, tips []string) (map[string]bool, error) {
-	// rev-list --ignore-missing silently skips garbage-collected commits.
+	// Identify garbage-collected tips before walking the remaining commits.
 	refs := make([]string, 0, len(tips))
 	for _, tip := range tips {
 		if !isFullObjectID(tip) {
@@ -480,17 +480,14 @@ func UnheldBranchTips(ctx context.Context, repoPath string, tips []string) (map[
 	if len(existing) == 0 {
 		return unheld, nil
 	}
-	args := append([]string{"rev-list", "--ignore-missing"}, existing...)
-	cmd := newGitCmdContext(ctx, append(args, "--not", "--branches")...)
-	cmd.Dir = repoPath
-	out, err := gitOutput(cmd)
+	args := append([]string{"rev-list"}, existing...)
+	matcher, err := newRevListMatcher(ctx, repoPath, "unheld tips", append(args, "--not", "--branches"))
 	if err != nil {
 		return nil, err
 	}
-	for sha := range strings.Lines(string(out)) {
-		sha = strings.TrimSpace(sha)
-		if _, ok := unheld[sha]; ok {
-			unheld[sha] = true
+	for i, id := range ids {
+		if id != "" {
+			unheld[tips[i]] = matcher.Matches(id)
 		}
 	}
 	return unheld, nil
