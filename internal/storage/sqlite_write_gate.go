@@ -145,11 +145,6 @@ func (c *writeGateConn) start(ctx context.Context, query string) (func(error), e
 	keyword := strings.ToUpper(word)
 	write := false
 	switch keyword {
-	case "ROLLBACK":
-		// A savepoint rollback keeps the transaction and its write lock.
-		if next, _ := leadingSQLKeyword(rest); strings.EqualFold(next, "TO") {
-			return nil, nil
-		}
 	case "BEGIN":
 		mode, _ := leadingSQLKeyword(rest)
 		write = strings.EqualFold(mode, "IMMEDIATE")

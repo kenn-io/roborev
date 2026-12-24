@@ -1487,7 +1487,11 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 			return pool.PullExperimentAssignments(ctx, machineID, cursor, pullPageSize)
 		},
 		func(assignment SyncableExperimentAssignment) error {
-			if err := w.db.UpsertPulledExperimentAssignment(assignment); err != nil {
+			if err := session.begin(ctx, false); err != nil {
+				return err
+			}
+			err := session.upsertPulledExperimentAssignment(ctx, assignment)
+			if err := session.finishRow(ctx, false, err); err != nil {
 				return fmt.Errorf("store experiment assignment %s/%s: %w",
 					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)
 			}
@@ -1709,7 +1713,7 @@ func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool
 		return &syncSourceError{err}
 	}
 	for _, id := range identities {
-		if err := s.beginRow(ctx, false); err != nil {
+		if err := s.begin(ctx, false); err != nil {
 			return err
 		}
 		_, err := s.observePlaceholder(ctx, id)
@@ -1722,7 +1726,7 @@ func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool
 
 // pullJob inserts a pulled job into SQLite, creating repo/commit as needed
 func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) error {
-	if err := s.beginRow(ctx, true); err != nil {
+	if err := s.begin(ctx, true); err != nil {
 		return err
 	}
 	var owner int64
@@ -1751,7 +1755,7 @@ func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) e
 }
 
 func (w *SyncWorker) pullReview(ctx context.Context, s *pullSession, review PulledReview) error {
-	if err := s.beginRow(ctx, false); err != nil {
+	if err := s.begin(ctx, false); err != nil {
 		return err
 	}
 	changed, err := s.upsertPulledReview(ctx, review)
@@ -1759,7 +1763,7 @@ func (w *SyncWorker) pullReview(ctx context.Context, s *pullSession, review Pull
 }
 
 func (w *SyncWorker) pullResponse(ctx context.Context, s *pullSession, response PulledResponse) error {
-	if err := s.beginRow(ctx, false); err != nil {
+	if err := s.begin(ctx, false); err != nil {
 		return err
 	}
 	changed, err := s.upsertPulledResponse(ctx, response)

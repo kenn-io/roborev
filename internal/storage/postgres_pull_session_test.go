@@ -28,7 +28,7 @@ func TestIntegration_PullFailureKeepsCursorAndRetries(t *testing.T) { //nolint:p
 	assert.Equal(t, pageCursor, cursor, "failed page must leave the preceding page cursor intact")
 	var committed int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs`).Scan(&committed))
-	assert.Equal(t, 101, committed, "keep the successful row on the failed page")
+	assert.Equal(t, 100, committed, "roll back the entire failed page")
 	_, err = db.ExecContext(t.Context(), `DROP TRIGGER fail_pull`)
 	require.NoError(t, err)
 	_, err = worker.pullChangesWithStats(t.Context(), env.Pool)

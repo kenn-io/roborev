@@ -42,7 +42,7 @@ func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM commits WHERE sha = ?`, job.CommitSHA).Scan(&count))
 	assert.Equal(t, 1, count, "rows in the same transaction reuse their parents")
 
-	t.Run("failed row rolls back only its own parents", func(t *testing.T) {
+	t.Run("failed row rolls back the pending batch", func(t *testing.T) {
 		_, err := h.db.ExecContext(t.Context(), `CREATE TRIGGER fail_pull BEFORE INSERT ON review_jobs WHEN NEW.git_ref = 'fail' BEGIN SELECT RAISE(ABORT, 'injected row failure'); END`)
 		require.NoError(t, err)
 		job.UUID = testUUID("rollback-first")
@@ -55,13 +55,13 @@ func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 		second.CommitSHA = "failed"
 		second.GitRef = "fail"
 		require.ErrorContains(t, worker.pullJob(t.Context(), s, second), "injected row failure")
-		assert.Equal(t, 2, notifications)
+		assert.Equal(t, 1, notifications)
 		require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM repos WHERE identity = ?`, second.RepoIdentity).Scan(&count))
 		assert.Zero(t, count)
 		require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM commits WHERE sha = ?`, second.CommitSHA).Scan(&count))
 		assert.Zero(t, count)
 		require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&count))
-		assert.Equal(t, 1, count)
+		assert.Zero(t, count)
 	})
 }
 
@@ -78,10 +78,10 @@ func TestPagedPullYieldsToWritersAndJobTransitions(t *testing.T) {
 				s, err := db.newPullSession(t.Context())
 				require.NoError(t, err)
 				defer s.close()
-				require.NoError(t, s.beginRow(t.Context(), jobs))
+				require.NoError(t, s.begin(t.Context(), jobs))
 				require.NoError(t, s.finishRow(t.Context(), true, nil))
 				require.True(t, s.active, "keep an uncontended page together")
-				require.NoError(t, s.beginRow(t.Context(), jobs))
+				require.NoError(t, s.begin(t.Context(), jobs))
 				done := make(chan error, 1)
 				go func() {
 					if jobs {

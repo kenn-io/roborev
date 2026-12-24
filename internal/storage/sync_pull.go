@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"errors"
 )
 
 // pullSession reuses one connection across pages.
@@ -115,25 +114,8 @@ func (s *pullSession) commit(ctx context.Context) error {
 	return nil
 }
 
-// A failed row may already have created parents or changed review content.
-// Keep earlier rows visible even if every retry stops at this same row.
-func (s *pullSession) beginRow(ctx context.Context, jobs bool) error {
-	if err := s.begin(ctx, jobs); err != nil {
-		return err
-	}
-	_, err := s.exec(ctx, "SAVEPOINT pull_row")
-	return err
-}
-
 func (s *pullSession) finishRow(ctx context.Context, changed bool, err error) error {
 	if err != nil {
-		if _, undoErr := s.exec(ctx, "ROLLBACK TO pull_row"); undoErr != nil {
-			s.rollback()
-			return errors.Join(err, undoErr)
-		}
-		return errors.Join(err, s.commit(ctx))
-	}
-	if _, err := s.exec(ctx, "RELEASE pull_row"); err != nil {
 		s.rollback()
 		return err
 	}
