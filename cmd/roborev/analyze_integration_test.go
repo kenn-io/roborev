@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,7 +121,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	setupFastPolling(t)
-	for _, outcome := range []string{"other commit", "retry other commit", "no change", "quiet no change", "unborn no change", "restaged", "first commit", "retry", "snapshot error", "comparison error", "restored", "commit", "quiet commit"} {
+	for _, outcome := range []string{"other commit", "no change", "quiet no change", "unborn no change", "restaged", "first commit", "retry", "snapshot error", "comparison error", "restored", "commit", "quiet commit"} {
 		t.Run(outcome, func(t *testing.T) {
 			unborn := outcome == "unborn no change" || outcome == "first commit"
 			committed := outcome == "first commit" || outcome == "commit" || outcome == "quiet commit"
@@ -163,7 +162,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			bodies := make(chan string, 1)
 			handler := ts.Config.Handler
 			ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(outcome, "other commit") && r.URL.Path == "/api/jobs" && !r.URL.Query().Has("id") {
+				if outcome == "other commit" && r.URL.Path == "/api/jobs" && !r.URL.Query().Has("id") {
 					writeJobs(w, nil)
 					return
 				}
@@ -193,14 +192,6 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 					repo.Run("commit", "--allow-empty", "-m", "unrelated")
 					return report, nil
 				}
-				if outcome == "retry other commit" {
-					if calls == 1 {
-						repo.WriteFile("main.go", "package main\n// unrelated\n")
-						return "Done", nil
-					}
-					repo.Run("commit", "--allow-empty", "-m", "unrelated")
-					return report, nil
-				}
 				if outcome == "restaged" {
 					repo.Run("add", "main.go")
 				}
@@ -210,6 +201,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 					} else {
 						assert.Contains(t, prompt, `- "main.go"`)
 						assert.NotContains(t, prompt, "private-notes.py")
+						return report, nil
 					}
 				}
 				if outcome == "restored" {
@@ -253,12 +245,8 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			wantCalls := 1
-			if outcome == "retry other commit" {
-				wantCalls = 2
-			}
-			require.Equal(t, wantCalls, calls)
-			if strings.HasSuffix(outcome, "other commit") {
+			require.Equal(t, 1, calls)
+			if outcome == "other commit" {
 				assert.Zero(t, state.Closes())
 				assert.Zero(t, atomic.LoadInt32(&state.EnqueueCount))
 				require.Len(t, comments, 1)

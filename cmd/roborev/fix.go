@@ -579,7 +579,14 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 	commitPrompt := buildGenericCommitPromptWithMetadata(params.Metadata, params.FixGuidelines, formatCommitScope(before, changed))
 	retryOutput, retryErr := run(retryAgent, commitGoalObjective, commitPrompt)
-	agentOutput = withRetryReport(agentOutput, retryOutput)
+	if retryReport := strings.TrimSpace(retryOutput); retryReport != "" {
+		if initialReport := strings.TrimSpace(agentOutput); initialReport != "" {
+			agentOutput = "Initial fix report:\n" + initialReport +
+				"\n\nCommit retry report:\n" + retryReport
+		} else {
+			agentOutput = retryOutput
+		}
+	}
 	if retryErr != nil {
 		// Classify the retry error so quota/session limits abort
 		// instead of being demoted to a warning — otherwise the fix
@@ -597,10 +604,6 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		}
 		fmt.Fprintf(out, "Warning: commit agent failed: %v\n", retryErr)
 	}
-	if config.ReportsNoChanges(retryOutput) {
-		sha, _ = detectNewCommit(ctx, params.RepoRoot, headBefore)
-		return &fixJobResult{NoChanges: true, OtherCommit: sha, AgentOutput: agentOutput}, nil
-	}
 	after, sha, err = snapshotAfter()
 	if err != nil {
 		return nil, err
@@ -609,19 +612,6 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 	return uncommittedResult()
-}
-
-// withRetryReport adds the commit retry's report to the initial fix report.
-func withRetryReport(initial, retry string) string {
-	retryReport := strings.TrimSpace(retry)
-	if retryReport == "" {
-		return initial
-	}
-	if initialReport := strings.TrimSpace(initial); initialReport != "" {
-		return "Initial fix report:\n" + initialReport +
-			"\n\nCommit retry report:\n" + retryReport
-	}
-	return retry
 }
 
 // resolveFixModel determines the model for a fix operation, skipping

@@ -924,7 +924,6 @@ func TestFixReviewOutcome(t *testing.T) {
 		{name: "concurrent commit", concurrent: "commit", report: "Nothing to fix.\nNO_CHANGES_MADE"},
 		{name: "batch concurrent commit", concurrent: "commit", batch: true, guidelines: true, report: "Skipped job 99.\nNO_CHANGES_MADE"},
 		{name: "concurrent edit", concurrent: "edit", report: config.NoChangesMarker},
-		{name: "commit retry concurrent commit", concurrent: "retry commit", report: config.NoChangesMarker},
 		{name: "enqueue rejected", enqueueStatus: http.StatusBadRequest},
 		{name: "enqueue rejected with hook", hook: true, enqueueStatus: http.StatusBadRequest},
 		{name: "batch enqueue rejected", batch: true, quiet: true, enqueueStatus: http.StatusBadRequest},
@@ -985,16 +984,8 @@ func TestFixReviewOutcome(t *testing.T) {
 				NameStr: "test",
 				ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 					calls++
-					if calls == 1 {
-						assert.Contains(t, prompt, config.NoChangesMarker)
-					}
+					assert.Contains(t, prompt, config.NoChangesMarker)
 					switch tc.concurrent {
-					case "retry commit":
-						if calls == 1 {
-							repo.WriteFile("main.go", "package main\n// unrelated\n")
-							return "Nothing to fix.", nil
-						}
-						repo.Run("commit", "--allow-empty", "-m", "unrelated")
 					case "commit":
 						repo.Run("commit", "--allow-empty", "-m", "unrelated")
 					case "edit":
@@ -1050,13 +1041,9 @@ func TestFixReviewOutcome(t *testing.T) {
 				return
 			}
 			assert.Contains(request.Comment, "No changes applied")
-			wantCalls := 1
-			if tc.concurrent == "retry commit" {
-				wantCalls = 2
-			}
-			assert.Equal(wantCalls, calls)
+			assert.Equal(1, calls)
 			assert.Contains(request.Comment, strings.TrimSpace(tc.report))
-			if strings.HasSuffix(tc.concurrent, "commit") {
+			if tc.concurrent == "commit" {
 				message := "HEAD moved to " + gitrepo.ShortSHA(repo.HeadSHA())
 				assert.Contains(request.Comment, message)
 				assert.Contains(output.String(), message)
@@ -2013,17 +2000,18 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 			var prompts []string
 			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 				prompts = append(prompts, prompt)
-				if len(prompts) == 1 {
-					switch tc.name {
-					case "submodule":
-						repo.Run("-C", "sub", "checkout", "HEAD^")
-					case "stage only", "stage nested repo":
-						repo.Run("add", tc.path)
-					case "submodule edit":
-						repo.WriteFile("sub/notes", "edited")
-					default:
-						repo.WriteFile(tc.path, "fix")
-					}
+				if len(prompts) > 1 {
+					return config.NoChangesMarker, nil
+				}
+				switch tc.name {
+				case "submodule":
+					repo.Run("-C", "sub", "checkout", "HEAD^")
+				case "stage only", "stage nested repo":
+					repo.Run("add", tc.path)
+				case "submodule edit":
+					repo.WriteFile("sub/notes", "edited")
+				default:
+					repo.WriteFile(tc.path, "fix")
 				}
 				return "", nil
 			}}

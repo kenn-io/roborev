@@ -670,7 +670,21 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	headAfter, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 	commitCreated := err == nil && headBefore != headAfter
 	if config.ReportsNoChanges(report) {
-		keepAnalysisJobOpen(ctx, cmd, ep, repoRoot, jobID, headBefore, report, opts.quiet)
+		result := &fixJobResult{NoChanges: true, AgentOutput: report}
+		if commitCreated {
+			result.OtherCommit = headAfter
+		}
+		response := buildFixOutcomeResponse(result, "`roborev analyze --fix`", "")
+		if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !opts.quiet {
+			cmd.Printf("Warning: could not save fix report: %v\n", err)
+		}
+		if !opts.quiet {
+			cmd.Println("\nNo changes were made by the fix agent.")
+			if commitCreated {
+				cmd.Println(otherCommitMessage(headAfter))
+			}
+			cmd.Printf("Analysis job %d left open\n", jobID)
+		}
 		return nil
 	}
 	var after map[string]string
@@ -685,13 +699,10 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 			}
 
 			commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata, formatCommitScope(before, changed))
-			retryReport, err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet)
-			if err != nil && !opts.quiet {
-				cmd.Printf("\nWarning: commit agent failed: %v\n", err)
-			}
-			if config.ReportsNoChanges(retryReport) {
-				keepAnalysisJobOpen(ctx, cmd, ep, repoRoot, jobID, headBefore, withRetryReport(report, retryReport), opts.quiet)
-				return nil
+			if _, err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet); err != nil {
+				if !opts.quiet {
+					cmd.Printf("\nWarning: commit agent failed: %v\n", err)
+				}
 			}
 
 			// Check again if commit was created
@@ -759,25 +770,6 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	}
 
 	return nil
-}
-
-// keepAnalysisJobOpen records a no-change report without closing the job.
-// Any HEAD movement is noted as a commit the fix did not make.
-func keepAnalysisJobOpen(ctx context.Context, cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot string, jobID int64, headBefore, report string, quiet bool) {
-	otherCommit, moved := detectNewCommit(ctx, repoRoot, headBefore)
-	result := &fixJobResult{NoChanges: true, OtherCommit: otherCommit, AgentOutput: report}
-	response := buildFixOutcomeResponse(result, "`roborev analyze --fix`", "")
-	if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !quiet {
-		cmd.Printf("Warning: could not save fix report: %v\n", err)
-	}
-	if quiet {
-		return
-	}
-	cmd.Println("\nNo changes were made by the fix agent.")
-	if moved {
-		cmd.Println(otherCommitMessage(otherCommit))
-	}
-	cmd.Printf("Analysis job %d left open\n", jobID)
 }
 
 // waitForAnalysisJob polls until the job completes and returns the review.
