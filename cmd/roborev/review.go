@@ -657,12 +657,10 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	}
 	defer toolCleanup()
 
-	fmtr := streamfmt.New(out, streamfmt.WriterIsTerminal(out), streamfmt.DecoderForAgent(a.Name()))
 	result, err := reviewpkg.RunAgentReview(
 		cmd.Context(), a, repoPath, gitRef, reviewPrompt, reviewType,
-		resolvedMinSev, settings.Tools, fmtr,
+		resolvedMinSev, settings.Tools, out,
 	)
-	fmtr.Flush()
 	if err != nil {
 		return fmt.Errorf("review failed: %w", err)
 	}

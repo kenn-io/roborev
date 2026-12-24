@@ -1795,9 +1795,7 @@ func commitWithHookRetry(
 		repair := func() error {
 			fixCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 			defer cancel()
-			fmtr := streamfmt.New(agentOutput, streamfmt.WriterIsTerminal(agentOutput), streamfmt.DecoderForAgent(fixAgent.Name()))
-			defer fmtr.Flush()
-			_, err := fixAgent.Review(fixCtx, repoPath, "HEAD", fixPrompt, fmtr)
+			_, err := fixAgent.Review(fixCtx, repoPath, "HEAD", fixPrompt, agentOutput)
 			return err
 		}
 		agentErr := repair()

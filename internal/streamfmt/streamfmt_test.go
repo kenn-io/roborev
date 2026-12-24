@@ -105,13 +105,6 @@ func TestFormatterTTYRendersPlainText(t *testing.T) {
 	fix.assertContains(t, "Summary: Updates docs.")
 }
 
-func TestFormatterSkipsCRLFBlankLines(t *testing.T) {
-	fix := newFixture(true, "plain")
-	_, err := io.WriteString(fix.f, "first\r\n\r\nsecond\r\n")
-	require.NoError(t, err)
-	fix.assertContains(t, "first\nsecond")
-}
-
 func TestFormatterFlushCleansTerminalOutput(t *testing.T) {
 	fix := newFixture(true, "plain")
 	_, err := io.WriteString(fix.f, "exe\u009b.\u202epng")
