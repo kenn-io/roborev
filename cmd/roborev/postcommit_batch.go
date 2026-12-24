@@ -302,8 +302,8 @@ func planPostCommitBatch(
 // first-parent chain marks commits that were counted as pending but never
 // reviewed. Adoption is deliberately evidence-free: a wrong adoption costs at
 // most a redundant review, while discarding a checkpoint can silently skip
-// commits. Adopted-or-covered orphans are dropped; entries whose range
-// belongs to another history are left for a branch on that history.
+// commits. Drop adopted or covered entries and those whose recorded tip
+// no local branch contains.
 func resolvePostCommitCheckpoint(
 	ctx context.Context,
 	root, branch, head string,
@@ -331,6 +331,16 @@ func resolvePostCommitCheckpoint(
 		}
 		if _, exists := live[name]; exists {
 			continue
+		}
+		// A squash merge leaves the original tip outside the target's
+		// history. Keep it only if another branch might inherit the range.
+		if entry.Tip != "" && entry.Tip != head {
+			holders, err := git.BranchesContaining(ctx, root, entry.Tip)
+			if err == nil && len(holders) == 0 {
+				delete(state.Branches, name)
+				changed = true
+				continue
+			}
 		}
 		pending, onChain, err := git.FirstParentDistance(
 			ctx, root, entry.Checkpoint, head,
