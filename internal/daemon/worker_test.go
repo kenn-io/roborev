@@ -3732,6 +3732,9 @@ func TestResolveBackupAgent(t *testing.T) {
 		want       string
 	}{
 		{name: "no backup configured", jobAgent: "test", config: config.Config{}, want: ""},
+		{name: "custom review backup", jobAgent: "codex", reviewType: "custom", config: config.Config{ReviewBackupAgent: "test"}, want: "test"},
+		{name: "lookahead review backup", jobAgent: "codex", reviewType: "lookahead", config: config.Config{ReviewBackupAgent: "test"}, want: "test"},
+		{name: "test-value review backup", jobAgent: "codex", reviewType: "test-value", config: config.Config{ReviewBackupAgent: "test"}, want: "test"},
 		{
 			name:     "unknown backup agent",
 			jobAgent: "test",

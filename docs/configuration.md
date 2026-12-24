@@ -365,7 +365,7 @@ max_chars = 50000
 | `design_model` | string | Model for design reviews |
 | `design_model_<level>` | string | Model for design reviews at specific reasoning level |
 | `backup_agent` | string | Fallback agent if primary is unavailable or fails |
-| `review_backup_agent` | string | Fallback agent for reviews |
+| `review_backup_agent` | string | Fallback agent for reviews, including custom, lookahead, and test-value reviews |
 | `refine_backup_agent` | string | Fallback agent for refine |
 | `fix_backup_agent` | string | Fallback agent for fix |
 | `security_backup_agent` | string | Fallback agent for security reviews |

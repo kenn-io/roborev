@@ -1912,8 +1912,10 @@ func TestResolveBackupAgentForWorkflow(t *testing.T) {
 		{"each workflow has own backup", M{"review_backup_agent": "claude", "refine_backup_agent": "codex"}, nil, "review", "claude"},
 		{"each workflow has own backup - refine", M{"review_backup_agent": "claude", "refine_backup_agent": "codex"}, nil, "refine", "codex"},
 
-		// Unknown workflow returns empty
-		{"unknown workflow", M{"review_backup_agent": "test"}, nil, "unknown", ""},
+		{"unknown workflow", M{"review_backup_agent": "test"}, nil, "unknown", "test"},
+		{"custom workflow", M{"review_backup_agent": "test"}, nil, "custom", "test"},
+		{"lookahead workflow", M{"review_backup_agent": "test"}, nil, "lookahead", "test"},
+		{"test-value workflow", M{"review_backup_agent": "test"}, nil, "test-value", "test"},
 
 		// No reasoning level support for backup agents
 		{"no level variants recognized", M{"review_backup_agent_fast": "claude"}, nil, "review", ""},
@@ -1967,8 +1969,10 @@ func TestResolveBackupModelForWorkflow(t *testing.T) {
 		{"each workflow has own backup model", M{"review_backup_model": "gpt-4", "refine_backup_model": "claude-3"}, nil, "review", "gpt-4"},
 		{"each workflow has own backup model - refine", M{"review_backup_model": "gpt-4", "refine_backup_model": "claude-3"}, nil, "refine", "claude-3"},
 
-		// Unknown workflow returns empty
-		{"unknown workflow", M{"review_backup_model": "gpt-4"}, nil, "unknown", ""},
+		{"unknown workflow", M{"review_backup_model": "gpt-4"}, nil, "unknown", "gpt-4"},
+		{"custom workflow", M{"review_backup_model": "gpt-4"}, nil, "custom", "gpt-4"},
+		{"lookahead workflow", M{"review_backup_model": "gpt-4"}, nil, "lookahead", "gpt-4"},
+		{"test-value workflow", M{"review_backup_model": "gpt-4"}, nil, "test-value", "gpt-4"},
 
 		// Default/generic backup model fallback
 		{"global default_backup_model", nil, &Config{DefaultBackupModel: "gpt-4"}, "review", "gpt-4"},
