@@ -2542,9 +2542,7 @@ func (s *Server) humaSetAgentHookSnooze(
 			)
 		}
 		if deleted == 0 && rootErr != nil {
-			if _, err := os.Stat(req.WorktreePath); errors.Is(err, os.ErrNotExist) {
-				return nil, huma.Error400BadRequest("worktree_path no longer exists; resume from the checkout root")
-			}
+			return nil, huma.Error400BadRequest("worktree_path is not in a Git checkout; resume from the checkout root")
 		}
 		return resp, nil
 	}

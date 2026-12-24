@@ -85,10 +85,15 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	require.NoError(t, os.Remove(sub))
 	off = serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", offBody)
 	require.Equal(t, http.StatusBadRequest, off.Code, off.Body.String())
-	assert.Contains(off.Body.String(), "no longer exists")
 	assert.Contains(off.Body.String(), "resume from the checkout root")
 	missing := serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", setBody)
 	assert.Equal(http.StatusBadRequest, missing.Code)
+
+	require.NoError(t, os.WriteFile(sub, nil, 0o600))
+	off = serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", offBody)
+	require.Equal(t, http.StatusBadRequest, off.Code, off.Body.String())
+	assert.Contains(off.Body.String(), "worktree_path is not in a Git checkout; resume from the checkout root")
+	require.NoError(t, os.Remove(sub))
 
 	_, err = db.SetAgentHookSnooze(mainRoot, sub, "feature/api", until)
 	require.NoError(t, err)
