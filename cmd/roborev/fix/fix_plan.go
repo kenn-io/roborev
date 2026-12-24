@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -100,7 +101,7 @@ func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref st
 		}
 	}
 	if opts.planOnly || !opts.quiet {
-		cmd.Printf("\nPlan for jobs %s:\n%s\n\n", formatJobIDs(jobIDs), plan)
+		cmd.Printf("\nPlan for jobs %s:\n%s\n\n", formatJobIDs(jobIDs), cli.SanitizeExcerpt(plan))
 	}
 	implementationPrompt = prompt.WithFixPlan(implementationPrompt, plan)
 	return implementationPrompt, nil

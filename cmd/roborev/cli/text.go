@@ -2,10 +2,8 @@ package cli
 
 import (
 	"fmt"
-	"strings"
-	"unicode"
 
-	xansi "github.com/charmbracelet/x/ansi"
+	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 func Plural(n int, noun string) string {
@@ -41,22 +39,9 @@ func ResolveReasoning(reasoning string, fast bool, reasoningExplicitlySet bool) 
 }
 
 func SanitizeExcerpt(value string) string {
-	return sanitizeText(value, true)
+	return streamfmt.SanitizeBlock(value)
 }
 
 func SanitizeLine(value string) string {
-	return sanitizeText(value, false)
-}
-
-func sanitizeText(value string, preserveLayout bool) string {
-	value = xansi.Strip(value)
-	return strings.Map(func(r rune) rune {
-		if !unicode.IsControl(r) {
-			return r
-		}
-		if preserveLayout && (r == '\n' || r == '\t') {
-			return r
-		}
-		return -1
-	}, value)
+	return streamfmt.SanitizeCell(value)
 }

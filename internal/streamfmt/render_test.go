@@ -249,3 +249,9 @@ func TestStripTrailingPadding(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeUnicodeCSI(t *testing.T) {
+	const input = "\u009b31mBlocked\u009b0m"
+	assert.Equal(t, "31mBlocked0m", SanitizeBlock(input))
+	assert.Equal(t, "31mBlocked0m", SanitizeEscapes(input))
+}
