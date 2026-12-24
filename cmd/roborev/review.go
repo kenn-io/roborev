@@ -575,14 +575,14 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	var a agent.Agent
 	if provider != "" && agent.CanonicalName(resolution.PreferredAgent) == "codex" {
 		a, err = agent.GetAvailableExactWithConfig(repoPath, resolution.PreferredAgent, cfg)
-		if provider != "openai" && strings.TrimSpace(model) == "" {
-			return errors.New("a model is required for the selected Codex provider")
-		}
 	} else {
 		a, err = agent.GetPreferredOrBackupWithConfig(repoPath, resolution.PreferredAgent, cfg, resolution.BackupAgent)
 	}
 	if err != nil {
 		return fmt.Errorf("get agent: %w", err)
+	}
+	if a.Name() == "codex" && provider != "" && provider != "openai" && strings.TrimSpace(model) == "" {
+		return errors.New("a model is required for the selected Codex provider")
 	}
 
 	// Configure agent with model and reasoning. applyModelForAgent

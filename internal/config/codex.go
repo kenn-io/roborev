@@ -50,15 +50,15 @@ func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, err
 	switch {
 	case profile.ModelProvider == "openai" && profile.BaseURL == "" && profile.WireAPI == "" && profile.EnvKey == "":
 		return profile, nil
-	case profile.ModelProvider == "openai" || profile.ModelProvider == "ollama" || profile.ModelProvider == "lmstudio":
-		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q uses a reserved model_provider", provider)
+	case provider == "openai" || profile.ModelProvider == "openai" || profile.ModelProvider == "ollama" || profile.ModelProvider == "lmstudio":
+		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q uses a reserved name or model_provider", provider)
 	case profile.BaseURL == "" || profile.WireAPI == "" || profile.EnvKey == "":
 		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires base_url, wire_api, and env_key", provider)
 	case profile.WireAPI != "responses":
 		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires wire_api responses", provider)
 	}
 	endpoint, err := url.Parse(profile.BaseURL)
-	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
 		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q has an invalid base_url", provider)
 	}
 	return profile, nil

@@ -201,7 +201,9 @@ func TestLocalReviewCodexProvider(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture is a POSIX shell script")
 	}
-	setupConfigEnv(t, `[agent.codex.providers.openrouter]
+	setupConfigEnv(t, `pi_cmd = "missing-pi"
+review_backup_agent = "codex"
+[agent.codex.providers.openrouter]
 model_provider = "openrouter"
 base_url = "https://example.invalid"
 wire_api = "responses"
@@ -215,4 +217,7 @@ env_key = "OPENROUTER_API_KEY"
 	args, err := os.ReadFile(log)
 	require.NoError(t, err)
 	assert.Contains(t, string(args), `model_provider="openrouter"`)
+	h = newReviewHarness(t)
+	err = h.runCmd("--local", "--repo", h.Dir, "--agent", "pi", "--provider", "openrouter")
+	require.ErrorContains(t, err, "a model is required")
 }

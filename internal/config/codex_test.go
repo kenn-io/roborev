@@ -233,6 +233,12 @@ func TestProviderProfileRejectsUnusableSettings(t *testing.T) {
 	cfg := CodexConfig{Providers: map[string]CodexProviderProfile{}}
 	_, err := cfg.ProviderProfile("openrouter")
 	assert.ErrorContains(t, err, "unknown Codex provider")
+	cfg.Providers["openai"] = CodexProviderProfile{ModelProvider: "openrouter", BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "KEY"}
+	_, err = cfg.ProviderProfile("openai")
+	assert.ErrorContains(t, err, "reserved")
+	cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: "custom", BaseURL: "https://:443/v1", WireAPI: "responses", EnvKey: "KEY"}
+	_, err = cfg.ProviderProfile("custom")
+	assert.ErrorContains(t, err, "invalid base_url")
 	for _, id := range []string{"openai", "ollama", "lmstudio"} {
 		cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: id, BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "KEY"}
 		_, err = cfg.ProviderProfile("custom")
