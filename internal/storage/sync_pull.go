@@ -17,6 +17,7 @@ type pullSession struct {
 	conn    *sql.Conn
 	started time.Time
 	budget  time.Duration
+	paged   bool
 	jobs    bool
 	changed bool
 	cancels []func()
@@ -126,6 +127,14 @@ func (s *pullSession) finishRow(ctx context.Context, changed bool, err error) er
 		return err
 	}
 	s.changed = s.changed || changed
+	// A page bounds an uncontended transaction. Yield at the first row
+	// boundary when a writer or job transition needs either lock.
+	if s.paged {
+		if s.db.writeGate.waiting.Load() == 0 && (!s.jobs || !s.db.attempts.mu.hasWaiters()) {
+			return nil
+		}
+		return s.commit(ctx)
+	}
 	if time.Since(s.started) >= s.budget {
 		return s.commit(ctx)
 	}

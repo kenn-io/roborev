@@ -43,6 +43,20 @@ func TestIntegration_PullFailureKeepsCursorAndRetries(t *testing.T) { //nolint:p
 	}
 }
 
+func TestIntegration_PullCursorFailureRollsBackPage(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	seedPullHistory(t, env.Pool, 2)
+	db := openTestDB(t)
+	_, err := db.ExecContext(t.Context(), `CREATE TRIGGER fail_cursor BEFORE INSERT ON sync_state WHEN NEW.key = 'last_job_cursor' BEGIN SELECT RAISE(ABORT, 'cursor failure'); END`)
+	require.NoError(t, err)
+	worker := NewSyncWorker(db, testSyncConfig())
+	_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
+	require.ErrorContains(t, err, "cursor failure")
+	var jobs int
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM review_jobs").Scan(&jobs))
+	assert.Zero(t, jobs)
+}
+
 func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	env := newIntegrationEnv(t)
 	seedPullHistory(t, env.Pool, 2)

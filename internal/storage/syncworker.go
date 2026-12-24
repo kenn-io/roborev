@@ -1468,6 +1468,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 		w.sourcesChecked = true
 	}
 
+	session.paged = true
 	if err := pullCursorPages(ctx, w, session, SyncStateLastJobCursor, "jobs", timestampIDCursors,
 		func(cursor string) ([]PulledJob, string, error) {
 			return pool.PullJobs(ctx, machineID, cursor, pullPageSize)
@@ -1540,7 +1541,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 const pullPageSize = 100
 
 // pullCursorPages applies every page pulled after the cursor stored under key.
-// Each page commits before its cursor is saved, so a row that fails to apply
+// Save the cursor with the final batch so a row that fails to apply
 // leaves the cursor in place and the next sync retries it. cursors maps the
 // stored cursor to the query cursor and the lowest cursor it may save.
 func pullCursorPages[T any](
@@ -1567,13 +1568,13 @@ func pullCursorPages[T any](
 				return err
 			}
 		}
-		if err := session.commit(ctx); err != nil {
-			return fmt.Errorf("save %s: %w", name, err)
-		}
 		cursor = next
 		maxCursor = maxTimestampIDCursor(maxCursor, next)
-		if err := w.db.SetSyncState(key, maxCursor); err != nil {
+		if err := setSyncState(ctx, session.conn, key, maxCursor); err != nil {
 			return fmt.Errorf("save %s cursor: %w", name, err)
+		}
+		if err := session.commit(ctx); err != nil {
+			return fmt.Errorf("save %s: %w", name, err)
 		}
 		if len(rows) < pullPageSize {
 			return nil

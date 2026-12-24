@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -18,11 +19,16 @@ var errWriteGateTimeout = errors.New("sqlite write queue timed out")
 
 // writeGate queues this database's writers in arrival order. Its wait budget
 // matches busy_timeout; SQLite still handles contention from other processes.
-type writeGate struct{ queue *semaphore.Weighted }
+type writeGate struct {
+	queue   *semaphore.Weighted
+	waiting atomic.Int64
+}
 
 func (g *writeGate) acquire(ctx context.Context) error {
 	wait, cancel := context.WithTimeout(ctx, sqliteWriteWait)
 	defer cancel()
+	g.waiting.Add(1)
+	defer g.waiting.Add(-1)
 	if err := g.queue.Acquire(wait, 1); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

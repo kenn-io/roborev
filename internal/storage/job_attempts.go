@@ -39,6 +39,13 @@ func (l *attemptLock) waitLocked() <-chan struct{} {
 	return l.changed
 }
 
+// While the pull holds the write lock, readers and writers both wait on changed.
+func (l *attemptLock) hasWaiters() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.changed != nil
+}
+
 func (l *attemptLock) wakeLocked() {
 	if l.changed != nil {
 		close(l.changed)
