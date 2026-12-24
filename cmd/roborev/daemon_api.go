@@ -79,11 +79,18 @@ func checkDaemonResponse(resp *http.Response, what string, ok ...int) error {
 	if slices.Contains(ok, resp.StatusCode) {
 		return nil
 	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%w: %s (%s)", daemon.ErrDaemonAccessDenied, what, resp.Status)
+	if err := daemonAccessError(resp.StatusCode); err != nil {
+		return fmt.Errorf("%w: %s (%s)", err, what, resp.Status)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	return &daemon.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("%s (%s): %s", what, resp.Status, bytes.TrimSpace(body))}
+}
+
+func daemonAccessError(status int) error {
+	if status == http.StatusUnauthorized {
+		return daemon.ErrDaemonAccessDenied
+	}
+	return nil
 }
 
 // decodeDaemonResponse closes resp, checks its status with

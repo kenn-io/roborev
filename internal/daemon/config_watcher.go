@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -106,7 +107,8 @@ func (cw *ConfigWatcher) Start(ctx context.Context) error {
 		return err
 	}
 
-	go cw.watchLoop(ctx, configFile)
+	last, _ := os.Stat(cw.configPath)
+	go cw.watchLoop(ctx, configFile, last)
 	return nil
 }
 
@@ -170,10 +172,22 @@ func (cw *ConfigWatcher) ReloadCounter() uint64 {
 	return cw.reloadCounter
 }
 
-func (cw *ConfigWatcher) watchLoop(ctx context.Context, configFile string) {
+func (cw *ConfigWatcher) watchLoop(ctx context.Context, configFile string, last os.FileInfo) {
 	// Debounce timer to handle rapid file changes
 	var debounceTimer *time.Timer
 	debounceDelay := 200 * time.Millisecond
+	scheduleReload := func() {
+		if debounceTimer != nil {
+			debounceTimer.Stop()
+		}
+		debounceTimer = time.AfterFunc(debounceDelay, func() {
+			if err := cw.reloadConfig(); err != nil {
+				log.Printf("Failed to reload config: %v", err)
+			}
+		})
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
 
 	for {
 		select {
@@ -197,15 +211,22 @@ func (cw *ConfigWatcher) watchLoop(ctx context.Context, configFile string) {
 				continue
 			}
 
-			// Debounce: reset timer on each event
-			if debounceTimer != nil {
-				debounceTimer.Stop()
+			scheduleReload()
+
+		case <-ticker.C:
+			// A write to a symlink target can happen outside the watched directory.
+			link, err := os.Lstat(cw.configPath)
+			if err != nil || link.Mode()&os.ModeSymlink == 0 {
+				continue
 			}
-			debounceTimer = time.AfterFunc(debounceDelay, func() {
-				if err := cw.reloadConfig(); err != nil {
-					log.Printf("Failed to reload config: %v", err)
-				}
-			})
+			info, err := os.Stat(cw.configPath)
+			if err != nil {
+				continue
+			}
+			if last == nil || !os.SameFile(last, info) || !last.ModTime().Equal(info.ModTime()) || last.Size() != info.Size() {
+				last = info
+				scheduleReload()
+			}
 
 		case err, ok := <-cw.watcher.Errors:
 			if !ok {

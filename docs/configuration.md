@@ -106,6 +106,10 @@ Values are automatically coerced to the correct type:
 | boolean | true/false, 1/0 | `true` |
 | string array | comma-separated | `"org/repo1,org/repo2"` |
 
+In `auto_design_review.trigger_paths`, `auto_design_review.skip_paths`, and
+`schedule.paths`, commas inside braces belong to the glob. For example,
+`**/*.{proto,thrift},docs/**` sets two patterns.
+
 Writes are atomic (temp file + rename) and preserve file permissions: `0600` for
 global config (which may contain secrets) and `0644` for repo config.
 
@@ -1079,8 +1083,14 @@ Database, sync, credential, hook, browser, and comment-posting settings are also
 rejected.
 
 An experiment ID is immutable. To change its ratio, workflows, overlay, or
-success bar, create a new versioned ID. A repository can enable or disable a
-definition from global config by overriding only `enabled`:
+success bar, create a new versioned ID. If you change an experiment after its
+first use and keep the ID, the daemon refuses every review it applies to. While
+the local daemon is running, `roborev doctor` and `roborev config validate`
+report the change as an error. With `--global` or `--local`, `config validate`
+checks only the config file.
+
+A repository can enable or disable a definition from global config by overriding
+only `enabled`:
 
 ```toml
 # .roborev.toml
@@ -2519,10 +2529,12 @@ With managed mode enabled:
 
 - CLI commands never launch a detached daemon that inherits the caller's
     environment.
-- When no daemon is running, CLI commands start `daemon_service_unit` through
-    `launchctl kickstart` or `systemctl --user start`, wait up to 10 seconds for
-    a live runtime record, and fail with a service-start hint if it is still
-    unavailable.
+- `roborev daemon status` reports whether the daemon is running without starting
+    it.
+- When no daemon is running, commands that need it start `daemon_service_unit`
+    through `launchctl kickstart` or `systemctl --user start`, wait up to 10
+    seconds for a live runtime record, and fail with a service-start hint if it
+    is still unavailable.
 - Git post-commit hooks check once without starting the service or waiting, so
     commits go through unqueued while the service is down.
 - `roborev update` behaves as if `--no-restart` were given so the service

@@ -83,16 +83,12 @@ func TestResolveDesignAgentUnavailableNamedACPStoresNamespacedIdentity(t *testin
 func TestMaybeDispatchAutoDesign_HeuristicUsesThoroughDesignAgentConfig(t *testing.T) {
 	srv, repo := newAutoDesignTestServer(t)
 
-	const primaryAgent = "local-design-thorough-primary"
-	agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{
-		name:    primaryAgent,
-		command: "roborev-missing-local-design-thorough-primary",
-	})
+	const primaryAgent = "codex"
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "local-design-auto-detect"})
 	t.Setenv("PATH", "")
 
 	require.NoError(t, os.WriteFile(filepath.Join(repo.RootPath, ".roborev.toml"), []byte(`
-design_agent_thorough = "local-design-thorough-primary"
+design_agent_thorough = "`+primaryAgent+`"
 design_model_thorough = "local-thorough-model"
 
 [auto_design_review]

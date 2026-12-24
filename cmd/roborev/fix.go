@@ -2289,8 +2289,8 @@ func addJobResponse(ctx context.Context, serverAddr string, jobID int64, comment
 		resp, err := newDaemonAPI(currentAddr, getDaemonHTTPClientForURL(currentAddr, 30*time.Second)).AddCommentRaw(ctx, nil, roborevclient.WithBody(reqBody))
 		if err == nil {
 			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusUnauthorized {
-				return fmt.Errorf("%w: check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)", daemon.ErrDaemonAccessDenied)
+			if err := daemonAccessError(resp.StatusCode); err != nil {
+				return fmt.Errorf("%w: %s", err, daemon.LocalAuthKeyHint)
 			}
 			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 				body, _ := io.ReadAll(resp.Body)
@@ -2373,8 +2373,8 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		resp, err := newDaemonAPI(currentAddr, getDaemonHTTPClientForURL(currentAddr, 30*time.Second)).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
 		if err == nil {
 			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusUnauthorized {
-				return fmt.Errorf("%w: check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)", daemon.ErrDaemonAccessDenied)
+			if err := daemonAccessError(resp.StatusCode); err != nil {
+				return fmt.Errorf("%w: %s", err, daemon.LocalAuthKeyHint)
 			}
 
 			// 200 (skipped) and 201 (enqueued) are both fine

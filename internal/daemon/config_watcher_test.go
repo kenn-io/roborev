@@ -356,6 +356,48 @@ func TestConfigWatcher_ReloadCounter(t *testing.T) {
 	assert.Equal(t, uint64(2), h.Watcher.ReloadCounter(), "After second reload, ReloadCounter = %d, want 2", h.Watcher.ReloadCounter())
 }
 
+func TestConfigWatcher_ReloadsSymlinkTarget(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"existing", "missing", "replaced"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			testReloadSymlinkTarget(t, state)
+		})
+	}
+}
+
+func testReloadSymlinkTarget(t *testing.T, state string) {
+	t.Helper()
+	target := filepath.Join(t.TempDir(), "shared.toml")
+	switch state {
+	case "existing":
+		writeTestFile(t, target, `default_agent = "test"`)
+	case "replaced":
+		writeTestFile(t, target, `default_agent = "claude"`)
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	cw := setupUnstartedWatcher(t, path)
+	require.NoError(t, cw.Start(t.Context()))
+	t.Cleanup(cw.Stop)
+
+	if state == "replaced" {
+		info, err := os.Stat(target)
+		require.NoError(t, err)
+		tmp := target + ".tmp"
+		writeTestFile(t, tmp, `default_agent = "gemini"`)
+		require.NoError(t, os.Chtimes(tmp, info.ModTime(), info.ModTime()))
+		require.NoError(t, os.Rename(tmp, target))
+	} else {
+		writeTestFile(t, target, `default_agent = "gemini"`)
+	}
+	require.Eventually(t, func() bool {
+		return cw.Config().DefaultAgent == "gemini"
+	}, reloadTimeout, 10*time.Millisecond)
+}
+
 func TestConfigWatcher_AtomicSaveViaRename(t *testing.T) {
 	t.Parallel()
 	h := newConfigWatcherHarness(t, `default_agent = "codex"`)

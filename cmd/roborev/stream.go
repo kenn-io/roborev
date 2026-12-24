@@ -86,6 +86,10 @@ Examples:
 					return fmt.Errorf("connect to daemon: %w", err)
 				}
 				if resp.StatusCode != http.StatusOK {
+					if resp.StatusCode == http.StatusUnauthorized {
+						_ = resp.Body.Close()
+						return fmt.Errorf("stream failed: HTTP %d: %s", resp.StatusCode, ep.AuthKeyHint())
+					}
 					if ep.IsRemote() {
 						_ = resp.Body.Close()
 						return fmt.Errorf("remote stream failed: HTTP %d", resp.StatusCode)
@@ -104,7 +108,7 @@ Examples:
 					return fmt.Errorf("read stream: %w", err)
 				}
 				if !ep.IsRemote() {
-					return nil
+					return &exitError{code: 1, noHelp: true, cause: fmt.Errorf("the daemon closed the event stream; run the same command again (you will miss events sent before it reconnects)")}
 				}
 				if n > 0 {
 					delay = pollStartInterval
