@@ -284,6 +284,7 @@ Examples:
 }
 
 type fixOptions struct {
+	openOnly      bool
 	agentName     string
 	model         string
 	reasoning     string
@@ -796,6 +797,7 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 		return err
 	}
 
+	opts.openOnly = true
 	seen := make(map[int64]bool)
 
 	for {
@@ -826,6 +828,16 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 			return nil
 		}
 	}
+}
+
+func (opts fixOptions) skipClosed(cmd *cobra.Command, id int64, closed bool) bool {
+	if !opts.openOnly || !closed {
+		return false
+	}
+	if !opts.quiet {
+		cmd.Printf("Skipping job %d (review closed)\n", id)
+	}
+	return true
 }
 
 // discoverOpenJobIDs returns the IDs of open fix candidates for the current
@@ -1357,6 +1369,9 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		return fmt.Errorf("fetch review: %w", err)
 	}
 
+	if opts.skipClosed(cmd, jobID, review.Closed) {
+		return nil
+	}
 	if review.IncompletePanel() {
 		if !opts.quiet {
 			cmd.Println(incompletePanelMessage(jobID))
@@ -1623,6 +1638,7 @@ func runFixBatch(cmd *cobra.Command, jobIDs []int64, branch string, allBranches,
 		return processFixBatch(ctx, cmd, roots, jobIDs, batchSize, opts, tracker)
 	}
 
+	opts.openOnly = true
 	seen := make(map[int64]bool)
 	for {
 		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen)
@@ -1713,6 +1729,9 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			}
 			continue
 		}
+		if opts.skipClosed(cmd, id, review.Closed) {
+			continue
+		}
 		if review.IncompletePanel() {
 			if !opts.quiet {
 				cmd.Println(incompletePanelMessage(id))
@@ -1796,6 +1815,28 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 	}
 
 	for i, batch := range batches {
+		if opts.openOnly {
+			open := batch[:0]
+			for _, entry := range batch {
+				review, err := fetchReview(ctx, batchAddr, entry.jobID)
+				if err != nil {
+					if daemon.IsDaemonAccessError(err) || opts.planOnly {
+						return fmt.Errorf("refresh review %d: %w", entry.jobID, err)
+					}
+					if !opts.quiet {
+						cmd.Printf("Warning: skipping job %d: %v\n", entry.jobID, err)
+					}
+					continue
+				}
+				if !opts.skipClosed(cmd, entry.jobID, review.Closed) {
+					open = append(open, entry)
+				}
+			}
+			batch = open
+			if len(batch) == 0 {
+				continue
+			}
+		}
 		batchJobIDs := make([]int64, len(batch))
 		for j, e := range batch {
 			batchJobIDs[j] = e.jobID

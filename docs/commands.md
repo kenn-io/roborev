@@ -1047,6 +1047,8 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 If your hook batches commits, waits for a quiet period, or reviews whole
 branches, the fix commit gets its own review in addition to the hook's review.
 
+Without job IDs, `roborev fix` skips a review that you close before its turn.
+
 `roborev fix` closes a review after the agent makes changes for it. If the agent
 changes nothing, the review stays open with a comment containing the agent's
 report, unless the agent reports that every finding is below the minimum

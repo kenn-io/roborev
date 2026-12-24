@@ -4779,3 +4779,64 @@ func TestFixPanelCommitComment(t *testing.T) {
 	require.NoError(t, fixSingleJob(cmd, repo.Dir, 99, fixOptions{agentName: "test"}, &fixSessionTracker{base: fixAgent, out: io.Discard}))
 	assert.Contains(t, prompt, "Keep the helper intact")
 }
+
+func TestFixOpenSkipsNewlyClosedReview(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	job := storage.ReviewJob{ID: 10, Branch: repo.Run("branch", "--show-current"), RepoPath: repo.Dir, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")}
+	jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{job}}}
+	newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
+		review := findingsReview
+		review.Closed = true
+		writeJSON(w, review)
+	}).Build()
+	out, err := runFixOpenIn(t, repo.Dir, "", false, false, false, fixOptions{agentName: "test"})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Skipping job 10 (review closed)")
+}
+
+func TestFixBatchSkipsReviewClosedDuringEarlierBatch(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f": "x"})
+	tester := agent.NewTestAgent()
+	var reads atomic.Int32
+	jobs := &fixJobsAPI{}
+	newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).
+		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
+			review := findingsReview
+			if reads.Add(1) <= 2 {
+				review.Output = "original batch findings"
+			}
+			if r.URL.Query().Get("job_id") == "20" && len(tester.Calls()) > 0 {
+				review.Closed = true
+			}
+			writeJSON(w, review)
+		}).Build()
+	cmd, out := newTestCmd(t)
+	roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
+	tracker := &fixSessionTracker{base: tester, out: io.Discard}
+	require.NoError(t, processFixBatch(t.Context(), cmd, roots, []int64{10, 20}, 1, fixOptions{openOnly: true, agentName: "test"}, tracker))
+	require.Len(t, tester.Calls(), 1)
+	assert.Contains(t, tester.Calls()[0].Prompt, "original batch findings")
+	assert.Contains(t, out.String(), "Skipping job 20 (review closed)")
+	assert.NotContains(t, out.String(), "Batch 2/2")
+}
+
+func TestFixBatchContinuesAfterMissingReview(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f": "x"})
+	tester := agent.NewTestAgent()
+	jobs := &fixJobsAPI{}
+	var reads atomic.Int32
+	newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("job_id") == "10" && reads.Add(1) == 2 {
+			http.Error(w, "missing", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, findingsReview)
+	}).Build()
+	cmd, out := newTestCmd(t)
+	roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
+	tracker := &fixSessionTracker{base: tester, out: io.Discard}
+	require.NoError(t, processFixBatch(t.Context(), cmd, roots, []int64{10, 20}, 1, fixOptions{openOnly: true, agentName: "test"}, tracker))
+	assert.Len(t, tester.Calls(), 1)
+	assert.Contains(t, out.String(), "Warning: skipping job 10:")
+	assert.Contains(t, out.String(), "Batch 2/2 (jobs 20)")
+}
