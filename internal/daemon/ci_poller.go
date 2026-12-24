@@ -1537,10 +1537,17 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(resolvedAgent) {
 		model = override
 	}
-	backupAgent, backupModel := backupExecutionForSelectedAgent(
-		resolution, resolvedAgent, repoCfg, cfg,
-	)
+	backupAgent, backupModel := panelMemberBackup(resolution, resolvedAgent, member, repoCfg, cfg)
 	return resolvedAgent, model, backupAgent, backupModel, nil
+}
+
+func panelMemberBackup(resolution agent.WorkflowConfig, selected string, member config.ResolvedMember, repoCfg *config.RepoConfig, cfg *config.Config) (string, string) {
+	// With a list, the worker decides whether the backup model was already tried.
+	if len(member.Fallbacks) > 0 {
+		resolution.PreferredAgent = ""
+		selected = ""
+	}
+	return backupExecutionForSelectedAgent(resolution, selected, repoCfg, cfg)
 }
 
 func backupExecutionForSelectedAgent(

@@ -753,7 +753,7 @@ func (wp *WorkerPool) configureSynthesisAgentContext(
 	}
 	baseAgent, err := resolveConfiguredJobAgent(job, cfg, backup)
 	if err != nil {
-		wp.failOrRetryAgentContext(ctx, workerID, job, job.Agent, fmt.Sprintf("get agent: %v", err))
+		wp.handleAgentSelectionError(ctx, workerID, job, err)
 		return nil, "", err
 	}
 

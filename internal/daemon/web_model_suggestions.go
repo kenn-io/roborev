@@ -86,6 +86,9 @@ func webModelSuggestions(cfg *config.Config, history []storage.CompletedJobModel
 	add(commonWebAnalysisAgent(cfg), cfg.AnalyzeModel)
 	for _, member := range cfg.Review.Subagents {
 		add(member.Agent, member.Model)
+		for _, target := range member.Fallbacks {
+			add(target.Agent, target.Model)
+		}
 	}
 	for name, panel := range cfg.Review.Panels {
 		members, synthesis, err := config.ResolveCIPanel(name, nil, cfg)
@@ -99,6 +102,9 @@ func webModelSuggestions(cfg *config.Config, history []storage.CompletedJobModel
 		}
 		add(synthesis.Agent, panel.SynthesisModel)
 		add(synthesis.BackupAgent, synthesis.BackupModel)
+		for _, target := range synthesis.Fallbacks {
+			add(target.Agent, target.Model)
+		}
 	}
 	for name, acp := range cfg.ACP {
 		add(agentname.ACPPrefix+name, acp.Model)

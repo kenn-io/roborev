@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPanelFallbacksAfterQuota(t *testing.T) {
@@ -56,7 +57,7 @@ func TestPanelFallbacksAfterQuota(t *testing.T) {
 				assert.Equal(t, "a", rerun.Model)
 				assert.Empty(t, rerun.Provider)
 				assert.False(t, tc.Pool.jobCoolingDown(&storage.ReviewJob{Agent: rerun.Agent, PanelMemberConfigJSON: rerun.PanelMemberConfigJSON}, rerun.Agent))
-				assert.JSONEq(t, opts.PanelMemberConfigJSON, rerun.PanelMemberConfigJSON)
+				assert.Equal(t, opts.PanelMemberConfigJSON, rerun.PanelMemberConfigJSON)
 			}
 			backup, err := tc.DB.ClaimJob(testWorkerID)
 			require.NoError(t, err)
@@ -96,11 +97,6 @@ func TestUnavailablePanelPrimaryKeepsFallbackOrder(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "codex", got)
 			assert.Equal(t, "primary", model)
-			if backup == "codex" {
-				assert.Empty(t, last)
-				assert.Empty(t, lastModel)
-				continue
-			}
 			assert.Equal(t, backup, last)
 			assert.Equal(t, "last", lastModel)
 		}
@@ -113,6 +109,7 @@ func TestSynthesisBackupAfterQuota(t *testing.T) {
 		backup    string
 		fallbacks []config.FallbackTarget
 	}{
+		{"already listed", "b", []config.FallbackTarget{{Agent: "pi", Model: "b"}, {Agent: "pi", Model: "c"}}},
 		{"different model", "b", nil},
 		{"different provider", "b", []config.FallbackTarget{{Agent: "pi", Model: "b", Provider: "second"}}},
 		{"already tried primary", "a", []config.FallbackTarget{{Agent: "pi", Model: "b"}}},
@@ -132,7 +129,7 @@ func TestSynthesisBackupAfterQuota(t *testing.T) {
 			}
 			next, err := tc.DB.GetJobByID(job.ID)
 			require.NoError(t, err)
-			if tt.backup == "a" {
+			if tt.backup == "a" || tt.name == "already listed" {
 				assert.Equal(t, storage.JobStatusFailed, next.Status)
 				return
 			}
@@ -147,10 +144,11 @@ func TestSynthesisBackupAfterQuota(t *testing.T) {
 func TestLocalPanelFallbackThenWorkflowBackup(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	cfg := tc.Pool.cfgGetter.Config()
+	cfg.ReviewAgent, cfg.ReviewModel = "test", "primary"
 	cfg.ReviewBackupAgent, cfg.ReviewBackupModel = "test", "last"
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
 		RepoID: tc.Repo.ID, GitRef: "abc1234", PanelRole: storage.PanelRoleMember,
-		Agent: "codex", Model: "primary", PanelMemberConfigJSON: `{"fallbacks":[{"agent":"test","model":"second"}]}`,
+		Agent: "test", Model: "primary", PanelMemberConfigJSON: `{"fallbacks":[{"agent":"test","model":"second"}]}`,
 	})
 	require.NoError(t, err)
 	for _, want := range []string{"second", "last"} {
@@ -163,4 +161,37 @@ func TestLocalPanelFallbackThenWorkflowBackup(t *testing.T) {
 		assert.Equal(t, "test", next.Agent)
 		assert.Equal(t, want, next.Model)
 	}
+}
+
+func TestSynthesisBackupRunsOnceWithProvider(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	opts, err := panelSynthesisOpts(targetDescriptor{}, "full", uuid.New(), config.SynthesisSpec{Agent: "pi", Model: "a", BackupAgent: "opencode", BackupModel: "b"}, nil, config.DefaultConfig())
+	require.NoError(t, err)
+	opts.RepoID, opts.GitRef, opts.ClaimBlocked = tc.Repo.ID, "abc1234", false
+	opts.Provider = "p1"
+	_, err = tc.DB.EnqueueJob(opts)
+	require.NoError(t, err)
+	primary, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.True(t, tc.Pool.tryFailoverLocked(testWorkerID, primary, primary.Agent))
+	backup, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, "p1", backup.Provider)
+	require.False(t, tc.Pool.tryFailoverLocked(testWorkerID, backup, backup.Agent))
+	rerun := panelRerunSynthesisOpts(backup, uuid.New(), "", nil, "")
+	assert.Equal(t, "pi", rerun.Agent)
+}
+
+func TestPanelMissingPrimaryCLI(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	tc.Pool.cfgGetter.Config().CodexCmd = t.TempDir() + "/missing"
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: testutil.GetHeadSHA(t, tc.TmpDir), Agent: "codex", PanelRole: storage.PanelRoleMember, PanelMemberConfigJSON: `{"fallbacks":[{"agent":"test"}]}`})
+	require.NoError(t, err)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	tc.Pool.processJob(testWorkerID, claimed)
+	next, err := tc.DB.GetJobByID(job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "test", next.Agent)
 }

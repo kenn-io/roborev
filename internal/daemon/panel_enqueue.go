@@ -839,9 +839,7 @@ func resolvePanelMemberExecution(
 	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(selectedName) {
 		model = override
 	}
-	backupAgent, backupModel := backupExecutionForSelectedAgent(
-		resolution, selectedName, repoCfg, cfg,
-	)
+	backupAgent, backupModel := panelMemberBackup(resolution, selectedName, m, repoCfg, cfg)
 	return selectedName, model, backupAgent, backupModel, nil
 }
 

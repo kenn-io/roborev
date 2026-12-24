@@ -168,19 +168,19 @@ func TestWebModelSuggestionsFromNamedConfig(t *testing.T) {
 		"style": {Agent: "codex", Model: "style-review"},
 	}
 	cfg.Review.Subagents = map[string]config.SubagentSpec{
-		"member": {Agent: "gemini", Model: "panel-member"},
+		"member": {Agent: "gemini", Model: "panel-member", Fallbacks: []config.FallbackTarget{{Agent: "gemini", Model: "member-alt"}}},
 	}
 	cfg.Review.Panels = map[string]config.PanelSpec{
 		"example": {
 			Members: []string{"member"}, SynthesisAgent: "codex", SynthesisModel: "panel-synthesis",
-			SynthesisBackupAgent: "claude", SynthesisBackupModel: "panel-backup",
+			SynthesisBackupAgent: "claude", SynthesisBackupModel: "panel-backup", SynthesisFallbacks: []config.FallbackTarget{{Agent: "codex", Model: "summary-alt"}},
 		},
 	}
 
 	models := webModelSuggestions(cfg, nil)
-	assert.Equal(t, []string{"ci-review", "ci-synthesis", "classify-backup", "design-default", "panel-synthesis", "refine-high", "style-review"}, models["codex"])
+	assert.Equal(t, []string{"ci-review", "ci-synthesis", "classify-backup", "design-default", "panel-synthesis", "refine-high", "style-review", "summary-alt"}, models["codex"])
 	assert.Equal(t, []string{"classification", "lookahead-review", "panel-backup", "review-base"}, models["claude-code"])
-	assert.Equal(t, []string{"panel-member", "refactor-analysis", "review-base", "shared-analysis"}, models["gemini"])
+	assert.Equal(t, []string{"member-alt", "panel-member", "refactor-analysis", "review-base", "shared-analysis"}, models["gemini"])
 	assert.Equal(t, "gemini", commonWebAnalysisAgent(cfg))
 
 	cfg.Analyze["refactor"] = config.AnalyzeConfig{Agent: "codex", Model: "named-override"}

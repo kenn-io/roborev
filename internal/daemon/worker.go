@@ -1646,7 +1646,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 	if agentErr != nil {
 		log.Printf("[%s] Error getting agent: %v", workerID, agentErr)
-		wp.failOrRetryAgentContext(ctx, workerID, job, job.Agent, fmt.Sprintf("get agent: %v", agentErr))
+		wp.handleAgentSelectionError(ctx, workerID, job, agentErr)
 		return
 	}
 
@@ -2750,6 +2750,7 @@ func (wp *WorkerPool) resolveBackupModel(job *storage.ReviewJob) string {
 	// applies: an inherited global default_backup_model must not be
 	// persisted for a mispaired ACP backup agent, or the failover attempt
 	// would hand ACP a model it never advertised and fail again.
+	resolution.PreferredAgent = ""
 	return resolution.ModelForSelectedAgent(backup, "")
 }
 
@@ -3170,20 +3171,43 @@ func jobFallbacks(job *storage.ReviewJob) fallbackSnapshot {
 
 // Update only the cursor so frozen settings survive both failover and rerun.
 func (s fallbackSnapshot) encode() (string, error) {
-	var fields map[string]jsontext.Value
-	if err := json.Unmarshal([]byte(s.raw), &fields); err != nil {
+	// Session reuse compares the serialized settings byte for byte.
+	dec := jsontext.NewDecoder(strings.NewReader(s.raw))
+	if _, err := dec.ReadToken(); err != nil {
 		return "", err
 	}
-	delete(fields, "fallback_progress")
+	var fields []string
+	for dec.PeekKind() == '"' {
+		start := dec.InputOffset()
+		key, err := dec.ReadToken()
+		if err != nil {
+			return "", err
+		}
+		keep := key.String() != "fallback_progress"
+		if err := dec.SkipValue(); err != nil {
+			return "", err
+		}
+		if keep {
+			fields = append(fields, strings.TrimPrefix(s.raw[start:dec.InputOffset()], ","))
+		}
+	}
 	if s.Progress != nil {
 		raw, err := json.Marshal(s.Progress)
 		if err != nil {
 			return "", err
 		}
-		fields["fallback_progress"] = raw
+		fields = append(fields, `"fallback_progress":`+string(raw))
 	}
-	raw, err := json.Marshal(fields, json.Deterministic(true))
-	return string(raw), err
+	return "{" + strings.Join(fields, ",") + "}", nil
+}
+
+func (wp *WorkerPool) handleAgentSelectionError(ctx context.Context, workerID string, job *storage.ReviewJob, err error) {
+	msg := fmt.Sprintf("get agent: %v", err)
+	if len(jobFallbacks(job).Fallbacks) > 0 {
+		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, job.Agent, review.UnavailableError(msg))
+		return
+	}
+	wp.failOrRetryAgentContext(ctx, workerID, job, job.Agent, msg)
 }
 
 func (wp *WorkerPool) jobCoolingDown(job *storage.ReviewJob, name string) bool {
@@ -3193,6 +3217,13 @@ func (wp *WorkerPool) jobCoolingDown(job *storage.ReviewJob, name string) bool {
 	// A quota may apply to only one model. Let each explicit target run.
 	s := jobFallbacks(job)
 	return len(s.Fallbacks) == 0 && s.Progress == nil
+}
+
+func normalizedFallback(target config.FallbackTarget) config.FallbackTarget {
+	target.Agent = agent.CanonicalName(strings.TrimSpace(target.Agent))
+	target.Model = strings.TrimSpace(target.Model)
+	target.Provider = strings.TrimSpace(target.Provider)
+	return target
 }
 
 func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob, agentName string) bool {
@@ -3207,11 +3238,8 @@ func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob,
 	}
 	var target config.FallbackTarget
 	for s.Progress.Next < len(s.Fallbacks) {
-		candidate := s.Fallbacks[s.Progress.Next]
+		candidate := normalizedFallback(s.Fallbacks[s.Progress.Next])
 		s.Progress.Next++
-		candidate.Agent = agent.CanonicalName(strings.TrimSpace(candidate.Agent))
-		candidate.Model = strings.TrimSpace(candidate.Model)
-		candidate.Provider = strings.TrimSpace(candidate.Provider)
 		if candidate.Agent != "" && candidate != current {
 			target = candidate
 			break
@@ -3227,6 +3255,20 @@ func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob,
 		target = config.FallbackTarget{Agent: backup, Model: wp.resolveBackupModel(job)}
 		primary := s.Progress.Primary
 		primary.Agent = agent.CanonicalName(primary.Agent)
+		// Legacy cross-agent synthesis backups inherit the provider. Record
+		// the switch so a failure ends the run and a rerun restores the primary.
+		if !explicit && job.JobType == storage.JobTypeSynthesis {
+			explicit = true
+			target.Provider = current.Provider
+		}
+		if len(s.Fallbacks) == 0 && target.Agent == current.Agent && target.Model == current.Model {
+			return false
+		}
+		for _, tried := range s.Fallbacks {
+			if normalizedFallback(tried) == target {
+				return false
+			}
+		}
 		if target == current || target == primary {
 			return false
 		}
