@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -600,4 +601,110 @@ func TestRunFix_ResumeWarningPrintsInsideTheBatchItAffects(t *testing.T) {
 	require.NotEqual(t, -1, warning, out)
 	assert.Greater(t, warning, header2, "warning must follow the header of the batch it affects:\n%s", out)
 	assert.Less(t, warning, strings.Index(out, "Job 32 findings"), out)
+}
+
+func TestFixNoChangesDuringRun(t *testing.T) {
+	patchFixDaemonRetryForTest(t, nil)
+	for _, mode := range []string{"commit", "batch commit", "edit", "below threshold", "commit during backup", "pending edits", "queue rejected"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			var queued []string
+			var comment daemon.AddCommentRequest
+			var closes int
+			failed := "F"
+			newMockDaemonBuilder(t).
+				WithReview(99, "High: missing cancellation").
+				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Has("git_ref") {
+						writeJobs(w, nil)
+						return
+					}
+					writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed}})
+				}).
+				WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+					var req daemon.EnqueueRequest
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					queued = append(queued, req.GitRef)
+					w.WriteHeader(http.StatusBadRequest)
+				}).
+				WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&comment))
+					w.WriteHeader(http.StatusCreated)
+				}).
+				WithHandler("/api/review/close", func(w http.ResponseWriter, _ *http.Request) {
+					closes++
+					w.WriteHeader(http.StatusOK)
+				}).
+				Build()
+
+			setupConfigEnv(t, `fix_backup_agent = "test"
+fix_guidelines = "Verify before editing"`, "")
+			report := "Nothing to fix.\n" + config.NoChangesMarker
+			opts := fixOptions{agentName: "test"}
+			if mode == "below threshold" || mode == "queue rejected" {
+				opts.minSeverity = "high"
+				report = config.SeverityThresholdMarker
+			}
+			if mode == "commit during backup" || mode == "pending edits" || mode == "queue rejected" {
+				opts.agentName = "fix-primary"
+				agent.RegisterForTest(t, &agent.FakeAgent{NameStr: opts.agentName, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+					switch mode {
+					case "pending edits":
+						repo.WriteFile("pending", "edit")
+					case "queue rejected":
+						repo.Run("commit", "--allow-empty", "-m", "Completed fix")
+					}
+					return "", errors.New("quota exceeded")
+				}})
+			}
+			calls := 0
+			registerTestBackup(t, &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				calls++
+				assert.Contains(t, prompt, config.NoChangesMarker)
+				switch mode {
+				case "edit":
+					repo.WriteFile("source.go", "package source\n// unrelated\n")
+				case "commit", "batch commit", "below threshold", "commit during backup":
+					repo.Run("commit", "--allow-empty", "-m", "unrelated")
+				}
+				return report, nil
+			}})
+			cmd, out := newTestCmd(t)
+			cmd.SetErr(out)
+			tracker := &fixSessionTracker{}
+			var err error
+			if mode == "batch commit" {
+				roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
+				err = processFixBatch(t.Context(), cmd, roots, []int64{99}, 0, opts, tracker)
+			} else {
+				err = fixSingleJob(cmd, repo.Dir, 99, opts, tracker)
+			}
+			require.NoError(t, err)
+			assert := assert.New(t)
+			assert.Equal(1, calls)
+			if mode == "queue rejected" {
+				assert.Equal([]string{repo.HeadSHA()}, queued)
+				assert.Zero(closes)
+				return
+			}
+			assert.Empty(queued)
+			assert.Contains(comment.Comment, "No changes applied")
+			assert.Contains(comment.Comment, report)
+			assert.NotContains(comment.Comment, "Fix applied")
+			if mode == "below threshold" {
+				assert.Equal(1, closes)
+			} else {
+				assert.Zero(closes)
+				assert.Contains(out.String(), "Job 99 left open")
+			}
+			switch mode {
+			case "pending edits":
+				assert.Contains(out.String(), "The working tree has uncommitted changes")
+			case "commit", "batch commit", "below threshold", "commit during backup":
+				message := "HEAD moved to " + repo.HeadSHA()[:7]
+				assert.Contains(comment.Comment, message)
+				assert.Contains(out.String(), message)
+			}
+		})
+	}
 }

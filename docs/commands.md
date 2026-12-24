@@ -1060,6 +1060,10 @@ severity. A commit, a change to a tracked file (even one with uncommitted
 edits), or adding or removing an untracked file that Git doesn't ignore counts
 as a change. Edits to existing untracked files count, too.
 
+The fix prompt tells an agent that changed nothing to end its report with
+`NO_CHANGES_MADE`. `fix` and `analyze --fix` then leave the job open, even if
+HEAD moved or files changed during the run, and don't commit those edits.
+
 With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including
 ones whose findings the agent skipped.

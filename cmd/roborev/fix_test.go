@@ -1948,7 +1948,7 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 			} else {
 				assert.Equal(1, calls)
 				if outcome == "restored" {
-					assert.NotContains(buildFixOutcomeResponse(result, "fix", "guidelines"), "left uncommitted")
+					assert.NotContains(result.Response("fix", "guidelines"), "left uncommitted")
 				}
 			}
 		})
@@ -1985,17 +1985,18 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 			var prompts []string
 			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 				prompts = append(prompts, prompt)
-				if len(prompts) == 1 {
-					switch tc.name {
-					case "submodule":
-						repo.Run("-C", "sub", "checkout", "HEAD^")
-					case "stage only", "stage nested repo":
-						repo.Run("add", tc.path)
-					case "submodule edit":
-						repo.WriteFile("sub/notes", "edited")
-					default:
-						repo.WriteFile(tc.path, "fix")
-					}
+				if len(prompts) > 1 {
+					return config.NoChangesMarker, nil
+				}
+				switch tc.name {
+				case "submodule":
+					repo.Run("-C", "sub", "checkout", "HEAD^")
+				case "stage only", "stage nested repo":
+					repo.Run("add", tc.path)
+				case "submodule edit":
+					repo.WriteFile("sub/notes", "edited")
+				default:
+					repo.WriteFile(tc.path, "fix")
 				}
 				return "", nil
 			}}
