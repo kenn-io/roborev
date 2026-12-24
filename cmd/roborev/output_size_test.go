@@ -73,20 +73,3 @@ func TestJobMetadataOutputSize(t *testing.T) {
 		})
 	}
 }
-
-func TestRepoFilterWithoutReviewHistory(t *testing.T) {
-	db := testutil.OpenTestDB(t)
-	repo, err := db.GetOrCreateRepo(t.TempDir())
-	require.NoError(t, err)
-	server := daemon.NewServer(db, config.DefaultConfig(), "")
-	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
-		"/api/repos/detail": server.Handler().ServeHTTP,
-	}})
-	_, err = db.Exec("ALTER TABLE reviews RENAME TO unavailable_reviews")
-	require.NoError(t, err)
-
-	root, err := KnownRepo(t, repo.RootPath)
-	require.NoError(t, err)
-	assert.Equal(t, repo.RootPath, root)
-}

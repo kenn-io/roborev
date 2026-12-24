@@ -684,7 +684,7 @@ func TestMCPJobRepoPaths(t *testing.T) {
 		target, err := os.Stat(filepath.Dir(outside))
 		require.NoError(t, err)
 		if os.SameFile(parent, target) {
-			missing = append(missing, link + "/..")
+			missing = append(missing, link+"/..")
 		}
 	}
 	conflicts := []string{nested}
@@ -730,7 +730,9 @@ func TestMCPJobRepoPaths(t *testing.T) {
 				for _, path := range conflicts {
 					conflict := list(tool, path)
 					require.True(t, conflict.IsError)
-					assert.Contains(t, conflict.Content[0].(*mcp.TextContent).Text, "inside registered repository")
+					message := conflict.Content[0].(*mcp.TextContent).Text
+					assert.Contains(t, message, mcpserver.ErrorCodeInvalidArgument)
+					assert.Contains(t, message, "inside registered repository")
 				}
 				for _, path := range missing {
 					failure := list(tool, path)

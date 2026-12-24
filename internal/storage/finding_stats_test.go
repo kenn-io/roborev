@@ -983,29 +983,17 @@ func TestSyncedRepoSummary(t *testing.T) {
 	findingStatsReview(t, db, id, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "bug", Fix: "repair"}})
 	other := createRepo(t, db, t.TempDir())
 	findingStatsReview(t, db, other.ID, JobTypeReview, []structuredreview.Finding{{Severity: "low", Problem: "other", Fix: "repair"}})
-	opts := SummaryOptions{RepoPath: identity}
-	summary, err := db.GetSummary(opts)
-	require.NoError(t, err)
-	assert.Equal(t, 1, summary.Overview.Total)
-	stats, err := db.GetFindingStats(t.Context(), opts, "severity")
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.Total.Findings)
-}
-
-func TestReportAbsoluteRepoPath(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	if IsWindowsAbsPath(root) {
-		t.Skip("drive paths preserve their stored spelling")
+	paths := []string{identity}
+	if !IsWindowsAbsPath(other.RootPath) {
+		paths = append(paths, other.RootPath+"/.")
 	}
-	db := openTestDB(t)
-	repo := createRepo(t, db, root)
-	findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "bug", Fix: "repair"}})
-	opts := SummaryOptions{RepoPath: repo.RootPath + "/."}
-	summary, err := db.GetSummary(opts)
-	require.NoError(t, err)
-	assert.Equal(t, 1, summary.Overview.Total)
-	stats, err := db.GetFindingStats(t.Context(), opts, "severity")
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.Total.Findings)
+	for _, path := range paths {
+		opts := SummaryOptions{RepoPath: path}
+		summary, err := db.GetSummary(opts)
+		require.NoError(t, err)
+		assert.Equal(t, 1, summary.Overview.Total)
+		stats, err := db.GetFindingStats(t.Context(), opts, "severity")
+		require.NoError(t, err)
+		assert.Equal(t, 1, stats.Total.Findings)
+	}
 }

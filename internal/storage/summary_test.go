@@ -201,16 +201,18 @@ func TestGetSummary_RepoFilter(t *testing.T) {
 	assert.Equal(t, 2, s.Overview.Total)
 }
 
-func TestGetSummary_RepoFilterPaths(t *testing.T) {
+func TestGetSummary_RepoFilterNormalizesWindowsSeparators(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 
-	const windows = `C:\Users\dev\Projects\repo`
-	repo := createRepo(t, db, windows)
+	repo := createRepo(t, db, `C:\Users\dev\Projects\repo`)
 	commit := createCommit(t, db, repo.ID, "aaa111")
 	enqueueJob(t, db, repo.ID, commit.ID, "aaa111")
 
-	s, err := db.GetSummary(SummaryOptions{RepoPath: windows, Since: time.Now().Add(-time.Hour)})
+	s, err := db.GetSummary(SummaryOptions{
+		RepoPath: `C:\Users\dev\Projects\repo`,
+		Since:    time.Now().Add(-1 * time.Hour),
+	})
 	require.NoError(t, err)
 	assert.Equal(t, "C:/Users/dev/Projects/repo", s.RepoPath)
 	assert.Equal(t, 1, s.Overview.Total)

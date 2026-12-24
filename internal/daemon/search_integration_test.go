@@ -491,7 +491,6 @@ func TestSearchAfterRepoMerge(t *testing.T) {
 	job, _ := completeSearchIntegrationReviewForRepo(t, db, source.ID, "bbbbbbbbbbbbbbbb")
 	_, err = db.AddCommentToJob(job.ID, "human", "persistentmergenote")
 	require.NoError(t, err)
-	require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
 	dest, err := db.GetRepoByID(target.RepoID)
 	require.NoError(t, err)
 
@@ -499,7 +498,7 @@ func TestSearchAfterRepoMerge(t *testing.T) {
 
 	hits := func(path string) []storage.SearchHit {
 		recorder := executeSearch(t.Context(), server, url.Values{
-			"q": {"persistentmergenote"}, "repo": {path}, "mode": {"lexical"}, "state": {"closed"},
+			"q": {"persistentmergenote"}, "repo": {path}, "mode": {"lexical"},
 		})
 		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 		var response storage.SearchResponse

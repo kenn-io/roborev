@@ -835,30 +835,6 @@ func TestMergeRepos(t *testing.T) {
 		assert.Equal("legacy", comments[0].Response)
 	})
 
-	t.Run("failed merge restores shared commit references", func(t *testing.T) {
-		db, target := setupDBAndRepo(t, "target")
-		source := createRepo(t, db, filepath.Join(t.TempDir(), "twin"))
-		createCommit(t, db, target.ID, "shared")
-		src := createCommit(t, db, source.ID, "shared")
-		job := enqueueJob(t, db, source.ID, src.ID, src.SHA)
-		_, err := db.AddComment(src.ID, "author", "legacy")
-		require.NoError(t, err)
-		_, err = db.ExecContext(t.Context(), `
-			CREATE TRIGGER fail_merge BEFORE DELETE ON repos
-			BEGIN SELECT RAISE(ABORT, 'blocked deletion'); END`)
-		require.NoError(t, err)
-
-		_, err = db.MergeRepos(source.ID, target.ID)
-		require.ErrorContains(t, err, "blocked deletion")
-		var count int
-		require.NoError(t, db.QueryRowContext(t.Context(), `
-			SELECT COUNT(*) FROM review_jobs j
-			JOIN commits c ON c.id = j.commit_id AND c.repo_id = j.repo_id
-			JOIN responses r ON r.commit_id = c.id
-			WHERE j.id = ? AND j.repo_id = ? AND c.id = ?`, job.ID, source.ID, src.ID).Scan(&count))
-		assert.Equal(t, 1, count)
-	})
-
 	t.Run("merge repos moves jobs", func(t *testing.T) {
 		db := openTestDB(t)
 

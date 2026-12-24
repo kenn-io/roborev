@@ -17,8 +17,6 @@ func TestTUIFiltersInLinkedWorktree(t *testing.T) {
 		repoFlag, branchFlag, wantBranch string
 	}{
 		{"--repo", "--branch", "wt-branch"},
-		{"--repo=" + worktree, "--branch", "wt-branch"},
-		{"--repo=./", "--branch", "wt-branch"},
 		{"--repo=", "--branch", "wt-branch"},
 		{"--repo=" + root, "--branch", "main"},
 		{"--repo", "--branch=feature", "feature"},

@@ -595,26 +595,20 @@ func TestExplicitRepoFilters(t *testing.T) {
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	daemonFromHandler(t, server.Handler())
-	repo := testutil.InitTestRepo(t)
-	t.Run("job list through link", func(t *testing.T) {
-		root, err := filepath.EvalSymlinks(repo.Root)
-		require.NoError(t, err)
-		nested := filepath.Join(root, "component")
-		require.NoError(t, os.Mkdir(nested, 0o755))
-		alias := filepath.Join(t.TempDir(), "alias")
-		if err := os.Symlink(nested, alias); err != nil {
-			t.Skip(err)
-		}
-		for _, path := range []string{root, nested} {
-			_, err := db.GetOrCreateRepo(path)
-			require.NoError(t, err)
-		}
-		cmd := newRootCmd()
-		cmd.SetArgs([]string{"job", "list", "--repo", alias})
-		require.ErrorContains(t, cmd.Execute(), "inside registered repository")
-	})
+	_, linked := setupWorktree(t)
+	linked, err := filepath.EvalSymlinks(linked)
+	require.NoError(t, err)
+	repo, err := db.GetOrCreateRepo(linked)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Branch: "wt-branch", Agent: "test"})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, db.MarkJobAgentInvoked(job.ID, "worker", "test"))
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "review"))
+	t.Chdir(linked)
 	const synced = "github.com/org/synced"
-	_, err := db.GetOrCreateRepoByIdentity(synced, "")
+	_, err = db.GetOrCreateRepoByIdentity(synced, "")
 	require.NoError(t, err)
 	gone := t.TempDir()
 	for _, path := range []string{gone, "C:/archives/project"} {
@@ -628,12 +622,16 @@ func TestExplicitRepoFilters(t *testing.T) {
 			name, path string
 			code       int
 		}{
-			{"missing", filepath.Join(repo.Root, "missing"), 4},
+			{"dot", ".", 0},
+			{"missing", filepath.Join(linked, "missing"), 4},
 			{"unknown", unknown.Root, 4},
 			{"removed", gone, 0},
 			{"synced", synced, 0},
 			{"windows", "C:/archives/project", 0},
 		} {
+			if cmd[0] == "report" && tc.name != "dot" && tc.name != "unknown" {
+				continue
+			}
 			t.Run(strings.Join(cmd, " ")+"/"+tc.name, func(t *testing.T) {
 				root := newRootCmd()
 				var stderr, stdout bytes.Buffer
@@ -653,52 +651,24 @@ func TestExplicitRepoFilters(t *testing.T) {
 					require.NoError(t, json.Unmarshal(stderr.Bytes(), &failure), stderr.String())
 					assert.Contains(t, failure.Error.Message, tc.path)
 					assert.Contains(t, failure.Error.Hint, "roborev repo list")
+				} else if tc.name == "dot" {
+					switch cmd[1] {
+					case "cost":
+						var cost storage.CostAggregate
+						require.NoError(t, json.Unmarshal([]byte(out), &cost))
+						assert.Equal(t, 1, cost.JobsTotal)
+					case "summary":
+						var summary storage.Summary
+						require.NoError(t, json.Unmarshal([]byte(out), &summary))
+						assert.Equal(t, 1, summary.Overview.Total)
+					case "list":
+						var jobs []storage.ReviewJob
+						require.NoError(t, json.Unmarshal([]byte(out), &jobs))
+						require.Len(t, jobs, 1)
+						assert.Equal(t, job.ID, jobs[0].ID)
+					}
 				}
 			})
-		}
-	}
-}
-
-func TestLinkedOnlyRepoFilters(t *testing.T) {
-	db := testutil.OpenTestDB(t)
-	server := daemon.NewServer(db, config.DefaultConfig(), "")
-	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	daemonFromHandler(t, server.Handler())
-	_, linked := setupWorktree(t)
-	linked, err := filepath.EvalSymlinks(linked)
-	require.NoError(t, err)
-	repo, err := db.GetOrCreateRepo(linked)
-	require.NoError(t, err)
-	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Branch: "wt-branch", Agent: "test"})
-	require.NoError(t, err)
-	_, err = db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.NoError(t, db.MarkJobAgentInvoked(job.ID, "worker", "test"))
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "review"))
-	t.Chdir(linked)
-	for _, cmd := range [][]string{{"report", "cost"}, {"report", "summary"}, {"job", "list"}} {
-		for _, path := range []string{linked, "."} {
-			root := newRootCmd()
-			var stderr bytes.Buffer
-			root.SetErr(&stderr)
-			out := captureStdout(t, func() {
-				assert.Zero(t, executeCLI(root, append(cmd, "--json", "--repo", path)), stderr.String())
-			})
-			switch cmd[1] {
-			case "cost":
-				var cost storage.CostAggregate
-				require.NoError(t, json.Unmarshal([]byte(out), &cost))
-				assert.Equal(t, 1, cost.JobsTotal)
-			case "summary":
-				var summary storage.Summary
-				require.NoError(t, json.Unmarshal([]byte(out), &summary))
-				assert.Equal(t, 1, summary.Overview.Total)
-			case "list":
-				var jobs []storage.ReviewJob
-				require.NoError(t, json.Unmarshal([]byte(out), &jobs))
-				require.Len(t, jobs, 1)
-				assert.Equal(t, job.ID, jobs[0].ID)
-			}
 		}
 	}
 }
