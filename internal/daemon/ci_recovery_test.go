@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -41,7 +42,7 @@ func TestCIPanelRerunPublishesReview(t *testing.T) {
 			request := []byte(fmt.Sprintf(`{"job_id":%d,"request_id":%q}`, synth.ID, testUUID("ci-rerun")))
 			response := serveHuma(t, server, http.MethodPost, "/api/job/rerun", request)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-			var rerun RerunJobOutput
+			var rerun daemonapi.RerunJobOutput
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &rerun.Body))
 			attempt, err := h.DB.GetReviewAttempt("acme/api", 7, "reviewed-head")
 			require.NoError(t, err)
@@ -59,7 +60,7 @@ func TestCIPanelRerunPublishesReview(t *testing.T) {
 			coalesced := serveHuma(t, server, http.MethodPost, "/api/job/rerun",
 				[]byte(fmt.Sprintf(`{"job_id":%d}`, synth.ID)))
 			require.Equal(t, http.StatusOK, coalesced.Code)
-			var duplicate RerunJobOutput
+			var duplicate daemonapi.RerunJobOutput
 			require.NoError(t, json.Unmarshal(coalesced.Body.Bytes(), &duplicate.Body))
 			assert.Equal(t, rerun.Body.JobID, duplicate.Body.JobID, "unpublished successor still owns the request")
 			h.Poller.handleReviewCompleted(ciEvent(rerun.Body.JobID, "review.completed"))
@@ -193,7 +194,7 @@ func TestCIPanelRerunDoesNotPostToAdvancedHead(t *testing.T) {
 	require.NoError(t, h.DB.MarkPanelPosted(panel.ID, storage.PanelOutcomeNoReviewPosted, "", ""))
 	server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	rerun, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: synth.ID}})
+	rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 	require.NoError(t, err)
 	members, err := h.DB.GetPanelMembers(*rerun.Body.RunUUID)
 	require.NoError(t, err)
@@ -257,7 +258,7 @@ func TestCIPanelRerunIgnoresCanceledPredecessor(t *testing.T) {
 			h.markJobCanceled(t, synth.ID, "canceled by user")
 			server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
 			t.Cleanup(func() { require.NoError(t, server.Close()) })
-			rerun, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: synth.ID}})
+			rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 			require.NoError(t, err)
 			if successorState == "done" {
 				panel, err := h.DB.GetCIPanelByRunUUID(*rerun.Body.RunUUID)
@@ -299,7 +300,7 @@ func TestCIPanelCanceledRerunKeepsPostedReview(t *testing.T) {
 			}
 			server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
 			t.Cleanup(func() { require.NoError(t, server.Close()) })
-			rerun, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: synth.ID}})
+			rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 			require.NoError(t, err)
 			cancelID := rerun.Body.JobID
 			if scenario == "reviewed retry" {
@@ -318,7 +319,7 @@ func TestCIPanelCanceledRerunKeepsPostedReview(t *testing.T) {
 				require.NotEqual(t, *rerun.Body.RunUUID, retry.PanelRunUUID)
 				cancelID = *retry.SynthesisJobID
 			}
-			_, err = server.humaCancelJob(t.Context(), &CancelJobInput{Body: CancelJobRequest{JobID: cancelID}})
+			_, err = server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{Body: daemonapi.CancelJobRequest{JobID: cancelID}})
 			require.NoError(t, err)
 
 			reviewed, _, err := h.Poller.alreadyReviewedPR("acme/api", pr)
@@ -353,7 +354,7 @@ func TestCIPanelRerunRetainsFailureHealthUntilDelivery(t *testing.T) {
 			}
 			h.Poller.poll(t.Context())
 			require.False(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
-			rerun, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: synth.ID}})
+			rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 			require.NoError(t, err)
 			h.Poller.poll(t.Context())
 			assert.False(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
@@ -386,7 +387,7 @@ func TestCIPanelRerunAfterClosedPRCleanup(t *testing.T) {
 	h.Poller.isPROpenFn = func(string, int) bool { return true }
 	server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	rerun, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: synth.ID}})
+	rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 	require.NoError(t, err)
 	members, err := h.DB.GetPanelMembers(*rerun.Body.RunUUID)
 	require.NoError(t, err)

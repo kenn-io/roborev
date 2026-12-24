@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -26,7 +27,7 @@ func TestGoalReviewCannotParentCodeFix(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "frozen prompt", "- medium: spec.md:1: Clarify the requirement"))
 	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", FixJobRequest{ParentJobID: job.ID}))
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", daemonapi.FixJobRequest{ParentJobID: job.ID}))
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "goal reviews")
 	jobs, err := db.ListJobs("", "", 0, 0)

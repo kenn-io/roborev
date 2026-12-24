@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -213,7 +213,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	if opts.label != "" {
 		gitRef = strings.ToValidUTF8(opts.label, "\uFFFD")
 	}
-	reqBody, err := session.EncodeEnqueueRequest(daemon.EnqueueRequest{
+	reqBody, err := session.EncodeEnqueueRequest(daemonapi.EnqueueRequest{
 		RepoPath:     repoRoot,
 		GitRef:       gitRef,
 		Agent:        opts.agentName,

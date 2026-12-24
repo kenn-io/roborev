@@ -17,9 +17,7 @@ import (
 )
 
 const (
-	WebSessionHeader = "X-Roborev-Web-Session"
-	WebCSRFHeader    = "X-Roborev-CSRF"
-	defaultWebTTL    = 12 * time.Hour
+	defaultWebTTL = 12 * time.Hour
 )
 
 var (

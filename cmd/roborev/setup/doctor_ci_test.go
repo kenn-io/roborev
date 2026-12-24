@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -129,7 +130,7 @@ func TestDoctorCIBurstsReadOnlyReportKeepsFailures(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("CODEX_HOME", t.TempDir())
 	env := loadDoctorEnv(t.Context(), "", fakeDoctorDaemon{
-		ping: &daemon.PingInfo{OK: true}, agents: &doctorDaemonAgents{}, jobs: jobs,
+		ping: &daemonapi.PingInfo{OK: true}, agents: &doctorDaemonAgents{}, jobs: jobs,
 		summary: &generated.Summary{Ci: &generated.CISummary{TotalPanels: 11, Prs: []generated.CIPRSummary{{GithubRepo: "acme/api", PrNumber: 1, Runs: 11, PeakHourRuns: 11}}}},
 	})
 	report := buildDoctorReport(env)
@@ -188,7 +189,7 @@ func doctorCIEnv(t *testing.T, ci *generated.CISummary) *doctorEnv {
 	return &doctorEnv{
 		ctx: t.Context(), now: time.Date(2026, 1, 12, 12, 0, 0, 0, time.UTC),
 		global: &config.Config{CI: config.CIConfig{Enabled: true, Repos: []string{"example/project"}}},
-		ping:   &daemon.PingInfo{OK: true},
+		ping:   &daemonapi.PingInfo{OK: true},
 		daemon: fakeDoctorDaemon{summary: &generated.Summary{Ci: ci}},
 	}
 }

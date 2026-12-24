@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -26,9 +26,9 @@ func PatchServerAddr(t *testing.T, newURL string) {
 
 // MustParseEndpoint parses a server URL into a DaemonEndpoint, failing the
 // test if parsing fails. Useful for converting httptest.Server.URL to an endpoint.
-func MustParseEndpoint(t *testing.T, serverURL string) daemon.DaemonEndpoint {
+func MustParseEndpoint(t *testing.T, serverURL string) daemonapi.DaemonEndpoint {
 	t.Helper()
-	ep, err := daemon.ParseEndpoint(serverURL)
+	ep, err := daemonapi.ParseEndpoint(serverURL)
 	require.NoError(t, err, "parse endpoint %q", serverURL)
 	return ep
 }

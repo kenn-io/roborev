@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
@@ -48,7 +49,7 @@ func TestSuppliedReviewInvocationHistorySurvivesRetryAndRerun(t *testing.T) {
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "invocation-backup", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 		return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 	}})
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "codex", Model: "primary-model", ReviewPrompt: "Review the change.", ReviewSettings: &SuppliedReviewSettings{BackupAgent: "invocation-backup", BackupModel: "backup-model"}})
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "codex", Model: "primary-model", ReviewPrompt: "Review the change.", ReviewSettings: &daemonapi.SuppliedReviewSettings{BackupAgent: "invocation-backup", BackupModel: "backup-model"}})
 	for range 3 {
 		claimed, err := db.ClaimJob(testWorkerID)
 		require.NoError(t, err)
@@ -114,7 +115,7 @@ func TestSuppliedReviewInvocationHistorySurvivesRetryAndRerun(t *testing.T) {
 	require.NotNil(t, decoded.Invocations[0].Usage.InputTokens)
 	assert.Equal(int64(10), *decoded.Invocations[0].Usage.InputTokens)
 	assert.Equal(2, calls)
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
+	_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: job.ID}})
 	require.NoError(t, err)
 	claimed, err := db.ClaimJob(testWorkerID)
 	require.NoError(t, err)
@@ -145,7 +146,7 @@ func TestSuppliedReviewInvocationPersistenceFailureDoesNotRetryAgent(t *testing.
 				calls++
 				return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 			}})
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: name, ReviewPrompt: "Review this.", ReviewSettings: &SuppliedReviewSettings{}})
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: name, ReviewPrompt: "Review this.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
 			statement := `CREATE TRIGGER fail_invocation_write BEFORE INSERT ON review_invocations BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`
 			if stage == "completion" {
 				statement = `CREATE TRIGGER fail_invocation_write BEFORE UPDATE ON review_invocations BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`
@@ -187,7 +188,7 @@ func TestSuppliedReviewInvocationCancellationKeepsPartialOutput(t *testing.T) {
 		<-ctx.Done()
 		return "partial canceled response", ctx.Err()
 	}})
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "invocation-cancel", ReviewPrompt: "Review this.", ReviewSettings: &SuppliedReviewSettings{}})
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "invocation-cancel", ReviewPrompt: "Review this.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
 	claimed, err := db.ClaimJob(testWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
@@ -200,7 +201,7 @@ func TestSuppliedReviewInvocationCancellationKeepsPartialOutput(t *testing.T) {
 	require.Len(t, running, 1)
 	assert.Equal(t, "unfinished", running[0].Status)
 	assert.Nil(t, running[0].FinishedAt)
-	_, err = server.humaCancelJob(t.Context(), &CancelJobInput{Body: CancelJobRequest{JobID: job.ID}})
+	_, err = server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{Body: daemonapi.CancelJobRequest{JobID: job.ID}})
 	require.NoError(t, err)
 	<-done
 	reports, err := db.ListReviewInvocations(t.Context(), job.ID)
@@ -231,7 +232,7 @@ func TestSuppliedReviewInvocationCapturesNativeAdapterFailures(t *testing.T) {
 			server, db, _ := newTestServer(t)
 			repo := testutil.NewGitRepo(t)
 			head := repo.CommitFile("file.txt", "target\n", "target")
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: tc.name, ReviewPrompt: "Review this.", ReviewSettings: &SuppliedReviewSettings{}})
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: tc.name, ReviewPrompt: "Review this.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
 			claimed, err := db.ClaimJob(testWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
@@ -278,7 +279,7 @@ func TestSuppliedReviewInvocationUsageDoesNotDependOnJobLog(t *testing.T) {
 				}
 				return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 			}})
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "codex", ReviewPrompt: "Review this.", ReviewSettings: &SuppliedReviewSettings{}})
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "codex", ReviewPrompt: "Review this.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
 			logPath = JobLogPath(job.ID)
 			for attempt := range 2 {
 				claimed, err := db.ClaimJob(testWorkerID)
@@ -350,7 +351,7 @@ func TestSuppliedReviewInvocationKeepsAdapterEvidence(t *testing.T) {
 			}
 			repo := testutil.NewGitRepo(t)
 			head := repo.CommitFile("file.txt", "target\n", "target")
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: tc.name, ReviewPrompt: "Review this.", ReviewSettings: &SuppliedReviewSettings{}})
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: tc.name, ReviewPrompt: "Review this.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
 			claimed, err := db.ClaimJob(testWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
@@ -409,7 +410,7 @@ func TestOmpFreshSessionReplacesQueuedSession(t *testing.T) {
 			}
 			repo := testutil.NewGitRepo(t)
 			head := repo.CommitFile("file.txt", "target\n", "target")
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "omp"})
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "omp"})
 			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='missing-session', session_cli=NULLIF(?, '') WHERE id=?`,
 				tc.cli, job.ID)
 			require.NoError(t, err)

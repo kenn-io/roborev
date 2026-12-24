@@ -26,7 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/prompt"
@@ -437,7 +437,7 @@ func runRefine(ctx context.Context, runCtx runContext, opts refineOptions) error
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
 
-	client, err := daemon.NewHTTPClientFromRuntime(ctx)
+	client, err := daemonapi.NewHTTPClientFromRuntime(ctx)
 	if err != nil {
 		return fmt.Errorf("cannot connect to daemon: %w", err)
 	}
@@ -741,7 +741,7 @@ func runRefine(ctx context.Context, runCtx runContext, opts refineOptions) error
 
 				if review == nil {
 					review, err = client.WaitForReview(ctx, jobID)
-					if skipped, ok := errors.AsType[*daemon.ReviewSkippedError](err); ok {
+					if skipped, ok := errors.AsType[*daemonapi.ReviewSkippedError](err); ok {
 						// Nothing on the branch reaches a reviewer, so
 						// there is nothing to fix.
 						fmt.Printf("\nSkipped: %s\n", skipped.Reason)
@@ -1274,7 +1274,7 @@ func queryRefineFailures(ctx context.Context, roots cli.RepoRoots, branch string
 	}
 	return slices.DeleteFunc(jobs, func(j storage.ReviewJob) bool {
 		// Default-branch reviews are CI reviews, which IsRefineReview leaves out.
-		refinable := daemon.IsRefineReview(j) ||
+		refinable := daemonapi.IsRefineReview(j) ||
 			(j.Source == storage.JobSourceCIBranch && reviewpkg.IsFixCandidate(j))
 		return j.Status != storage.JobStatusDone || j.Verdict == nil || *j.Verdict != "F" || j.IncompletePanel() || !refinable
 	}), nil
@@ -1645,7 +1645,7 @@ func runRefineAllBranches(
 }
 
 func waitAbandoned(ctx context.Context, err error) bool {
-	_, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err)
+	_, unreachable := errors.AsType[*daemonapi.DaemonUnreachableError](err)
 	return ctx.Err() != nil || unreachable
 }
 
@@ -1670,7 +1670,7 @@ func resolveAllowUnsafeAgents(flag bool, flagChanged bool, cfg *config.Config) b
 // Iterates oldest to newest so earlier commits are fixed before later ones.
 // Passing reviews are closed automatically.
 // Reviews in the skip set are ignored (used for reviews we've given up on this run).
-func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string, skip map[int64]bool) (*storage.Review, error) {
+func findFailedReviewForBranch(ctx context.Context, client daemonapi.Client, repoPath string, commits []string, skip map[int64]bool) (*storage.Review, error) {
 	jobs, err := queryOpenJobMetadata(ctx, refineMainRoot(ctx, repoPath), "", generated.ListJobsQuery{SharedHistory: new(true), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue)})
 	if err != nil {
 		return nil, err
@@ -1678,7 +1678,7 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 	byCommit := make(map[string][]int64)
 	defaultFailures := make(map[string][]int64)
 	for _, job := range slices.Backward(jobs) {
-		if daemon.IsRefineReview(job) {
+		if daemonapi.IsRefineReview(job) {
 			byCommit[job.GitRef] = append(byCommit[job.GitRef], job.ID)
 		} else if endpoint := defaultReviewEndpoint(ctx, repoPath, job); endpoint != "" {
 			defaultFailures[endpoint] = append(defaultFailures[endpoint], job.ID)
@@ -1721,7 +1721,7 @@ func defaultReviewEndpoint(ctx context.Context, repoPath string, job storage.Rev
 
 // findPendingJobForBranch finds a queued or running job for any of the given commits.
 // Returns the first pending job found (oldest commit first), or nil if all jobs are complete.
-func findPendingJobForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string) (*storage.ReviewJob, error) {
+func findPendingJobForBranch(ctx context.Context, client daemonapi.Client, repoPath string, commits []string) (*storage.ReviewJob, error) {
 	for _, sha := range commits {
 		job, err := client.FindJobForCommit(ctx, repoPath, sha)
 		if err != nil {
@@ -1740,7 +1740,7 @@ func findPendingJobForBranch(ctx context.Context, client daemon.Client, repoPath
 
 // resolvePendingReviewRef recovers a review before another branch review can
 // replace the pending fix's stall chain.
-func resolvePendingReviewRef(ctx context.Context, client daemon.Client, repoPath, gitRef string) (*storage.Review, *storage.ReviewJob, error) {
+func resolvePendingReviewRef(ctx context.Context, client daemonapi.Client, repoPath, gitRef string) (*storage.Review, *storage.ReviewJob, error) {
 	job, err := client.FindJobForCommit(ctx, repoPath, gitRef)
 	if err != nil || job == nil {
 		return nil, nil, err

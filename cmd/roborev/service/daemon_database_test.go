@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/testutil"
@@ -57,7 +58,7 @@ func TestDaemonTelemetryScreenViewedUsesDatabaseClaimsPath(t *testing.T) {
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	server.SetTelemetry(reporter)
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, daemon.TelemetryEventsPath, strings.NewReader(`{"event":"screen_viewed","properties":{"screen":"queue","surface":"tui"}}`))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, daemonapi.TelemetryEventsPath, strings.NewReader(`{"event":"screen_viewed","properties":{"screen":"queue","surface":"tui"}}`))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, request)

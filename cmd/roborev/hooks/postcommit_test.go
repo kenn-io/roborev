@@ -24,7 +24,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/setup"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/postcommit"
@@ -56,12 +56,12 @@ func commitAndRunHook(t *testing.T, repo *clitest.GitRepo, path, content, messag
 	return head
 }
 
-func captureHookRequests(t *testing.T, mux *http.ServeMux, capacity int, replies ...func(http.ResponseWriter)) <-chan daemon.EnqueueRequest {
+func captureHookRequests(t *testing.T, mux *http.ServeMux, capacity int, replies ...func(http.ResponseWriter)) <-chan daemonapi.EnqueueRequest {
 	t.Helper()
-	requests := make(chan daemon.EnqueueRequest, capacity)
+	requests := make(chan daemonapi.EnqueueRequest, capacity)
 	var calls atomic.Int32
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if i := int(calls.Add(1)) - 1; i < len(replies) {
@@ -412,7 +412,7 @@ func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {
 			repo, mux := clitest.SetupTestEnvironment(t)
 			requests := captureHookRequests(t, mux, 2, func(w http.ResponseWriter) {
 				if tc.paused {
-					_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
+					_ = json.NewEncoder(w).Encode(daemonapi.EnqueueSkippedResponse{Skipped: true, Reason: daemonapi.ReviewsPausedReason})
 				} else {
 					http.Error(w, "temporary failure", http.StatusInternalServerError)
 				}
@@ -897,9 +897,9 @@ func TestPostCommitBatchFlushPushTagAfterUnrelatedCommit(t *testing.T) {
 
 func TestPostCommitBatchFlushPushAfterRenameAndAmend(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	reqCh := make(chan daemon.EnqueueRequest, 2)
+	reqCh := make(chan daemonapi.EnqueueRequest, 2)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		reqCh <- req
 		w.WriteHeader(http.StatusCreated)
@@ -1334,7 +1334,7 @@ func TestPostCommitTimesOutOnSlowDaemon(t *testing.T) {
 		cancelled: make(chan time.Duration, 1),
 	}
 	orig := hookHTTPClient
-	hookHTTPClient = func(daemon.DaemonEndpoint, time.Duration) *http.Client {
+	hookHTTPClient = func(daemonapi.DaemonEndpoint, time.Duration) *http.Client {
 		return &http.Client{
 			Timeout:   50 * time.Millisecond, //nolint:kennlint // deadlinetest: the transport blocks until the request deadline; the hook must return without failing the commit
 			Transport: rt,
@@ -1647,9 +1647,9 @@ func TestPostCommitAmendPendingDuringPause(t *testing.T) {
 		case 1:
 			http.Error(w, "temporary failure", http.StatusInternalServerError)
 		case 2:
-			_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
+			_ = json.NewEncoder(w).Encode(daemonapi.EnqueueSkippedResponse{Skipped: true, Reason: daemonapi.ReviewsPausedReason})
 		default:
-			var req daemon.EnqueueRequest
+			var req daemonapi.EnqueueRequest
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			reviews <- req.GitRef
 			w.WriteHeader(http.StatusCreated)
@@ -1681,10 +1681,10 @@ func testPauseAfterDisablingBatching(t *testing.T, scenario string) {
 	reviews := make(chan string, 4)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 		if paused.Load() {
-			_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
+			_ = json.NewEncoder(w).Encode(daemonapi.EnqueueSkippedResponse{Skipped: true, Reason: daemonapi.ReviewsPausedReason})
 			return
 		}
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		reviews <- req.GitRef
 		w.WriteHeader(http.StatusCreated)

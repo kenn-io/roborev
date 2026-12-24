@@ -15,7 +15,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -62,7 +62,7 @@ func TestFoldedReviewFollowupServer(t *testing.T) {
 	FromSkill = false
 	for _, addr := range []string{"127.0.0.1:7374", "unix:///tmp/review's socket", "https://example.org/history"} {
 		t.Run(addr, func(t *testing.T) {
-			ep, err := daemon.ParseEndpoint(addr)
+			ep, err := daemonapi.ParseEndpoint(addr)
 			require.NoError(t, err)
 			lifecycle.ServerAddr = addr
 			_, command, found := strings.Cut(ReviewText(review, false, ep), "\n  ")

@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // ConfigGetter provides access to the current config
@@ -288,7 +289,7 @@ func (cw *ConfigWatcher) reloadConfig() error {
 	}
 
 	// Broadcast config reloaded event to notify connected clients
-	cw.broadcaster.Broadcast(Event{
+	cw.broadcaster.Broadcast(daemonapi.Event{
 		Type: "config.reloaded",
 		TS:   time.Now(),
 	})

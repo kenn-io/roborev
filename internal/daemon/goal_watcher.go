@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/review"
@@ -248,7 +249,7 @@ func (s *Server) goalCheckouts(ctx context.Context) ([]goalCheckout, error) {
 		if !cfg.Enabled || len(cfg.Watch) == 0 {
 			continue
 		}
-		cmd := HiddenCommand(ctx, "git", "-C", repo.RootPath, "worktree", "list", "--porcelain", "-z")
+		cmd := daemonapi.HiddenCommand(ctx, "git", "-C", repo.RootPath, "worktree", "list", "--porcelain", "-z")
 		out, err := cmd.Output()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -393,14 +394,14 @@ func (s *Server) newGoalWatcher() *goalWatcher {
 			if state == storage.RepoReviewsRemoved {
 				return pendingGoal{}, nil
 			}
-			output, err := s.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: checkout.root, ReviewType: config.ReviewTypeGoal, Source: "goal_watch"}, checkout.configRoot, &snapshot)
+			output, err := s.enqueueGoalReviewWithConfig(ctx, daemonapi.EnqueueRequest{RepoPath: checkout.root, ReviewType: config.ReviewTypeGoal, Source: "goal_watch"}, checkout.configRoot, &snapshot)
 			if err != nil {
 				return pendingGoal{}, err
 			}
 			if output.Status != 201 {
 				return pendingGoal{}, fmt.Errorf("enqueue goal review: %v", output.Body)
 			}
-			created, ok := output.Body.(EnqueueCreatedResponse)
+			created, ok := output.Body.(daemonapi.EnqueueCreatedResponse)
 			if !ok || created.ReviewJob == nil {
 				return pendingGoal{}, fmt.Errorf("unexpected goal enqueue response")
 			}
@@ -431,5 +432,5 @@ func (s *Server) reportGoalWatchError(root string, err error) {
 	if s.errorLog != nil {
 		s.errorLog.LogError("goal_watcher", err.Error(), 0)
 	}
-	s.broadcaster.Broadcast(Event{Type: "goal_review.watch_error", TS: time.Now(), Repo: root, Error: err.Error()})
+	s.broadcaster.Broadcast(daemonapi.Event{Type: "goal_review.watch_error", TS: time.Now(), Repo: root, Error: err.Error()})
 }

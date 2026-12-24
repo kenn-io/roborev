@@ -23,7 +23,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -53,7 +53,7 @@ func TestEnqueueIfNeeded(t *testing.T) {
 					clitest.WriteJobs(w, []storage.ReviewJob{})
 				case "/api/enqueue":
 					enqueues.Add(1)
-					var req daemon.EnqueueRequest
+					var req daemonapi.EnqueueRequest
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 					assert.Equal(t, storage.JobSourcePostCommit, req.Source)
 					assert.Equal(t, sha, req.GitRef)
@@ -620,7 +620,7 @@ func TestFixNoChangesDuringRun(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			var queued []string
-			var comment daemon.AddCommentRequest
+			var comment daemonapi.AddCommentRequest
 			var closes int
 			failed := "F"
 			clitest.NewMockDaemonBuilder(t).
@@ -633,7 +633,7 @@ func TestFixNoChangesDuringRun(t *testing.T) {
 					clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed}})
 				}).
 				WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-					var req daemon.EnqueueRequest
+					var req daemonapi.EnqueueRequest
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 					queued = append(queued, req.GitRef)
 					w.WriteHeader(http.StatusBadRequest)

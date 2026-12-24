@@ -6,18 +6,13 @@ import (
 	"mime"
 	"net/http"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/telemetry"
 )
 
-// TelemetryEventsPath is the core-listener route the web UI, the TUI and the CLI post product events to.
-const TelemetryEventsPath = "/api/telemetry/events"
-
-// TelemetryAgentCallPath accepts core-only notifications; the daemon owns the count.
-const TelemetryAgentCallPath = "/api/telemetry/agent-call"
-
 func (s *Server) registerTelemetryCaptureRoute(mux *http.ServeMux) {
-	mux.HandleFunc(http.MethodPost+" "+TelemetryEventsPath, s.handleTelemetryEvent)
-	mux.HandleFunc(http.MethodPost+" "+TelemetryAgentCallPath, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(http.MethodPost+" "+daemonapi.TelemetryEventsPath, s.handleTelemetryEvent)
+	mux.HandleFunc(http.MethodPost+" "+daemonapi.TelemetryAgentCallPath, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Origin") != "" {
 			http.Error(w, "browser origin is forbidden", http.StatusForbidden)
 			return

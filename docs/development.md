@@ -121,6 +121,7 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 | `cmd/roborev/lifecycle/` | Choosing, starting, stopping and recovering the daemon a command talks to |
 | `cmd/roborev/session/` | Root flags, daemon requests, job polling and usage reporting that commands share |
 | `cmd/roborev/tui/tui.go` | Bubble Tea terminal UI entry point |
+| `internal/daemonapi/` | Finding and calling the daemon: runtime records, endpoints, HTTP client, request and response types |
 | `internal/daemon/server.go`, `routes.go` | HTTP API routes and handlers |
 | `internal/daemon/worker.go` | Worker pool, job processing, retry and failover |
 | `internal/storage/migrations.go` | Numbered SQLite schema migrations |

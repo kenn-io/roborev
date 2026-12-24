@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -86,12 +86,12 @@ func CheckDaemonResponse(resp *http.Response, what string, ok ...int) error {
 		return fmt.Errorf("%w: %s (%s)", err, what, resp.Status)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	return &daemon.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("%s (%s): %s", what, resp.Status, bytes.TrimSpace(body))}
+	return &daemonapi.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("%s (%s): %s", what, resp.Status, bytes.TrimSpace(body))}
 }
 
 func DaemonAccessError(status int) error {
 	if status == http.StatusUnauthorized {
-		return daemon.ErrDaemonAccessDenied
+		return daemonapi.ErrDaemonAccessDenied
 	}
 	return nil
 }
@@ -120,7 +120,7 @@ func NewDaemonAPI(baseURL string, httpClient *http.Client) *roborevclient.Client
 
 type EnqueueResult struct {
 	storage.ReviewJob
-	Skip daemon.EnqueueSkippedResponse
+	Skip daemonapi.EnqueueSkippedResponse
 }
 
 func DecodeEnqueueResponse(resp *http.Response) (*EnqueueResult, error) {
@@ -135,7 +135,7 @@ func DecodeEnqueueResponse(resp *http.Response) (*EnqueueResult, error) {
 	}
 
 	if resp.StatusCode == http.StatusOK {
-		var skipped daemon.EnqueueSkippedResponse
+		var skipped daemonapi.EnqueueSkippedResponse
 		if err := json.Unmarshal(body, &skipped); err == nil && skipped.Skipped {
 			return &EnqueueResult{Skip: skipped}, nil
 		}
@@ -155,7 +155,7 @@ func DecodeEnqueueResponse(resp *http.Response) (*EnqueueResult, error) {
 // --json mode, the daemon's reason otherwise. The exit code stays zero,
 // mirroring how `roborev insights` reports skipped enqueues.
 func ReportEnqueueSkipped(
-	cmd *cobra.Command, jsonOutput, quiet bool, skipped daemon.EnqueueSkippedResponse,
+	cmd *cobra.Command, jsonOutput, quiet bool, skipped daemonapi.EnqueueSkippedResponse,
 ) error {
 	if jsonOutput {
 		return json.MarshalWrite(cmd.OutOrStdout(), skipped)

@@ -1,4 +1,4 @@
-package daemon
+package daemonapi
 
 import (
 	"bufio"
@@ -29,6 +29,136 @@ import (
 
 	"go.kenn.io/roborev/internal/testenv"
 )
+
+func TestCleanupZombieDaemonsPreservesTargetSocket(t *testing.T) {
+	// Regression test: when a zombie's socket matches the target
+	// (e.g. a systemd-managed socket), cleanup must remove the
+	// runtime file but preserve the socket when the recorded process is gone.
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix sockets not supported on Windows")
+	}
+
+	_ = testenv.SetDataDir(t)
+	assert := assert.New(t)
+
+	// Create a real Unix socket as the "target" (stands in for the
+	// systemd-managed socket). Use a short path to stay under the
+	// Unix socket name length limit on macOS.
+	socketDir, err := os.MkdirTemp("/tmp", "rr-test-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(socketDir) })
+	socketPath := filepath.Join(socketDir, "d.sock")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
+	require.NoError(t, err)
+	defer ln.Close()
+	// Hang up at once: nothing behind this socket answers a ping.
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	// Write a stale runtime file that points at the socket, which another
+	// daemon may have reused. The recorded PID is dead.
+	runtimePath, err := RuntimeStore().Write(kitdaemon.RuntimeRecord{
+		PID: math.MaxInt32, Network: "unix", Address: socketPath,
+	})
+	require.NoError(t, err)
+
+	cleaned := CleanupZombieDaemons()
+
+	assert.Equal(1, cleaned, "should count stale daemon as cleaned")
+	assert.NoFileExists(runtimePath, "runtime file should be removed")
+	assert.FileExists(socketPath, "the socket may belong to another daemon")
+}
+
+func TestCleanupZombieDaemonsPreservesLiveLegacyDaemon(t *testing.T) {
+	dataDir := testenv.SetDataDir(t)
+	addr, mux := startMockDaemon(t)
+	shutdownCalled := make(chan struct{}, 1)
+	mux.HandleFunc("/api/shutdown", func(w http.ResponseWriter, r *http.Request) {
+		shutdownCalled <- struct{}{}
+		w.WriteHeader(http.StatusOK)
+	})
+	legacyPath := writeLegacyRuntimeFile(
+		t, dataDir, fmt.Sprintf("daemon.%d.json", os.Getpid()),
+		os.Getpid(), addr,
+	)
+	cleaned := CleanupZombieDaemons()
+
+	assert.Zero(t, cleaned)
+	assert.FileExists(t, legacyPath)
+	assert.Empty(t, shutdownCalled)
+}
+
+func TestKillDaemonDoesNotStopAnotherDaemonOnThePort(t *testing.T) {
+	testenv.SetDataDir(t)
+	var shutdowns atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/shutdown" {
+			shutdowns.Add(1)
+		}
+		fmt.Fprint(w, `{"ok":true,"service":"roborev","pid":1}`)
+	}))
+	defer server.Close()
+	runtimePath := filepath.Join(t.TempDir(), "daemon.json")
+	require.NoError(t, os.WriteFile(runtimePath, []byte("{}"), 0o600))
+
+	// The recorded process lives, but a different daemon answers its port.
+	require.NoError(t, KillDaemon(&RuntimeInfo{
+		PID: os.Getpid(), Network: "tcp", Address: server.Listener.Addr().String(), SourcePath: runtimePath,
+	}))
+	assert.Zero(t, shutdowns.Load())
+	assert.NoFileExists(t, runtimePath)
+}
+
+// Another program can hold the PID of a record that saved no identity. A failed
+// or denied ping proves nothing, so the record stays and no shutdown is sent.
+func TestKillDaemonKeepsRecordWhenUnknownProcessDoesNotAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		closed bool  // nothing listens at the recorded address
+		want   error // nil accepts any error
+	}{
+		{name: "nothing answers", closed: true},
+		{name: "rejects the ping", want: ErrDaemonAccessDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testenv.SetDataDir(t)
+			var shutdowns atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/shutdown" {
+					shutdowns.Add(1)
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer server.Close()
+			if tc.closed {
+				server.Close()
+			}
+			path, err := RuntimeStore().Write(kitdaemon.RuntimeRecord{
+				PID: os.Getpid(), Network: "tcp", Address: server.Listener.Addr().String(),
+			})
+			require.NoError(t, err)
+			runtimes, err := ListAllRuntimes()
+			require.NoError(t, err)
+			require.Len(t, runtimes, 1)
+
+			err = KillDaemon(runtimes[0])
+
+			require.Error(t, err)
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+			}
+			assert.Zero(t, shutdowns.Load())
+			assert.FileExists(t, path)
+		})
+	}
+}
 
 func TestWaitForGracefulDaemonExitHasNoTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -122,7 +252,7 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 			})
 			rec := kitdaemon.NewRuntimeRecord(
-				daemonServiceName, "test", DaemonEndpoint{Network: "tcp", Address: addr}.kitEndpoint(),
+				DaemonServiceName, "test", DaemonEndpoint{Network: "tcp", Address: addr}.KitEndpoint(),
 			)
 			if tc.uncomparable {
 				rec.ProcessIdentity, rec.ProcessIdentityV2 = "other-format", ""
@@ -131,7 +261,7 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 					fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, os.Getpid())
 				})
 			}
-			path, err := runtimeStore().Write(rec)
+			path, err := RuntimeStore().Write(rec)
 			require.NoError(t, err)
 
 			assert.Zero(t, CleanupZombieDaemons())
@@ -188,7 +318,7 @@ func TestKillDaemonWaitsForAcceptedDaemonToExit(t *testing.T) {
 	pid, stop, exited := startLingeringProcess(t)
 	addr, mux := startMockDaemon(t)
 	rec := kitdaemon.RuntimeRecord{PID: pid, Network: "tcp", Address: addr}
-	path, err := runtimeStore().Write(rec)
+	path, err := RuntimeStore().Write(rec)
 	require.NoError(t, err)
 	runtimes, err := ListAllRuntimes()
 	require.NoError(t, err)
@@ -202,7 +332,7 @@ func TestKillDaemonWaitsForAcceptedDaemonToExit(t *testing.T) {
 		shutdowns.Add(1)
 		runtimes[0].processIdentity, runtimes[0].processIdentityV2 = "", reused
 		rec.Version = "next"
-		_, err := runtimeStore().Write(rec)
+		_, err := RuntimeStore().Write(rec)
 		assert.NoError(t, err)
 		// The daemon accepts, then takes a moment to exit.
 		stop(path)
@@ -365,8 +495,8 @@ func TestWriteRuntimeRejectsDisabledReasonWithListenerFields(t *testing.T) {
 
 func TestRuntimeInfoIgnoresDisabledReasonAlongsideOrigin(t *testing.T) {
 	rec := kitdaemon.NewRuntimeRecord(
-		daemonServiceName, "test-version",
-		DaemonEndpoint{Network: "tcp", Address: defaultTestAddr}.kitEndpoint(),
+		DaemonServiceName, "test-version",
+		DaemonEndpoint{Network: "tcp", Address: defaultTestAddr}.KitEndpoint(),
 	)
 	rec.Metadata = map[string]string{
 		runtimeWebOriginKey:         "http://127.0.0.1:7400",
@@ -384,7 +514,7 @@ func TestListAllRuntimesSkipsUnreadableFiles(t *testing.T) {
 	}
 
 	_ = testenv.SetDataDir(t)
-	runtimeDir := runtimeStore().Dir
+	runtimeDir := RuntimeStore().Dir
 	require.NoError(t, os.MkdirAll(runtimeDir, 0o700))
 
 	// Create a valid runtime file
@@ -452,7 +582,7 @@ func TestProbeDaemonPrefersPing(t *testing.T) {
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(PingInfo{
 			OK:      true,
-			Service: daemonServiceName,
+			Service: DaemonServiceName,
 			Version: "v-test",
 			PID:     123,
 		})
@@ -460,73 +590,8 @@ func TestProbeDaemonPrefersPing(t *testing.T) {
 
 	info, err := ProbeDaemon(DaemonEndpoint{Network: "tcp", Address: addr}, time.Second)
 	require.NoError(t, err, "ProbeDaemon failed")
-	require.Equal(t, daemonServiceName, info.Service, "ProbeDaemon service = %q, want %q", info.Service, daemonServiceName)
+	require.Equal(t, DaemonServiceName, info.Service, "ProbeDaemon service = %q, want %q", info.Service, DaemonServiceName)
 	require.Equal(t, "v-test", info.Version, "ProbeDaemon version = %q, want %q", info.Version, "v-test")
-}
-
-func TestCleanupZombieDaemonsPreservesTargetSocket(t *testing.T) {
-	// Regression test: when a zombie's socket matches the target
-	// (e.g. a systemd-managed socket), cleanup must remove the
-	// runtime file but preserve the socket when the recorded process is gone.
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix sockets not supported on Windows")
-	}
-
-	_ = testenv.SetDataDir(t)
-	assert := assert.New(t)
-
-	// Create a real Unix socket as the "target" (stands in for the
-	// systemd-managed socket). Use a short path to stay under the
-	// Unix socket name length limit on macOS.
-	socketDir, err := os.MkdirTemp("/tmp", "rr-test-*")
-	require.NoError(t, err)
-	t.Cleanup(func() { os.RemoveAll(socketDir) })
-	socketPath := filepath.Join(socketDir, "d.sock")
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
-	require.NoError(t, err)
-	defer ln.Close()
-	// Hang up at once: nothing behind this socket answers a ping.
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			_ = conn.Close()
-		}
-	}()
-
-	// Write a stale runtime file that points at the socket, which another
-	// daemon may have reused. The recorded PID is dead.
-	runtimePath, err := runtimeStore().Write(kitdaemon.RuntimeRecord{
-		PID: math.MaxInt32, Network: "unix", Address: socketPath,
-	})
-	require.NoError(t, err)
-
-	cleaned := CleanupZombieDaemons()
-
-	assert.Equal(1, cleaned, "should count stale daemon as cleaned")
-	assert.NoFileExists(runtimePath, "runtime file should be removed")
-	assert.FileExists(socketPath, "the socket may belong to another daemon")
-}
-
-func TestCleanupZombieDaemonsPreservesLiveLegacyDaemon(t *testing.T) {
-	dataDir := testenv.SetDataDir(t)
-	addr, mux := startMockDaemon(t)
-	shutdownCalled := make(chan struct{}, 1)
-	mux.HandleFunc("/api/shutdown", func(w http.ResponseWriter, r *http.Request) {
-		shutdownCalled <- struct{}{}
-		w.WriteHeader(http.StatusOK)
-	})
-	legacyPath := writeLegacyRuntimeFile(
-		t, dataDir, fmt.Sprintf("daemon.%d.json", os.Getpid()),
-		os.Getpid(), addr,
-	)
-	cleaned := CleanupZombieDaemons()
-
-	assert.Zero(t, cleaned)
-	assert.FileExists(t, legacyPath)
-	assert.Empty(t, shutdownCalled)
 }
 
 func TestRuntimeInfo_Endpoint(t *testing.T) {
@@ -621,7 +686,7 @@ func TestDiscoverRuntimeRecords(t *testing.T) {
 			if ep.Address == defaultTestAddr {
 				return nil, denied
 			}
-			return &PingInfo{OK: true, Service: daemonServiceName, PID: record.PID}, nil
+			return &PingInfo{OK: true, Service: DaemonServiceName, PID: record.PID}, nil
 		})
 
 		require.NoError(t, err)
@@ -652,7 +717,7 @@ func TestDiscoverRuntimeRecords(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := discoverRuntimeRecords(t.Context(), []kitdaemon.RuntimeRecord{record}, func(context.Context, DaemonEndpoint) (*PingInfo, error) {
-				return &PingInfo{OK: true, Service: daemonServiceName, PID: pingPID}, nil
+				return &PingInfo{OK: true, Service: DaemonServiceName, PID: pingPID}, nil
 			})
 
 			require.ErrorIs(t, err, os.ErrNotExist)
@@ -693,7 +758,7 @@ func TestListAllRuntimesWithGlobMetacharacters(t *testing.T) {
 
 	// Set ROBOREV_DATA_DIR to the directory with metacharacters
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
-	runtimeDir := runtimeStore().Dir
+	runtimeDir := RuntimeStore().Dir
 	require.NoError(t, os.MkdirAll(runtimeDir, 0o700))
 
 	// Create a valid runtime file
@@ -730,7 +795,7 @@ func TestListAllRuntimesIncludesLegacyRecords(t *testing.T) {
 
 	// New-style record in runtime/ plus legacy daemon.<pid>.json and
 	// daemon.json in the data dir root.
-	runtimeDir := runtimeStore().Dir
+	runtimeDir := RuntimeStore().Dir
 	require.NoError(t, os.MkdirAll(runtimeDir, 0o700))
 	createRuntimeFile(t, runtimeDir, math.MaxInt32, nil)
 	legacyPath := writeLegacyRuntimeFile(t, dataDir,
@@ -759,7 +824,7 @@ func TestListAllRuntimesIncludesLegacyRecords(t *testing.T) {
 func TestListAllRuntimesDeduplicatesLegacyByPID(t *testing.T) {
 	dataDir := testenv.SetDataDir(t)
 
-	runtimeDir := runtimeStore().Dir
+	runtimeDir := RuntimeStore().Dir
 	require.NoError(t, os.MkdirAll(runtimeDir, 0o700))
 	createRuntimeFile(t, runtimeDir, math.MaxInt32, nil)
 	// Legacy record for the same PID must not produce a duplicate entry.
@@ -824,7 +889,7 @@ func TestKillDaemonReturnsWhenKnownProcessExitsAndEndpointIsReused(t *testing.T)
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(PingInfo{
 			OK:      true,
-			Service: daemonServiceName,
+			Service: DaemonServiceName,
 			PID:     123,
 		})
 	})
@@ -886,7 +951,7 @@ func TestRequestDaemonShutdownUsesSharedContextForDelayedAcceptance(t *testing.T
 	ep := DaemonEndpoint{Network: "tcp", Address: strings.TrimPrefix(server.URL, "http://")}
 
 	done := make(chan error, 1)
-	go func() { done <- requestDaemonShutdown(ctx, ep, dead.Load, false) }()
+	go func() { done <- RequestDaemonShutdown(ctx, ep, dead.Load, false) }()
 	returnedEarly := false
 	var earlyResult error
 	select {
@@ -915,7 +980,7 @@ func TestRequestDaemonShutdownRetriesServerErrors(t *testing.T) {
 	defer cancel()
 	ep := DaemonEndpoint{Network: "tcp", Address: strings.TrimPrefix(server.URL, "http://")}
 
-	require.NoError(t, requestDaemonShutdown(ctx, ep, func() bool { return false }, false))
+	require.NoError(t, RequestDaemonShutdown(ctx, ep, func() bool { return false }, false))
 	assert.Equal(t, int32(2), attempts.Load())
 }
 
@@ -980,76 +1045,11 @@ func TestKillDaemonSendsNoRequestToReusedPID(t *testing.T) {
 		PID: os.Getpid(), Network: "tcp", Address: server.Listener.Addr().String(),
 		ProcessIdentityV2: otherProcessIdentity(t),
 	}
-	path, err := runtimeStore().Write(rec)
+	path, err := RuntimeStore().Write(rec)
 	require.NoError(t, err)
 	rec.SourcePath = path
 
 	require.NoError(t, KillDaemon(runtimeInfoFromRecord(rec)))
 	assert.Zero(t, requests.Load(), "the endpoint must not receive the key")
 	assert.NoFileExists(t, path)
-}
-
-func TestKillDaemonDoesNotStopAnotherDaemonOnThePort(t *testing.T) {
-	testenv.SetDataDir(t)
-	var shutdowns atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/shutdown" {
-			shutdowns.Add(1)
-		}
-		fmt.Fprint(w, `{"ok":true,"service":"roborev","pid":1}`)
-	}))
-	defer server.Close()
-	runtimePath := filepath.Join(t.TempDir(), "daemon.json")
-	require.NoError(t, os.WriteFile(runtimePath, []byte("{}"), 0o600))
-
-	// The recorded process lives, but a different daemon answers its port.
-	require.NoError(t, KillDaemon(&RuntimeInfo{
-		PID: os.Getpid(), Network: "tcp", Address: server.Listener.Addr().String(), SourcePath: runtimePath,
-	}))
-	assert.Zero(t, shutdowns.Load())
-	assert.NoFileExists(t, runtimePath)
-}
-
-// Another program can hold the PID of a record that saved no identity. A failed
-// or denied ping proves nothing, so the record stays and no shutdown is sent.
-func TestKillDaemonKeepsRecordWhenUnknownProcessDoesNotAnswer(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		closed bool  // nothing listens at the recorded address
-		want   error // nil accepts any error
-	}{
-		{name: "nothing answers", closed: true},
-		{name: "rejects the ping", want: ErrDaemonAccessDenied},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			testenv.SetDataDir(t)
-			var shutdowns atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/shutdown" {
-					shutdowns.Add(1)
-				}
-				w.WriteHeader(http.StatusUnauthorized)
-			}))
-			defer server.Close()
-			if tc.closed {
-				server.Close()
-			}
-			path, err := runtimeStore().Write(kitdaemon.RuntimeRecord{
-				PID: os.Getpid(), Network: "tcp", Address: server.Listener.Addr().String(),
-			})
-			require.NoError(t, err)
-			runtimes, err := ListAllRuntimes()
-			require.NoError(t, err)
-			require.Len(t, runtimes, 1)
-
-			err = KillDaemon(runtimes[0])
-
-			require.Error(t, err)
-			if tc.want != nil {
-				require.ErrorIs(t, err, tc.want)
-			}
-			assert.Zero(t, shutdowns.Load())
-			assert.FileExists(t, path)
-		})
-	}
 }

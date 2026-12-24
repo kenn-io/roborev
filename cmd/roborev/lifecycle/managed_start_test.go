@@ -15,14 +15,14 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestEnsureDaemonManagedStartsServiceInsteadOfDetachedDaemon(t *testing.T) {
 	starts, units := clitest.ManagedNoRuntime(t, "co.example.roborev")
 	lifecycle.StartDaemonService = func(_ context.Context, unit string) error {
 		*units = append(*units, unit)
-		lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 7}, nil }
+		lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return &daemonapi.RuntimeInfo{PID: 7}, nil }
 		return nil
 	}
 	require.NoError(t, lifecycle.EnsureDaemon())
@@ -62,19 +62,19 @@ func TestManagedRecoveryOfUnownedDaemonDoesNotStartDetached(t *testing.T) {
 	lifecycle.ManagedDaemonWait = 10 * time.Second
 
 	// A stale detached daemon from before the switch to a service manager.
-	stray := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
-	runtimes := []*daemon.RuntimeInfo{stray}
-	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return runtimes, nil }
-	lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+	stray := &daemonapi.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
+	runtimes := []*daemonapi.RuntimeInfo{stray}
+	lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) { return runtimes, nil }
+	lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 		if len(runtimes) == 0 {
 			return nil, os.ErrNotExist
 		}
 		return runtimes[0], nil
 	}
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return nil, os.ErrNotExist }
 	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { return nil, nil }
 	var drained []int
-	lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+	lifecycle.DrainManagedDaemon = func(info *daemonapi.RuntimeInfo) error {
 		drained = append(drained, info.PID)
 		runtimes = nil
 		return nil

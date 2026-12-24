@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -195,8 +196,8 @@ func TestRunningGoalReviewCancellationBroadcastsOnce(t *testing.T) {
 	// Wall-clock wait: the worker must complete its SQLite claim before running the gated agent.
 	require.True(t, waitForUpdateSignal(started, workerStartTimeout), "goal review did not start")
 	_, events := server.broadcaster.Subscribe("")
-	_, err = server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: job.ID},
+	_, err = server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: job.ID},
 	})
 	require.NoError(t, err)
 	// Wall-clock wait: the canceled worker must finish its SQLite transition before event count is checked.
@@ -213,7 +214,7 @@ func TestGoalEnqueueFrozen(t *testing.T) {
 	registerGoalReviewPi(t, server.configWatcher.Config())
 	repo := testutil.NewGitRepo(t)
 	goalArtifacts(t, repo.Path())
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi"})
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi"})
 	assert.Equal(t, storage.JobTypeGoalReview, job.JobType)
 	assert.Zero(t, job.CommitIDValue())
 	snapshot, err := goalreview.ParseSnapshot(job.Prompt)
@@ -239,7 +240,7 @@ func TestGoalEnqueueAcceptsAndPreservesOversizedArtifactPrompt(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"),
 		[]byte("review_agent = \"pi\"\ndefault_max_prompt_size = 204800\n"), 0o600))
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", Agent: "pi"})
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", Agent: "pi"})
 	stored, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	snapshot, err := goalreview.ParseSnapshot(stored.Prompt)
@@ -287,7 +288,7 @@ func TestGoalWorkerAcceptsOversizedFrozenPrompt(t *testing.T) {
 func TestGoalEnqueueRejectsUnsafeInputs(t *testing.T) {
 	server, _, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
-	for _, req := range []EnqueueRequest{
+	for _, req := range []daemonapi.EnqueueRequest{
 		{RepoPath: repo.Path(), ReviewType: "goal", Agent: "test", CustomPrompt: "override"},
 		{RepoPath: repo.Path(), ReviewType: "goal", Agent: "test", Agentic: true},
 		{RepoPath: repo.Path(), ReviewType: "goal", Agent: "test", GitRef: "HEAD"},

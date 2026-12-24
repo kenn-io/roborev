@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -44,14 +45,14 @@ synthesis_agent = "test"
 
 // enqueuePanelViaHTTP posts an enqueue request that selects a panel and decodes
 // the PanelEnqueueResponse, asserting a 201.
-func enqueuePanelViaHTTP(t *testing.T, server *Server, body EnqueueRequest) PanelEnqueueResponse {
+func enqueuePanelViaHTTP(t *testing.T, server *Server, body daemonapi.EnqueueRequest) daemonapi.PanelEnqueueResponse {
 	t.Helper()
 
 	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", body))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
-	var resp PanelEnqueueResponse
+	var resp daemonapi.PanelEnqueueResponse
 	testutil.DecodeJSON(t, w, &resp)
 	require.NotNil(t, resp.ReviewJob, "panel response must embed the synthesis job")
 	return resp
@@ -83,7 +84,7 @@ func TestEnqueuePanelFanout(t *testing.T) {
 	repo.WriteFile(".roborev.toml", panelTOML)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -135,7 +136,7 @@ func TestEnqueuePanelRunBroadcastsAndLogsSynthesisJob(t *testing.T) {
 	subID, eventCh := server.broadcaster.Subscribe("")
 	defer server.broadcaster.Unsubscribe(subID)
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -153,7 +154,7 @@ func TestEnqueuePanelRunBroadcastsAndLogsSynthesisJob(t *testing.T) {
 	}
 
 	require.NotNil(t, server.activityLog)
-	var enqueuedEntry *ActivityEntry
+	var enqueuedEntry *daemonapi.ActivityEntry
 	wantJobID := strconv.FormatInt(resp.ID, 10)
 	for _, entry := range server.activityLog.Recent() {
 		if entry.Event == "job.enqueued" && entry.Details["job_id"] == wantJobID {
@@ -196,7 +197,7 @@ trigger_paths = ["migrations/**"]
 	base := repo.CommitFile("base.txt", "base", "base")
 	sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);\n", "feat: add migration")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   sha,
 		Agent:    "test",
@@ -212,7 +213,7 @@ trigger_paths = ["migrations/**"]
 		"default panel enqueue should preserve auto-design follow-up coverage")
 	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 	ref := base + ".." + sha
-	enqueuePanelViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: ref, Agent: "test"})
+	enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: ref, Agent: "test"})
 	var count int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE git_ref=? AND source='auto_design' AND job_type='range' AND status='queued'`, ref).Scan(&count))
 	assert.Equal(1, count)
@@ -229,7 +230,7 @@ func TestEnqueuePanelDoesNotDuplicateAutoDesignWhenPanelHasDesignMember(t *testi
 	repo.CommitFile("base.txt", "base", "base")
 	sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);\n", "feat: add migration")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   sha,
 		Agent:    "test",
@@ -280,7 +281,7 @@ trigger_paths = ["migrations/**"]
 	repo.CommitFile("base.txt", "base", "base")
 	sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);\n", "feat: add migration")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   sha,
 		Agent:    "test",
@@ -305,7 +306,7 @@ func TestEnqueuePanelFreezesSHA(t *testing.T) {
 	repo.WriteFile(".roborev.toml", panelTOML)
 	sha := repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -335,7 +336,7 @@ func TestEnqueuePanelPreservesTarget(t *testing.T) {
 		repo.CommitFile("a.txt", "a", "add a")
 
 		diff := "diff --git a/x b/x\n+change\n"
-		resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+		resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 			RepoPath:    repo.Path(),
 			GitRef:      "dirty",
 			Agent:       "test",
@@ -364,7 +365,7 @@ func TestEnqueuePanelPreservesTarget(t *testing.T) {
 		repo.WriteFile(".roborev.toml", panelTOML)
 		repo.CommitFile("a.txt", "a", "add a")
 
-		resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+		resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 			RepoPath: repo.Path(),
 			GitRef:   "HEAD",
 			Agent:    "test",
@@ -412,7 +413,7 @@ synthesis_agent = "test"
 		repo.WriteFile(".roborev.toml", twoPanels)
 		repo.CommitFile("a.txt", "a", "add a")
 
-		resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+		resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 			RepoPath: repo.Path(),
 			GitRef:   "HEAD",
 			Agent:    "test",
@@ -449,7 +450,7 @@ synthesis_agent = "test"
 		repo.WriteFile(".roborev.toml", twoPanels)
 		repo.CommitFile("a.txt", "a", "add a")
 
-		resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+		resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 			RepoPath: repo.Path(),
 			GitRef:   "HEAD",
 			Agent:    "test",
@@ -467,7 +468,7 @@ synthesis_agent = "test"
 		repo := testutil.NewGitRepo(t)
 		repo.CommitFile("a.txt", "a", "add a")
 
-		job := enqueueViaHTTP(t, server, EnqueueRequest{
+		job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 			RepoPath: repo.Path(),
 			GitRef:   "HEAD",
 			Agent:    "test",
@@ -488,7 +489,7 @@ func TestEnqueuePanelWhenDefaultAgentUnavailable(t *testing.T) {
 	repo.WriteFile(".roborev.toml", panelTOML)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "nonexistent-xyz",
@@ -497,7 +498,7 @@ func TestEnqueuePanelWhenDefaultAgentUnavailable(t *testing.T) {
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.NotEqual(http.StatusServiceUnavailable, w.Code)
 
-	var resp PanelEnqueueResponse
+	var resp daemonapi.PanelEnqueueResponse
 	testutil.DecodeJSON(t, w, &resp)
 	require.NotNil(t, resp.ReviewJob)
 	members, err := db.GetPanelMembers(resp.PanelRunUUID)
@@ -571,7 +572,7 @@ synthesis_agent = "test"
 `)
 			repo.CommitFile("a.txt", "a", "add a")
 
-			resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+			resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 				RepoPath: repo.Path(),
 				GitRef:   "HEAD",
 				Agent:    "test",
@@ -612,7 +613,7 @@ synthesis_backup_agent = "acp.owl"
 `)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test",
 	})
 	synth, err := db.GetSynthesisJob(resp.PanelRunUUID)
@@ -620,7 +621,7 @@ synthesis_backup_agent = "acp.owl"
 	assert.Equal(t, "acp.goose", synth.Agent)
 	assert.Equal(t, "acp.owl", synth.BackupAgent)
 
-	single := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	single := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "acp.goose", Panel: config.PanelNone,
 	})
 	assert.Equal(t, "acp.goose", single.Agent)
@@ -637,7 +638,7 @@ command = "goose-canonical-acp"
 `)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "goose", Panel: config.PanelNone,
 	}))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -673,7 +674,7 @@ members = ["only"]
 `)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test",
 	})
 	synth, err := db.GetSynthesisJob(resp.PanelRunUUID)
@@ -705,7 +706,7 @@ members = ["only"]
 synthesis_agent = "test"
 `)
 			repo.CommitFile("a.txt", "a", "add a")
-			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test"}))
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test"}))
 			assert.Equal(t, tt.status, w.Code, w.Body.String())
 			if tt.status == http.StatusServiceUnavailable {
 				assert.Contains(t, w.Body.String(), `panel member \"only\":`)
@@ -749,7 +750,7 @@ synthesis_agent = "test"
 	repo.WriteFile(".roborev.toml", panelWithOmittedAgent)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Model:    "top-level-model",
@@ -791,7 +792,7 @@ synthesis_backup_model = "opus"
 	repo.WriteFile(".roborev.toml", backupPanel)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -835,7 +836,7 @@ Start each problem with "Label: just fix" or "Label: needs the user".
 	repo.WriteFile(".roborev.toml", instructionsPanel)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -879,7 +880,7 @@ synthesis_backup_model = "opus"
 	repo.WriteFile(".roborev.toml", soloBackup)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -909,7 +910,7 @@ func TestEnqueuePanelUndefinedIsHardError(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -928,11 +929,11 @@ func TestEnqueuePanelUndefinedIsHardError(t *testing.T) {
 func TestEnqueueSkipsConfiguredPanel(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		req      EnqueueRequest
+		req      daemonapi.EnqueueRequest
 		wantType string
 	}{
-		{"panel none forces single", EnqueueRequest{GitRef: "HEAD", Agent: "test", Panel: "none"}, storage.JobTypeReview},
-		{"stored prompt", EnqueueRequest{GitRef: "prompt", Agent: "test", JobType: storage.JobTypeTask, CustomPrompt: "Summarize the recent changes."}, storage.JobTypeTask},
+		{"panel none forces single", daemonapi.EnqueueRequest{GitRef: "HEAD", Agent: "test", Panel: "none"}, storage.JobTypeReview},
+		{"stored prompt", daemonapi.EnqueueRequest{GitRef: "prompt", Agent: "test", JobType: storage.JobTypeTask, CustomPrompt: "Summarize the recent changes."}, storage.JobTypeTask},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -986,7 +987,7 @@ synthesis_agent = "test"
 	repo.WriteFile(".roborev.toml", defaultOnly)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
@@ -1015,7 +1016,7 @@ trigger_paths = ["migrations/**"]
 	repo.CommitFile("base.txt", "base", "base")
 	sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);\n", "feat: add migration")
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   sha,
 		Agent:    "test",
@@ -1062,7 +1063,7 @@ synthesis_agent = "test"
 `)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",

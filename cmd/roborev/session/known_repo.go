@@ -10,7 +10,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -18,7 +18,7 @@ import (
 var ErrRepoNotFound = errors.New("repository not found")
 
 // ResolveKnownRepo returns the root of the registered repository that path names.
-func ResolveKnownRepo(cmd *cobra.Command, ep daemon.DaemonEndpoint, path string) (string, error) {
+func ResolveKnownRepo(cmd *cobra.Command, ep daemonapi.DaemonEndpoint, path string) (string, error) {
 	root, err := repopath.Filter(cmd.Context(), path, func(ctx context.Context, path string) (*generated.Repo, error) {
 		return RegisteredRepo(ctx, ep, path)
 	})
@@ -29,7 +29,7 @@ func ResolveKnownRepo(cmd *cobra.Command, ep daemon.DaemonEndpoint, path string)
 }
 
 // RegisteredRepo returns the repository the daemon has for path, or nil when it has none.
-func RegisteredRepo(ctx context.Context, ep daemon.DaemonEndpoint, path string) (*generated.Repo, error) {
+func RegisteredRepo(ctx context.Context, ep daemonapi.DaemonEndpoint, path string) (*generated.Repo, error) {
 	resp, err := ep.APIClient(0).GetRepo(ctx, &generated.GetRepoRequestOptions{}, roborevclient.WithQuery(url.Values{
 		"identifier": {path}, "by_path": {"true"}, "omit_stats": {"true"},
 	}))

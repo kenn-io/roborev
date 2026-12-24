@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -37,7 +38,7 @@ func TestRerunRefreshesBudgetSpend(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost,
-		"/api/job/rerun", RerunJobRequest{JobID: job.ID}))
+		"/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	spend, err := tc.DB.GetBudgetSpend(now)
 	require.NoError(t, err)

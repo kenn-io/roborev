@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -71,7 +71,7 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 			clitest.StubServiceRecovery(t)
 			var progress bytes.Buffer
 			cli.LifecycleOut, cli.Verbose = &progress, false
-			original := &daemon.RuntimeInfo{PID: os.Getpid(), Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
+			original := &daemonapi.RuntimeInfo{PID: os.Getpid(), Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
 			if tc.skipVersionCheck {
 				t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "1")
 				original.Version = "v-old"
@@ -97,7 +97,7 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 			}
 			oldProbe := lifecycle.ProbeDaemonForEnsure
 			t.Cleanup(func() { lifecycle.ProbeDaemonForEnsure = oldProbe })
-			lifecycle.ProbeDaemonForEnsure = func(ep daemon.DaemonEndpoint, _ time.Duration) (*daemon.PingInfo, error) {
+			lifecycle.ProbeDaemonForEnsure = func(ep daemonapi.DaemonEndpoint, _ time.Duration) (*daemonapi.PingInfo, error) {
 				assert.Equal(t, original.Endpoint(), ep)
 				if tc.reprobeFails {
 					return nil, errors.New("repeat probe failed")
@@ -106,11 +106,11 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 				if tc.recheckCurrent {
 					liveVersion = version.Version
 				}
-				return &daemon.PingInfo{Version: liveVersion}, nil
+				return &daemonapi.PingInfo{Version: liveVersion}, nil
 			}
 			current := original
 			if strings.HasPrefix(tc.outcome, "replacement") {
-				current = &daemon.RuntimeInfo{PID: 5678, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
+				current = &daemonapi.RuntimeInfo{PID: 5678, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
 				if tc.outcome == "replacement current" {
 					current.Version = version.Version
 				}
@@ -160,7 +160,7 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 				}
 				return owner(pid), nil
 			}
-			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 				if !started && (tc.probeErr != nil && !tc.queueCommand && !tc.recheckCurrent || tc.failDiscovery || tc.outcome == "vanished owned") || started && tc.outcome == "readiness failure" {
 					return nil, os.ErrNotExist
 				}
@@ -175,7 +175,7 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 			}
 			stops, starts, detached := 0, 0, 0
 			lifecycle.StartDaemonForEnsure = func() error { detached++; return nil }
-			lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+			lifecycle.DrainManagedDaemon = func(info *daemonapi.RuntimeInfo) error {
 				stops++
 				if tc.queueCommand {
 					events = append(events, "drain")
@@ -190,7 +190,7 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 				assert.Equal(t, "fixture.service", unit)
 				starts++
 				started = true
-				current = &daemon.RuntimeInfo{PID: 9012, Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
+				current = &daemonapi.RuntimeInfo{PID: 9012, Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
 				if tc.outcome == "start failure" {
 					return errors.New("start rejected")
 				}
@@ -270,16 +270,16 @@ func TestRecoverDaemonLeavesUnrelatedWrapperChildUnmanaged(t *testing.T) {
 			clitest.StubServiceRecovery(t)
 			var progress bytes.Buffer
 			cli.LifecycleOut, cli.Verbose = &progress, false
-			original := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
+			original := &daemonapi.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
 			oldList := lifecycle.ListAllRuntimes
 			t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
-			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{original}, nil }
+			lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) { return []*daemonapi.RuntimeInfo{original}, nil }
 			oldProbe := lifecycle.ProbeDaemonForEnsure
 			t.Cleanup(func() { lifecycle.ProbeDaemonForEnsure = oldProbe })
-			lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
-				return &daemon.PingInfo{Version: "v-old"}, nil
+			lifecycle.ProbeDaemonForEnsure = func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error) {
+				return &daemonapi.PingInfo{Version: "v-old"}, nil
 			}
-			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 				if tc.probeErr != nil {
 					return nil, os.ErrNotExist
 				}
@@ -290,7 +290,7 @@ func TestRecoverDaemonLeavesUnrelatedWrapperChildUnmanaged(t *testing.T) {
 				return &lifecycle.DaemonService{Unit: tc.unit, MainPID: 9999, Executable: "/proc/self/exe", ServiceType: "notify"}, nil
 			}
 			var drained []int
-			lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+			lifecycle.DrainManagedDaemon = func(info *daemonapi.RuntimeInfo) error {
 				drained = append(drained, info.PID)
 				return nil
 			}
@@ -330,7 +330,7 @@ func TestRecoverDaemonWaitsForVanishedOwner(t *testing.T) {
 					}
 					return nil, nil
 				}
-				original := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
+				original := &daemonapi.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
 				started := time.Now()
 				lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 					if pid == original.PID {
@@ -339,17 +339,17 @@ func TestRecoverDaemonWaitsForVanishedOwner(t *testing.T) {
 					assert.Equal(t, 5678, pid)
 					return &lifecycle.DaemonService{Unit: "fixture.service", MainPID: pid, Executable: "/proc/self/exe", ServiceType: "notify"}, nil
 				}
-				lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+				lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 					// Model the user manager's RestartSec gap after the old PID exits.
 					if !tc.replacementAppears || time.Since(started) < time.Second {
 						return nil, os.ErrNotExist
 					}
-					return &daemon.RuntimeInfo{PID: 5678, Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}, nil
+					return &daemonapi.RuntimeInfo{PID: 5678, Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}, nil
 				}
 				detached, starts, drains := 0, 0, 0
 				lifecycle.StartDaemonForEnsure = func() error { detached++; return nil }
 				lifecycle.StartDaemonService = func(context.Context, string) error { starts++; return nil }
-				lifecycle.DrainManagedDaemon = func(*daemon.RuntimeInfo) error { drains++; return nil }
+				lifecycle.DrainManagedDaemon = func(*daemonapi.RuntimeInfo) error { drains++; return nil }
 				err := lifecycle.RecoverDaemon(original, os.ErrNotExist, tc.outsideService)
 				if tc.managerUnavailable || tc.outsideService {
 					require.NoError(t, err)
@@ -377,15 +377,15 @@ func TestManagedRecoveryBlocksCompetingColdStart(t *testing.T) {
 		clitest.StubServiceRecovery(t)
 		var progress bytes.Buffer
 		cli.LifecycleOut, cli.Verbose = &progress, false
-		old := &daemon.RuntimeInfo{PID: os.Getpid(), Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
-		var current atomic.Pointer[daemon.RuntimeInfo]
+		old := &daemonapi.RuntimeInfo{PID: os.Getpid(), Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
+		var current atomic.Pointer[daemonapi.RuntimeInfo]
 		current.Store(old)
 		drained, resume := make(chan struct{}), make(chan struct{})
 		finishDrain := make(chan struct{})
 		lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 			return &lifecycle.DaemonService{Unit: "fixture.service", Executable: "/proc/self/exe", MainPID: pid, ServiceType: "notify"}, nil
 		}
-		lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+		lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 			if current.Load() == nil {
 				return nil, os.ErrNotExist
 			}
@@ -393,7 +393,7 @@ func TestManagedRecoveryBlocksCompetingColdStart(t *testing.T) {
 		}
 		lifecycle.ServiceMainPID = func(context.Context, string) (int, error) { return current.Load().PID, nil }
 		drains := 0
-		lifecycle.DrainManagedDaemon = func(*daemon.RuntimeInfo) error {
+		lifecycle.DrainManagedDaemon = func(*daemonapi.RuntimeInfo) error {
 			drains++
 			current.Store(nil)
 			close(drained)
@@ -404,7 +404,7 @@ func TestManagedRecoveryBlocksCompetingColdStart(t *testing.T) {
 		lifecycle.StartDaemonService = func(ctx context.Context, _ string) error {
 			assert.NoError(t, ctx.Err(), "startup gets a fresh budget after draining") //nolint:testifylint // Keep running so the goroutine sends its recovery result.
 			<-resume
-			current.Store(&daemon.RuntimeInfo{PID: 5678, Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"})
+			current.Store(&daemonapi.RuntimeInfo{PID: 5678, Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"})
 			return nil
 		}
 		detached := 0
@@ -446,16 +446,16 @@ func TestEnsureDaemonReadsOwnershipBeforeProbe(t *testing.T) {
 		t.Cleanup(func() { lifecycle.RunSystemctl = oldRun })
 		// The user manager answers, so only the earlier cgroup read can rule out a service.
 		lifecycle.RunSystemctl = func(context.Context, ...string) ([]byte, error) { return nil, nil }
-		discovered := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
-		lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return discovered, nil }
-		lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+		discovered := &daemonapi.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
+		lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return discovered, nil }
+		lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) { return nil, os.ErrNotExist }
 		var events []string
 		lifecycle.DaemonCgroupUnit = func(pid int) (string, error) {
 			assert.Equal(t, discovered.PID, pid)
 			events = append(events, "cgroup")
 			return "", nil
 		}
-		lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+		lifecycle.ProbeDaemonForEnsure = func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error) {
 			events = append(events, "probe")
 			return nil, errors.New("daemon exited")
 		}
@@ -477,7 +477,7 @@ func TestRecoverDaemonKeepsUnreplaceableServiceWithoutLock(t *testing.T) {
 	clitest.StubServiceRecovery(t)
 	var progress bytes.Buffer
 	cli.LifecycleOut = &progress
-	release, err := daemon.RuntimeStore().AcquireStartLock(t.Context())
+	release, err := daemonapi.RuntimeStore().AcquireStartLock(t.Context())
 	require.NoError(t, err)
 	defer release()
 	foreign := filepath.Join(t.TempDir(), "roborev")
@@ -486,7 +486,9 @@ func TestRecoverDaemonKeepsUnreplaceableServiceWithoutLock(t *testing.T) {
 		return &lifecycle.DaemonService{Unit: "fixture.service", Executable: foreign, MainPID: pid, ServiceType: "notify"}, nil
 	}
 	done := make(chan error, 1)
-	go func() { done <- lifecycle.RecoverDaemon(&daemon.RuntimeInfo{PID: 1234, Version: "v-old"}, nil, false) }()
+	go func() {
+		done <- lifecycle.RecoverDaemon(&daemonapi.RuntimeInfo{PID: 1234, Version: "v-old"}, nil, false)
+	}()
 	// Wall clock: a regression blocks on the start lock file, which synctest cannot observe.
 	select {
 	case err := <-done:
@@ -522,8 +524,8 @@ func TestTakeOverFollowsSharedUnitRule(t *testing.T) {
 				}
 				oldList := lifecycle.ListAllRuntimes
 				t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
-				lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-					return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil
+				lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
+					return []*daemonapi.RuntimeInfo{{PID: os.Getppid()}}, nil
 				}
 				lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 					if pid == os.Getpid() {
@@ -532,7 +534,7 @@ func TestTakeOverFollowsSharedUnitRule(t *testing.T) {
 					return tc.holder, nil
 				}
 				drained := false
-				lifecycle.DrainManagedDaemon = func(*daemon.RuntimeInfo) error {
+				lifecycle.DrainManagedDaemon = func(*daemonapi.RuntimeInfo) error {
 					drained = true
 					return nil
 				}

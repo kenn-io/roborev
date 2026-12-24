@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
@@ -512,7 +513,7 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 
 	response := serveHuma(t, server, http.MethodGet, "/api/sync/status", nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var result SyncStatusOutput
+	var result daemonapi.SyncStatusOutput
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result.Body))
 	assert := assert.New(t)
 	assert.True(result.Body.Enabled)
@@ -522,7 +523,7 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	assert.Equal("test-machine", result.Body.MachineName)
 	require.NotNil(t, result.Body.MachineID)
 	assert.Equal(machineID, *result.Body.MachineID)
-	assert.Equal(SyncPendingCounts{Jobs: 1, Reviews: 1, Comments: 2}, result.Body.PendingPush)
+	assert.Equal(daemonapi.SyncPendingCounts{Jobs: 1, Reviews: 1, Comments: 2}, result.Body.PendingPush)
 	assert.Equal(1000, result.Body.PendingLimit)
 	assert.False(result.Body.PendingIncomplete)
 	assert.Equal([]string{"sync.enabled is true but sync.postgres_url is not set"}, result.Body.Warnings)

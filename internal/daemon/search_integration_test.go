@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kit/embedconfig"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/searchdoc"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
@@ -220,7 +221,7 @@ func TestSearchIntegrationLocalReviewResponseRevisionAndModelCutover(t *testing.
 	} {
 		result := executeSearch(t.Context(), server, url.Values{"q": {testCase.query}, "mode": {testCase.mode}})
 		require.Equal(t, http.StatusOK, result.Code, result.Body.String())
-		var decoded SearchResponse
+		var decoded daemonapi.SearchResponse
 		require.NoError(t, json.Unmarshal(result.Body.Bytes(), &decoded))
 		require.NotEmpty(t, decoded.Hits)
 		assert.Equal(t, reviewUUID, decoded.Hits[0].ReviewUUID)

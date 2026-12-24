@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -170,13 +170,13 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/api/comment" {
-					var req daemon.AddCommentRequest
+					var req daemonapi.AddCommentRequest
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 					comments = append(comments, req.Comment)
 					w.WriteHeader(http.StatusCreated)
 					return
 				}
-				if r.URL.Path == daemon.TelemetryEventsPath {
+				if r.URL.Path == daemonapi.TelemetryEventsPath {
 					body, _ := io.ReadAll(r.Body)
 					bodies <- string(body)
 					w.WriteHeader(http.StatusAccepted)
@@ -330,7 +330,7 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusOK} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
-			var queued atomic.Pointer[daemon.EnqueueRequest]
+			var queued atomic.Pointer[daemonapi.EnqueueRequest]
 			ts, state := clitest.NewMockServer(t, clitest.MockServerOpts{
 				ReviewOutput: "Remove duplicate code",
 				OnJobs: func(w http.ResponseWriter, r *http.Request) {
@@ -341,7 +341,7 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 					}
 				},
 				OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
-					var req daemon.EnqueueRequest
+					var req daemonapi.EnqueueRequest
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 					queued.Store(&req)
 					if status == http.StatusOK {
@@ -351,11 +351,11 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 					http.Error(w, "review rejected", status)
 				},
 			})
-			var comment atomic.Pointer[daemon.AddCommentRequest]
+			var comment atomic.Pointer[daemonapi.AddCommentRequest]
 			handler := ts.Config.Handler
 			ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/comment" {
-					var req daemon.AddCommentRequest
+					var req daemonapi.AddCommentRequest
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 					comment.Store(&req)
 				}

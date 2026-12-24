@@ -22,7 +22,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agenthook"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/mcpconfig"
 	"go.kenn.io/roborev/internal/skills"
 )
@@ -319,11 +319,11 @@ func TestDoctorReportsDaemonStartedDuringMCPCheck(t *testing.T) {
 	require.NoError(t, err)
 	marker := filepath.Join(t.TempDir(), "mcp-probe")
 	t.Setenv("ROBOREV_TEST_MCP_MARKER", marker)
-	env := loadDoctorEnv(t.Context(), "", fakeDoctorDaemon{pingFn: func() (*daemon.PingInfo, error) {
+	env := loadDoctorEnv(t.Context(), "", fakeDoctorDaemon{pingFn: func() (*daemonapi.PingInfo, error) {
 		if _, err := os.Stat(marker); err != nil {
 			return nil, errors.New("connection refused")
 		}
-		return &daemon.PingInfo{PID: 123}, nil
+		return &daemonapi.PingInfo{PID: 123}, nil
 	}})
 	require.NotEmpty(t, env.agentReach)
 	assert.Equal(t, "agents.reach.codex", env.agentReach[0].ID)

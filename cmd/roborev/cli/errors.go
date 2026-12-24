@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/kit/cliargs"
 	"go.kenn.io/kit/cliflag"
 
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func helpHint(cmd *cobra.Command) string {
@@ -192,7 +192,7 @@ func RenderError(cmd *cobra.Command, args []string, err error) int {
 		return code
 	}
 	quiet := BoolFlag(cmd, args, "quiet")
-	if quiet || (hint == helpHint(cmd) && errors.Is(err, daemon.ErrDaemonAccessDenied)) {
+	if quiet || (hint == helpHint(cmd) && errors.Is(err, daemonapi.ErrDaemonAccessDenied)) {
 		hint = ""
 	}
 	if BoolFlag(cmd, args, "json") {

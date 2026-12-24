@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -42,7 +43,7 @@ func TestHumaExportCICosts(t *testing.T) {
 	rr := serveHuma(t, srv, http.MethodGet,
 		"/api/export/ci-costs?since=2026-08-01&until=2026-08-03&limit=1", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var doc ExportCICostDocument
+	var doc daemonapi.ExportCICostDocument
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &doc))
 	assert.Equal(t, 1, doc.SchemaVersion)
 	assert.Equal(t, "roborev", doc.Tool)
@@ -84,7 +85,7 @@ func TestHumaExportCICostsLegacy(t *testing.T) {
 
 	rr := serveHuma(t, srv, http.MethodGet, "/api/export/ci-costs?legacy=true", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var doc ExportCICostDocument
+	var doc daemonapi.ExportCICostDocument
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &doc))
 	assert.True(t, doc.Legacy)
 	require.Len(t, doc.Jobs, 2)
@@ -123,7 +124,7 @@ func TestHumaExportCICostsValidation(t *testing.T) {
 
 	regular := serveHuma(t, srv, http.MethodGet, "/api/export/ci-costs?limit=1", nil)
 	require.Equal(t, http.StatusOK, regular.Code, regular.Body.String())
-	var doc ExportCICostDocument
+	var doc daemonapi.ExportCICostDocument
 	require.NoError(t, json.Unmarshal(regular.Body.Bytes(), &doc))
 	require.NotNil(t, doc.NextCursor)
 	rr = serveHuma(t, srv, http.MethodGet,
@@ -144,7 +145,7 @@ func TestHumaExportCICostsCursorPreservesSince(t *testing.T) {
 	rr := serveHuma(t, srv, http.MethodGet,
 		"/api/export/ci-costs?since=2026-08-01&limit=1", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var first ExportCICostDocument
+	var first daemonapi.ExportCICostDocument
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &first))
 	require.Len(t, first.Jobs, 1)
 	assert.Equal(t, *firstJob.UUID, first.Jobs[0].JobUUID)
@@ -158,7 +159,7 @@ func TestHumaExportCICostsCursorPreservesSince(t *testing.T) {
 	rr = serveHuma(t, srv, http.MethodGet,
 		"/api/export/ci-costs?cursor="+url.QueryEscape(*first.NextCursor), nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var resumed ExportCICostDocument
+	var resumed daemonapi.ExportCICostDocument
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resumed))
 	require.NotNil(t, resumed.Window.Since)
 	assert.Equal(t, "2026-08-01T00:00:00Z", *resumed.Window.Since)

@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/requestsigning"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -185,14 +186,14 @@ func TestRemoteProductionClientBehindHTTPSPrefix(t *testing.T) {
 	caFile := filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), fmt.Appendf(nil, "[remote_client]\nexternal_url='%s'\nkey_id='%s'\nsecret_file='%s'\nca_file='%s'\n", cfg.ExternalURL, key.ID, cfg.Keys[0].SecretFile, caFile), 0o600))
-	ep, err := ParseEndpoint(server.URL + "/history")
+	ep, err := daemonapi.ParseEndpoint(server.URL + "/history")
 	require.NoError(t, err)
 	api := ep.APIClient(time.Second)
 	resp, err := api.ListJobsRaw(t.Context(), nil)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, 200, resp.StatusCode)
-	_, err = ProbeDaemon(ep, time.Second)
+	_, err = daemonapi.ProbeDaemon(ep, time.Second)
 	require.NoError(t, err)
 	resp, err = api.EnqueueJobRaw(t.Context(), nil, roborevclient.WithBody([]byte(`{}`)))
 	require.NoError(t, err)
@@ -240,8 +241,8 @@ func TestRemoteStreamReconnectAndRepositoryFilter(t *testing.T) {
 			done := make(chan struct{})
 			go func() { handler.ServeHTTP(out, r); close(done) }()
 			synctest.Wait()
-			s.broadcaster.Broadcast(Event{Type: "job.done", JobID: other.ID, Repo: denied.RootPath, Findings: "denied-content"})
-			s.broadcaster.Broadcast(Event{Type: "job.done", JobID: job.ID, Repo: allowed.RootPath, Findings: "allowed-content"})
+			s.broadcaster.Broadcast(daemonapi.Event{Type: "job.done", JobID: other.ID, Repo: denied.RootPath, Findings: "denied-content"})
+			s.broadcaster.Broadcast(daemonapi.Event{Type: "job.done", JobID: job.ID, Repo: allowed.RootPath, Findings: "allowed-content"})
 			synctest.Wait()
 			cancel()
 			<-done
@@ -284,9 +285,9 @@ func TestRemoteStreamKeepsPendingUpdate(t *testing.T) {
 				request := remoteRequest(t, key, "/api/stream/events").WithContext(ctx)
 				go func() { handler.ServeHTTP(out, request); close(done) }()
 				synctest.Wait()
-				s.broadcaster.Broadcast(Event{Type: "review.completed", JobID: job.ID})
+				s.broadcaster.Broadcast(daemonapi.Event{Type: "review.completed", JobID: job.ID})
 				<-out.started
-				s.broadcaster.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: allowed.ID, JobID: job.ID, Repo: allowed.RootPath})
+				s.broadcaster.Broadcast(daemonapi.Event{Type: "review.updated", StreamOnly: true, RepoID: allowed.ID, JobID: job.ID, Repo: allowed.RootPath})
 				if mode == "deleted" {
 					require.NoError(t, s.db.DeleteRepo(allowed.ID, true))
 				} else {
@@ -298,7 +299,7 @@ func TestRemoteStreamKeepsPendingUpdate(t *testing.T) {
 					} else {
 						other, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: denied.ID, GitRef: "task", Agent: "test"})
 						require.NoError(t, err)
-						s.broadcaster.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: denied.ID, JobID: other.ID, Repo: denied.RootPath})
+						s.broadcaster.Broadcast(daemonapi.Event{Type: "review.updated", StreamOnly: true, RepoID: denied.ID, JobID: other.ID, Repo: denied.RootPath})
 					}
 				}
 				close(out.release)

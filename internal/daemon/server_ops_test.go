@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -141,9 +142,9 @@ func TestHandleRemap(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("remap updates job", func(t *testing.T) {
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: repoDir,
-			Mappings: []RemapMapping{
+			Mappings: []daemonapi.RemapMapping{
 				{
 					OldSHA:    "oldsha111",
 					NewSHA:    "newsha222",
@@ -166,9 +167,9 @@ func TestHandleRemap(t *testing.T) {
 	})
 
 	t.Run("remap with non-git path returns 400", func(t *testing.T) {
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: "/nonexistent/repo",
-			Mappings: []RemapMapping{
+			Mappings: []daemonapi.RemapMapping{
 				{OldSHA: "a", NewSHA: "b", PatchID: "c", Author: "x", Subject: "y", Timestamp: time.Now().Format(time.RFC3339)},
 			},
 		}
@@ -186,9 +187,9 @@ func TestHandleRemap(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)
 
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: unregistered,
-			Mappings: []RemapMapping{
+			Mappings: []daemonapi.RemapMapping{
 				{OldSHA: "a", NewSHA: "b", PatchID: "c", Author: "x", Subject: "y", Timestamp: time.Now().Format(time.RFC3339)},
 			},
 		}
@@ -198,9 +199,9 @@ func TestHandleRemap(t *testing.T) {
 	})
 
 	t.Run("remap with invalid timestamp returns 400", func(t *testing.T) {
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: repoDir,
-			Mappings: []RemapMapping{
+			Mappings: []daemonapi.RemapMapping{
 				{
 					OldSHA:    "oldsha111",
 					NewSHA:    "newsha333",
@@ -217,9 +218,9 @@ func TestHandleRemap(t *testing.T) {
 	})
 
 	t.Run("remap with empty repo_path returns 400", func(t *testing.T) {
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: "",
-			Mappings: []RemapMapping{
+			Mappings: []daemonapi.RemapMapping{
 				{
 					OldSHA:    "a",
 					NewSHA:    "b",
@@ -236,15 +237,15 @@ func TestHandleRemap(t *testing.T) {
 	})
 
 	t.Run("remap rejects too many mappings", func(t *testing.T) {
-		mappings := make([]RemapMapping, 1001)
+		mappings := make([]daemonapi.RemapMapping, 1001)
 		for i := range mappings {
-			mappings[i] = RemapMapping{
+			mappings[i] = daemonapi.RemapMapping{
 				OldSHA: "a", NewSHA: "b", PatchID: "c",
 				Author: "x", Subject: "y",
 				Timestamp: time.Now().Format(time.RFC3339),
 			}
 		}
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: repoDir,
 			Mappings: mappings,
 		}
@@ -659,7 +660,7 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 		))
 		assertHandlerStatus(t, w, http.StatusBadRequest)
 
-		var resp ErrorResponse
+		var resp daemonapi.ErrorResponse
 		testutil.DecodeJSON(t, w, &resp)
 		assert.Contains(t, resp.Error, "parent job worktree path is stale or invalid")
 	})

@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -155,7 +156,7 @@ func TestSuppliedPanelKeepsInputsThroughExecutionAndRerun(t *testing.T) {
 			}
 			// Even malformed current policy must not change the frozen rerun.
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("invalid TOML ["), 0o600))
-			rerun, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: panel.ID}})
+			rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: panel.ID}})
 			require.NoError(t, err)
 			panel.PanelRunUUID = *rerun.Body.RunUUID
 			panel.ID = rerun.Body.JobID
@@ -337,7 +338,7 @@ func TestSuppliedPanelRestoresPrimaryAgentsAfterFailover(t *testing.T) {
 		"synthesis": map[string]any{"agent": "synthesis-primary", "model": "synthesis-primary-model", "backup_agent": "synthesis-backup", "backup_model": "synthesis-backup-model", "instructions": "Verify the review."},
 	}))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-	var panel PanelEnqueueResponse
+	var panel daemonapi.PanelEnqueueResponse
 	testutil.DecodeJSON(t, w, &panel)
 	for run := range 2 {
 		for _, step := range []struct{ agent, model string }{
@@ -367,7 +368,7 @@ func TestSuppliedPanelRestoresPrimaryAgentsAfterFailover(t *testing.T) {
 		assert.Equal(t, "synthesis-backup", reports[1].Agent)
 		assert.Equal(t, "synthesis-backup-model", reports[1].Model)
 		if run == 0 {
-			rerun, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: panel.ID}})
+			rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: panel.ID}})
 			require.NoError(t, err)
 			panel.ID = rerun.Body.JobID
 		}
@@ -397,7 +398,7 @@ func TestSuppliedPanelRecordsUnavailablePrimarySynthesisModel(t *testing.T) {
 				"synthesis": map[string]any{"agent": primary.name, "model": "primary-model", "backup_agent": backup.name, "backup_model": backupModel, "instructions": "Verify."},
 			}))
 			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-			var panel PanelEnqueueResponse
+			var panel daemonapi.PanelEnqueueResponse
 			testutil.DecodeJSON(t, w, &panel)
 			// Enqueue resolved an available primary; execution now finds its command missing.
 			agent.Register(&unavailableSynthesisCommandAgent{name: primary.name, command: filepath.Join(t.TempDir(), "missing-agent")})
@@ -424,7 +425,7 @@ func TestSuppliedPanelRecordsUnavailablePrimarySynthesisModel(t *testing.T) {
 					assert.Equal(backup.name, reports[0].Agent)
 					assert.Equal(backupModel, reports[0].Model, "history must describe the model used for this call")
 					agent.Register(primary)
-					rerun, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: panel.ID}})
+					rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: panel.ID}})
 					require.NoError(t, err)
 					panel.ID = rerun.Body.JobID
 				} else {
@@ -513,7 +514,7 @@ func TestSuppliedPanelRecordsStrictClaudeSynthesisUsage(t *testing.T) {
 				"synthesis": map[string]any{"agent": "claude-code", "instructions": "Verify the finding.", "tools": map[string]any{"mode": "read-only", "mcp": map[string]any{}}},
 			}))
 			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-			var panel PanelEnqueueResponse
+			var panel daemonapi.PanelEnqueueResponse
 			testutil.DecodeJSON(t, w, &panel)
 			for range 2 {
 				job, err := db.ClaimJob(testWorkerID)

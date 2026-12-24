@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
@@ -256,7 +257,7 @@ func TestGoalWatchWaitsForAutoDiscoveredSpec(t *testing.T) {
 	jobs, err := db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
-	manual, err := server.enqueueGoalReview(t.Context(), EnqueueRequest{RepoPath: repo.Path()})
+	manual, err := server.enqueueGoalReview(t.Context(), daemonapi.EnqueueRequest{RepoPath: repo.Path()})
 	require.NoError(t, err)
 	assert.Equal(t, 400, manual.Status, "manual review still needs a spec")
 	goalArtifacts(t, repo.Path())

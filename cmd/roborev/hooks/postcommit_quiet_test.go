@@ -16,17 +16,17 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/postcommit"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 func TestPostCommitQuietPeriodSchedulesAndFlushes(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 10)
+	requests := make(chan daemonapi.EnqueueRequest, 10)
 	schedules := make(chan struct{ RepoPath, Branch, Head string }, 10)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		w.WriteHeader(http.StatusCreated)
@@ -75,9 +75,9 @@ func TestPostCommitQuietPeriodCountAndPushFlush(t *testing.T) {
 	for _, trigger := range []string{"count", "push"} {
 		t.Run(trigger, func(t *testing.T) {
 			repo, mux := clitest.SetupTestEnvironment(t)
-			requests := make(chan daemon.EnqueueRequest, 10)
+			requests := make(chan daemonapi.EnqueueRequest, 10)
 			mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-				var req daemon.EnqueueRequest
+				var req daemonapi.EnqueueRequest
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 				requests <- req
 				w.WriteHeader(http.StatusCreated)
@@ -126,10 +126,10 @@ func TestPostCommitQuietPeriodScheduleFailureEnqueuesRange(t *testing.T) {
 				oldOut, oldStatus := cli.LifecycleOut, lifecycle.FetchStatusForEnsure
 				t.Cleanup(func() { cli.LifecycleOut, lifecycle.FetchStatusForEnsure = oldOut, oldStatus })
 				cli.LifecycleOut = io.Discard
-				lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
-					return &daemon.PingInfo{OK: true, Service: "roborev", Version: "v-old"}, nil
+				lifecycle.ProbeDaemonForEnsure = func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error) {
+					return &daemonapi.PingInfo{OK: true, Service: "roborev", Version: "v-old"}, nil
 				}
-				lifecycle.FetchStatusForEnsure = func(context.Context, daemon.DaemonEndpoint) (*generated.DaemonStatus, error) {
+				lifecycle.FetchStatusForEnsure = func(context.Context, daemonapi.DaemonEndpoint) (*generated.DaemonStatus, error) {
 					reads++
 					return &generated.DaemonStatus{RunningJobs: 1}, nil
 				}
@@ -158,11 +158,11 @@ func TestPostCommitQuietPeriodScheduleFailureEnqueuesRange(t *testing.T) {
 
 func TestPostCommitQuietFlushReportsUnqueuedRange(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 10)
+	requests := make(chan daemonapi.EnqueueRequest, 10)
 	var fail atomic.Bool
 	fail.Store(true)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if fail.Load() {

@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
 )
@@ -220,7 +221,7 @@ func CleanJobLogs(maxAge time.Duration) int {
 // readNormalizedJobOutput returns the tail of a persisted job log in the same
 // shape as live worker output. This keeps completed-job output available after
 // the daemon restarts without loading an unbounded log into memory.
-func readNormalizedJobOutput(jobID int64, agentName string) ([]OutputLine, error) {
+func readNormalizedJobOutput(jobID int64, agentName string) ([]daemonapi.OutputLine, error) {
 	f, err := os.Open(JobLogPath(jobID))
 	if err != nil {
 		return nil, err
@@ -244,7 +245,7 @@ func readNormalizedJobOutput(jobID int64, agentName string) ([]OutputLine, error
 	}
 
 	normalize := GetNormalizer(agentName)
-	lines := make([]OutputLine, 0)
+	lines := make([]daemonapi.OutputLine, 0)
 	for scanner.Scan() {
 		line := normalize(scanner.Text())
 		if line == nil {
@@ -265,7 +266,7 @@ func readNormalizedJobOutput(jobID int64, agentName string) ([]OutputLine, error
 // truncation is blocked by a filesystem error.
 func readNormalizedJobOutputForAttempt(
 	jobID int64, agentName string, startedAt *time.Time,
-) ([]OutputLine, error) {
+) ([]daemonapi.OutputLine, error) {
 	current, err := JobLogIsCurrentAttempt(jobID, startedAt)
 	if err != nil || !current {
 		return nil, err

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -52,7 +53,7 @@ func TestCanonicalDiscordAgentUsesQuotaCooldownAgent(t *testing.T) {
 		Agent: "synthesis",
 		Error: review.QuotaErrorPrefix + "agent codex quota cooldown active",
 	}
-	event := Event{Agent: "synthesis"}
+	event := daemonapi.Event{Agent: "synthesis"}
 
 	assert.Equal(t, "codex", canonicalDiscordAgent(job, event))
 }
@@ -73,7 +74,7 @@ func TestBuildDiscordCIJobFailedPayloadIncludesContext(t *testing.T) {
 		PanelMemberName: "security-codex",
 	}
 
-	payload := buildDiscordCIJobFailedPayload(Event{}, job)
+	payload := buildDiscordCIJobFailedPayload(daemonapi.Event{}, job)
 
 	if assert.Len(t, payload.Embeds, 1) {
 		embed := payload.Embeds[0]

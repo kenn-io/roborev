@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -36,7 +37,7 @@ func enqueueTrioPanel(t *testing.T, server *Server) (runUUID uuid.UUID, synthID 
 	repo.WriteFile(".roborev.toml", panelTOML)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",

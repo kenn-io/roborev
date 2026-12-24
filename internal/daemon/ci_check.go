@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/proctrack"
 	reviewpkg "go.kenn.io/roborev/internal/review"
@@ -66,7 +67,7 @@ func (wp *WorkerPool) checkSynthesis(ctx context.Context, job *storage.ReviewJob
 		jobLog := newAppendingJobLogWriter(job.ID)
 		defer jobLog.Close()
 		// Persist readable checker output because the job log keeps the synthesis provider.
-		outputWriter := wp.outputBuffers.Writer(job.ID, func(line string) *OutputLine {
+		outputWriter := wp.outputBuffers.Writer(job.ID, func(line string) *daemonapi.OutputLine {
 			normalized := NormalizeCodexOutput(line)
 			if normalized != nil {
 				fmt.Fprintln(jobLog, normalized.Text)
@@ -442,7 +443,7 @@ func ciCheckMisePaths(ctx context.Context, out io.Writer) (roots, bins []string,
 	}
 	var results [][]byte
 	for _, args := range [][]string{{"ls", "--current", "--installed", "--json"}, {"bin-paths"}, {"doctor", "--json"}} {
-		cmd := HiddenCommand(ctx, mise, args...)
+		cmd := daemonapi.HiddenCommand(ctx, mise, args...)
 		// Temporary directory ancestors can contain mise config; select global host tools from /.
 		cmd.Dir = "/"
 		var stderr strings.Builder
@@ -529,7 +530,7 @@ func warmGoModules(ctx context.Context, checkout string, gitEnv []string, out io
 			return nil, fmt.Errorf("checker root %s must be a regular file", name)
 		}
 	}
-	goEnv := HiddenCommand(ctx, "go", "env", "GOROOT", "GOMODCACHE")
+	goEnv := daemonapi.HiddenCommand(ctx, "go", "env", "GOROOT", "GOMODCACHE")
 	// Resolve Go globally without loading checkout or temporary directory ancestor config.
 	goEnv.Dir = "/"
 	var stderr strings.Builder
@@ -547,7 +548,7 @@ func warmGoModules(ctx context.Context, checkout string, gitEnv []string, out io
 	if err := os.MkdirAll(paths[1], 0o755); err != nil {
 		return nil, fmt.Errorf("create checker module cache: %w", err)
 	}
-	warm := HiddenCommand(ctx, filepath.Join(paths[0], "bin", "go"), "mod", "download")
+	warm := daemonapi.HiddenCommand(ctx, filepath.Join(paths[0], "bin", "go"), "mod", "download")
 	warm.Dir = checkout
 	warm.Env = gitEnv
 	if output, err := proctrack.CombinedOutput(ctx, warm); err != nil {

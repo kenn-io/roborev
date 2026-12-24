@@ -22,17 +22,17 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testenv"
 )
 
-func updateTestEndpoint(t *testing.T, handler http.Handler) daemon.DaemonEndpoint {
+func updateTestEndpoint(t *testing.T, handler http.Handler) daemonapi.DaemonEndpoint {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	u, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	return daemon.DaemonEndpoint{Network: "tcp", Address: u.Host}
+	return daemonapi.DaemonEndpoint{Network: "tcp", Address: u.Host}
 }
 
 func TestPrepareUpdateDaemonLegacyPolicies(t *testing.T) {
@@ -224,11 +224,11 @@ func TestRequireUpdatedDaemonVersion(t *testing.T) {
 
 func TestWaitForLegacyDaemonExitRespectsCancellation(t *testing.T) {
 	stubRestartVars(t)
-	lifecycle.RuntimeStale = func(*daemon.RuntimeInfo) bool { return false }
+	lifecycle.RuntimeStale = func(*daemonapi.RuntimeInfo) bool { return false }
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := waitForLegacyDaemonExit(ctx, &daemon.RuntimeInfo{PID: 42})
+	err := waitForLegacyDaemonExit(ctx, &daemonapi.RuntimeInfo{PID: 42})
 
 	require.ErrorIs(t, err, context.Canceled)
 }
@@ -241,16 +241,16 @@ func TestRestartAndVerifyUpdatedDaemonStartsAndChecksVersion(t *testing.T) {
 		started = true
 		return lifecycle.DaemonLaunch{}, nil
 	}
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		if !started {
 			return nil, errors.New("old daemon exited")
 		}
-		return &daemon.RuntimeInfo{PID: 200, Version: "v0.65.0"}, nil
+		return &daemonapi.RuntimeInfo{PID: 200, Version: "v0.65.0"}, nil
 	}
 
 	err := restartAndVerifyUpdatedDaemon(
 		t.Context(), "/tmp/bin", "0.65.0",
-		&daemon.RuntimeInfo{PID: 100}, nil,
+		&daemonapi.RuntimeInfo{PID: 100}, nil,
 	)
 
 	require.NoError(t, err)
@@ -265,16 +265,16 @@ func TestRestartAndVerifyUpdatedDaemonWaitsBeyondReadinessTimeoutForShutdown(
 	lifecycle.UpdateRestartPollInterval = time.Millisecond
 	var probes atomic.Int32
 	var started atomic.Bool
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		if started.Load() {
-			return &daemon.RuntimeInfo{PID: 200, Version: "v0.65.0"}, nil
+			return &daemonapi.RuntimeInfo{PID: 200, Version: "v0.65.0"}, nil
 		}
 		if probes.Add(1) < 15 {
-			return &daemon.RuntimeInfo{PID: 100, Version: "v0.64.0"}, nil
+			return &daemonapi.RuntimeInfo{PID: 100, Version: "v0.64.0"}, nil
 		}
 		return nil, errors.New("old daemon exited")
 	}
-	lifecycle.RuntimeStale = func(info *daemon.RuntimeInfo) bool {
+	lifecycle.RuntimeStale = func(info *daemonapi.RuntimeInfo) bool {
 		return info.PID != 100 || probes.Load() >= 15
 	}
 	lifecycle.StartUpdatedDaemon = func(string) (lifecycle.DaemonLaunch, error) {
@@ -286,7 +286,7 @@ func TestRestartAndVerifyUpdatedDaemonWaitsBeyondReadinessTimeoutForShutdown(
 	defer cancel()
 
 	err := restartAndVerifyUpdatedDaemon(
-		ctx, "/tmp/bin", "0.65.0", &daemon.RuntimeInfo{PID: 100}, nil,
+		ctx, "/tmp/bin", "0.65.0", &daemonapi.RuntimeInfo{PID: 100}, nil,
 	)
 
 	require.NoError(t, err)
@@ -298,7 +298,7 @@ func TestRestartAndVerifyUpdatedDaemonReportsStartupError(t *testing.T) {
 	stubRestartVars(t)
 	lifecycle.UpdateRestartWaitTimeout = 5 * time.Millisecond
 	lifecycle.UpdateRestartPollInterval = time.Millisecond
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		return nil, os.ErrNotExist
 	}
 	oldSpawn := lifecycle.StartDaemonDetached
@@ -313,7 +313,7 @@ func TestRestartAndVerifyUpdatedDaemonReportsStartupError(t *testing.T) {
 
 	err := restartAndVerifyUpdatedDaemon(
 		t.Context(), "/tmp/bin", "v0.65.0",
-		&daemon.RuntimeInfo{PID: 100}, nil,
+		&daemonapi.RuntimeInfo{PID: 100}, nil,
 	)
 
 	require.Error(t, err)
@@ -340,11 +340,11 @@ func TestRestartAndVerifyUpdatedDaemonHoldsStartLockWhileWaiting(t *testing.T) {
 		return lifecycle.SpawnDaemon(t.Context(), lifecycle.DetachedDaemonOptions{})
 	}
 	var otherCommand sync.Once
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		if spawns == 1 {
 			// Another command starts a daemon mid-wait if the start lock is free.
 			otherCommand.Do(func() {
-				release, free, err := daemon.RuntimeStore().TryAcquireStartLock(t.Context())
+				release, free, err := daemonapi.RuntimeStore().TryAcquireStartLock(t.Context())
 				require.NoError(t, err)
 				if free {
 					release()
@@ -357,13 +357,13 @@ func TestRestartAndVerifyUpdatedDaemonHoldsStartLockWhileWaiting(t *testing.T) {
 
 	err := restartAndVerifyUpdatedDaemon(
 		t.Context(), "/tmp/bin", "v0.65.0",
-		&daemon.RuntimeInfo{PID: 100}, nil,
+		&daemonapi.RuntimeInfo{PID: 100}, nil,
 	)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Latest startup message: synthetic migration running")
 	assert.NotContains(t, err.Error(), "database is already owned")
-	release, free, err := daemon.RuntimeStore().TryAcquireStartLock(t.Context())
+	release, free, err := daemonapi.RuntimeStore().TryAcquireStartLock(t.Context())
 	require.NoError(t, err)
 	require.True(t, free, "the start lock stays held after the restart")
 	release()
@@ -371,13 +371,13 @@ func TestRestartAndVerifyUpdatedDaemonHoldsStartLockWhileWaiting(t *testing.T) {
 
 func TestRestartAndVerifyUpdatedDaemonRejectsWrongVersion(t *testing.T) {
 	stubRestartVars(t)
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{PID: 200, Version: "v0.64.0"}, nil
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
+		return &daemonapi.RuntimeInfo{PID: 200, Version: "v0.64.0"}, nil
 	}
 
 	err := restartAndVerifyUpdatedDaemon(
 		t.Context(), "/tmp/bin", "v0.65.0",
-		&daemon.RuntimeInfo{PID: 100}, nil,
+		&daemonapi.RuntimeInfo{PID: 100}, nil,
 	)
 
 	require.Error(t, err)
@@ -419,15 +419,15 @@ func TestRestartAndVerifyUpdatedDaemonThroughLaunchdJob(t *testing.T) {
 			stubs := stubRestartVars(t)
 			started := respawned
 			ready := false
-			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 				assert.False(t, ready, "reuse the service readiness result for version verification")
 				if !started {
 					return nil, os.ErrNotExist
 				}
-				return &daemon.RuntimeInfo{PID: 200, Version: "v0.65.0"}, nil
+				return &daemonapi.RuntimeInfo{PID: 200, Version: "v0.65.0"}, nil
 			}
-			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-				return &daemon.RuntimeInfo{PID: 200, Version: "v0.65.0"}, nil
+			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
+				return &daemonapi.RuntimeInfo{PID: 200, Version: "v0.65.0"}, nil
 			}
 			calls := 0
 			lifecycle.StartDaemonService = func(_ context.Context, unit string) error {
@@ -441,7 +441,7 @@ func TestRestartAndVerifyUpdatedDaemonThroughLaunchdJob(t *testing.T) {
 				ready = true
 				return 200, nil
 			}
-			err := restartAndVerifyUpdatedDaemon(t.Context(), "/tmp/bin", "0.65.0", &daemon.RuntimeInfo{PID: 100}, &lifecycle.DaemonService{Unit: "gui/501/com.example.roborev"})
+			err := restartAndVerifyUpdatedDaemon(t.Context(), "/tmp/bin", "0.65.0", &daemonapi.RuntimeInfo{PID: 100}, &lifecycle.DaemonService{Unit: "gui/501/com.example.roborev"})
 			require.NoError(t, err)
 			assert.Equal(t, 1, calls)
 			assert.Zero(t, stubs.startCalls)

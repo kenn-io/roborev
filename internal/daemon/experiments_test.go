@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -32,7 +33,7 @@ func TestEnqueueSingleReviewPersistsExperiment(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("review.go", "package review\n", "add review")
-	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Branch:   "feature/experiment",
@@ -63,7 +64,7 @@ func TestEnqueueSingleReviewPersistsExperiment(t *testing.T) {
 	assert.True(t, settings.BinaryEvidence)
 
 	repo.CommitFile("review.go", "package review\n\nfunc changed() {}\n", "change review")
-	recorder = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	recorder = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath:    repo.Path(),
 		GitRef:      "HEAD",
 		Branch:      "feature/experiment",
@@ -90,7 +91,7 @@ func TestEnqueuePanelPersistsOneExperimentForWholeRun(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", panelTOML)
 	repo.CommitFile("review.go", "package review\n", "add panel review")
-	response := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	response := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Branch:   "feature/panel-experiment",
@@ -198,7 +199,7 @@ func TestExperimentPanelRerunPreservesNormalTargetType(t *testing.T) {
 			repo := testutil.NewGitRepo(t)
 			repo.WriteFile(".roborev.toml", panelTOML)
 			gitRef := tt.prepare(repo)
-			response := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+			response := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 				RepoPath: repo.Path(), GitRef: gitRef,
 				Branch: "feature/panel-rerun", Agent: "test",
 			})
@@ -233,7 +234,7 @@ func TestExperimentPersistsLocalReviewBackupPlans(t *testing.T) {
 
 	standaloneRepo := testutil.NewGitRepo(t)
 	standaloneRepo.CommitFile("review.go", "package review\n", "add review")
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: standaloneRepo.Path(), GitRef: "HEAD",
 		Branch: "feature/standalone-backup", Agent: "test", Panel: config.PanelNone,
 	})
@@ -243,7 +244,7 @@ func TestExperimentPersistsLocalReviewBackupPlans(t *testing.T) {
 	panelRepo := testutil.NewGitRepo(t)
 	panelRepo.WriteFile(".roborev.toml", panelTOML)
 	panelRepo.CommitFile("review.go", "package review\n", "add panel review")
-	panel := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	panel := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: panelRepo.Path(), GitRef: "HEAD",
 		Branch: "feature/panel-backup", Agent: "test",
 	})
@@ -263,7 +264,7 @@ func TestNonExperimentLocalReviewsKeepRuntimeBackupResolution(t *testing.T) {
 
 	standaloneRepo := testutil.NewGitRepo(t)
 	standaloneRepo.CommitFile("review.go", "package review\n", "add review")
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: standaloneRepo.Path(), GitRef: "HEAD",
 		Branch: "feature/standalone-backup", Agent: "test", Panel: config.PanelNone,
 	})
@@ -273,7 +274,7 @@ func TestNonExperimentLocalReviewsKeepRuntimeBackupResolution(t *testing.T) {
 	panelRepo := testutil.NewGitRepo(t)
 	panelRepo.WriteFile(".roborev.toml", panelTOML)
 	panelRepo.CommitFile("review.go", "package review\n", "add panel review")
-	panel := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	panel := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: panelRepo.Path(), GitRef: "HEAD",
 		Branch: "feature/panel-backup", Agent: "test",
 	})
@@ -309,7 +310,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("review.go", "package review\n", "add review")
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Branch: "feature/frozen-rerun",
 		Agent: "test", Provider: "openai", Panel: config.PanelNone,
 	})
@@ -336,7 +337,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	cfg.ReviewBackupAgent = ""
 	cfg.ReviewBackupModel = ""
 
-	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
+	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 
 	rerun, err := db.GetJobByID(job.ID)
@@ -367,7 +368,7 @@ func TestPanelExperimentResumesCompatibleMemberSession(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", panelTOML)
 	firstSHA := repo.CommitFile("review.go", "package review\n", "first review")
-	first := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	first := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD",
 		Branch: "feature/session-experiment", Agent: "test",
 	})
@@ -390,7 +391,7 @@ func TestPanelExperimentResumesCompatibleMemberSession(t *testing.T) {
 	))
 	secondSHA := repo.CommitFile("review.go", "package review\n\nfunc changed() {}\n", "second review")
 	require.NotEqual(t, firstSHA, secondSHA)
-	second := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	second := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD",
 		Branch: "feature/session-experiment", Agent: "test",
 	})
@@ -515,7 +516,7 @@ func TestExperimentSessionReuseStaysOnSourceMachine(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", panelTOML)
 	repo.CommitFile("review.go", "package review\n", "first review")
-	first := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	first := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD",
 		Branch: "feature/machine-session", Agent: "test",
 	})
@@ -528,7 +529,7 @@ func TestExperimentSessionReuseStaysOnSourceMachine(t *testing.T) {
 	require.NoError(t, err)
 
 	repo.CommitFile("review.go", "package review\n\nfunc changed() {}\n", "second review")
-	second := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	second := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD",
 		Branch: "feature/machine-session", Agent: "test",
 	})

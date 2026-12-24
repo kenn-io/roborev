@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -105,7 +106,7 @@ func TestCompactWorkerAtomicResult(t *testing.T) {
 	assert.Contains(t, string(a.schema), "decisions")
 	server := NewServer(tc.DB, config.DefaultConfig(), "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID, Agent: "test"})
+	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID, Agent: "test"})
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, req)
 	assertHandlerStatus(t, response, http.StatusConflict)

@@ -16,37 +16,37 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestWaitForJobNoticesLongReviewWithinOneSecond(t *testing.T) {
 	cases := []struct {
 		name string
-		wait func(ctx context.Context, ep daemon.DaemonEndpoint) error
+		wait func(ctx context.Context, ep daemonapi.DaemonEndpoint) error
 	}{
 		{
 			name: "waitForJob",
-			wait: func(_ context.Context, ep daemon.DaemonEndpoint) error {
+			wait: func(_ context.Context, ep daemonapi.DaemonEndpoint) error {
 				return session.WaitForJob(&cobra.Command{}, ep, 7, true, false)
 			},
 		},
 		{
 			name: "waitForPromptJob",
-			wait: func(_ context.Context, ep daemon.DaemonEndpoint) error {
+			wait: func(_ context.Context, ep daemonapi.DaemonEndpoint) error {
 				return session.WaitForPromptJob(&cobra.Command{}, ep, 7, true, session.PromptPollInterval)
 			},
 		},
 		{
 			name: "waitForJobCompletion",
-			wait: func(ctx context.Context, ep daemon.DaemonEndpoint) error {
+			wait: func(ctx context.Context, ep daemonapi.DaemonEndpoint) error {
 				_, err := session.WaitForJobCompletion(ctx, ep.BaseURL(), 7, nil)
 				return err
 			},
 		},
 		{
 			name: "waitForAnalysisJob",
-			wait: func(ctx context.Context, ep daemon.DaemonEndpoint) error {
+			wait: func(ctx context.Context, ep daemonapi.DaemonEndpoint) error {
 				_, err := waitForAnalysisJob(ctx, ep, 7, nil)
 				return err
 			},

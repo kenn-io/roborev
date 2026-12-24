@@ -18,7 +18,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -152,7 +152,7 @@ func TestEnqueueConsolidationModelFollowsSelectedAgent(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var got daemon.EnqueueRequest
+			var got daemonapi.EnqueueRequest
 			_ = clitest.NewMockDaemonBuilder(t).
 				WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
@@ -242,7 +242,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		for _, job := range jobs {
 			ids[job.ID] = uuid.New()
 		}
-		var enqueued []daemon.EnqueueRequest
+		var enqueued []daemonapi.EnqueueRequest
 		var requests [][]int64
 		var projections []string
 		_ = clitest.NewMockDaemonBuilder(t).
@@ -294,7 +294,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 				clitest.WriteJSON(w, map[string]any{"results": results})
 			}).
 			WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-				var req daemon.EnqueueRequest
+				var req daemonapi.EnqueueRequest
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 				enqueued = append(enqueued, req)
 				w.WriteHeader(http.StatusCreated)
@@ -334,7 +334,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 			{ID: 1, Responder: "alice", Response: "do not change this, intentional"},
 			{ID: 2, Responder: "roborev-fix", Response: "No changes made."},
 		}
-		var enqueued []daemon.EnqueueRequest
+		var enqueued []daemonapi.EnqueueRequest
 		_ = clitest.NewMockDaemonBuilder(t).WithJobs(jobs).WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "1", r.URL.Query().Get("job_id"))
 			clitest.WriteJSON(w, map[string]any{"responses": comments})
@@ -350,7 +350,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 			}
 			clitest.WriteJSON(w, map[string]any{"results": results})
 		}).WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-			var req daemon.EnqueueRequest
+			var req daemonapi.EnqueueRequest
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			enqueued = append(enqueued, req)
 			w.WriteHeader(http.StatusCreated)
@@ -513,7 +513,7 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 					clitest.WriteJSON(w, map[string]any{"results": results})
 				}).
 				WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-					var req daemon.EnqueueRequest
+					var req daemonapi.EnqueueRequest
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 					enqueued = append(enqueued, req.Branch)
 					if tc.failEnqueue && len(enqueued) == 2 {

@@ -12,20 +12,20 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestSystemdRestartThroughUnit(t *testing.T) {
 	clitest.StubServiceRecovery(t)
-	info := &daemon.RuntimeInfo{PID: os.Getpid()}
+	info := &daemonapi.RuntimeInfo{PID: os.Getpid()}
 	oldList := lifecycle.ListAllRuntimes
 	t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
-	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
+	lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) { return []*daemonapi.RuntimeInfo{info}, nil }
 	owner := clitest.OwnedDaemonService(t)
 	owner.Unit = "fixture.service"
 	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { return owner, nil }
 	var calls []string
-	lifecycle.DrainManagedDaemon = func(got *daemon.RuntimeInfo) error {
+	lifecycle.DrainManagedDaemon = func(got *daemonapi.RuntimeInfo) error {
 		assert.Same(t, info, got)
 		calls = append(calls, "drain")
 		return nil
@@ -36,11 +36,11 @@ func TestSystemdRestartThroughUnit(t *testing.T) {
 		return nil
 	}
 	lifecycle.ServiceMainPID = func(context.Context, string) (int, error) { return 200, nil }
-	lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
+	lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) { return &daemonapi.RuntimeInfo{PID: 200}, nil }
 	withDaemonCommandDependencies(t,
 		func() error { calls = append(calls, "ensure"); return nil },
 		func() error { calls = append(calls, "detached stop"); return nil },
-		func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist },
+		func() (*daemonapi.RuntimeInfo, error) { return nil, os.ErrNotExist },
 	)
 	cmd := DaemonCmd()
 	cmd.SetArgs([]string{"restart"})
@@ -64,10 +64,10 @@ func TestSystemdRestartRefusalsAndForeignUnits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clitest.StubServiceRecovery(t)
-			info := &daemon.RuntimeInfo{PID: os.Getpid()}
+			info := &daemonapi.RuntimeInfo{PID: os.Getpid()}
 			oldList := lifecycle.ListAllRuntimes
 			t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
-			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
+			lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) { return []*daemonapi.RuntimeInfo{info}, nil }
 			owner := clitest.OwnedDaemonService(t)
 			owner.Unit = tc.unit
 			if tc.wrapper {
@@ -83,12 +83,12 @@ func TestSystemdRestartRefusalsAndForeignUnits(t *testing.T) {
 				return owner, nil
 			}
 			var calls []string
-			lifecycle.DrainManagedDaemon = func(*daemon.RuntimeInfo) error { calls = append(calls, "drain"); return nil }
+			lifecycle.DrainManagedDaemon = func(*daemonapi.RuntimeInfo) error { calls = append(calls, "drain"); return nil }
 			lifecycle.StartDaemonService = func(context.Context, string) error { calls = append(calls, "start"); return nil }
 			withDaemonCommandDependencies(t,
 				func() error { calls = append(calls, "ensure"); return nil },
 				func() error { calls = append(calls, "detached stop"); return nil },
-				func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist },
+				func() (*daemonapi.RuntimeInfo, error) { return nil, os.ErrNotExist },
 			)
 			cmd := DaemonCmd()
 			cmd.SetArgs([]string{"restart"})
