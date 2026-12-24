@@ -87,6 +87,33 @@ func TestPagedPullYieldsToWriters(t *testing.T) {
 	})
 }
 
+func TestPagedPullKeepsBatchTogetherInWriteBacklog(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		db := openTestDB(t)
+		s, err := db.newPullSession(t.Context())
+		require.NoError(t, err)
+		defer s.close()
+
+		// Queue the pull between two local writers.
+		tx, err := db.BeginTx(t.Context(), nil)
+		require.NoError(t, err)
+		began := make(chan error, 1)
+		go func() { began <- s.begin(t.Context(), false) }()
+		synctest.Wait()
+		done := make(chan error, 1)
+		go func() { done <- db.SetSyncState("foreground", "value") }()
+		synctest.Wait()
+		require.NoError(t, tx.Rollback())
+		require.NoError(t, <-began)
+
+		require.NoError(t, s.finishRow(t.Context(), true, nil))
+		require.True(t, s.active, "do not rejoin the backlog for every row")
+		require.NoError(t, s.commit(t.Context()))
+		require.NoError(t, <-done)
+	})
+}
+
 func TestPullSessionRollbackReleasesLocks(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
@@ -200,7 +227,7 @@ func TestPullSessionKeepsCommitEffectsAfterCancellation(t *testing.T) {
 	defer cancel()
 	pool := sql.OpenDB(cancelSetupClaimConnector{driver: db.Driver(), dsn: path, cancel: cancel})
 	defer pool.Close()
-	s, err := (&DB{DB: pool}).newPullSession(ctx)
+	s, err := (&DB{DB: pool, writeGate: db.writeGate}).newPullSession(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NotPanics(t, s.close) })
 	require.NoError(t, s.begin(ctx, true))

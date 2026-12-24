@@ -8,13 +8,14 @@ import (
 // pullSession reuses one connection across pages.
 // All writes in an open transaction, including parent creation, use this conn.
 type pullSession struct {
-	db      *DB
-	conn    *sql.Conn
-	active  bool
-	jobs    bool
-	changed bool
-	cancels []func()
-	notify  func()
+	db         *DB
+	conn       *sql.Conn
+	active     bool
+	backlogged bool
+	jobs       bool
+	changed    bool
+	cancels    []func()
+	notify     func()
 }
 
 func (db *DB) newPullSession(ctx context.Context) (*pullSession, error) {
@@ -69,6 +70,10 @@ func (s *pullSession) begin(ctx context.Context, jobs bool) error {
 	}
 	s.jobs = jobs
 	s.active = true
+	// If writers were already lined up behind us when we got the gate,
+	// yielding after every row would turn each page into 100 disk syncs
+	// and 100 trips through the same queue. Keep this batch together.
+	s.backlogged = s.db.writeGate.waiting.Load() > 0
 	return nil
 }
 
@@ -120,7 +125,7 @@ func (s *pullSession) finishRow(ctx context.Context, changed bool, err error) er
 		return err
 	}
 	s.changed = s.changed || changed
-	if s.db.writeGate.waiting.Load() > 0 {
+	if !s.backlogged && s.db.writeGate.waiting.Load() > 0 {
 		return s.commit(ctx)
 	}
 	return nil

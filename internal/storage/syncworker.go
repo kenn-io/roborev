@@ -1712,7 +1712,12 @@ func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool
 	if err != nil {
 		return &syncSourceError{err}
 	}
-	for _, id := range identities {
+	for i, id := range identities {
+		if i > 0 && i%pullPageSize == 0 {
+			if err := s.commit(ctx); err != nil {
+				return err
+			}
+		}
 		if err := s.begin(ctx, false); err != nil {
 			return err
 		}
