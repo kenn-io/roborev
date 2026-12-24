@@ -305,4 +305,26 @@ func TestPanelCodexRerunWithAvailableFallback(t *testing.T) {
 	require.NoError(t, err)
 	opts := panelRerunMemberOpts(*job, uuid.New(), "", nil, "")
 	require.NoError(t, validatePanelRerunProviders(cfg, []storage.EnqueueOpts{opts}, storage.EnqueueOpts{Agent: "test"}))
+	cfg.PiCmd = "missing-pi"
+	require.Error(t, validatePanelRerunProviders(cfg, []storage.EnqueueOpts{opts}, storage.EnqueueOpts{Agent: "test"}))
+}
+
+func TestCodexFallbackAfterProviderRemoved(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	tc := newWorkerTestContext(t, 1)
+	cfg := openRouterConfig()
+	cfg.CodexCmd = "go"
+	m := config.ResolvedMember{Agent: "codex", Provider: "openrouter", Model: "vendor/model", ModelExplicit: true, Fallbacks: []config.FallbackTarget{{Agent: "test"}}}
+	members, err := panelMemberOpts(targetDescriptor{repoID: tc.Repo.ID, gitRef: testutil.GetHeadSHA(t, tc.TmpDir)}, "review", uuid.New(), []config.ResolvedMember{m}, nil, cfg)
+	require.NoError(t, err)
+	queued, err := tc.DB.EnqueueJob(members[0])
+	require.NoError(t, err)
+	cfg.Agent.Codex.Providers = nil
+	tc.reconfigurePool(cfg)
+	job, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	tc.Pool.processJob(testWorkerID, job)
+	updated := tc.assertJobStatus(t, queued.ID, storage.JobStatusQueued)
+	assert.Equal(t, "test", updated.Agent)
 }

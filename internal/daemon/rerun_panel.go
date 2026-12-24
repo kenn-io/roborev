@@ -25,22 +25,20 @@ func validatePanelRerunProviders(cfg *config.Config, members []storage.EnqueueOp
 		if err := validateFallbackProviders(snapshot.Fallbacks, cfg); err != nil {
 			return err
 		}
-		if err := validateSavedProvider(rerunCandidate(cfg, opts.Agent, snapshot.Fallbacks), cfg, opts.Agent, opts.Provider, opts.Model); err != nil {
+		var selected agent.Agent
+		if len(snapshot.Fallbacks) > 0 && agent.CanonicalName(opts.Agent) == "codex" {
+			resolution := agent.WorkflowConfig{GlobalConfig: cfg, PreferredAgent: opts.Agent, BackupAgent: opts.BackupAgent}
+			var err error
+			selected, err = panelPrimaryWithFallbacks(fallbackResolution(resolution, opts.Provider), snapshot.Fallbacks)
+			if err != nil {
+				return err
+			}
+		}
+		if err := validateSavedProvider(selected, cfg, opts.Agent, opts.Provider, opts.Model); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// rerunCandidate returns the primary of a job with fallbacks, which queues even
-// when unavailable. Nil makes the provider check require the saved agent.
-func rerunCandidate(cfg *config.Config, name string, fallbacks []config.FallbackTarget) agent.Agent {
-	if len(fallbacks) == 0 {
-		return nil
-	}
-	// An unknown name yields nil, so the provider check reports it.
-	selected, _ := agent.ReviewCandidate(name, nil, cfg)
-	return selected
 }
 
 func restoreExperimentPanelPlan(
