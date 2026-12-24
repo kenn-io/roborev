@@ -57,7 +57,7 @@ Examples:
 			agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 			names := agent.AvailableNamesFromConfig(repoCfg, cfg)
 			names = slices.DeleteFunc(names, func(name string) bool { return name == "test" })
-			if cmd.Flags().Changed("agent") {
+			if agentFilter != "" {
 				name := agent.CanonicalName(agentFilter)
 				if !slices.Contains(names, name) {
 					return &agent.UnknownAgentError{Name: agentFilter, Known: names}

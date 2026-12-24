@@ -475,7 +475,7 @@ func TestMoveOutsideMainCheckout(t *testing.T) {
 func TestDoctorExplicitRepo(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	outside := t.TempDir()
-	for _, path := range []string{"", outside, filepath.Join(repo.Root, "missing")} {
+	for _, path := range []string{outside, filepath.Join(repo.Root, "missing")} {
 		root := cli.NewRootCmd()
 		var stderr, stdout bytes.Buffer
 		root.SetErr(&stderr)

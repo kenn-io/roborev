@@ -181,9 +181,6 @@ func Lookup(ctx context.Context, api *roborevclient.Client, arg, root string) (*
 	})
 	if conflict, ok := errors.AsType[*git.RepoConflictError](err); ok {
 		exact, enclosing := entries[conflict.Stored], entries[conflict.Enclosing]
-		if exact.Repo.ID == enclosing.Repo.ID {
-			return exact, nil
-		}
 		if conflict.Worktree {
 			return nil, fmt.Errorf("worktree and main checkout have separate histories; pass the full path to select one: %s or %s", conflict.Stored, conflict.Enclosing)
 		}

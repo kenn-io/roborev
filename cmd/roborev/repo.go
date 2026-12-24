@@ -292,10 +292,8 @@ The first argument can be either:
     the command stops.
 The second argument is the new path. It must be an existing directory inside a
 Git checkout: this command does not move files. roborev stores the main
-checkout's root, even if you pass a subdirectory or a linked worktree. If Git
-can't find the main checkout from there, the command fails; pass the main
-checkout's path instead. A worktree of a bare repository has no main checkout,
-so roborev stores that worktree's root.
+checkout's root, if there is one, even if you pass a subdirectory or a linked
+worktree.
 
 For either argument, "." means the current repository's main checkout, even from
 a linked worktree. As the first argument, "." selects the linked worktree if only

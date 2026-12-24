@@ -146,10 +146,7 @@ func doctorRepoRoot(cmd *cobra.Command) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if cmd.Flags().Changed("repo") {
-		if path == "" {
-			return "", validationErr(cmd, errors.New("--repo cannot be empty"))
-		}
+	if path != "" {
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			return "", validationErr(cmd, err)

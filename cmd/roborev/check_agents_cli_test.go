@@ -24,7 +24,7 @@ func TestCheckAgentsRejectsUnknownAgent(t *testing.T) {
 	assert.Contains(t, unknown.Known, "acp.goose")
 }
 
-func TestCheckAgentsEmptyAndOmittedAgent(t *testing.T) {
+func TestCheckAgentsOmittedAgent(t *testing.T) {
 	// Windows can refresh PATH on a lookup miss. Keep only a built-in
 	// and a configured agent, both pointing at nonexistent files.
 	for _, name := range agent.Available() {
@@ -40,16 +40,9 @@ func TestCheckAgentsEmptyAndOmittedAgent(t *testing.T) {
 	cli.SetupConfigEnv(t, cfg+cli.MissingGooseConfig(t), "")
 
 	cmd := cli.CheckAgentsCmd()
-	cmd.SetArgs([]string{"--agent="})
-	var unknown *agent.UnknownAgentError
-	require.ErrorAs(t, cmd.Execute(), &unknown)
-	assert.Empty(t, unknown.Name)
-	require.ElementsMatch(t, []string{"codex", "acp.goose"}, unknown.Known)
-
-	cmd = cli.CheckAgentsCmd()
 	cmd.SetArgs([]string{})
 	output := cli.CaptureOutput(t, cmd.Execute)
-	for _, name := range unknown.Known {
+	for _, name := range []string{"codex", "acp.goose"} {
 		assert.Contains(t, output, "  - "+name+" ")
 	}
 }

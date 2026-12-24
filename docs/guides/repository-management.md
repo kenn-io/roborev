@@ -53,8 +53,7 @@ In these commands, `.` means the current repository's main checkout, even when
 you run them from a linked worktree. If only the linked worktree has an entry,
 `.` selects it. If both have entries, `.` stops and asks for a full path. These
 two exceptions don't apply to the new path in `repo move`, which is always the
-main checkout, if there is one. Worktrees of a bare repository have no main
-checkout, so `.` means the current worktree.
+main checkout, if there is one.
 
 Except for the new path in `repo move`, any other path inside a checkout means
 that checkout's root, so a linked worktree's path selects the worktree's own
@@ -121,8 +120,7 @@ checkout's root, even if you pass a subdirectory or a linked worktree. For
 example, `.` works from anywhere in the moved repository.
 
 If the new path is missing, is a file, or is outside a Git checkout, `repo move`
-fails and changes nothing. It also fails if Git can't find the main checkout
-from a linked worktree; pass the main checkout's path instead.
+fails and changes nothing.
 
 For repos with a git remote, the repository identity stays stable, so the move
 is transparent to PostgreSQL sync. For local-only repos, the identity changes to
