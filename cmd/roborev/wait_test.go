@@ -522,7 +522,7 @@ func TestWaitBareRepository(t *testing.T) {
 	t.Chdir(bare)
 	for _, args := range [][]string{{}, {"HEAD"}, {"HEAD", "1"}, {"--sha", "HEAD"}} {
 		_, err := runWait(t, args...)
-		assert.NoError(t, err, "args: %v", args)
+		require.NoError(t, err, "args: %v", args)
 	}
 	for _, args := range [][]string{{"missing"}, {"missing", "1"}, {"--sha", "missing"}} {
 		_, err := runWait(t, args...)
