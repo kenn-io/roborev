@@ -1820,7 +1820,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			for _, entry := range batch {
 				review, err := fetchReview(ctx, batchAddr, entry.jobID)
 				if err != nil {
-					if daemon.IsDaemonAccessError(err) {
+					if daemon.IsDaemonAccessError(err) || opts.planOnly {
 						return fmt.Errorf("fetch review %d: %w", entry.jobID, err)
 					}
 					if !opts.quiet {
