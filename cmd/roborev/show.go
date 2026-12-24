@@ -135,7 +135,7 @@ func formatReviewersSummary(members []storage.ReviewJob) string {
 		if m.NonVoting {
 			name += " (non-voting)"
 		}
-		parts[i] = fmt.Sprintf("%s %s", sanitizeSearchSingleLine(name), verdict)
+		parts[i] = fmt.Sprintf("%s %s", name, verdict)
 	}
 	return fmt.Sprintf("%d reviewers: %s", len(members), strings.Join(parts, ", "))
 }
@@ -412,9 +412,9 @@ Examples:
 
 			// Avoid redundant "job X (job X, ...)" output
 			if strings.HasPrefix(displayRef, "job ") {
-				fmt.Printf("Review for %s (by %s)\n", displayRef, sanitizeSearchSingleLine(review.Agent))
+				fmt.Printf("Review for %s (by %s)\n", displayRef, review.Agent)
 			} else {
-				fmt.Printf("Review for %s (job %d, by %s)\n", displayRef, review.JobID, sanitizeSearchSingleLine(review.Agent))
+				fmt.Printf("Review for %s (job %d, by %s)\n", displayRef, review.JobID, review.Agent)
 			}
 			if review.Job != nil {
 				if id := storage.RubricID(review.Job.ReviewType, review.Job.RubricSHA256); id != "" {
@@ -448,7 +448,7 @@ Examples:
 				fmt.Println("--- Comments ---")
 				for _, r := range allComments {
 					ts := r.CreatedAt.Format("Jan 02 15:04")
-					fmt.Printf("\n[%s] %s:\n", ts, streamfmt.SanitizeBlock(r.Responder))
+					fmt.Printf("\n[%s] %s:\n", ts, r.Responder)
 					fmt.Println(streamfmt.SanitizeBlock(r.Response))
 				}
 			}

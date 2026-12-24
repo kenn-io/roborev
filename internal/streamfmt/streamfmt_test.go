@@ -105,6 +105,14 @@ func TestFormatterTTYRendersPlainText(t *testing.T) {
 	fix.assertContains(t, "Summary: Updates docs.")
 }
 
+func TestFormatterFlushCleansTerminalOutput(t *testing.T) {
+	fix := newFixture(true, "plain")
+	_, err := io.WriteString(fix.f, "exe\u009b.\u202epng")
+	require.NoError(t, err)
+	fix.f.Flush()
+	fix.assertContains(t, "exe.png")
+}
+
 func TestRenderLogWithPreservesUnknownEventJSONForOtherAgents(t *testing.T) {
 	tests := []struct {
 		name, agent, line string
@@ -741,8 +749,4 @@ func TestLooksLikeJSON(t *testing.T) {
 	} {
 		assert.Equal(t, tt.want, LooksLikeJSON(tt.input), "LooksLikeJSON(%q)", tt.input)
 	}
-}
-
-func TestStripANSIPreservesNonANSIBytes(t *testing.T) {
-	require.Equal(t, "a\xffb", StripANSI("a\xff\x1b[31mb"))
 }

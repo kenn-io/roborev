@@ -489,14 +489,12 @@ func TestReviewDetailsIdentifyPanelMember(t *testing.T) {
 	for _, name := range []string{"bugs", "maintainability"} {
 		t.Run(name, func(t *testing.T) {
 			job := makeJob(42, withPanelMember("R", name, 0), withReviewType("default"))
-			job.RepoName, job.Branch = "re\u202epo", "ma\u202ein"
 			m := setupRenderModel(viewReview, makeReview(1, &job, withReviewOutput("Review output")))
 			for _, output := range []string{
 				m.renderReviewView(),
 				strings.Join(m.reviewPaneHeaderLines(120), "\n"),
 				strings.Join(m.renderJobStatusCard(job, 120), "\n"),
 			} {
-				assert.NotContains(t, output, "\u202e")
 				assert.Contains(t, stripANSI(output), "Reviewer: "+name)
 				assert.Contains(t, stripANSI(output), "Review type: default")
 			}
@@ -634,14 +632,9 @@ func TestAcceptedReviewStartsFolded(t *testing.T) {
 	assert.Equal(t, "expand", m.foldHint())
 }
 
-func TestReviewAndPatchDisplayControls(t *testing.T) {
+func TestPatchDisplayControls(t *testing.T) {
 	t.Parallel()
-	job := makeJob(1)
-	job.RepoName, job.RepoPath = "my\u202erepo", "/src/my\u202erepo"
-	m := initTestModel(withDimensions(120, 30), withReview(makeReview(1, &job)))
-	out := m.renderReviewView()
-	assert.NotContains(t, out, "\u202e")
-	assert.Contains(t, out, "/src/myrepo")
+	m := initTestModel(withDimensions(120, 30))
 	m.patchText = "+exe.\u202epng"
 	assert.Contains(t, m.renderPatchView(), "+exe.png")
 }

@@ -628,7 +628,7 @@ func resolveFixModel(
 }
 
 func reportAgentSwitch(out io.Writer, failed string, err error, backup string) {
-	fmt.Fprintf(out, "%s failed, switching to backup agent %s: %s\n", sanitizeSearchSingleLine(failed), sanitizeSearchSingleLine(backup), streamfmt.SanitizeBlock(strings.TrimSpace(err.Error())))
+	fmt.Fprintf(out, "%s failed, switching to backup agent %s: %s\n", failed, backup, streamfmt.SanitizeBlock(strings.TrimSpace(err.Error())))
 }
 
 func foregroundBackup(ctx context.Context, stderr io.Writer, r agent.WorkflowConfig, failed string) agent.Agent {
@@ -1240,20 +1240,20 @@ func runFixList(
 		if isAnalysis {
 			cmd.Printf("  Analysis: %s\n", job.GitRef)
 			if files := analysisFileNames(*job); len(files) > 0 {
-				cmd.Printf("  Files:    %s\n", sanitizeSearchSingleLine(strings.Join(files, ", ")))
+				cmd.Printf("  Files:    %s\n", strings.Join(files, ", "))
 			}
 		} else {
 			cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
 		}
 		if job.Branch != "" {
-			cmd.Printf("  Branch:   %s\n", sanitizeSearchSingleLine(job.Branch))
+			cmd.Printf("  Branch:   %s\n", job.Branch)
 		}
 		if job.CommitSubject != "" {
 			cmd.Printf("  Subject:  %s\n", truncateString(sanitizeSearchSingleLine(job.CommitSubject), 60))
 		}
-		cmd.Printf("  Agent:    %s\n", sanitizeSearchSingleLine(job.Agent))
+		cmd.Printf("  Agent:    %s\n", job.Agent)
 		if job.Model != "" {
-			cmd.Printf("  Model:    %s\n", sanitizeSearchSingleLine(job.Model))
+			cmd.Printf("  Model:    %s\n", job.Model)
 		}
 		if job.FinishedAt != nil {
 			cmd.Printf("  Finished: %s\n", job.FinishedAt.Local().Format("2006-01-02 15:04:05"))
@@ -1491,7 +1491,7 @@ func runFixStep(
 		if resuming {
 			cmd.Printf("Resuming session %s\n", shortSessionID(tracker.last))
 		}
-		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", sanitizeSearchSingleLine(agentName))
+		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", agentName)
 	}
 
 	var capture *agent.SessionCaptureWriter

@@ -246,7 +246,7 @@ func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot stri
 	}
 
 	if !opts.quiet {
-		cmd.Printf("\nRunning verification agent (%s) to check findings against current codebase...\n\n", sanitizeSearchSingleLine(agentName))
+		cmd.Printf("\nRunning verification agent (%s) to check findings against current codebase...\n\n", agentName)
 	}
 
 	// Enqueue consolidated task job

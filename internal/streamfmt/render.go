@@ -25,12 +25,9 @@ func StripANSI(s string) string {
 	return ansiEscapePattern.ReplaceAllString(s, "")
 }
 
-// Kit removes U+009B but leaves its CSI parameters and final byte visible.
-var unicodeCSI = regexp.MustCompile("\u009b[0-?]*[ -/]*[@-~]")
-
 // SanitizeBlock prepares untrusted multiline text for terminal display.
 func SanitizeBlock(s string) string {
-	return termtext.SanitizeBlock(unicodeCSI.ReplaceAllString(s, ""))
+	return termtext.SanitizeBlock(s)
 }
 
 // SanitizeCell removes tabs and line breaks from terminal table cells.
@@ -41,7 +38,7 @@ func SanitizeCell(s string) string {
 
 // SanitizeEscapes preserves colors and styles from the terminal renderer.
 func SanitizeEscapes(line string) string {
-	return termtext.SanitizeStyledBlock(unicodeCSI.ReplaceAllString(line, ""))
+	return termtext.SanitizeStyledBlock(line)
 }
 
 // SanitizeLines applies SanitizeEscapes to every line in the slice.
@@ -222,14 +219,7 @@ func RenderMarkdownLines(
 	glamourStyle gansi.StyleConfig, tabWidth int,
 	colorProfile termenv.Profile,
 ) []string {
-	return renderCleanMarkdownLines(SanitizeControlKeepNewlines(text), wrapWidth, maxWidth, glamourStyle, tabWidth, colorProfile)
-}
-
-func renderCleanMarkdownLines(
-	text string, wrapWidth, maxWidth int,
-	glamourStyle gansi.StyleConfig, tabWidth int,
-	colorProfile termenv.Profile,
-) []string {
+	text = SanitizeControlKeepNewlines(text)
 	text = TruncateLongLines(text, maxWidth, tabWidth)
 	r, err := glamour.NewTermRenderer(
 		glamour.WithStyles(glamourStyle),

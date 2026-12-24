@@ -65,11 +65,11 @@ func renderHuman(w io.Writer, s quickstartState) {
 		}[c.Status]
 		fmt.Fprintf(w, "%-10s %s", mark, c.ID)
 		if c.Details != "" {
-			fmt.Fprintf(w, " - %s", sanitizeSearchSingleLine(c.Details))
+			fmt.Fprintf(w, " - %s", c.Details)
 		}
 		fmt.Fprintln(w)
 		if c.Status != statusOK && c.FixCommand != "" {
-			fmt.Fprintf(w, "           fix: %s\n", sanitizeSearchSingleLine(c.FixCommand))
+			fmt.Fprintf(w, "           fix: %s\n", c.FixCommand)
 		}
 	}
 	fmt.Fprintln(w)

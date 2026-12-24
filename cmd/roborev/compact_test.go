@@ -144,7 +144,7 @@ func TestEnqueueConsolidationModelFollowsSelectedAgent(t *testing.T) {
 		model     string
 		want      string
 	}{
-		{name: "override agent keeps its own default", agentName: "claude\u202e-code", want: ""},
+		{name: "override agent keeps its own default", agentName: "claude-code", want: ""},
 		{name: "paired default agent uses fix_model", agentName: "codex", want: "gpt-5.4"},
 		{name: "explicit model wins", agentName: "claude-code", model: "claude-opus", want: "claude-opus"},
 	}
@@ -166,18 +166,18 @@ func TestEnqueueConsolidationModelFollowsSelectedAgent(t *testing.T) {
 			))
 
 			repo := newTestGitRepo(t)
-			cmd, out := newTestCmd(t)
+			cmd := &cobra.Command{}
+			cmd.SetOut(&bytes.Buffer{})
 			id := uuid.New()
 			source, err := compactSourceFor(jobReview{jobID: 1, job: &storage.ReviewJob{ID: 1}, review: &storage.Review{UUID: &id, StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{map[string]any{"severity": "low", "problem": "issue", "fix": "fix"}}}}})
 			require.NoError(t, err)
 			source.Findings[0].ID = "F1"
 			_, err = enqueueConsolidation(
 				t.Context(), cmd, repo.Dir, review.CompactManifest{Version: 1, Sources: []review.CompactSource{source}}, "",
-				compactOptions{agentName: tt.agentName, model: tt.model},
+				compactOptions{agentName: tt.agentName, model: tt.model, quiet: true},
 			)
 			require.NoError(t, err)
 
-			assert.NotContains(t, out.String(), "\u202e")
 			assert.Equal(t, tt.agentName, got.Agent)
 			assert.Equal(t, tt.want, got.Model)
 		})

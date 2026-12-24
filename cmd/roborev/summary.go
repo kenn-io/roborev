@@ -159,9 +159,9 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	}
 
 	sinceLabel := formatSince(s.Since)
-	header := fmt.Sprintf("Review Summary: %s", sanitizeSearchSingleLine(repoLabel))
+	header := fmt.Sprintf("Review Summary: %s", repoLabel)
 	if s.Branch != "" {
-		header += fmt.Sprintf(" (%s)", sanitizeSearchSingleLine(s.Branch))
+		header += fmt.Sprintf(" (%s)", s.Branch)
 	}
 	header += fmt.Sprintf(" [last %s]", sinceLabel)
 	cmd.Println(header)
@@ -205,7 +205,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 				median = formatDuration(a.MedianSecs)
 			}
 			fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\t%s\t%s\n",
-				sanitizeSearchSingleLine(a.Agent), a.Total, a.Passed, a.Failed, a.Errors, passRate, median)
+				a.Agent, a.Total, a.Passed, a.Failed, a.Errors, passRate, median)
 		}
 		w.Flush()
 		cmd.Println()
@@ -246,7 +246,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 		fmt.Fprintf(w, "  Repo\tJobs\tPass\tFail\tAddressed\n")
 		for i, r := range s.Repos {
 			fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\n",
-				sanitizeSearchSingleLine(labels[i]), r.Total, r.Passed, r.Failed, r.Addressed)
+				labels[i], r.Total, r.Passed, r.Failed, r.Addressed)
 		}
 		w.Flush()
 		cmd.Println()
@@ -324,7 +324,7 @@ func printCISummary(cmd *cobra.Command, ci storage.CISummary) {
 	if len(ci.PRs) > 0 {
 		cmd.Println("  Per PR (recorded cost):")
 		for _, pr := range ci.PRs {
-			cmd.Printf("    %s#%d: %d runs (%d in busiest hour); %s\n", sanitizeSearchSingleLine(pr.GithubRepo), pr.PRNumber, pr.Runs, pr.PeakHourRuns, formatCICost(pr.Cost))
+			cmd.Printf("    %s#%d: %d runs (%d in busiest hour); %s\n", pr.GithubRepo, pr.PRNumber, pr.Runs, pr.PeakHourRuns, formatCICost(pr.Cost))
 		}
 	}
 	cmd.Println()
@@ -664,17 +664,17 @@ func printMemberFindingSummary(cmd *cobra.Command, stats *storage.MemberStats) {
 	}
 	fmt.Fprintln(w)
 	for i, row := range stats.Rows {
-		panel := sanitizeSearchSingleLine(row.PanelName)
+		panel := row.PanelName
 		if panel == "" {
 			panel = "(unnamed)"
 		}
-		member := sanitizeSearchSingleLine(row.MemberName)
+		member := row.MemberName
 		if member == "" {
 			member = "(unnamed)"
 		}
 		if showRepo {
 			fmt.Fprintf(w, "  %s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d",
-				sanitizeSearchSingleLine(labels[i]), panel, member, row.Runs, row.AttributedRuns, row.StructuredRuns, row.SkippedRuns, row.FindingsRaised, row.Cited, row.Agreed, row.Solo)
+				labels[i], panel, member, row.Runs, row.AttributedRuns, row.StructuredRuns, row.SkippedRuns, row.FindingsRaised, row.Cited, row.Agreed, row.Solo)
 		} else {
 			fmt.Fprintf(w, "  %s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d",
 				panel, member, row.Runs, row.AttributedRuns, row.StructuredRuns, row.SkippedRuns, row.FindingsRaised, row.Cited, row.Agreed, row.Solo)

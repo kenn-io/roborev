@@ -90,7 +90,7 @@ Examples:
 				}
 
 				path, _ := pathenv.LookPath(cmdName)
-				fmt.Printf("  ? %-14s %s (%s) ... ", sanitizeSearchSingleLine(name), sanitizeSearchSingleLine(cmdName), sanitizeSearchSingleLine(path))
+				fmt.Printf("  ? %-14s %s (%s) ... ", name, cmdName, path)
 
 				ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 				var result string

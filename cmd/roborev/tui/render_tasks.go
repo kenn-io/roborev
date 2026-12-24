@@ -144,7 +144,7 @@ func (m model) taskCells(job storage.ReviewJob) []string {
 		refSubject += job.CommitSubject
 	}
 
-	return []string{statusLabel, jobID, parentRef, queued, elapsed, stripControlChars(branch), stripControlChars(repo), stripControlChars(refSubject)}
+	return []string{statusLabel, jobID, parentRef, queued, elapsed, branch, repo, stripControlChars(refSubject)}
 }
 
 func taskHelpRows() [][]helplayout.HelpItem {
@@ -412,19 +412,20 @@ func (m model) renderPatchView() string {
 
 		for _, line := range lines[start:end] {
 			line = sanitizeForDisplay(line)
+			display := line
 			switch {
 			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-				line = addStyle.Render(line)
+				display = addStyle.Render(line)
 			case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
-				line = delStyle.Render(line)
+				display = delStyle.Render(line)
 			case strings.HasPrefix(line, "@@"):
-				line = hdrStyle.Render(line)
+				display = hdrStyle.Render(line)
 			case strings.HasPrefix(line, "diff ") || strings.HasPrefix(line, "index ") ||
 				strings.HasPrefix(line, "---") || strings.HasPrefix(line, "+++"):
-				line = metaStyle.Render(line)
+				display = metaStyle.Render(line)
 			}
 			b.WriteString("  ")
-			b.WriteString(line)
+			b.WriteString(display)
 			b.WriteString("\x1b[K\n")
 		}
 

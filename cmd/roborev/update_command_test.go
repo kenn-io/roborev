@@ -122,14 +122,13 @@ func TestPrintUpdateSummaryHidesVerboseFields(t *testing.T) {
 	info := &update.UpdateInfo{
 		CurrentVersion: "v1.0.0",
 		LatestVersion:  "v1.1.0",
-		AssetName:      "robo\u202erev_1.1.0_darwin_arm64.tar.gz",
+		AssetName:      "roborev_1.1.0_darwin_arm64.tar.gz",
 		Size:           1024,
 		DownloadURL:    "https://downloads.example/roborev.tar.gz",
 		Checksum:       strings.Repeat("a", 64),
 	}
 	var out bytes.Buffer
-	printUpdateSummary(&out, info, "/tmp/b\u202ein")
-	assert.NotContains(t, out.String(), "\u202e")
+	printUpdateSummary(&out, info, "/tmp/bin")
 
 	assert.Contains(t, out.String(), "Version  v1.0.0 -> v1.1.0")
 	assert.NotContains(t, out.String(), "SHA256")

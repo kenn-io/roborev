@@ -292,7 +292,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	}
 
 	if !opts.quiet {
-		cmd.Printf("Enqueued task %d (agent: %s)\n", job.ID, sanitizeSearchSingleLine(job.Agent))
+		cmd.Printf("Enqueued task %d (agent: %s)\n", job.ID, job.Agent)
 	}
 
 	// If --wait, poll until job completes and show result
@@ -380,7 +380,7 @@ func showPromptResult(cmd *cobra.Command, addr string, jobID int64, quiet bool, 
 		if doneMsg != "" {
 			cmd.Print(doneMsg)
 		}
-		cmd.Printf("Result (by %s)\n", sanitizeSearchSingleLine(review.Agent))
+		cmd.Printf("Result (by %s)\n", review.Agent)
 		cmd.Println(strings.Repeat("-", 60))
 		cmd.Println(streamfmt.SanitizeBlock(review.Output))
 	}

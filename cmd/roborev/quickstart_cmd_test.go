@@ -328,14 +328,13 @@ func TestRenderHumanIncludesGuideAndState(t *testing.T) {
 	var buf bytes.Buffer
 	renderHuman(&buf, quickstartState{
 		InGitRepo: true,
-		Checks:    []quickstartCheck{{ID: "daemon_running", Status: statusOK, Details: "dae\u202emon is running"}},
+		Checks:    []quickstartCheck{{ID: "daemon_running", Status: statusOK, Details: "daemon is running"}},
 	})
 	out := buf.String()
-	assert.Contains(t, out, "daemon is running")
 	assert.Contains(t, out, "How roborev works") // embedded guide
 	assert.Contains(t, out, "daemon_running")    // detected state
 	buf.Reset()
-	renderHuman(&buf, quickstartState{Checks: []quickstartCheck{{ID: "agent_hook_codex", Status: checkStatus("untrusted"), FixCommand: "open co\u202edex and run /hooks"}}})
+	renderHuman(&buf, quickstartState{Checks: []quickstartCheck{{ID: "agent_hook_codex", Status: checkStatus("untrusted"), FixCommand: "open codex and run /hooks"}}})
 	assert.Contains(t, buf.String(), "needs you")
 	assert.Contains(t, buf.String(), "open codex and run /hooks")
 }

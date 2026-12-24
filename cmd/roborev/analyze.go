@@ -402,7 +402,7 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 	}
 
 	if !opts.quiet {
-		cmd.Printf("Enqueued analysis job %d (agent: %s)\n", job.ID, sanitizeSearchSingleLine(job.Agent))
+		cmd.Printf("Enqueued analysis job %d (agent: %s)\n", job.ID, job.Agent)
 	}
 
 	// Wait for the analysis before running the fix agent.
@@ -449,7 +449,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 		pathOnly := opts.branch == "" && len(fullPrompt) > maxPromptSize
 		if pathOnly {
 			if !opts.quiet && !opts.jsonOutput {
-				cmd.Printf("  %s too large (%dKB), using file path...\n", sanitizeSearchSingleLine(fileName), len(fullPrompt)/1024)
+				cmd.Printf("  %s too large (%dKB), using file path...\n", fileName, len(fullPrompt)/1024)
 			}
 			filePath := filepath.Join(repoRoot, fileName)
 			fullPrompt, err = analysisType.BuildPromptWithPaths(repoRoot, []string{filePath})
@@ -477,7 +477,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 		jobInfos = append(jobInfos, AnalyzeJobInfo{ID: job.ID, Agent: job.Agent, File: fileName})
 
 		if !opts.quiet && !opts.jsonOutput {
-			cmd.Printf("  [%d/%d] Job %d: %s (agent: %s)\n", i+1, len(files), job.ID, sanitizeSearchSingleLine(fileName), sanitizeSearchSingleLine(job.Agent))
+			cmd.Printf("  [%d/%d] Job %d: %s (agent: %s)\n", i+1, len(files), job.ID, fileName, job.Agent)
 		}
 	}
 
@@ -655,7 +655,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	}
 
 	if !opts.quiet {
-		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", sanitizeSearchSingleLine(fixAgentName))
+		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", fixAgentName)
 	}
 
 	headBefore, before, err := stateBeforeFix(ctx, repoRoot)
@@ -1335,7 +1335,7 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 
 	if !opts.quiet && !opts.jsonOutput {
 		cmd.Printf("Branch %q: %d commits, %d code files changed since %s\n",
-			branchLabel, len(commits), len(codeFiles), sanitizeSearchSingleLine(base))
+			branchLabel, len(commits), len(codeFiles), base)
 	}
 
 	// Read file contents from git (not working tree) for consistency with the commit range

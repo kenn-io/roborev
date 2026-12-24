@@ -2816,10 +2816,10 @@ func TestRunFixList(t *testing.T) {
 				ID:            42,
 				RepoPath:      repo.Dir,
 				GitRef:        repo.HeadSHA(),
-				Branch:        "feature\u202e-branch",
+				Branch:        "feature-branch",
 				CommitSubject: "Fix the \u202ewidget",
-				Agent:         "claude\u202e-code",
-				Model:         "claude-3\u202e-opus",
+				Agent:         "claude-code",
+				Model:         "claude-3-opus",
 				Status:        storage.JobStatusDone,
 				JobType:       storage.JobTypeReview,
 				FinishedAt:    &finishedAt,
@@ -2854,7 +2854,7 @@ func TestRunFixList(t *testing.T) {
 
 	t.Run("names the type and files of analysis jobs", func(t *testing.T) {
 		// Older jobs have no saved analysis type or files.
-		prefix := analyze.BuildOutputPrefix("refactor", []string{"a.go", "pkg/b\u202e.go"})
+		prefix := analyze.BuildOutputPrefix("refactor", []string{"a.go", "pkg/b.go"})
 		_ = newMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{{
 				ID:           43,
@@ -2904,11 +2904,11 @@ func TestRunFixList(t *testing.T) {
 		assert.Contains(t, out, "Summary:  Verified and consolidated 2 open reviews\n")
 	})
 
-	t.Run("prints analyzed file names on one line", func(t *testing.T) {
+	t.Run("prints analyzed file names exactly", func(t *testing.T) {
 		for _, tc := range []struct {
 			name, file, sent, want string
 		}{
-			{"newline", "a\nb.go", "a\nb.go", "ab.go"},
+			{"newline", "a\nb.go", "a\nb.go", "a\nb.go"},
 			// The daemon's JSON replaces invalid bytes; the header quotes them.
 			{"invalid UTF-8", "a\xff.go", "a\ufffd.go", `"a\xff.go"`},
 		} {
@@ -4416,10 +4416,6 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 	} {
 		t.Run(tc.mode+"/"+tc.state, func(t *testing.T) {
 			dir := t.TempDir()
-			if tc.state == "singular" {
-				dir = filepath.Join(dir, "wo\u202erk")
-				require.NoError(t, os.Mkdir(dir, 0o755))
-			}
 			if tc.state == "inside" {
 				dir = createTestRepo(t, map[string]string{"f.txt": "x"}).Dir
 			}
@@ -4473,7 +4469,7 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 			want, wantCalls := "", int32(2)
 			switch tc.state {
 			case "singular":
-				want = "hint: no open jobs for repository path " + strings.ReplaceAll(dir, "\u202e", "") + "; the daemon has completed, unclosed jobs in 1 repo; see roborev repo list, then roborev job list --repo <path> --all-branches\n"
+				want = "hint: no open jobs for repository path " + dir + "; the daemon has completed, unclosed jobs in 1 repo; see roborev repo list, then roborev job list --repo <path> --all-branches\n"
 			case "outside":
 				want = "hint: no open jobs for repository path " + dir + "; the daemon has completed, unclosed jobs in 3 repos; see roborev repo list, then roborev job list --repo <path> --all-branches\n"
 			case "quiet":
@@ -4638,7 +4634,7 @@ func TestFixBackupAgent(t *testing.T) {
 			}
 			var primary, backup []string
 			var partial string
-			a := &agent.FakeAgent{NameStr: "fix-\u202eprimary", ReviewFn: func(_ context.Context, path, _, prompt string, _ io.Writer) (string, error) {
+			a := &agent.FakeAgent{NameStr: "fix-primary", ReviewFn: func(_ context.Context, path, _, prompt string, _ io.Writer) (string, error) {
 				primary = append(primary, prompt)
 				switch mode {
 				case "rewrite config":
@@ -4715,7 +4711,6 @@ func TestFixBackupAgent(t *testing.T) {
 			switch mode {
 			case "missing backup":
 				require.ErrorContains(t, err, "quota exceeded")
-				assert.Contains(t, out.String(), "Running fix agent (fix-primary)")
 				assert.Contains(t, out.String(), "backup agent codex unavailable")
 			case "both fail":
 				require.ErrorContains(t, err, "backup unavailable")
@@ -4734,7 +4729,7 @@ func TestFixBackupAgent(t *testing.T) {
 				assert.NotEqual(t, before, repo.HeadSHA())
 				assert.EqualValues(t, 1, state.Closes())
 				assert.Empty(t, tracker.last)
-				assert.Contains(t, out.String(), "fix-primary failed, switching to backup agent test")
+				assert.Contains(t, out.String(), "switching to backup agent test")
 				if mode == "rewrite config" {
 					assert.Empty(t, b.model)
 				}

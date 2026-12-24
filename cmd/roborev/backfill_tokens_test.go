@@ -24,7 +24,7 @@ func TestBackfillTokensUsesDaemon(t *testing.T) {
 				assert.NoError(t, json.UnmarshalRead(r.Body, &request))
 				assert.Equal(t, dryRun, request.DryRun)
 				w.Header().Set("Content-Type", "application/json")
-				_, err := w.Write([]byte(`{"total":2,"updated":1,"skipped":1,"failed":0,"jobs":[{"job_id":7,"agent":"co\u202edex","summary":"1,000 tokens"}]}`))
+				_, err := w.Write([]byte(`{"total":2,"updated":1,"skipped":1,"failed":0,"jobs":[{"job_id":7,"agent":"codex","summary":"1,000 tokens"}]}`))
 				assert.NoError(t, err)
 			}))
 			var out bytes.Buffer

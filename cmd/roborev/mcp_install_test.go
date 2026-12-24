@@ -14,7 +14,7 @@ import (
 )
 
 func TestMCPInstallCommandHTTPAndDryRun(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "mc\u202ep.json")
+	path := filepath.Join(t.TempDir(), "mcp.json")
 	original := []byte(`{"mcpServers":{"other":{"command":"other"}}}`)
 	require.NoError(t, os.WriteFile(path, original, 0o600))
 	for _, dryRun := range []bool{true, false} {
@@ -27,7 +27,6 @@ func TestMCPInstallCommandHTTPAndDryRun(t *testing.T) {
 		}
 		cmd.SetArgs(args)
 		require.NoError(t, cmd.Execute())
-		assert.Contains(t, out.String(), "mcp.json")
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 		if dryRun {

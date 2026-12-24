@@ -30,7 +30,7 @@ will be skipped.`,
 			}
 
 			for _, job := range report.Jobs {
-				cmd.Printf("job %d (%s): %s\n", job.JobID, sanitizeSearchSingleLine(job.Agent), job.Summary)
+				cmd.Printf("job %d (%s): %s\n", job.JobID, job.Agent, job.Summary)
 			}
 			action := "Updated"
 			if dryRun {

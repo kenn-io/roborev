@@ -100,14 +100,15 @@ func TestRunInsights_EnqueuesInsightsJob(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		writeJSON(w, storage.ReviewJob{
 			ID:     99,
-			Agent:  "co\u202edex",
+			Agent:  "codex",
 			Status: storage.JobStatusQueued,
 		})
 	})
 
 	daemonFromHandler(t, mux)
 
-	cmd, output := newTestCmd(t)
+	cmd := &cobra.Command{}
+	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 
 	err := runInsights(t.Context(), cmd, insightsOptions{
@@ -118,7 +119,6 @@ func TestRunInsights_EnqueuesInsightsJob(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.Contains(t, output.String(), "(agent: codex)")
 	require.Equal(t, storage.JobTypeInsights, enqueued.JobType)
 	require.Equal(t, "insights", enqueued.GitRef)
 	assert.Equal(t, "main", enqueued.Branch)

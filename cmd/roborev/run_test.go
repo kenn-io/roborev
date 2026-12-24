@@ -107,7 +107,7 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 
 func TestRunLaunchReceiptOutput(t *testing.T) {
 	t.Run("human output is unchanged", func(t *testing.T) {
-		server := newRunTestServer(t, mockServerConfig{enqueueJob: &storage.ReviewJob{ID: 1, Agent: "te\u202est", Status: storage.JobStatusQueued}})
+		server := newRunTestServer(t, mockServerConfig{})
 		patchServerAddr(t, server.URL)
 
 		cmd := runCmd()
@@ -388,7 +388,7 @@ func TestBuildPromptWithContext(t *testing.T) {
 
 func TestShowPromptResult(t *testing.T) {
 	t.Run("displays result without verdict exit code", func(t *testing.T) {
-		review := stubReview(123, "test-\u202eagent", "Paris")
+		review := stubReview(123, "test-agent", "Paris")
 		server := newRunTestServer(t, mockServerConfig{review: &review})
 
 		cmd, out := newTestCmd(t)

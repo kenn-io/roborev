@@ -185,7 +185,7 @@ func TestLocalReviewConfigResolution(t *testing.T) {
 		name, config, reasoning, want string
 	}{
 		{"agent", `agent = "test"`, "fast", "Running test review"},
-		{"model", "agent = \"test\"\nmodel = \"test-\u202emodel\"", "fast", "model: test-model"},
+		{"model", "agent = \"test\"\nmodel = \"test-model\"", "fast", "model: test-model"},
 		{"workflow-specific agent", "agent = \"codex\"\nreview_agent_fast = \"test\"", "fast", "Running test review"},
 		{"workflow-specific model", "agent = \"test\"\nmodel = \"default-model\"\nreview_model_thorough = \"thorough-model\"", "", "model: thorough-model"},
 		{"reasoning", "agent = \"test\"\nreview_reasoning = \"fast\"", "", "reasoning: fast"},

@@ -618,16 +618,14 @@ command = "echo ok"`)
 }
 
 func TestConfigValidateCommand(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", filepath.Join(t.TempDir(), "da\u202eta"))
-	require.NoError(t, os.MkdirAll(config.DataDir(), 0o755))
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`excluded_branch = "main"`), 0o600))
+	setupConfigEnv(t, `excluded_branch = "main"`, "")
 	cmd := configValidateCmd()
 	var output, warnings strings.Builder
 	cmd.SetOut(&output)
 	cmd.SetErr(&warnings)
 	cmd.SetArgs([]string{"--global"})
 	require.NoError(t, cmd.Execute())
-	assert.Equal(t, "Warning: 1 unknown key in "+strings.ReplaceAll(config.GlobalConfigPath(), "\u202e", "")+" is ignored: excluded_branch\n", warnings.String())
+	assert.Equal(t, "Warning: 1 unknown key in "+config.GlobalConfigPath()+" is ignored: excluded_branch\n", warnings.String())
 	assert.Equal(t, "configuration is valid\n", output.String())
 }
 

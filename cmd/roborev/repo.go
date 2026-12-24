@@ -241,7 +241,7 @@ Shows the display name, path, and number of reviews for each repository.`,
 			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 			fmt.Fprintf(w, "NAME\tPATH\tREVIEWS\n")
 			for _, r := range repos {
-				fmt.Fprintf(w, "%s\t%s\t%d\n", sanitizeSearchSingleLine(r.Name), sanitizeSearchSingleLine(r.RootPath), *r.ReviewCount)
+				fmt.Fprintf(w, "%s\t%s\t%d\n", r.Name, r.RootPath, *r.ReviewCount)
 				total += *r.ReviewCount
 			}
 			w.Flush()
@@ -285,8 +285,8 @@ Examples:
 			if stats.ReviewCounts == nil {
 				return fmt.Errorf("daemon did not return review counts; upgrade the daemon")
 			}
-			fmt.Printf("Repository: %s\n", sanitizeSearchSingleLine(stats.Repo.Name))
-			fmt.Printf("Path:       %s\n", sanitizeSearchSingleLine(stats.Repo.RootPath))
+			fmt.Printf("Repository: %s\n", stats.Repo.Name)
+			fmt.Printf("Path:       %s\n", stats.Repo.RootPath)
 			fmt.Printf("Created:    %s\n", stats.Repo.CreatedAt.Format("2006-01-02 15:04:05"))
 			fmt.Println()
 			fmt.Printf("Jobs:       %d total\n", stats.TotalJobs)
@@ -386,7 +386,7 @@ Examples:
 					"\nNote: %s no longer exists on disk.\n"+
 						"If the directory was moved, run:\n"+
 						"  roborev repo move %q <new-path>\n",
-					sanitizeSearchSingleLine(repo.RootPath), repo.RootPath)
+					repo.RootPath, repo.RootPath)
 			}
 			return nil
 		},
@@ -457,7 +457,7 @@ Examples:
 				return daemonRequestError("move repo", err)
 			}
 
-			fmt.Printf("Moved repository %q to %s\n", repo.Name, sanitizeSearchSingleLine(newPath))
+			fmt.Printf("Moved repository %q to %s\n", repo.Name, newPath)
 			return nil
 		},
 	}
@@ -519,7 +519,7 @@ Examples:
 
 			// Confirm deletion
 			if !yes {
-				fmt.Printf("Repository: %s (%s)\n", sanitizeSearchSingleLine(repo.Name), sanitizeSearchSingleLine(repo.RootPath))
+				fmt.Printf("Repository: %s (%s)\n", repo.Name, repo.RootPath)
 				fmt.Printf("Jobs: %d\n", stats.TotalJobs)
 				if cascade {
 					fmt.Printf("\nThis will delete the repository AND all %d jobs/reviews.\n", stats.TotalJobs)
@@ -623,10 +623,10 @@ Examples:
 
 			// Confirm
 			if !yes {
-				fmt.Printf("Source: %s (%s) (%d jobs)\n", sanitizeSearchSingleLine(source.Name), sanitizeSearchSingleLine(source.RootPath), sourceStats.TotalJobs)
-				fmt.Printf("Target: %s (%s)\n", sanitizeSearchSingleLine(target.Name), sanitizeSearchSingleLine(target.RootPath))
+				fmt.Printf("Source: %s (%s) (%d jobs)\n", source.Name, source.RootPath, sourceStats.TotalJobs)
+				fmt.Printf("Target: %s (%s)\n", target.Name, target.RootPath)
 				fmt.Printf("\nThis will move %d jobs to %q (%s) and delete %q (%s).\n",
-					sourceStats.TotalJobs, target.Name, sanitizeSearchSingleLine(target.RootPath), source.Name, sanitizeSearchSingleLine(source.RootPath))
+					sourceStats.TotalJobs, target.Name, target.RootPath, source.Name, source.RootPath)
 				fmt.Print("\nProceed? [y/N] ")
 				var response string
 				_, _ = fmt.Scanln(&response)

@@ -16,9 +16,9 @@ import (
 )
 
 func TestCheckAgentsHonorsConfiguredCodexCommand(t *testing.T) {
-	setupConfigEnv(t, "codex_cmd = 'codex-\u202eproxy'\n", "")
+	setupConfigEnv(t, "codex_cmd = 'codex-proxy'\n", "")
 	t.Cleanup(testutil.MockExecutable(t, "codex", 1))
-	t.Cleanup(testutil.MockExecutable(t, "codex-\u202eproxy", 1))
+	t.Cleanup(testutil.MockExecutable(t, "codex-proxy", 1))
 
 	cmd := checkAgentsCmd()
 	cmd.SetArgs([]string{"--agent", "codex", "--timeout", "1"})

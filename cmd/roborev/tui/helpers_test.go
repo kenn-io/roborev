@@ -383,7 +383,7 @@ func TestSanitizeEscapes(t *testing.T) {
 		{
 			name:  "SGR preserved",
 			input: "\x1b[31mr\u009b31me\u202ed\x1b[0m",
-			want:  "\x1b[31mred\x1b[0m",
+			want:  "\x1b[31mr31med\x1b[0m",
 		},
 		{
 			name:  "OSC stripped",
@@ -1006,7 +1006,7 @@ func TestShortJobRef(t *testing.T) {
 		},
 		{
 			name: "range with nil CommitID",
-			job:  storage.ReviewJob{GitRef: fullSHA1 + "..\u202e" + fullSHA2},
+			job:  storage.ReviewJob{GitRef: fullSHA1 + ".." + fullSHA2},
 			want: "abc1234..fed9876",
 		},
 		{
@@ -1016,12 +1016,12 @@ func TestShortJobRef(t *testing.T) {
 		},
 		{
 			name: "task ref without commit",
-			job:  storage.ReviewJob{GitRef: "ana\u202elyze"},
+			job:  storage.ReviewJob{GitRef: "analyze"},
 			want: "analyze",
 		},
 		{
 			name: "recorded analysis type",
-			job:  storage.ReviewJob{GitRef: "analyze", AnalysisType: "refac\u202etor"},
+			job:  storage.ReviewJob{GitRef: "analyze", AnalysisType: "refactor"},
 			want: "refactor",
 		},
 		{

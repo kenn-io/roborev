@@ -263,8 +263,8 @@ func (r *commandUpdateReporter) Finish(total int64, success bool) {
 func printUpdateSummary(out io.Writer, info *update.UpdateInfo, installPath string) {
 	fmt.Fprintln(out, "Update available")
 	fmt.Fprintf(out, "  Version  %s -> %s\n", info.CurrentVersion, info.LatestVersion)
-	fmt.Fprintf(out, "  Package  %s (%s)\n", sanitizeSearchSingleLine(info.AssetName), update.FormatSize(info.Size))
-	fmt.Fprintf(out, "  Install  %s\n", sanitizeSearchSingleLine(installPath))
+	fmt.Fprintf(out, "  Package  %s (%s)\n", info.AssetName, update.FormatSize(info.Size))
+	fmt.Fprintf(out, "  Install  %s\n", installPath)
 	if verbose {
 		fmt.Fprintf(out, "  URL      %s\n", info.DownloadURL)
 		if info.Checksum != "" {

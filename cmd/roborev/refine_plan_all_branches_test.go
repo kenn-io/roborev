@@ -24,12 +24,10 @@ import (
 func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	repo.Run("branch", "-M", "main")
-	repo.Run("branch", "ma\u202ein")
-	repo.Run("config", "branch.first.base", "ma\u202ein")
 	repo.Run("checkout", "-b", "first")
 	first := repo.CommitFile("first.go", "package source\n", "First change")
 	repo.Run("checkout", "main")
-	repo.Run("checkout", "-b", "sec\u202eond")
+	repo.Run("checkout", "-b", "second")
 	second := repo.CommitFile("second.go", "package source\n", "Second change")
 	repo.Run("checkout", "main")
 	chdir(t, repo.Dir)
@@ -38,7 +36,7 @@ func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 	secondTime := firstTime.Add(time.Minute)
 	jobs := []storage.ReviewJob{
 		{ID: 1, GitRef: first, Branch: "first", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: &verdict, FinishedAt: &firstTime},
-		{ID: 2, GitRef: second, Branch: "sec\u202eond", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: &verdict, FinishedAt: &secondTime},
+		{ID: 2, GitRef: second, Branch: "second", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: &verdict, FinishedAt: &secondTime},
 	}
 	pending := storage.ReviewJob{ID: 7, GitRef: first, Status: storage.JobStatusRunning, JobType: storage.JobTypeReview}
 	_ = newMockDaemonBuilder(t).
@@ -57,7 +55,7 @@ func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 	old := daemon.WaitOutageLimit
 	daemon.WaitOutageLimit = time.Nanosecond
 	t.Cleanup(func() { daemon.WaitOutageLimit = old })
-	name := "refine-\u202eall-branches-outage-test"
+	name := "refine-all-branches-outage-test"
 	agent.Register(&agent.FakeAgent{NameStr: name})
 	t.Cleanup(func() { agent.Unregister(name) })
 	cmd := &cobra.Command{}
@@ -70,9 +68,8 @@ func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 	var unreachable *daemon.DaemonUnreachableError
 	require.ErrorAs(t, err, &unreachable)
 	assert.EqualValues(t, 7, unreachable.JobID)
-	assert.NotContains(t, output, "\u202e")
 	assert.Contains(t, output, `Refining branch "first"`)
-	assert.NotContains(t, output, `Refining branch "sec\u202eond"`)
+	assert.NotContains(t, output, `Refining branch "second"`)
 	assert.Equal(t, "main", repo.Run("branch", "--show-current"))
 }
 
@@ -159,7 +156,7 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	require.NoError(t, err)
 	fail := func(owner int64, ref, branch string) int64 {
 		t.Helper()
-		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner, GitRef: ref, Branch: branch, JobType: storage.JobTypeReview, Agent: "te\u202est", Model: "mo\u202edel"})
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner, GitRef: ref, Branch: branch, JobType: storage.JobTypeReview, Agent: "test"})
 		require.NoError(t, err)
 		_, err = db.ClaimJob("worker")
 		require.NoError(t, err)
@@ -188,7 +185,6 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 		cmd.SetContext(t.Context())
 		require.NoError(t, runRefineList(cmd, refineOptions{allBranches: all}))
 		assert.Contains(t, out.String(), fmt.Sprintf("Job #%d\n", want))
-		assert.Contains(t, out.String(), "Agent:    test\n  Model:    model\n")
 		assert.Contains(t, out.String(), "Found 1 failed review")
 	}
 

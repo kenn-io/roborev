@@ -130,10 +130,8 @@ func TestLogViewRendersFullCommandWhenExpanded(t *testing.T) {
 	m.height = 30
 	m.width = 12 // forces truncation when collapsed
 	m.jobs = []storage.ReviewJob{makeJob(1, withAgent("test"))}
-	m.jobs[0].Model = "mo\u202edel"
 	m.fullLog.lines = []logLine{{text: "out"}}
 
-	assert.NotContains(t, m.renderLogView(), "\u202e")
 	collapsed := cmdHeaderLine(m.View().Content)
 	assert.Contains(t, collapsed, "…", "collapsed command header should be truncated")
 
@@ -177,13 +175,12 @@ func TestPromptViewLabelsCommandToggle(t *testing.T) {
 	m.currentReview = &storage.Review{
 		ID:     1,
 		JobID:  1,
-		Agent:  "te\u202est",
+		Agent:  "test",
 		Prompt: "hello",
 		Job:    &job,
 	}
 
 	view := m.View().Content
 	assert.Contains(t, view, "toggle cmd")
-	assert.NotContains(t, view, "\u202e")
 	assert.NotContains(t, view, "expand cmd")
 }

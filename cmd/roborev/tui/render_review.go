@@ -161,7 +161,8 @@ func (m model) renderReviewView() string {
 
 	// Build title string and compute its length for line calculation
 	var title string
-	var titleLen, locationLineLen int
+	var titleLen int
+	var locationLineLen int
 	if review.Job != nil {
 		ref := shortJobRef(*review.Job)
 		idStr := fmt.Sprintf("#%d ", review.Job.ID)
@@ -174,7 +175,7 @@ func (m model) renderReviewView() string {
 
 		agentStr := formatAgentLabel(review.Agent, review.Job.Model)
 
-		title = stripControlChars(fmt.Sprintf("Review %s%s (%s)", idStr, repoStr, agentStr))
+		title = fmt.Sprintf("Review %s%s (%s)", idStr, repoStr, agentStr)
 		titleLen = runewidth.StringWidth(title)
 
 		b.WriteString(titleStyle.Render(title))
@@ -195,7 +196,6 @@ func (m model) renderReviewView() string {
 		if m.currentBranch != "" {
 			locationLine += " on " + m.currentBranch
 		}
-		locationLine = stripControlChars(locationLine)
 		locationLineLen = runewidth.StringWidth(locationLine)
 		b.WriteString(statusStyle.Render(locationLine))
 		b.WriteString("\x1b[K") // Clear to end of line

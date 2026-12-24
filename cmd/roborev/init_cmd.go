@@ -60,9 +60,9 @@ func initCmd() *cobra.Command {
 				if err := config.WriteDefaultGlobalConfigTo(configPath, cfg); err != nil {
 					return fmt.Errorf("save config: %w", err)
 				}
-				fmt.Printf("  Created config at %s\n", sanitizeSearchSingleLine(configPath))
+				fmt.Printf("  Created config at %s\n", configPath)
 			} else {
-				fmt.Printf("  Config already exists at %s\n", sanitizeSearchSingleLine(configPath))
+				fmt.Printf("  Config already exists at %s\n", configPath)
 			}
 
 			// 3. Create per-repo config if agent specified
@@ -73,10 +73,10 @@ func initCmd() *cobra.Command {
 					if err := config.SaveRepoConfigTo(repoConfigPath, repoConfig); err != nil {
 						return fmt.Errorf("create repo config: %w", err)
 					}
-					fmt.Printf("  Created %s\n", sanitizeSearchSingleLine(repoConfigPath))
+					fmt.Printf("  Created %s\n", repoConfigPath)
 				} else if err == nil {
 					fmt.Println("  .roborev.toml already exists, so --agent didn't change it")
-					fmt.Printf("  To set this repo's default agent, set agent = '%s' in .roborev.toml, above any [section]\n", sanitizeSearchSingleLine(agent))
+					fmt.Printf("  To set this repo's default agent, set agent = '%s' in .roborev.toml, above any [section]\n", agent)
 					fmt.Println("  Workflow settings in .roborev.toml, like review_agent, override that default")
 				}
 			}
@@ -146,10 +146,10 @@ func initCmd() *cobra.Command {
 				fmt.Println("Setup incomplete: repo was not registered with the daemon.")
 				fmt.Println("Fix the problem above, then run the same 'roborev init' command again.")
 			} else if registered.ReviewAgentProblem != "" && registered.ReviewAgent != "" {
-				fmt.Printf("Not reviewing yet: the review agent (%s) can't run.\n", sanitizeSearchSingleLine(registered.ReviewAgent))
+				fmt.Printf("Not reviewing yet: the review agent (%s) can't run.\n", registered.ReviewAgent)
 				fmt.Println("Run 'roborev doctor' to see why.")
 			} else if registered.ReviewAgentProblem != "" {
-				fmt.Printf("Not reviewing yet: %s\n", sanitizeSearchSingleLine(registered.ReviewAgentProblem))
+				fmt.Printf("Not reviewing yet: %s\n", registered.ReviewAgentProblem)
 				fmt.Println("Run 'roborev doctor' to see why.")
 			} else if warning != "" {
 				fmt.Println("Reviews may not run: Git uses another hooks directory. See the warning above.")
@@ -161,7 +161,7 @@ func initCmd() *cobra.Command {
 					fmt.Println("Not reviewing yet: Git can't run your post-commit hook.")
 				}
 				if dir, err := gitrepo.HooksPath(ctx, root); err == nil && runtime.GOOS != "windows" {
-					fmt.Printf("Make the hook readable and executable (chmod +rx): %s\n", sanitizeSearchSingleLine(filepath.Join(dir, "post-commit")))
+					fmt.Printf("Make the hook readable and executable (chmod +rx): %s\n", filepath.Join(dir, "post-commit"))
 				}
 			} else {
 				fmt.Println("Ready! Every commit will now be automatically reviewed.")

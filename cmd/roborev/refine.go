@@ -452,7 +452,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 	if opts.since != "" {
 		fmt.Printf("Refining commits since %s on branch %q\n", gitrepo.ShortSHA(mergeBase), currentBranch)
 	} else {
-		fmt.Printf("Refining branch %q (diverged from %s at %s)\n", currentBranch, sanitizeSearchSingleLine(base), gitrepo.ShortSHA(mergeBase))
+		fmt.Printf("Refining branch %q (diverged from %s at %s)\n", currentBranch, base, gitrepo.ShortSHA(mergeBase))
 	}
 
 	allowUnsafe := resolveAllowUnsafeAgents(opts.allowUnsafeAgents, opts.unsafeFlagChanged, cfg)
@@ -474,7 +474,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		addressAgent, resolution.PreferredAgent, resolution.BackupAgent,
 		opts.model, repoPath, cfg, "refine", resolvedReasoning,
 	)
-	fmt.Printf("Using agent: %s\n", sanitizeSearchSingleLine(addressAgent.Name()))
+	fmt.Printf("Using agent: %s\n", addressAgent.Name())
 	failover := func() agent.Agent {
 		backup := foregroundBackup(ctx, os.Stderr, resolution, addressAgent.Name())
 		if backup != nil {
@@ -1306,7 +1306,7 @@ func runRefineList(
 		cmd.Printf("Job #%d\n", job.ID)
 		cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
 		if job.Branch != "" {
-			cmd.Printf("  Branch:   %s\n", sanitizeSearchSingleLine(job.Branch))
+			cmd.Printf("  Branch:   %s\n", job.Branch)
 		}
 		if job.CommitSubject != "" {
 			cmd.Printf(
@@ -1314,9 +1314,9 @@ func runRefineList(
 				truncateString(sanitizeSearchSingleLine(job.CommitSubject), 60),
 			)
 		}
-		cmd.Printf("  Agent:    %s\n", sanitizeSearchSingleLine(job.Agent))
+		cmd.Printf("  Agent:    %s\n", job.Agent)
 		if job.Model != "" {
-			cmd.Printf("  Model:    %s\n", sanitizeSearchSingleLine(job.Model))
+			cmd.Printf("  Model:    %s\n", job.Model)
 		}
 		if job.FinishedAt != nil {
 			cmd.Printf(
@@ -1426,7 +1426,7 @@ func runRefineAllBranches(
 
 	fmt.Printf(
 		"Found %d branch(es) with failed reviews: %s\n",
-		len(branches), sanitizeSearchSingleLine(strings.Join(branches, ", ")),
+		len(branches), strings.Join(branches, ", "),
 	)
 
 	var failedBranches []string
@@ -1795,7 +1795,9 @@ func commitWithHookRetry(
 		repair := func() error {
 			fixCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 			defer cancel()
-			_, err := fixAgent.Review(fixCtx, repoPath, "HEAD", fixPrompt, agentOutput)
+			fmtr := streamfmt.New(agentOutput, streamfmt.WriterIsTerminal(agentOutput), streamfmt.DecoderForAgent(fixAgent.Name()))
+			defer fmtr.Flush()
+			_, err := fixAgent.Review(fixCtx, repoPath, "HEAD", fixPrompt, fmtr)
 			return err
 		}
 		agentErr := repair()

@@ -209,7 +209,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 		return json.MarshalEncode(enc, result)
 	}
 
-	cmd.Printf("Enqueued insights job %d (agent: %s)\n", job.ID, sanitizeSearchSingleLine(job.Agent))
+	cmd.Printf("Enqueued insights job %d (agent: %s)\n", job.ID, job.Agent)
 
 	// Wait for completion
 	if opts.wait {

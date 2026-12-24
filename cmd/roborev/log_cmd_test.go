@@ -74,7 +74,7 @@ func TestLogCmd_PathFlag(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	t.Setenv("ROBOREV_DATA_DIR", dir+"\u202e")
+	t.Setenv("ROBOREV_DATA_DIR", dir)
 
 	var buf bytes.Buffer
 	cmd := logCmd()

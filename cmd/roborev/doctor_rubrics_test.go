@@ -58,8 +58,7 @@ func TestDoctorRubricsRenderKeepsAudienceWhenOK(t *testing.T) {
 	checks := checkDoctorKataRubrics(env)
 	require.Len(t, checks, 1)
 	var output bytes.Buffer
-	renderDoctorReport(&output, doctorReport{Repo: "re\u202epo", Checks: checks})
-	assert.Contains(t, output.String(), "Repository: repo")
+	renderDoctorReport(&output, doctorReport{Checks: checks})
 	assert.Contains(t, output.String(), "Docbank key resolves on the selected Kata daemon")
 	assert.Contains(t, output.String(), "readable by all issue readers and metadata writers")
 }

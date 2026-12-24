@@ -576,7 +576,7 @@ func TestTUIJobCellsContent(t *testing.T) {
 	t.Run("basic cell values", func(t *testing.T) {
 		job := makeJob(1,
 			withRef("abc1234"),
-			withRepoName("my\u202erepo"),
+			withRepoName("myrepo"),
 			withAgent("test"),
 			withEnqueuedAt(time.Now()),
 		)

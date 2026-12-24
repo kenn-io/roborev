@@ -208,7 +208,7 @@ func renderDoctorReport(w io.Writer, report doctorReport) {
 
 	fmt.Fprintf(w, "roborev doctor (%s)\n", report.Version)
 	if report.Repo != "" {
-		fmt.Fprintf(w, "Repository: %s\n", sanitizeSearchSingleLine(report.Repo))
+		fmt.Fprintf(w, "Repository: %s\n", report.Repo)
 	}
 	category := ""
 	for _, c := range report.Checks {

@@ -11,19 +11,19 @@ import (
 )
 
 func shortRef(ref string) string {
-	return internalgit.ShortRef(stripControlChars(ref))
+	return internalgit.ShortRef(ref)
 }
 
 func shortJobRef(job storage.ReviewJob) string {
 	if job.AnalysisType != "" {
-		return stripControlChars(job.AnalysisType)
+		return job.AnalysisType
 	}
 	if job.CommitID == nil && job.DiffContent == nil {
 		if job.GitRef == "prompt" {
 			return "run"
 		}
 		if !strings.Contains(job.GitRef, "..") {
-			return stripControlChars(job.GitRef)
+			return job.GitRef
 		}
 	}
 	return shortRef(job.GitRef)
@@ -31,9 +31,9 @@ func shortJobRef(job storage.ReviewJob) string {
 
 func formatAgentLabel(agent string, model string) string {
 	if model != "" {
-		return fmt.Sprintf("%s: %s", stripControlChars(agent), stripControlChars(model))
+		return fmt.Sprintf("%s: %s", agent, model)
 	}
-	return stripControlChars(agent)
+	return agent
 }
 
 func displayReasoning(reasoning string) string {
