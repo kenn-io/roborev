@@ -320,9 +320,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	require.Equal(t, job.ID, claimed.ID)
-	failedOver, err := db.FailoverJob(
-		job.ID, "experiment-rerun-worker", job.BackupAgent, job.BackupModel,
-	)
+	failedOver, err := db.FailoverJobToTarget(t.Context(), job.ID, "experiment-rerun-worker", job.BackupAgent, job.BackupModel, "", "")
 	require.NoError(t, err)
 	assert.True(t, failedOver)
 	claimed, err = db.ClaimJob("experiment-backup-worker")
