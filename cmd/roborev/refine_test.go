@@ -846,8 +846,8 @@ func newRepoWithSubmodule(t *testing.T) (parent, submoduleSource *TestGitRepo) {
 
 // requireCommitRefused stages a new file in repo and commits it through
 // commitWithHookRetry. The commit must fail with every wantErr, and without
-// asking the agent to repair the hook failure.
-func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
+// asking the agent to repair the hook failure. It returns the commit error.
+func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) error {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "new.txt"), []byte("hello\n"), 0o644))
 	agentCalled := false
@@ -863,6 +863,7 @@ func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
 		assert.Contains(t, err.Error(), want)
 	}
 	assert.False(t, agentCalled)
+	return err
 }
 
 func TestChangedRefineSubmodulesDetects(t *testing.T) {
@@ -1036,6 +1037,44 @@ exit 1
 			assert.Equal(t, feature, sub("rev-parse", "feature"))
 			assert.Equal(t, head, sub("rev-parse", "HEAD"))
 			assert.Equal(t, branch, sub("branch", "--show-current"))
+		})
+	}
+}
+
+func TestCommitWithHookRetryReportsHookErrorAfterSubmoduleBranchSwitch(t *testing.T) {
+	const repairInstructions = "fix those changes manually"
+	for _, tc := range []struct {
+		name         string
+		blockRestore string
+		restored     bool
+	}{
+		{"restored", "", true},
+		{"restore fails", `touch "$(git -C vendor/sub rev-parse --absolute-git-dir)/index.lock"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, _ := newRepoWithSubmodule(t)
+			branch := parent.Run("-C", "vendor/sub", "branch", "--show-current")
+			hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout -q -b feature
+` + tc.blockRestore + `
+echo "hook failure" >&2
+exit 1
+`
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+			err := requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub", "hook failure")
+			var commitErr *git.CommitError
+			require.ErrorAs(t, err, &commitErr)
+			if tc.restored {
+				assert.Contains(t, err.Error(), "restored vendor/sub")
+				assert.NotContains(t, err.Error(), repairInstructions)
+				assert.Equal(t, branch, parent.Run("-C", "vendor/sub", "branch", "--show-current"))
+			} else {
+				assert.Contains(t, err.Error(), repairInstructions)
+				assert.Contains(t, err.Error(), "failed to restore parent submodule state")
+			}
 		})
 	}
 }
