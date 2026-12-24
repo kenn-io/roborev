@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -1425,6 +1426,29 @@ func TestPostCommitSendsLocalRepoPath(t *testing.T) {
 			assert.Equal(t, r.repo.Dir, req.RepoPath)
 		})
 	}
+}
+
+func TestPostCommitSkipsAgentWorktree(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "content", "initial commit")
+	mux := http.NewServeMux()
+	daemonFromHandler(t, mux)
+	enqueued := mockEnqueueCapture(t, mux)
+	wt, err := createRefineWorktreeAtRef(t.Context(), repo.Dir, "HEAD")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, wt.Close(context.WithoutCancel(t.Context()))) })
+	logFile := patchHookLog(t)
+
+	runPostCommit(t, "--repo", wt.Dir)
+
+	assert.Empty(t, enqueued)
+	data, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "temporary agent worktree")
+
+	runPostCommit(t, "--repo", repo.Dir)
+
+	require.Len(t, enqueued, 1, "commits in the user's checkout are still reviewed")
 }
 
 // TestPostCommitSkipsEnqueueDuringRebase exercises the real Go code path

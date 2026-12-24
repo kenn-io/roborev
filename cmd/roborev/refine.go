@@ -1937,12 +1937,20 @@ func commitWithHookRetry(
 }
 
 func createRefineWorktreeAtRef(ctx context.Context, repoPath, ref string) (*gitworktree.Worktree, error) {
-	return gitworktree.Create(ctx, repoPath, ref, gitworktree.Options{
+	wt, err := gitworktree.Create(ctx, repoPath, ref, gitworktree.Options{
 		Prefix:         "roborev-worktree-",
 		InitSubmodules: true,
 		PullLFS:        true,
 		Runner:         git.UserConfigRunner(),
 	})
+	if err != nil {
+		return nil, err
+	}
+	if err := git.MarkAgentWorktree(wt.Dir); err != nil {
+		// A commit by the agent then only queues a needless review.
+		fmt.Fprintf(os.Stderr, "Warning: mark agent worktree: %v\n", err)
+	}
+	return wt, nil
 }
 
 func rollbackRefineCommit(

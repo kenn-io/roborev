@@ -2383,6 +2383,30 @@ func IsApplyingPatches(repoPath string) bool {
 	return err == nil
 }
 
+// agentWorktreeMarker is a file in the Git directory of a temporary worktree
+// that roborev made for an agent. Git removes it together with the worktree.
+const agentWorktreeMarker = "roborev-agent-worktree"
+
+// MarkAgentWorktree records that worktreePath is a temporary agent worktree,
+// whose commits reach the user only as a patch.
+func MarkAgentWorktree(worktreePath string) error {
+	dir, err := ResolveGitDir(worktreePath)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, agentWorktreeMarker), nil, 0o600)
+}
+
+// IsAgentWorktree reports whether repoPath was marked by MarkAgentWorktree.
+func IsAgentWorktree(repoPath string) bool {
+	dir, err := ResolveGitDir(repoPath)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(dir, agentWorktreeMarker))
+	return err == nil
+}
+
 // IsRebaseInProgress returns true if a rebase operation is in progress
 func IsRebaseInProgress(repoPath string) bool {
 	cmd := newGitCmd("rev-parse", "--git-dir")
