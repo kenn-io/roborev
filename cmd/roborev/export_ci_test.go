@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 )
 
 func writeCIMetricsTestPage(t *testing.T, w http.ResponseWriter, truncated bool, next *string, panels []map[string]any) {
@@ -20,7 +21,7 @@ func writeCIMetricsTestPage(t *testing.T, w http.ResponseWriter, truncated bool,
 		"tool":           "roborev",
 		"tool_version":   "test",
 		"generated_at":   "2026-07-12T00:00:00Z",
-		"database_id":    testUUID("metrics-database"),
+		"database_id":    clitest.UUID("metrics-database"),
 		"window":         map[string]any{"field": "posted_at", "since": nil, "until": nil},
 		"truncated":      truncated,
 		"next_cursor":    next,
@@ -33,7 +34,7 @@ func writeCIMetricsTestPage(t *testing.T, w http.ResponseWriter, truncated bool,
 func TestExportCIMetricsCmdFollowsCursors(t *testing.T) {
 	assert := assert.New(t)
 	var calls []string
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, r.URL.RawQuery)
 			assert.Equal(http.MethodGet, r.Method)
@@ -68,7 +69,7 @@ func TestExportCIMetricsCmdFollowsCursors(t *testing.T) {
 
 func TestExportCIMetricsCmdRejectsEmptyCursor(t *testing.T) {
 	var daemonHit atomic.Bool
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
 			daemonHit.Store(true)
 			writeCIMetricsTestPage(t, w, false, new("cursor-1"), []map[string]any{})
@@ -93,7 +94,7 @@ func TestExportCIMetricsCmdRejectsEmptyCursor(t *testing.T) {
 func TestExportCIMetricsCmdLegacyFlagSetsQueryParam(t *testing.T) {
 	assert := assert.New(t)
 	var sawLegacy string
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
 			sawLegacy = r.URL.Query().Get("legacy")
 			writeCIMetricsTestPage(t, w, false, nil, []map[string]any{
@@ -111,7 +112,7 @@ func TestExportCIMetricsCmdWithoutLegacyFlagOmitsQueryParam(t *testing.T) {
 	assert := assert.New(t)
 	var sawLegacy string
 	sawParam := false
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
 			sawParam = r.URL.Query().Has("legacy")
 			sawLegacy = r.URL.Query().Get("legacy")

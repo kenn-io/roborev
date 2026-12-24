@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 )
 
@@ -41,7 +42,7 @@ func TestWindowsV056DaemonMigrationRefusesUnsafeReplacement(t *testing.T) {
 	configPath := filepath.Join(dataDir, "config.toml")
 	require.NoError(t, os.WriteFile(configPath, nil, 0o644))
 
-	legacyOutput := new(syncBuffer)
+	legacyOutput := new(clitest.SyncBuffer)
 	legacyCmd := exec.Command(oldBin, "daemon", "run",
 		"--db", dbPath,
 		"--config", configPath,
@@ -66,7 +67,7 @@ func TestWindowsV056DaemonMigrationRefusesUnsafeReplacement(t *testing.T) {
 			currentBin, "daemon", "stop")
 	})
 
-	require.True(t, waitFor(t, 30*time.Second, func() bool {
+	require.True(t, clitest.WaitFor(t, 30*time.Second, func() bool {
 		matches, err := filepath.Glob(filepath.Join(dataDir, "daemon.*.json"))
 		return err == nil && len(matches) > 0
 	}), "v0.56 daemon never published legacy runtime. Output:\n%s", legacyOutput.String())

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -16,14 +17,14 @@ import (
 // synthesis row is returned apart from the members.
 func TestFetchPanelRunRequestsFullRun(t *testing.T) {
 	assert := assert.New(t)
-	runUUID := testUUID("run-uuid-1")
+	runUUID := clitest.UUID("run-uuid-1")
 	var gotLimit, gotPanelRun string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("/api/jobs", r.URL.Path)
 		assert.Equal("true", r.URL.Query().Get("omit_stats"))
 		gotLimit = r.URL.Query().Get("limit")
 		gotPanelRun = r.URL.Query().Get("panel_run")
-		writeJobs(w, []storage.ReviewJob{
+		clitest.WriteJobs(w, []storage.ReviewJob{
 			{ID: 41, PanelRole: storage.PanelRoleMember, PanelMemberIndex: 1},
 			{ID: 40, PanelRole: storage.PanelRoleMember, PanelMemberIndex: 0},
 			{ID: 99, PanelRole: storage.PanelRoleSynthesis},
@@ -55,7 +56,7 @@ func sampleMembers() []storage.ReviewJob {
 func TestBuildShowPanelBlock(t *testing.T) {
 	assert := assert.New(t)
 
-	runUUID := testUUID("run-uuid-1")
+	runUUID := clitest.UUID("run-uuid-1")
 	block := buildShowPanelBlock(99, runUUID, "branch_final", sampleMembers())
 
 	assert.Equal(runUUID, block.RunUUID)
@@ -105,7 +106,7 @@ func TestFormatReviewersSummaryMarksNonVoting(t *testing.T) {
 	}
 	assert.Equal(t, "2 reviewers: bug P, observer (non-voting) F", formatReviewersSummary(members))
 
-	block := buildShowPanelBlock(9, testUUID("run-uuid-2"), "trial", members)
+	block := buildShowPanelBlock(9, clitest.UUID("run-uuid-2"), "trial", members)
 	require.Len(t, block.Members, 2)
 	assert.False(t, block.Members[0].NonVoting)
 	assert.True(t, block.Members[1].NonVoting)

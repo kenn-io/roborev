@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 )
 
 func TestStreamReconnectWaitUsesContextAndTimer(t *testing.T) {
@@ -34,7 +35,7 @@ func TestStreamReconnectWaitUsesContextAndTimer(t *testing.T) {
 
 func TestStreamTermination(t *testing.T) {
 	t.Run("local key refused", func(t *testing.T) {
-		daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 		}))
 		cmd := streamCmd()
@@ -43,7 +44,7 @@ func TestStreamTermination(t *testing.T) {
 	})
 	t.Run("daemon closed after large findings event", func(t *testing.T) {
 		event := `{"type":"review.completed","findings":"` + strings.Repeat("x", 2*1024*1024) + `"}` + "\n"
-		daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "/api/stream/events", r.URL.Path)
 			_, _ = w.Write([]byte(event))
 		}))
@@ -64,7 +65,7 @@ func TestStreamTermination(t *testing.T) {
 	t.Run("cancel", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			w.(http.Flusher).Flush()
 			cancel()

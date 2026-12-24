@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -48,8 +49,8 @@ func TestPauseAndUnpauseCmdsPostQueueState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var called bool
-			md := NewMockDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 					if r.Method != http.MethodPost || r.URL.Path != "/api/queue/"+tc.name {
 						return false
 					}
@@ -60,7 +61,7 @@ func TestPauseAndUnpauseCmdsPostQueueState(t *testing.T) {
 			})
 			defer md.Close()
 
-			output := captureStdout(t, func() {
+			output := clitest.CaptureStdout(t, func() {
 				require.NoError(t, tc.cmd().Execute())
 			})
 

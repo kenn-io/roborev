@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
@@ -28,28 +29,28 @@ func TestStatusCmdWarnsAboutInactivePostApplypatch(t *testing.T) {
 	md := statusDaemon(t, storage.DaemonStatus{Version: version.Version}, storage.HealthStatus{Healthy: true, Version: version.Version})
 	defer md.Close()
 
-	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	output := clitest.CaptureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	assert.Contains(t, output, "Warning: post-applypatch hook")
 }
 
 func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
 	local, remote := uuid.New(), uuid.New()
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
 			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{Version: version.Version, MachineID: &local})
 			return true
 		},
-		OnGetJobs: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+		OnGetJobs: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
 			jobs := []storage.ReviewJob{
 				{ID: 1, GitRef: "local", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &local},
 				{ID: 2, GitRef: "remote", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &remote},
 			}
-			writeJobs(w, jobs)
+			clitest.WriteJobs(w, jobs)
 			return true
 		},
 	})
 	defer md.Close()
-	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	output := clitest.CaptureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	assert.Regexp(t, `(?m)^\s*1\s+local\s+project\s*$`, output)
 	assert.Regexp(t, `(?m)^\s*2\s+remote\s+project \[remote\]\s*$`, output)
 }
@@ -114,7 +115,7 @@ func TestStatusCmdWebUI(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			md := NewMockDaemon(t, MockRefineHooks{})
+			md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
 			defer md.Close()
 
 			rt := tc.runtime
@@ -122,7 +123,7 @@ func TestStatusCmdWebUI(t *testing.T) {
 				return &rt, nil
 			})
 
-			output := captureStdout(t, func() {
+			output := clitest.CaptureStdout(t, func() {
 				cmd := statusCmd()
 				if tc.jsonMode {
 					cmd.SetArgs([]string{"--json"})
@@ -151,14 +152,14 @@ func TestStatusCmdWebUI(t *testing.T) {
 }
 
 func TestDaemonStatusUsesSharedStatusOutput(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
 	defer md.Close()
 
 	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
 	})
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		cmd := daemonCmd()
 		cmd.SetArgs([]string{"status"})
 		require.NoError(t, cmd.Execute())
@@ -176,21 +177,21 @@ func withStatusWebRuntime(t *testing.T, discover func() (*daemon.RuntimeInfo, er
 }
 
 func TestStatusCmdReturnsRuntimeReadError(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	readErr := &os.PathError{Op: "readdir", Path: "runtime", Err: os.ErrInvalid}
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, readErr }
 	cmd := statusCmd()
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	var err error
-	output := captureStdout(t, func() { err = cmd.Execute() })
+	output := clitest.CaptureStdout(t, func() { err = cmd.Execute() })
 	require.ErrorIs(t, err, readErr)
 	assert.NotContains(t, output, "Daemon: not running")
 }
 
 func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		cmd := statusCmd()
 		err := cmd.Execute()
 		require.NoError(t, err)
@@ -205,9 +206,9 @@ func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
 }
 
 func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		cmd := statusCmd()
 		cmd.SetArgs([]string{"--json"})
 		err := cmd.Execute()
@@ -225,15 +226,15 @@ func TestStatusCmdDoesNotReportNotRunningWhenStatusRequestTimesOut(t *testing.T)
 	oldTimeout := lifecycle.StatusRequestTimeout
 	lifecycle.StatusRequestTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { lifecycle.StatusRequestTimeout = oldTimeout })
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 			<-r.Context().Done()
 			return true
 		},
 	})
 	defer md.Close()
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		cmd := statusCmd()
 		err := cmd.Execute()
 		require.NoError(t, err)
@@ -245,8 +246,8 @@ func TestStatusCmdDoesNotReportNotRunningWhenStatusRequestTimesOut(t *testing.T)
 }
 
 func TestStatusCmdReportsHTTPErrorAsUnavailable(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"detail": "snooze status unavailable",
@@ -256,7 +257,7 @@ func TestStatusCmdReportsHTTPErrorAsUnavailable(t *testing.T) {
 	})
 	defer md.Close()
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		cmd := statusCmd()
 		err := cmd.Execute()
 		require.NoError(t, err)
@@ -269,8 +270,8 @@ func TestStatusCmdReportsHTTPErrorAsUnavailable(t *testing.T) {
 }
 
 func TestStatusCmdJSONReportsHTTPErrorAsUnavailable(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"detail": "snooze status unavailable",
@@ -280,7 +281,7 @@ func TestStatusCmdJSONReportsHTTPErrorAsUnavailable(t *testing.T) {
 	})
 	defer md.Close()
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		cmd := statusCmd()
 		cmd.SetArgs([]string{"--json"})
 		err := cmd.Execute()
@@ -306,7 +307,7 @@ func TestStatusCmdJSONIncludesDaemonEndpoint(t *testing.T) {
 	})
 	defer md.Close()
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		cmd := statusCmd()
 		cmd.SetArgs([]string{"--json"})
 		err := cmd.Execute()
@@ -359,7 +360,7 @@ func TestStatusCmdShowsSearchHealthWithoutDegradingDaemon(t *testing.T) {
 	})
 	defer md.Close()
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		require.NoError(t, statusCmd().Execute())
 	})
 
@@ -390,7 +391,7 @@ func TestStatusCmdJSONIncludesActiveSnoozes(t *testing.T) {
 	})
 	defer md.Close()
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		cmd := statusCmd()
 		cmd.SetArgs([]string{"--json"})
 		err := cmd.Execute()
@@ -425,7 +426,7 @@ func TestStatusCmdShowsActiveSnoozes(t *testing.T) {
 	})
 	defer md.Close()
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		cmd := statusCmd()
 		err := cmd.Execute()
 		require.NoError(t, err)
@@ -448,7 +449,7 @@ func TestStatusCmdOmitsActiveSnoozesWhenEmpty(t *testing.T) {
 	})
 	defer md.Close()
 
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		cmd := statusCmd()
 		err := cmd.Execute()
 		require.NoError(t, err)
@@ -462,7 +463,7 @@ func TestStatusCmdShowsMissingSearchCredential(t *testing.T) {
 		EmbeddingsConfigured: true, VectorState: "unavailable", Credential: "missing", CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "no embedding API key (env EMBEDDING_KEY is unset)",
 	}})
 	defer md.Close()
-	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	output := clitest.CaptureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	assert.Contains(t, output, "Health: OK")
 	assert.Contains(t, output, "Credential: missing (env:EMBEDDING_KEY)")
 	assert.Contains(t, output, "no embedding API key (env EMBEDDING_KEY is unset)")
@@ -473,7 +474,7 @@ func TestStatusLeavesOldDaemonRunning(t *testing.T) {
 	defer md.Close()
 	ep, err := daemon.ParseEndpoint(md.Server.URL)
 	require.NoError(t, err)
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: os.Getpid(), Network: ep.Network, Address: ep.Address, Version: "v-old"}, nil
 	}
@@ -481,24 +482,24 @@ func TestStatusLeavesOldDaemonRunning(t *testing.T) {
 		t.Fatal("status entered upgrade path")
 		return nil, nil
 	}
-	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	output := clitest.CaptureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	assert.Contains(t, output, "v-old")
 }
 
 func TestStatusWithoutResponsiveDaemon(t *testing.T) {
 	for _, live := range []bool{false, true} {
 		t.Run(fmt.Sprint(live), func(t *testing.T) {
-			starts, units := managedNoRuntime(t, "example.service")
+			starts, units := clitest.ManagedNoRuntime(t, "example.service")
 			old := lifecycle.ListAllRuntimes
 			t.Cleanup(func() { lifecycle.ListAllRuntimes = old })
 			pid := os.Getpid()
 			if !live {
-				pid = exitedDaemonPID(t)
+				pid = clitest.ExitedDaemonPID(t)
 			}
 			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 				return []*daemon.RuntimeInfo{{PID: pid, Network: "tcp", Address: "127.0.0.1:1"}}, nil
 			}
-			output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+			output := clitest.CaptureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 			if live {
 				assert.Contains(t, output, "Daemon: running")
 				assert.Contains(t, output, "Status: unavailable")
@@ -515,10 +516,10 @@ func TestStatusWithoutResponsiveDaemon(t *testing.T) {
 }
 
 // statusDaemon serves status at /api/status and health at /api/health.
-func statusDaemon(t *testing.T, status any, health storage.HealthStatus) *MockDaemon {
+func statusDaemon(t *testing.T, status any, health storage.HealthStatus) *clitest.MockDaemon {
 	t.Helper()
-	return NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+	return clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
 			_ = json.NewEncoder(w).Encode(status)
 			return true
 		},
@@ -530,10 +531,10 @@ func statusDaemon(t *testing.T, status any, health storage.HealthStatus) *MockDa
 
 func TestStatusIgnoredHooks(t *testing.T) {
 	repo, global := setupIgnoredHooks(t)
-	md := NewMockDaemon(t, MockRefineHooks{})
+	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
 	defer md.Close()
 	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev review HEAD\n")
-	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	output := clitest.CaptureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	assert.Contains(t, output, global)
 }
 
@@ -542,7 +543,7 @@ func TestStoppedDaemonNamesStartupLog(t *testing.T) {
 	t.Setenv("ROBOREV_NO_AUTOSTART", "")
 	logPath := lifecycle.DaemonStderrLogPath()
 	status := func() string {
-		return captureStdout(t, func() {
+		return clitest.CaptureStdout(t, func() {
 			require.NoError(t, statusCmd().Execute())
 		})
 	}

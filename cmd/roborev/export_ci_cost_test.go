@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -25,7 +26,7 @@ func writeCICostTestPage(t *testing.T, w http.ResponseWriter, truncated bool, ne
 		"tool":           "roborev",
 		"tool_version":   "test",
 		"generated_at":   "2026-08-06T12:00:00Z",
-		"database_id":    testUUID("cost-database"),
+		"database_id":    clitest.UUID("cost-database"),
 		"legacy":         false,
 		"window":         map[string]any{"field": "finished_at", "since": nil, "until": nil},
 		"truncated":      truncated,
@@ -39,7 +40,7 @@ func writeCICostTestPage(t *testing.T, w http.ResponseWriter, truncated bool, ne
 func TestExportCICostCmdFollowsCursors(t *testing.T) {
 	assert := assert.New(t)
 	var calls []string
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, r.URL.RawQuery)
 			assert.Equal(http.MethodGet, r.Method)
@@ -50,14 +51,14 @@ func TestExportCICostCmdFollowsCursors(t *testing.T) {
 				assert.Equal("2026-08-07", r.URL.Query().Get("until"))
 				assert.Empty(r.URL.Query().Get("cursor"))
 				writeCICostTestPage(t, w, true, new("cursor-1"), []map[string]any{
-					{"job_uuid": testUUID("cost-job-1"), "finished_at": "2026-08-01T01:00:00Z", "agent": "agent-a", "role": "member", "status": "done", "cost_usd": 0.25},
+					{"job_uuid": clitest.UUID("cost-job-1"), "finished_at": "2026-08-01T01:00:00Z", "agent": "agent-a", "role": "member", "status": "done", "cost_usd": 0.25},
 				})
 			case 2:
 				assert.Empty(r.URL.Query().Get("since"))
 				assert.Empty(r.URL.Query().Get("until"))
 				assert.Equal("cursor-1", r.URL.Query().Get("cursor"))
 				writeCICostTestPage(t, w, false, new("cursor-2"), []map[string]any{
-					{"job_uuid": testUUID("cost-job-2"), "finished_at": "2026-08-01T02:00:00Z", "agent": "agent-b", "role": "synthesis", "status": "failed", "cost_usd": nil},
+					{"job_uuid": clitest.UUID("cost-job-2"), "finished_at": "2026-08-01T02:00:00Z", "agent": "agent-b", "role": "synthesis", "status": "failed", "cost_usd": nil},
 				})
 			default:
 				http.Error(w, "too many calls", http.StatusInternalServerError)
@@ -77,8 +78,8 @@ func TestExportCICostCmdFollowsCursors(t *testing.T) {
 	require.NotNil(t, doc.NextCursor)
 	assert.Equal("cursor-2", *doc.NextCursor)
 	require.Len(t, doc.Jobs, 2)
-	assert.Equal(testUUIDText("cost-job-1"), doc.Jobs[0]["job_uuid"])
-	assert.Equal(testUUIDText("cost-job-2"), doc.Jobs[1]["job_uuid"])
+	assert.Equal(clitest.UUIDText("cost-job-1"), doc.Jobs[0]["job_uuid"])
+	assert.Equal(clitest.UUIDText("cost-job-2"), doc.Jobs[1]["job_uuid"])
 }
 
 func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
@@ -88,7 +89,7 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
 	require.NoError(t, err)
 	seed := func(gitRef, finishedAt string) *storage.ReviewJob {
-		panelRunUUID := testUUID("run-" + gitRef)
+		panelRunUUID := clitest.UUID("run-" + gitRef)
 		job, enqueueErr := db.EnqueueJob(storage.EnqueueOpts{
 			RepoID: repo.ID, GitRef: gitRef, Agent: "test-agent",
 			Source: storage.JobSourceCI, PanelRole: storage.PanelRoleMember,
@@ -109,7 +110,7 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 	sinceText := since.Format(time.RFC3339)
 
 	callCount := 0
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			callCount++
 			opts := storage.ExportCICostOptions{
@@ -162,7 +163,7 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 func TestExportCICostCmdPropagatesLimitAndLegacy(t *testing.T) {
 	assert := assert.New(t)
 	callCount := 0
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			callCount++
 			assert.Equal("2", r.URL.Query().Get("limit"))
@@ -170,7 +171,7 @@ func TestExportCICostCmdPropagatesLimitAndLegacy(t *testing.T) {
 			jobs := make([]map[string]any, 2)
 			for i := range jobs {
 				jobs[i] = map[string]any{
-					"job_uuid": testUUID(fmt.Sprintf("cost-job-%d", i)), "finished_at": "2026-08-01T01:00:00Z",
+					"job_uuid": clitest.UUID(fmt.Sprintf("cost-job-%d", i)), "finished_at": "2026-08-01T01:00:00Z",
 					"agent": "agent-a", "role": "review", "status": "done", "cost_usd": 0,
 				}
 			}
@@ -203,7 +204,7 @@ func TestExportCICostCmdValidatesOptions(t *testing.T) {
 
 func TestExportCICostCmdRejectsEmptyCursor(t *testing.T) {
 	var daemonHit atomic.Bool
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			daemonHit.Store(true)
 			writeCICostTestPage(t, w, false, new("cursor-1"), []map[string]any{})
@@ -231,11 +232,11 @@ func TestExportCICostCmdRejectsInvalidPagination(t *testing.T) {
 		next *string
 		jobs []map[string]any
 	}{
-		{name: "missing cursor", jobs: []map[string]any{{"job_uuid": testUUID("cost-job-1")}}},
+		{name: "missing cursor", jobs: []map[string]any{{"job_uuid": clitest.UUID("cost-job-1")}}},
 		{name: "empty page", next: new("cursor-1"), jobs: []map[string]any{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			NewMockDaemon(t, MockRefineHooks{
+			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 				Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 					writeCICostTestPage(t, w, true, tc.next, tc.jobs)
 				}},
@@ -250,7 +251,7 @@ func TestExportCICostCmdRejectsInvalidPagination(t *testing.T) {
 }
 
 func TestExportCICostCmdUsesCursorResetExitCode(t *testing.T) {
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "export cursor database reset", http.StatusConflict)
 		}},

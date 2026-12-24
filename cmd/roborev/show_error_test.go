@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 )
 
 func TestShowRejectsErrorResponses(t *testing.T) {
@@ -18,7 +20,7 @@ func TestShowRejectsErrorResponses(t *testing.T) {
 		{http.StatusInternalServerError, "500 Internal Server Error"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
-			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/api/review" {
 					http.NotFound(w, r)
 					return

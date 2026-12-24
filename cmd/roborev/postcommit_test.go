@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
@@ -45,7 +46,7 @@ func runPostCommit(t *testing.T, args ...string) {
 	require.NoError(t, err)
 }
 
-func commitAndRunHook(t *testing.T, repo *TestGitRepo, path, content, message string) string {
+func commitAndRunHook(t *testing.T, repo *clitest.GitRepo, path, content, message string) string {
 	t.Helper()
 	head := repo.CommitFile(path, content, message)
 	runPostCommit(t, "--repo", repo.Dir)
@@ -112,11 +113,11 @@ func executeEnqueueAliasCmd(
 }
 
 func TestPostCommitApplyPatch(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	var count atomic.Int32
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 		count.Add(1)
-		respondJSON(w, http.StatusCreated, map[string]any{"id": 1})
+		clitest.RespondJSON(w, http.StatusCreated, map[string]any{"id": 1})
 	})
 	base := repo.CommitFile("base", "base", "base")
 	repo.CommitFile("a", "a", "first")
@@ -133,8 +134,8 @@ func TestPostCommitApplyPatch(t *testing.T) {
 }
 
 func TestPostCommitSubmitsHEAD(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
+	repo, mux := clitest.SetupTestEnvironment(t)
+	reqCh := clitest.MockEnqueue(t, mux)
 
 	repo.CommitFile("file.txt", "content", "initial commit")
 
@@ -152,7 +153,7 @@ func TestPostCommitSubmitsHEAD(t *testing.T) {
 }
 
 func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"skipped":true,"reason":"reviews are paused"}`))
@@ -166,7 +167,7 @@ func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
 }
 
 func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -184,7 +185,7 @@ func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
 }
 
 func TestPostCommitFailedImmediateEnqueueRetriesWithNextCommit(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := captureHookRequests(t, mux, 3, func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -214,7 +215,7 @@ func TestPostCommitFailedImmediateEnqueueRetriesWithNextCommit(t *testing.T) {
 }
 
 func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	var later string
 	requests := captureHookRequests(t, mux, 2, func(w http.ResponseWriter) {
 		// Another process commits on the branch while this hook waits.
@@ -232,7 +233,7 @@ func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testin
 }
 
 func TestPostCommitRepeatedFailuresKeepLatestCommitFlushable(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	fail := func(w http.ResponseWriter) {
 		http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 	}
@@ -255,7 +256,7 @@ func TestPostCommitRepeatedFailuresKeepLatestCommitFlushable(t *testing.T) {
 }
 
 func TestPostCommitFailedBranchReviewFlushesOnPush(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := captureHookRequests(t, mux, 2, func(w http.ResponseWriter) {
 		http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 	})
@@ -263,7 +264,7 @@ func TestPostCommitFailedBranchReviewFlushesOnPush(t *testing.T) {
 	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
 	mainSHA := repo.CommitFile("file.txt", "content", "initial")
 	repo.Run("checkout", "-b", "feature")
-	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 	head := repo.CommitFile("feature.txt", "feature", "feature commit")
 	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
@@ -276,7 +277,7 @@ func TestPostCommitFailedBranchReviewFlushesOnPush(t *testing.T) {
 }
 
 func TestPostCommitFailedImmediateEnqueueFlushesOnPush(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := captureHookRequests(t, mux, 2, func(w http.ResponseWriter) {
 		http.Error(w, "temporary failure", http.StatusInternalServerError)
 	})
@@ -292,15 +293,15 @@ func TestPostCommitFailedImmediateEnqueueFlushesOnPush(t *testing.T) {
 }
 
 func TestPostCommitBranchReview(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
+	repo, mux := clitest.SetupTestEnvironment(t)
+	reqCh := clitest.MockEnqueue(t, mux)
 
 	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
 	repo.CommitFile("file.txt", "content", "initial")
 	mainSHA := repo.Run("rev-parse", "HEAD")
 	repo.Run("checkout", "-b", "feature")
 	repo.CommitFile("feature.txt", "feature", "feature commit")
-	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 	runPostCommit(t, "--repo", repo.Dir)
 
@@ -310,12 +311,12 @@ func TestPostCommitBranchReview(t *testing.T) {
 }
 
 func TestPostCommitFallsBackOnBaseBranch(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
+	repo, mux := clitest.SetupTestEnvironment(t)
+	reqCh := clitest.MockEnqueue(t, mux)
 
 	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
 	repo.CommitFile("file.txt", "content", "initial")
-	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 	runPostCommit(t, "--repo", repo.Dir)
 
@@ -324,11 +325,11 @@ func TestPostCommitFallsBackOnBaseBranch(t *testing.T) {
 }
 
 func TestPostCommitBatchSkipsUntilThreshold(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := captureHookRequests(t, mux, 10)
 
 	repo.CommitFile("base.txt", "base", "base")
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	for i := 1; i <= 4; i++ {
 		repo.CommitFile(
 			fmt.Sprintf("change-%d.txt", i), "change", "change",
@@ -347,9 +348,9 @@ func TestPostCommitBatchSkipsUntilThreshold(t *testing.T) {
 func TestPostCommitBatchEnqueuesPlannedBranchDespiteConcurrentSwitch(
 	t *testing.T,
 ) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 2`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	commitAndRunHook(t, repo, "one.txt", "one", "one")
@@ -375,14 +376,14 @@ func TestPostCommitBatchBranchKeepsRange(t *testing.T) {
 	// branch mode falls back to the accumulated range.
 	for _, onFeature := range []bool{true, false} {
 		t.Run(fmt.Sprintf("feature=%v", onFeature), func(t *testing.T) {
-			repo, mux := setupTestEnvironment(t)
+			repo, mux := clitest.SetupTestEnvironment(t)
 			reqCh := mockEnqueueCapture(t, mux)
 			repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
 			base := repo.CommitFile("base.txt", "base", "base")
 			if onFeature {
 				repo.Run("checkout", "-b", "feature")
 			}
-			writeRoborevConfig(t, repo, `
+			clitest.WriteRoborevConfig(t, repo, `
 post_commit_batch_size = 2
 post_commit_review = "branch"
 `)
@@ -405,7 +406,7 @@ func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {
 		{"reviews paused", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, mux := setupTestEnvironment(t)
+			repo, mux := clitest.SetupTestEnvironment(t)
 			requests := captureHookRequests(t, mux, 2, func(w http.ResponseWriter) {
 				if tc.paused {
 					_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
@@ -416,7 +417,7 @@ func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {
 
 			base := repo.CommitFile("base.txt", "base", "base")
 			repo.Run("checkout", "-b", "feature")
-			writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
+			clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 2`)
 			commitAndRunHook(t, repo, "one.txt", "one", "one")
 			commitAndRunHook(t, repo, "two.txt", "two", "two")
 			require.Len(t, requests, 1)
@@ -433,8 +434,8 @@ func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {
 }
 
 func TestPostCommitBatchSerializesConcurrentHooks(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
+	repo, mux := clitest.SetupTestEnvironment(t)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 2`)
 	var requests atomic.Int32
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
@@ -473,7 +474,7 @@ func TestPostCommitBatchSerializesConcurrentHooks(t *testing.T) {
 }
 
 func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
 	repo.CommitFile("file.txt", "content", "initial")
 	unlock, err := postcommit.AcquireLock(t.Context(), repo.Dir)
@@ -499,7 +500,7 @@ func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
 }
 
 func TestPostCommitLockTimeoutFailedEnqueueRetriesWithNextCommit(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	unlock, err := postcommit.AcquireLock(t.Context(), repo.Dir)
 	require.NoError(t, err)
 	var once sync.Once
@@ -534,11 +535,11 @@ func TestRememberFailedPostCommitMergesIntoPendingRange(t *testing.T) {
 		name string
 		// seed returns the pending entry another hook recorded first, the
 		// failed commit to record, and the push that must flush it.
-		seed func(repo *TestGitRepo) (existing postcommit.BatchEntry, failed string, push pushRef, wantRange string)
+		seed func(repo *clitest.GitRepo) (existing postcommit.BatchEntry, failed string, push pushRef, wantRange string)
 	}{
 		{
 			name: "earlier failed commit joins a range that starts after it",
-			seed: func(repo *TestGitRepo) (postcommit.BatchEntry, string, pushRef, string) {
+			seed: func(repo *clitest.GitRepo) (postcommit.BatchEntry, string, pushRef, string) {
 				base := repo.CommitFile("base.txt", "base", "base")
 				first := repo.CommitFile("one.txt", "one", "one")
 				second := repo.CommitFile("two.txt", "two", "two")
@@ -548,7 +549,7 @@ func TestRememberFailedPostCommitMergesIntoPendingRange(t *testing.T) {
 		},
 		{
 			name: "later failed commit extends a range that ends before it",
-			seed: func(repo *TestGitRepo) (postcommit.BatchEntry, string, pushRef, string) {
+			seed: func(repo *clitest.GitRepo) (postcommit.BatchEntry, string, pushRef, string) {
 				base := repo.CommitFile("base.txt", "base", "base")
 				first := repo.CommitFile("one.txt", "one", "one")
 				second := repo.CommitFile("two.txt", "two", "two")
@@ -561,7 +562,7 @@ func TestRememberFailedPostCommitMergesIntoPendingRange(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, mux := setupTestEnvironment(t)
+			repo, mux := clitest.SetupTestEnvironment(t)
 			reqCh := mockEnqueueCapture(t, mux)
 			repo.Run("checkout", "-b", "work")
 			existing, failed, push, wantRange := tc.seed(repo)
@@ -583,9 +584,9 @@ func TestRememberFailedPostCommitMergesIntoPendingRange(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushesPendingCommits(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	repo, mux := clitest.SetupTestEnvironment(t)
+	reqCh := clitest.MockEnqueue(t, mux)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	commitAndRunHook(t, repo, "one.txt", "one", "one")
 	head := commitAndRunHook(t, repo, "two.txt", "two", "two")
@@ -597,7 +598,7 @@ func TestPostCommitBatchFlushesPendingCommits(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushUsesTargetBranchWorktree(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
 	base := repo.CommitFile(
 		".roborev.toml", "post_commit_batch_size = 5\n", "config",
@@ -606,7 +607,7 @@ func TestPostCommitBatchFlushPushUsesTargetBranchWorktree(t *testing.T) {
 	resolvedWorktree, err := filepath.EvalSymlinks(worktreeDir)
 	require.NoError(t, err)
 	repo.Run("worktree", "add", resolvedWorktree, "-b", "feature")
-	worktree := &TestGitRepo{Dir: resolvedWorktree, T: t}
+	worktree := &clitest.GitRepo{Dir: resolvedWorktree, T: t}
 	head := worktree.CommitFile("feature.txt", "feature", "feature")
 	runPostCommit(t, "--repo", worktree.Dir)
 
@@ -619,7 +620,7 @@ func TestPostCommitBatchFlushPushUsesTargetBranchWorktree(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushFlushesBranchWithoutWorktree(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
 	base := repo.CommitFile(
 		".roborev.toml", "post_commit_batch_size = 5\n", "config",
@@ -644,9 +645,9 @@ func TestPostCommitBatchFlushPushFlushesBranchWithoutWorktree(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushBranchIgnoresRebaseInProgress(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "feature")
 	head := commitAndRunHook(t, repo, "feature.txt", "feature", "feature")
@@ -666,9 +667,9 @@ func TestPostCommitBatchFlushBranchIgnoresRebaseInProgress(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushCorruptStateFailsOpen(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "feature")
 	head := repo.CommitFile("feature.txt", "feature", "feature")
@@ -690,9 +691,9 @@ func TestPostCommitBatchFlushPushCorruptStateFailsOpen(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushRecoversOffChainCheckpoint(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "feature")
 	repo.CommitFile("one.txt", "one", "one")
@@ -722,9 +723,9 @@ func TestPostCommitBatchFlushPushRecoversOffChainCheckpoint(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushUsesExactPushedSHA(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "feature")
 	pushedHead := repo.CommitFile("pushed.txt", "pushed", "pushed")
@@ -753,9 +754,9 @@ func TestPostCommitBatchFlushPushUsesExactPushedSHA(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushTagCarriesRenamedBranchRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "work")
 	commitAndRunHook(t, repo, "one.txt", "one", "one")
@@ -775,7 +776,7 @@ func TestPostCommitBatchFlushPushTagCarriesRenamedBranchRange(t *testing.T) {
 }
 
 func TestPostCommitBatchPartialFlushKeepsRemainderFlushable(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := captureHookRequests(t, mux, 3)
 	base := repo.CommitFile(
 		".roborev.toml", "post_commit_batch_size = 5\n", "config",
@@ -812,7 +813,7 @@ func TestPostCommitBatchPartialFlushKeepsRemainderFlushable(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushSideBranchDoesNotCorruptParent(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := captureHookRequests(t, mux, 3)
 	base := repo.CommitFile(
 		".roborev.toml", "post_commit_batch_size = 5\n", "config",
@@ -849,9 +850,9 @@ func TestPostCommitBatchFlushPushSideBranchDoesNotCorruptParent(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushBranchAndTagOfDeletedBranch(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "work")
 	commitAndRunHook(t, repo, "one.txt", "one", "one")
@@ -874,9 +875,9 @@ func TestPostCommitBatchFlushPushBranchAndTagOfDeletedBranch(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushTagAfterUnrelatedCommit(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "work")
 	tip := commitAndRunHook(t, repo, "one.txt", "one", "one")
@@ -892,7 +893,7 @@ func TestPostCommitBatchFlushPushTagAfterUnrelatedCommit(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushAfterRenameAndAmend(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := make(chan daemon.EnqueueRequest, 2)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 		var req daemon.EnqueueRequest
@@ -900,7 +901,7 @@ func TestPostCommitBatchFlushPushAfterRenameAndAmend(t *testing.T) {
 		reqCh <- req
 		w.WriteHeader(http.StatusCreated)
 	})
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "topic")
 	first := commitAndRunHook(t, repo, "one.txt", "one", "one")
@@ -930,9 +931,9 @@ func TestPostCommitBatchFlushPushTagCarriesAbandonedRange(t *testing.T) {
 		{"unrelated root", []string{"checkout", "--orphan", "fresh"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, mux := setupTestEnvironment(t)
+			repo, mux := clitest.SetupTestEnvironment(t)
 			reqCh := mockEnqueueCapture(t, mux)
-			writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+			clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 			base := repo.CommitFile("base.txt", "base", "base")
 			repo.Run("checkout", "-b", "work")
 			commitAndRunHook(t, repo, "one.txt", "one", "one")
@@ -953,12 +954,12 @@ func TestPostCommitBatchFlushPushTagCarriesAbandonedRange(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushKeepsBranchReviewRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
 	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "feature")
-	writeRoborevConfig(t, repo, `
+	clitest.WriteRoborevConfig(t, repo, `
 post_commit_batch_size = 2
 post_commit_review = "branch"
 `)
@@ -980,9 +981,9 @@ post_commit_review = "branch"
 func TestPostCommitBatchFlushPushNonBranchSource(t *testing.T) {
 	for _, source := range []string{"HEAD", "HEAD~0"} {
 		t.Run(source, func(t *testing.T) {
-			repo, mux := setupTestEnvironment(t)
+			repo, mux := clitest.SetupTestEnvironment(t)
 			reqCh := mockEnqueueCapture(t, mux)
-			writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+			clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 			base := repo.CommitFile("base.txt", "base", "base")
 			repo.Run("checkout", "-b", "feature")
 			head := commitAndRunHook(t, repo, "one.txt", "one", "one")
@@ -1008,9 +1009,9 @@ func TestPostCommitBatchFlushPushMigratesRenamedBranch(t *testing.T) {
 		{"consecutive renames", []string{"middle", "new"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, mux := setupTestEnvironment(t)
+			repo, mux := clitest.SetupTestEnvironment(t)
 			reqCh := mockEnqueueCapture(t, mux)
-			writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+			clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 			base := repo.CommitFile("base.txt", "base", "base")
 			repo.Run("checkout", "-b", "old")
 			head := commitAndRunHook(t, repo, "one.txt", "one", "one")
@@ -1032,7 +1033,7 @@ func TestPostCommitBatchFlushPushMigratesRenamedBranch(t *testing.T) {
 }
 
 func TestPostCommitBatchFlushPushFlushesAncestorBranchRanges(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := captureHookRequests(t, mux, 2)
 	base := repo.CommitFile(
 		".roborev.toml", "post_commit_batch_size = 5\n", "config",
@@ -1061,7 +1062,7 @@ func TestPostCommitBatchFlushPushFlushesAncestorBranchRanges(t *testing.T) {
 func TestPostCommitBatchFlushPushFlushesPartiallyCarriedParentRange(
 	t *testing.T,
 ) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := captureHookRequests(t, mux, 2)
 	base := repo.CommitFile(
 		".roborev.toml", "post_commit_batch_size = 5\n", "config",
@@ -1093,16 +1094,16 @@ func TestPostCommitBatchFlushPushFlushesPartiallyCarriedParentRange(
 }
 
 func TestPostCommitBatchDisableDrainsRenamedBranchRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	repo, mux := clitest.SetupTestEnvironment(t)
+	reqCh := clitest.MockEnqueue(t, mux)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "old")
 	commitAndRunHook(t, repo, "one.txt", "one", "one")
 	repo.Run("branch", "-m", "old", "new")
 	head := repo.CommitFile("two.txt", "two", "two")
 
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 1`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 1`)
 	runPostCommit(t, "--repo", repo.Dir)
 
 	req := <-reqCh
@@ -1114,14 +1115,14 @@ func TestPostCommitBatchDisableDrainsRenamedBranchRange(t *testing.T) {
 }
 
 func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	repo, mux := clitest.SetupTestEnvironment(t)
+	reqCh := clitest.MockEnqueue(t, mux)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	commitAndRunHook(t, repo, "one.txt", "one", "one")
 	head := repo.CommitFile("two.txt", "two", "two")
 
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 1`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 1`)
 	runPostCommit(t, "--repo", repo.Dir)
 
 	req := <-reqCh
@@ -1132,7 +1133,7 @@ func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 }
 
 func TestPostCommitConfigErrorRetriesWithNextCommit(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := mockEnqueueCapture(t, mux)
 	base := repo.CommitFile("base", "base", "base")
 	first := repo.CommitFile("a", "a", "a")
@@ -1154,9 +1155,9 @@ func TestPostCommitConfigErrorRetriesWithNextCommit(t *testing.T) {
 }
 
 func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	requests := captureHookRequests(t, mux, 1)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	repo.CommitFile("base.txt", "base", "base")
 	commitAndRunHook(t, repo, "one.txt", "one", "one")
 	path, err := postcommit.StatePath(repo.Dir)
@@ -1164,7 +1165,7 @@ func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
 	before, _, err := postcommit.LoadState(path)
 	require.NoError(t, err)
 
-	writeRoborevConfig(t, repo, `post_commit_batch_size = `)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = `)
 	runPostCommit(t, "--repo", repo.Dir)
 
 	after, _, err := postcommit.LoadState(path)
@@ -1174,9 +1175,9 @@ func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
 }
 
 func TestPostCommitBatchLogsPendingCount(t *testing.T) {
-	repo, _ := setupTestEnvironment(t)
+	repo, _ := clitest.SetupTestEnvironment(t)
 	repo.CommitFile("base.txt", "base", "base")
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	logFile := patchHookLog(t)
 	repo.CommitFile("one.txt", "one", "one")
 
@@ -1196,8 +1197,8 @@ func TestPostCommitSilentExitNotARepo(t *testing.T) {
 }
 
 func TestPostCommitAcceptsQuietFlag(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	mockEnqueue(t, mux)
+	repo, mux := clitest.SetupTestEnvironment(t)
+	clitest.MockEnqueue(t, mux)
 
 	repo.CommitFile("file.txt", "content", "initial")
 
@@ -1205,8 +1206,8 @@ func TestPostCommitAcceptsQuietFlag(t *testing.T) {
 }
 
 func TestEnqueueAliasWorksIdentically(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
+	repo, mux := clitest.SetupTestEnvironment(t)
+	reqCh := clitest.MockEnqueue(t, mux)
 
 	repo.CommitFile("file.txt", "content", "initial")
 
@@ -1218,8 +1219,8 @@ func TestEnqueueAliasWorksIdentically(t *testing.T) {
 }
 
 func TestPostCommitLogsSuccess(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	mockEnqueue(t, mux)
+	repo, mux := clitest.SetupTestEnvironment(t)
+	clitest.MockEnqueue(t, mux)
 
 	logFile := patchHookLog(t)
 
@@ -1252,11 +1253,11 @@ func TestPostCommitLogsSkipNotARepo(t *testing.T) {
 func TestPostCommitLogsDaemonFailure(t *testing.T) {
 	logFile := patchHookLog(t)
 
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial")
 
 	// Point ServerAddr at nothing so EnsureDaemon fails.
-	patchServerAddr(t, "http://127.0.0.1:1")
+	clitest.PatchServerAddr(t, "http://127.0.0.1:1")
 
 	runPostCommit(t, "--repo", repo.Dir)
 
@@ -1296,7 +1297,7 @@ func (s *stallingRoundTripper) RoundTrip(
 }
 
 func TestPostCommitTimesOutOnSlowDaemon(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	// Register a handler so EnsureDaemon succeeds, but the
 	// actual POST will go through the stalling RoundTripper.
 	realHandlerCalled := false
@@ -1352,13 +1353,13 @@ func TestEnqueueAliasIsHidden(t *testing.T) {
 // repoUnderTest holds a repo for post-commit hook tests.
 type repoUnderTest struct {
 	// repo is the directory post-commit runs from (may be a worktree).
-	repo *TestGitRepo
+	repo *clitest.GitRepo
 }
 
 // setupPlainRepo returns a repoUnderTest backed by a plain (non-worktree) repo.
 func setupPlainRepo(t *testing.T) repoUnderTest {
 	t.Helper()
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
 	return repoUnderTest{repo: repo}
 }
@@ -1366,7 +1367,7 @@ func setupPlainRepo(t *testing.T) repoUnderTest {
 // setupWorktreeRepo returns a repoUnderTest backed by a linked worktree.
 func setupWorktreeRepo(t *testing.T) repoUnderTest {
 	t.Helper()
-	mainRepo := newTestGitRepo(t)
+	mainRepo := clitest.NewGitRepo(t)
 	mainRepo.CommitFile("file.txt", "content", "initial commit")
 
 	wtDir := t.TempDir()
@@ -1374,7 +1375,7 @@ func setupWorktreeRepo(t *testing.T) repoUnderTest {
 	require.NoError(t, err)
 	mainRepo.Run("worktree", "add", resolved, "-b", "worktree-branch")
 
-	return repoUnderTest{repo: &TestGitRepo{Dir: resolved, T: t}}
+	return repoUnderTest{repo: &clitest.GitRepo{Dir: resolved, T: t}}
 }
 
 // mockEnqueueCapture registers a handler on mux that captures full enqueue
@@ -1416,7 +1417,7 @@ func TestPostCommitSendsLocalRepoPath(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := tt.setup(t)
 			mux := http.NewServeMux()
-			daemonFromHandler(t, mux)
+			clitest.DaemonFromHandler(t, mux)
 			reqCh := mockEnqueueCapture(t, mux)
 
 			r.repo.CommitFile("change.txt", "content", "a commit")
@@ -1430,10 +1431,10 @@ func TestPostCommitSendsLocalRepoPath(t *testing.T) {
 }
 
 func TestPostCommitSkipsAgentWorktree(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
 	mux := http.NewServeMux()
-	daemonFromHandler(t, mux)
+	clitest.DaemonFromHandler(t, mux)
 	enqueued := mockEnqueueCapture(t, mux)
 	wt, err := createRefineWorktreeAtRef(t.Context(), repo.Dir, "HEAD")
 	require.NoError(t, err)
@@ -1479,7 +1480,7 @@ func TestPostCommitSkipsEnqueueDuringRebase(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := tt.setup(t)
 			mux := http.NewServeMux()
-			daemonFromHandler(t, mux)
+			clitest.DaemonFromHandler(t, mux)
 
 			mux.HandleFunc("/api/enqueue", func(
 				w http.ResponseWriter, r *http.Request,
@@ -1624,7 +1625,7 @@ func TestPostCommitLogsInvalidUTF8Branch(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows converts command arguments to UTF-16")
 	}
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	var sent atomic.Bool
 	mux.HandleFunc("/api/enqueue", func(http.ResponseWriter, *http.Request) {
 		sent.Store(true)
@@ -1641,7 +1642,7 @@ func TestPostCommitLogsInvalidUTF8Branch(t *testing.T) {
 }
 
 func TestPostCommitAmendPendingDuringPause(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	var calls atomic.Int32
 	reviews := make(chan string, 1)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
@@ -1659,7 +1660,7 @@ func TestPostCommitAmendPendingDuringPause(t *testing.T) {
 	})
 
 	base := repo.CommitFile("base", "base", "base")
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 0`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 0`)
 	commitAndRunHook(t, repo, "one", "one", "one")
 	repo.Run("commit", "--amend", "-m", "amended")
 	runPostCommit(t, "--repo", repo.Dir)
@@ -1678,7 +1679,7 @@ func TestPostCommitPauseAfterDisablingBatching(t *testing.T) {
 }
 
 func testPauseAfterDisablingBatching(t *testing.T, scenario string) {
-	repo, mux := setupTestEnvironment(t)
+	repo, mux := clitest.SetupTestEnvironment(t)
 	var paused atomic.Bool
 	reviews := make(chan string, 4)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
@@ -1698,7 +1699,7 @@ func testPauseAfterDisablingBatching(t *testing.T, scenario string) {
 		return head
 	}
 	base := repo.CommitFile("base", "base", "base")
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 3`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 3`)
 	commit("one")
 	commit("two")
 	last := commit("three")
@@ -1708,7 +1709,7 @@ func testPauseAfterDisablingBatching(t *testing.T, scenario string) {
 	if scenario == "rename" {
 		repo.Run("branch", "-m", "renamed")
 	}
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 0`)
+	clitest.WriteRoborevConfig(t, repo, `post_commit_batch_size = 0`)
 	paused.Store(true)
 	if scenario == "amend" {
 		repo.Run("commit", "--amend", "-m", "amended")

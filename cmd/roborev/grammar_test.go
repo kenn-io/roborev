@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
@@ -29,7 +30,7 @@ func grammarCommand(t *testing.T, root *cobra.Command, path string) *cobra.Comma
 }
 
 func TestCommandGrammarCompatibility(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	root := newRootCmd()
 	for _, move := range commandMoves {
 		t.Run(move.legacy, func(t *testing.T) {
@@ -74,7 +75,7 @@ func TestCommandGrammarCompatibility(t *testing.T) {
 }
 
 func TestCommandGrammarHelpAndCompletion(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	for _, args := range [][]string{{"--help"}, {"__complete", ""}} {
 		root := newRootCmd()
 		var output, diagnostics bytes.Buffer
@@ -115,10 +116,10 @@ func findGrammarAlias(t *testing.T, root *cobra.Command, path string) *cobra.Com
 }
 
 func TestCommandGrammarWireAndOutput(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	const payload = "{\"type\":\"assistant\",\"text\":\"fixture\"}\n"
 	var requests []string
-	md := daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	md := clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.URL.RequestURI())
 		assert.Equal(t, "/api/job/log", r.URL.Path)
 		assert.Equal(t, "42", r.URL.Query().Get("job_id"))
@@ -144,7 +145,7 @@ func TestCommandGrammarWireAndOutput(t *testing.T) {
 }
 
 func TestCommandGrammarErrorsAndRemote(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	for _, path := range []string{"job show", "show"} {
 		root := newRootCmd()
 		var output, diagnostics bytes.Buffer
@@ -183,8 +184,8 @@ func TestCommandGrammarErrorsAndRemote(t *testing.T) {
 }
 
 func TestCommandGrammarJSONOutput(t *testing.T) {
-	isolateCLIErrorGlobals(t)
-	md := daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.IsolateCLIErrorGlobals(t)
+	md := clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/review":
@@ -201,7 +202,7 @@ func TestCommandGrammarJSONOutput(t *testing.T) {
 		root := newRootCmd()
 		var diagnostics bytes.Buffer
 		root.SetErr(&diagnostics)
-		output := captureStdout(t, func() {
+		output := clitest.CaptureStdout(t, func() {
 			args := append(strings.Fields(path), "--job", "42", "--json", "--server", md.Server.URL)
 			assert.Equal(t, 0, cli.Execute(root, args))
 		})
@@ -219,9 +220,9 @@ func TestCommandGrammarJSONOutput(t *testing.T) {
 }
 
 func TestCommandGrammarResumeKeepsUnpauseRoute(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	var called bool
-	md := daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	md := clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "/api/queue/unpause", r.URL.Path)
 		called = true
@@ -230,7 +231,7 @@ func TestCommandGrammarResumeKeepsUnpauseRoute(t *testing.T) {
 	root := newRootCmd()
 	var diagnostics bytes.Buffer
 	root.SetErr(&diagnostics)
-	output := captureStdout(t, func() {
+	output := clitest.CaptureStdout(t, func() {
 		assert.Equal(t, 0, cli.Execute(root, []string{"daemon", "resume", "--server", md.Server.URL}))
 	})
 	assert.True(t, called)

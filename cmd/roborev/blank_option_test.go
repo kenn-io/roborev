@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -13,9 +14,9 @@ import (
 func TestBlankOptionsAreRefused(t *testing.T) {
 	// Keep a command that gets past its check away from the real repository
 	// and daemon.
-	NewMockDaemon(t, MockRefineHooks{})
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
 	t.Chdir(testutil.NewTestRepo(t).Root)
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 
 	for _, tc := range []struct {
 		args []string

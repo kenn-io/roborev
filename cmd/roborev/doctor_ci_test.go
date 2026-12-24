@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testutil"
@@ -170,7 +171,7 @@ func TestLiveDoctorCIBurstsRequestsAllRepos(t *testing.T) {
 		assert.NoError(t, err)
 	}))
 	defer srv.Close()
-	summary, err := newDoctorDaemon(mustParseEndpoint(t, srv.URL)).Summary(t.Context())
+	summary, err := newDoctorDaemon(clitest.MustParseEndpoint(t, srv.URL)).Summary(t.Context())
 	assert.Equal(t, http.StatusOK, responseStatus)
 	require.NoError(t, err)
 	assert := assert.New(t)

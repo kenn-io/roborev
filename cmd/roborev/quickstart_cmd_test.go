@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/githook"
 )
@@ -275,7 +276,7 @@ func TestDetectStateAutomaticReviews(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(tc.cfg), 0o600))
 			require.NoError(t, githook.Install(filepath.Join(repo, ".git", "hooks"), "post-commit", false))
 			if tc.name != "offline" {
-				newMockDaemonBuilder(t).WithHandler("/api/repos/resolve", func(w http.ResponseWriter, r *http.Request) {
+				clitest.NewMockDaemonBuilder(t).WithHandler("/api/repos/resolve", func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					fmt.Fprintf(w, `{"tracked":true,"repo":{"review_state":%q}}`, tc.state)
 				}).Build()

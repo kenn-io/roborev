@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
@@ -53,7 +54,7 @@ func TestRefineFixGuidelinesReachAgent(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			originalUnsafe := agent.AllowUnsafeAgents()
 			t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			base := repo.HeadSHA()
 			head := repo.CommitFile("next.go", "package source\n", "Add next source")
 			policy := "Verify findings against project requirements before changing code."
@@ -64,11 +65,11 @@ func TestRefineFixGuidelinesReachAgent(t *testing.T) {
 			verdict := "F"
 			job := storage.ReviewJob{ID: 7, GitRef: head, Branch: repo.Run("branch", "--show-current"), JobType: storage.JobTypeReview, Status: storage.JobStatusDone, Verdict: &verdict}
 			review := storage.Review{ID: 7, JobID: 7, Job: &job, Output: "High: missing cancellation", VerdictBool: testutil.ReviewFixtureVerdict("High: missing cancellation")}
-			_ = newMockDaemonBuilder(t).
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithJobs([]storage.ReviewJob{job}).
-				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, review) }).
+				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) { clitest.WriteJSON(w, review) }).
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).Build()
 			require.NoError(t, os.WriteFile(config.GlobalConfigPath(), fmt.Appendf(nil, "fix_guidelines = %q\n", policy), 0o600))
 			var calls []string
@@ -83,7 +84,7 @@ func TestRefineFixGuidelinesReachAgent(t *testing.T) {
 			}})
 			t.Cleanup(func() { agent.Unregister(name) })
 			opts := refineOptions{agentName: name, since: base, quiet: true, maxIterations: 1, plan: mode == "plan", planOnly: mode == "plan-only", unsafeFlagChanged: true}
-			_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 				if opts.planOnly {
 					return runRefinePlanOnly(cmd, opts)
 				}

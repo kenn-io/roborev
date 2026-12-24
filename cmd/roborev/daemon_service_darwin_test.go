@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/version"
@@ -15,7 +16,7 @@ import (
 
 func TestRecoverLaunchdDaemonKickstartsAfterDrainThenPrints(t *testing.T) {
 	check := assert.New(t)
-	stubServiceRecovery(t)
+	clitest.StubServiceRecovery(t)
 	oldRun := lifecycle.RunLaunchctl
 	t.Cleanup(func() { lifecycle.RunLaunchctl = oldRun })
 	path, err := os.Executable()

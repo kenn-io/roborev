@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gittest "go.kenn.io/kit/git/test"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	glpkg "go.kenn.io/roborev/internal/gitlab"
@@ -109,7 +110,7 @@ synthesis_reasoning = %q
 			}
 			cmd := ciCmd()
 			cmd.SetArgs(args)
-			output := captureOutput(t, cmd.Execute)
+			output := clitest.CaptureOutput(t, cmd.Execute)
 			if tt.host == "github.com" {
 				require.Len(t, posted, 1, "parent publishes after the agent completes")
 				assert.Equal(t, "Bearer publisher-sentinel", (<-posted).authorization)
@@ -169,7 +170,7 @@ func TestCIReviewKeepsCommitsWhenHEADMoves(t *testing.T) {
 	cmd.SetArgs([]string{"review", "--ref", "HEAD^..HEAD", "--agent", reviewer.Name(), "--review-types", "default,security", "--synthesis-agent", synthesizer.Name()})
 
 	var runErr error
-	output := captureOutput(t, func() error {
+	output := clitest.CaptureOutput(t, func() error {
 		runErr = cmd.Execute()
 		return runErr
 	})
@@ -210,7 +211,7 @@ func TestCIReviewSkipsWhenNothingIsReviewable(t *testing.T) {
 	cmd.SetArgs([]string{"review", "--ref", "HEAD^..HEAD", "--agent", reviewer.Name(), "--review-types", "default", "--synthesis-agent", reviewer.Name()})
 
 	var runErr error
-	output := captureOutput(t, func() error {
+	output := clitest.CaptureOutput(t, func() error {
 		runErr = cmd.Execute()
 		return runErr
 	})
@@ -2132,7 +2133,7 @@ func TestCIReviewBackupAgent(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfg), 0o600))
 		cmd := ciCmd()
 		cmd.SetArgs([]string{"review", "--ref", "HEAD", "--agent", "test", "--review-types", "default,security", "--synthesis-agent", "missing-synth"})
-		output := captureOutput(t, cmd.Execute)
+		output := clitest.CaptureOutput(t, cmd.Execute)
 		if name == "kiro" {
 			assert.Contains(t, output, "Synthesis unavailable")
 			continue
@@ -2153,7 +2154,7 @@ func TestCIReviewRepoMatrix(t *testing.T) {
 		cmd := ciCmd()
 		cmd.SetArgs([]string{"review", "--ref", "HEAD", "--synthesis-agent", "missing-synth"})
 		var err error
-		output := captureOutput(t, func() error { err = cmd.Execute(); return err })
+		output := clitest.CaptureOutput(t, func() error { err = cmd.Execute(); return err })
 		require.NoError(t, err)
 		if reviews == "" {
 			assert.Equal(t, "roborev: skipped: [ci.reviews] lists no reviews", strings.TrimSpace(output))
