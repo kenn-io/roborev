@@ -768,17 +768,6 @@ func TestInitNoDaemonRefusesGitignoreSymlink(t *testing.T) {
 	assert.Contains(t, err.Error(), "symlink")
 }
 
-// chdirToLinkedWorktree adds a linked worktree of repo, changes into it, and
-// returns its path.
-func chdirToLinkedWorktree(t *testing.T, repo *testutil.TestRepo) string {
-	t.Helper()
-	resolved, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	repo.Run("worktree", "add", resolved, "-b", "wt")
-	clitest.Chdir(t, resolved)
-	return resolved
-}
-
 func TestInstallHookFromLinkedWorktree(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses Unix worktree semantics")
@@ -792,7 +781,7 @@ func TestInstallHookFromLinkedWorktree(t *testing.T) {
 
 	repo.Run("config", "core.hooksPath", ".githooks")
 
-	chdirToLinkedWorktree(t, repo)
+	clitest.ChdirToLinkedWorktree(t, repo)
 
 	installCmd := installHookCmd()
 	installCmd.SetArgs([]string{})
@@ -824,7 +813,7 @@ func TestInstallHookFromLinkedWorktreeWithTrackedHooks(t *testing.T) {
 	repo.Run("commit", "-m", "add tracked hooks")
 	repo.Run("config", "core.hooksPath", ".githooks")
 
-	resolved := chdirToLinkedWorktree(t, repo)
+	resolved := clitest.ChdirToLinkedWorktree(t, repo)
 
 	installCmd := installHookCmd()
 	installCmd.SetArgs([]string{})
@@ -867,7 +856,7 @@ func TestUninstallHookFromLinkedWorktree(t *testing.T) {
 		))
 	}
 
-	chdirToLinkedWorktree(t, repo)
+	clitest.ChdirToLinkedWorktree(t, repo)
 
 	cmd := uninstallHookCmd()
 	require.NoError(t, cmd.Execute())

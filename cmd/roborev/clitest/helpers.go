@@ -175,3 +175,14 @@ func UUIDText(label string) string {
 	text, _ := UUID(label).MarshalText()
 	return string(text)
 }
+
+func AssertContains(t *testing.T, s, substr, msg string) {
+	t.Helper()
+	require.Contains(t, s, substr, "%s: expected string to contain %q\nDocument content:\n%s", msg, substr, s)
+}
+
+func MarkIncompletePanel(r *storage.Review) {
+	r.Job.JobType = storage.JobTypeSynthesis
+	r.VerdictBool = new(0)
+	r.StructuredOutput = storage.StructuredOutput{"schema_version": 4, "summary": "Incomplete", "verdict": "pass", "findings": []any{}}
+}

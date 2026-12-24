@@ -208,7 +208,7 @@ func TestWaitUsesSelectedServer(t *testing.T) {
 	}))
 	defer server.Close()
 	run := runCLI(t, "--server", server.URL, "job", "wait", "--job", "7")
-	require.NoError(t, run.err)
+	require.NoError(t, run.Err)
 	assert.EqualValues(t, 1, calls.Load())
 }
 
@@ -226,7 +226,7 @@ func TestWaitSelectedServerOutage(t *testing.T) {
 	}))
 	defer server.Close()
 	run := runCLI(t, "--server", server.URL, "job", "wait", "--job", "7")
-	require.ErrorContains(t, run.err, "job 7 may still be running")
-	require.ErrorContains(t, run.err, "503")
-	assert.NotContains(t, run.err.Error(), "roborev job wait")
+	require.ErrorContains(t, run.Err, "job 7 may still be running")
+	require.ErrorContains(t, run.Err, "503")
+	assert.NotContains(t, run.Err.Error(), "roborev job wait")
 }

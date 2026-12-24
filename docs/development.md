@@ -116,6 +116,7 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 |------|---------|
 | `cmd/roborev/main.go` | CLI entry point, Cobra command registration |
 | `cmd/roborev/cli/` | Exit errors, command identity and client config that every command shares |
+| `cmd/roborev/fix/` | Commands that change code to resolve findings: fix, refine, analyze, compact and kata |
 | `cmd/roborev/lifecycle/` | Choosing, starting, stopping and recovering the daemon a command talks to |
 | `cmd/roborev/session/` | Root flags, daemon requests, job polling and usage reporting that commands share |
 | `cmd/roborev/tui/tui.go` | Bubble Tea terminal UI entry point |

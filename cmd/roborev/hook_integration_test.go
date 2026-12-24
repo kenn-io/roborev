@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -87,9 +88,9 @@ func TestInitCmdUpgradesOutdatedHook(t *testing.T) {
 	runInitCmd(t)
 
 	contentStr := readHookContent(t, repo.HookPath)
-	assertContains(t, contentStr, githook.PostCommitVersionMarker, "upgraded hook should contain current version marker")
+	clitest.AssertContains(t, contentStr, githook.PostCommitVersionMarker, "upgraded hook should contain current version marker")
 	assert.NotContains(t, contentStr, "hook v2", "upgraded hook should not contain old v2 marker")
-	assertContains(t, contentStr, `"$ROBOREV" post-commit`, "upgraded hook should invoke post-commit command")
+	clitest.AssertContains(t, contentStr, `"$ROBOREV" post-commit`, "upgraded hook should invoke post-commit command")
 	assert.NotContains(t, contentStr, "enqueue --quiet", "upgraded hook should not contain old enqueue invocation")
 }
 
@@ -106,8 +107,8 @@ func TestInitCmdPreservesOtherHooksOnUpgrade(t *testing.T) {
 
 	contentStr := readHookContent(t, repo.HookPath)
 
-	assertContains(t, contentStr, "echo 'my custom hook'", "upgrade should preserve non-roborev lines")
-	assertContains(t, contentStr, githook.PostCommitVersionMarker, "upgrade should contain current version marker")
+	clitest.AssertContains(t, contentStr, "echo 'my custom hook'", "upgrade should preserve non-roborev lines")
+	clitest.AssertContains(t, contentStr, githook.PostCommitVersionMarker, "upgrade should contain current version marker")
 	assert.NotContains(t, contentStr, "hook v2", "upgrade should remove old v2 marker")
 }
 
@@ -133,10 +134,10 @@ func TestInitCmdEarlyExitHookStillRunsRoborev(t *testing.T) {
 	assert.Less(t, snippetIdx, exitIdx, "roborev snippet should appear before exit 0")
 
 	// All original content should be preserved
-	assertContains(t, contentStr, "husky.sh", "husky.sh reference should be preserved")
-	assertContains(t, contentStr, "npx lint-staged", "lint-staged command should be preserved")
+	clitest.AssertContains(t, contentStr, "husky.sh", "husky.sh reference should be preserved")
+	clitest.AssertContains(t, contentStr, "npx lint-staged", "lint-staged command should be preserved")
 
 	// Post-rewrite hook should also be installed
 	prContent := readHookContent(t, repo.GetHookPath("post-rewrite"))
-	assertContains(t, prContent, githook.PostRewriteVersionMarker, "post-rewrite hook should have version marker")
+	clitest.AssertContains(t, prContent, githook.PostRewriteVersionMarker, "post-rewrite hook should have version marker")
 }

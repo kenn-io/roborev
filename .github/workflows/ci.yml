@@ -81,7 +81,7 @@ jobs:
               - '**/*_{windows,darwin}_*.go'
               - 'internal/procutil/loginpath_unix*.go'
               # Exercises filesystem error handling that differs on Windows.
-              - 'cmd/roborev/analyze_integration_test.go'
+              - 'cmd/roborev/fix/analyze_integration_test.go'
             # Files with the integration build tag. internal/storage uses the
             # postgres tag for files with the same naming.
             integration:
@@ -522,11 +522,10 @@ jobs:
           if (-not '${{ matrix.package }}') {
             $packages = go list -tags integration ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $packages = @($packages | Where-Object { $_ -notin 'go.kenn.io/roborev/internal/daemon', 'go.kenn.io/roborev/cmd/roborev' })
+            $packages = @($packages | Where-Object { $_ -notin 'go.kenn.io/roborev/internal/daemon', 'go.kenn.io/roborev/cmd/roborev', 'go.kenn.io/roborev/cmd/roborev/fix' })
           }
           $testArgs = @()
           if ('${{ matrix.pattern }}') { $testArgs = @('-run', '${{ matrix.pattern }}') }
-          if ('${{ matrix.skip }}') { $testArgs += @('-skip', '${{ matrix.skip }}') }
           $jsonFile = "gotestsum/$env:SUITE.json"
           # go test on Windows can exit 1 due to temp .exe cleanup
           # ("go: remove ...\.exe: Access is denied") even when all
@@ -620,14 +619,12 @@ jobs:
             pattern: &daemon-n-s '^Test[N-S]'
           - os: windows-latest
             runner: windows-2025
-            shard: windows-cli-other
+            shard: windows-cli
             package: ./cmd/roborev
-            skip: &cli-refine '^TestRefine'
           - os: windows-latest
             runner: windows-2025
-            shard: windows-cli-refine
-            package: ./cmd/roborev
-            pattern: *cli-refine
+            shard: windows-cli-fix
+            package: ./cmd/roborev/fix
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps: *test-steps

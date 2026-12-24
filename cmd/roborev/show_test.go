@@ -99,11 +99,11 @@ func TestShowOpenFailedReviewHint(t *testing.T) {
 					args = append(args, "--json")
 				}
 				run := runCLI(t, args...)
-				require.NoError(t, run.err)
+				require.NoError(t, run.Err)
 				if jsonOutput {
-					assert.Empty(t, run.stderr)
+					assert.Empty(t, run.Stderr)
 					var result map[string]json.RawMessage
-					require.NoError(t, json.Unmarshal([]byte(run.stdout), &result))
+					require.NoError(t, json.Unmarshal([]byte(run.Stdout), &result))
 					if tc.wantHint {
 						var hints []map[string]string
 						require.NoError(t, json.Unmarshal(result["hints"], &hints))
@@ -114,11 +114,11 @@ func TestShowOpenFailedReviewHint(t *testing.T) {
 					}
 					return
 				}
-				assert.Equal(t, "Review for job 7 (by test)\n------------------------------------------------------------\n"+content+"\n", run.stdout)
+				assert.Equal(t, "Review for job 7 (by test)\n------------------------------------------------------------\n"+content+"\n", run.Stdout)
 				if tc.wantHint {
-					assert.Contains(t, run.stderr, "hint: review 7 is open.")
+					assert.Contains(t, run.Stderr, "hint: review 7 is open.")
 				} else {
-					assert.Empty(t, run.stderr)
+					assert.Empty(t, run.Stderr)
 				}
 			})
 		}
@@ -172,9 +172,9 @@ func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
 	showMember := func() showOutput {
 		t.Helper()
 		run := runCLI(t, "job", "show", "--job", strconv.FormatInt(member.ID, 10), "--json")
-		require.NoError(t, run.err, run.stderr)
+		require.NoError(t, run.Err, run.Stderr)
 		var out showOutput
-		require.NoError(t, json.Unmarshal([]byte(run.stdout), &out))
+		require.NoError(t, json.Unmarshal([]byte(run.Stdout), &out))
 		return out
 	}
 
@@ -193,7 +193,7 @@ func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
 		args := strings.Fields(command)
 		require.Equal(t, "roborev", args[0])
 		run := runCLI(t, args[1:]...)
-		require.NoError(t, run.err, run.stderr)
+		require.NoError(t, run.Err, run.Stderr)
 	}
 
 	parent, err := db.GetReviewByJobID(synthesis.ID)
@@ -312,9 +312,9 @@ func TestShowHintFollowupTargetsSelectedDaemon(t *testing.T) {
 			}
 			args := []string{"--server", addr, "job", "show", "--job", "7"}
 			run := runCLI(t, args...)
-			require.NoError(t, run.err)
-			require.Contains(t, run.stdout, "selected review")
-			parts := strings.SplitN(run.stderr, ": roborev ", 2)
+			require.NoError(t, run.Err)
+			require.Contains(t, run.Stdout, "selected review")
+			parts := strings.SplitN(run.Stderr, ": roborev ", 2)
 			require.Len(t, parts, 2)
 			next := "roborev " + strings.TrimSpace(parts[1])
 			commands := strings.Split(next, " && ")
@@ -323,7 +323,7 @@ func TestShowHintFollowupTargetsSelectedDaemon(t *testing.T) {
 				parsed, err := exec.CommandContext(t.Context(), "sh", "-c", `roborev() { printf '%s\000' "$@"; }; `+command).Output()
 				require.NoError(t, err)
 				followup := runCLI(t, strings.Split(strings.TrimSuffix(string(parsed), "\x00"), "\x00")...)
-				require.NoError(t, followup.err)
+				require.NoError(t, followup.Err)
 			}
 			assert.Empty(t, defaultWrites)
 			require.Len(t, selectedWrites, 2)
@@ -1021,14 +1021,14 @@ func TestShowFoldedFindings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			args := append([]string{"job", "show", "--job", "7"}, tc.args...)
 			run := runCLI(t, args...)
-			require.NoError(t, run.err)
+			require.NoError(t, run.Err)
 			if tc.full {
-				assert.Contains(t, run.stdout, "nit problem")
-				assert.Contains(t, run.stdout, "rare problem")
+				assert.Contains(t, run.Stdout, "nit problem")
+				assert.Contains(t, run.Stdout, "rare problem")
 			} else {
-				assert.NotContains(t, run.stdout, "nit problem")
-				assert.NotContains(t, run.stdout, "rare problem")
-				assert.Contains(t, run.stdout, "1 nit and 1 unlikely finding hidden.\nTo list them:\n  roborev job show --job 7 --all\n")
+				assert.NotContains(t, run.Stdout, "nit problem")
+				assert.NotContains(t, run.Stdout, "rare problem")
+				assert.Contains(t, run.Stdout, "1 nit and 1 unlikely finding hidden.\nTo list them:\n  roborev job show --job 7 --all\n")
 			}
 		})
 	}
@@ -1062,7 +1062,7 @@ func TestActiveJobWaitHintServer(t *testing.T) {
 
 func TestShowIncompletePanelHint(t *testing.T) {
 	panel := storage.Review{JobID: 42, Job: &storage.ReviewJob{ID: 42, Closed: new(false), Verdict: new("F"), FindingCounts: &storage.FindingCounts{}}}
-	markIncompletePanel(&panel)
+	clitest.MarkIncompletePanel(&panel)
 	member := storage.Review{JobID: 5, VerdictBool: new(0), Job: &storage.ReviewJob{ID: 5, JobType: storage.JobTypeRange, PanelRole: storage.PanelRoleMember}}
 	for _, review := range []storage.Review{panel, member} {
 		hint := openReviewHint(review, panel.Job, "roborev --server example.test")
