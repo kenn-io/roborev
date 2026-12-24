@@ -390,6 +390,7 @@ func TestRefineListDetachedHistory(t *testing.T) {
 	chdir(t, repo.Dir)
 	newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 		writeJobs(w, []storage.ReviewJob{
+			{ID: 6, GitRef: "dirty", Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Verdict: new("F")},
 			{ID: 5, GitRef: "dirty", Status: storage.JobStatusDone, JobType: storage.JobTypeDirty, Verdict: new("F")},
 			{ID: 4, GitRef: other, Status: storage.JobStatusDone, JobType: storage.JobTypeCompact, Verdict: new("F")},
 			{ID: 3, Branch: "topic", GitRef: other, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
@@ -404,5 +405,6 @@ func TestRefineListDetachedHistory(t *testing.T) {
 	assert.Contains(t, out.String(), "Job #1")
 	assert.NotContains(t, out.String(), "Job #4")
 	assert.NotContains(t, out.String(), "Job #5")
+	assert.NotContains(t, out.String(), "Job #6")
 	assert.NotContains(t, out.String(), "Job #3")
 }
