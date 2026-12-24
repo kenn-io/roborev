@@ -71,7 +71,7 @@ func SnapshotSubmodules(ctx context.Context, repoPath string) (SubmoduleSnapshot
 			if err != nil {
 				return SubmoduleSnapshot{}, fmt.Errorf("read branch for submodule %s: %w", path, err)
 			}
-			state.branch = strings.TrimSpace(string(out))
+			state.branch = strings.TrimSuffix(string(out), "\n")
 			status, err := refineSubmoduleStatus(ctx, repoPath, path)
 			if err != nil {
 				return SubmoduleSnapshot{}, err
@@ -94,6 +94,7 @@ func ChangedSubmodules(
 	ctx context.Context,
 	repoPath string,
 	before SubmoduleSnapshot,
+	failedHook bool,
 ) ([]string, error) {
 	current, err := SnapshotSubmodules(ctx, repoPath)
 	if err != nil {
@@ -113,6 +114,10 @@ func ChangedSubmodules(
 	for path, currentState := range current.submodules {
 		seen[path] = struct{}{}
 		beforeState, ok := before.submodules[path]
+		// Only failed hooks need a branch-only switch undone.
+		if !failedHook {
+			currentState.branch = beforeState.branch
+		}
 		if !ok || currentState != beforeState {
 			addChanged(path)
 		}
@@ -338,7 +343,7 @@ func restoreRefineSubmoduleWorktree(
 ) error {
 	submodulePath := filepath.Join(repoPath, filepath.FromSlash(path))
 	// A hook may have switched branches. Reset only the original branch.
-	args := []string{"-C", submodulePath, "checkout", "--force"}
+	args := []string{"-C", submodulePath, "-c", "core.hooksPath=" + os.DevNull, "checkout", "--force"}
 	if state.branch == "" {
 		args = append(args, "--detach")
 	} else {

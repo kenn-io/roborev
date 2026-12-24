@@ -890,7 +890,7 @@ func TestChangedRefineSubmodulesDetects(t *testing.T) {
 
 			tc.change(t, parent, submoduleSource)
 
-			changed, err := autofix.ChangedSubmodules(t.Context(), parent.Dir, before)
+			changed, err := autofix.ChangedSubmodules(t.Context(), parent.Dir, before, false)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"vendor/sub"}, changed)
 		})
@@ -921,6 +921,47 @@ exit 1
 
 	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
 	assert.Equal(t, gitlinkBefore, parent.Run("ls-files", "--stage", "--", "vendor/sub"))
+}
+
+func TestCommitWithHookRetrySubmoduleBranchOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exit string
+	}{
+		{"success", "0"},
+		{"failure", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, _ := newRepoWithSubmodule(t)
+			parent.Run("-C", "vendor/sub", "checkout", "-b", "original\u00a0")
+			hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout -b feature
+exit ` + tc.exit + "\n"
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+			if tc.exit == "1" {
+				requireCommitRefused(t, parent, "vendor/sub")
+				assert.Equal(t, "original\u00a0:", parent.Run("-C", "vendor/sub", "branch", "--list", "--format=%(if)%(HEAD)%(then)%(refname:short):%(end)"))
+				return
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
+			sha, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", nil, true, git.CommitOptions{}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, sha, parent.Run("rev-parse", "HEAD"))
+		})
+	}
+}
+
+func TestRestoreRefineSubmoduleWorktreeSkipsCheckoutHook(t *testing.T) {
+	parent, _ := newRepoWithSubmodule(t)
+	before, err := autofix.SnapshotSubmodules(t.Context(), parent.Dir)
+	require.NoError(t, err)
+	parent.Run("-C", "vendor/sub", "checkout", "--detach")
+	hooks := t.TempDir()
+	parent.Run("-C", "vendor/sub", "config", "core.hooksPath", hooks)
+	require.NoError(t, os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	require.NoError(t, autofix.RestoreParentSubmoduleState(t.Context(), parent.Dir, before, []string{"vendor/sub"}))
 }
 
 func TestCommitWithHookRetryRestoresSubmoduleBranch(t *testing.T) {
