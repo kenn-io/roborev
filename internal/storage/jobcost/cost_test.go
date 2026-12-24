@@ -65,7 +65,7 @@ func TestGetCostAggregate(t *testing.T) {
 			storagetest.SetJobAgentInvoked(t, db, job.ID)
 		}
 		if branch != "" {
-			setJobBranch(t, db, job.ID, branch)
+			storagetest.SetJobBranch(t, db, job.ID, branch)
 		}
 		if costJSON != "" {
 			storagetest.SeedCost(t, db, job.ID, costJSON)
@@ -245,7 +245,7 @@ func TestGetCostAggregateMultiRepo(t *testing.T) {
 		commit := storagetest.CreateCommit(t, db, repoID, sha)
 		job := storagetest.EnqueueJob(t, db, repoID, commit.ID, sha)
 		storagetest.SetJobStatus(t, db, job.ID, storage.JobStatusDone)
-		setJobBranch(t, db, job.ID, "feat")
+		storagetest.SetJobBranch(t, db, job.ID, "feat")
 		storagetest.SeedCost(t, db, job.ID, costJSON)
 	}
 

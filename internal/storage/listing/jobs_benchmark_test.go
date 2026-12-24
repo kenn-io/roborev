@@ -6,12 +6,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 // Reuse the large-prompt history: queue counts must not walk payload overflow
 // pages just to read status, panel role, source, and closed state.
 func BenchmarkJobQueue(b *testing.B) {
-	db, _ := openAnalyticsBenchmarkDB(b)
+	db, _ := storagetest.OpenAnalyticsBenchmarkDB(b)
 	opts := []storage.ListJobsOption{storage.WithoutPrompt(), storage.WithHideClassifyJobs(), storage.WithExcludePanelRole(storage.PanelRoleMember)}
 	b.Run("ListFirstPage", func(b *testing.B) {
 		for b.Loop() {
