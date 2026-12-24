@@ -837,7 +837,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			planCmd.SetOut(os.Stdout)
 			addressPrompt, planErr = planFixAtRevision(ctx, planCmd, repoPath, before.head, addressAgent, planningPrompt, addressPrompt, []int64{currentFailedReview.JobID}, fixOptions{quiet: opts.quiet}, cfg, failover)
 			if planErr != nil {
-				fmt.Printf("Planning error: %v\n", planErr)
+				fmt.Printf("Planning error: %v\n", streamfmt.SanitizeBlock(planErr.Error()))
 				if _, stateChanged := errors.AsType[*planningStateError](planErr); stateChanged {
 					return fmt.Errorf("planning cannot continue: %w", planErr)
 				}
@@ -868,7 +868,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 					return saveErr
 				}
 			}
-			fmt.Printf("Agent error: %v\n", fix.agentErr)
+			fmt.Printf("Agent error: %v\n", streamfmt.SanitizeBlock(fix.agentErr.Error()))
 			fmt.Println("Will retry in next iteration")
 			continue
 		}

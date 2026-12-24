@@ -520,7 +520,7 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 		calls = append(calls, p)
 		switch len(calls) {
 		case 1, 4:
-			return "", fmt.Errorf("transient planning provider failure")
+			return "", fmt.Errorf("transient planning\u202e provider failure")
 		case 2, 5:
 			return "Check cancellation before claiming work", nil
 		}
