@@ -227,15 +227,15 @@ func TestIndexMigrations(t *testing.T) {
 	}
 	cases := []indexCase{
 		{"CI panel PR head", 4, "idx_ci_panels_pr_head", "ON ci_pr_panels(github_repo, pr_number, head_sha)"},
-		{"token cost started", 5, "idx_review_jobs_source_started", "source_machine_id, " + sqliteNormalizedTimestampExpr("started_at")},
-		{"summary repo window", 6, "idx_review_jobs_repo_enqueued", "repo_id, " + sqliteNormalizedTimestampExpr("enqueued_at")},
-		{"review export completion", 7, "idx_reviews_export_completed", "ON reviews(" + sqliteNormalizedTimestampExpr("created_at")},
+		{"token cost started", 5, "idx_review_jobs_source_started", "source_machine_id, " + SqliteNormalizedTimestampExpr("started_at")},
+		{"summary repo window", 6, "idx_review_jobs_repo_enqueued", "repo_id, " + SqliteNormalizedTimestampExpr("enqueued_at")},
+		{"review export completion", 7, "idx_reviews_export_completed", "ON reviews(" + SqliteNormalizedTimestampExpr("created_at")},
 		{"search changes", 8, "idx_review_jobs_commit_id", "ON review_jobs(commit_id)"},
 		{"cost aggregate", 9, "idx_review_jobs_cost", "ON review_jobs(repo_id, branch, CASE WHEN"},
 		{"open failed reviews", 10, "idx_reviews_open_failed", "ON reviews(job_id) WHERE closed = 0 AND verdict_bool = 0"},
 		{"CI panel run", 11, "idx_ci_panels_panel_run", "ON ci_pr_panels(panel_run_uuid)"},
 		{"CI metrics export posted", 29, "idx_ci_panels_posted", ", id) WHERE posted_at IS NOT NULL"},
-		{"branch list position", 12, "idx_review_jobs_branch_position", "branch, " + sqliteNormalizedTimestampExpr("enqueued_at") + " DESC, id DESC"},
+		{"branch list position", 12, "idx_review_jobs_branch_position", "branch, " + SqliteNormalizedTimestampExpr("enqueued_at") + " DESC, id DESC"},
 		{"closed list position", 12, "idx_review_jobs_closed_position", "DESC, id DESC) WHERE review_closed = 1"},
 		{"queue stats closed state", 13, "idx_review_jobs_queue_stats", "panel_role, review_closed)"},
 		{"pending jobs", 14, "idx_review_jobs_sync_pending", "ON review_jobs(source_machine_id, id) WHERE status IN"},
@@ -511,8 +511,8 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 		var next string
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT misses, next_check_at FROM token_cost_lookups WHERE job_id = ?`, job.ID).Scan(&misses, &next))
 		assert.Equal(t, i+7, misses)
-		assert.False(t, parseSQLiteTime(next).Before(now.Truncate(time.Second)))
-		assert.False(t, parseSQLiteTime(next).After(time.Now()))
+		assert.False(t, ParseSQLiteTime(next).Before(now.Truncate(time.Second)))
+		assert.False(t, ParseSQLiteTime(next).After(time.Now()))
 	}
 }
 

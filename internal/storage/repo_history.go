@@ -124,7 +124,7 @@ type CheckoutHistory struct {
 	RepoIDs    []int64
 }
 
-func (h CheckoutHistory) filter() (string, []any) {
+func (h CheckoutHistory) Filter() (string, []any) {
 	o := collectListJobsOptions(WithRepoIDs(h.RepoIDs), WithHistoryCheckout(h.CheckoutID))
 	conditions, args := o.appendHistoryFilter(nil, nil)
 	return strings.Join(conditions, " AND "), args
@@ -137,7 +137,7 @@ func (db *DB) SearchRepoIDs(ctx context.Context, identifier string) ([]int64, er
 	if err != nil {
 		return nil, err
 	}
-	path := normalizeRepoPathBestEffort(identifier)
+	path := NormalizeRepoPathBestEffort(identifier)
 	var named, exact []historyRepo
 	for _, r := range repos {
 		if r.RootPath == path {
@@ -178,7 +178,7 @@ func (db *DB) SearchRepoIDs(ctx context.Context, identifier string) ([]int64, er
 	return nil, sql.ErrNoRows
 }
 
-func repoIDFilter(ids []int64) (string, []any) {
+func RepoIDFilter(ids []int64) (string, []any) {
 	if len(ids) == 0 {
 		return "0=1", nil
 	}

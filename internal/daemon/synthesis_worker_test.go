@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -143,12 +144,12 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 	require.Len(t, jobs, 1)
 	assert.Equal(memberAgent, jobs[0].Agent)
 	assert.Empty(jobs[0].Model)
-	page, err := tc.DB.ExportReviews(storage.ExportReviewsOptions{Profile: storage.ExportProfileContent})
+	page, err := reports.ExportReviews(tc.DB, reports.ExportReviewsOptions{Profile: reports.ExportProfileContent})
 	require.NoError(t, err)
 	require.Len(t, page.Reviews, 1)
 	assert.Equal(memberAgent, page.Reviews[0].Agent)
 	assert.Nil(page.Reviews[0].Model)
-	summary, err := tc.DB.GetSummary(storage.SummaryOptions{})
+	summary, err := reports.GetSummary(tc.DB, reports.SummaryOptions{})
 	require.NoError(t, err)
 	require.Len(t, summary.Agents, 1)
 	stats := summary.Agents[0]

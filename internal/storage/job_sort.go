@@ -96,7 +96,7 @@ func jobSortKeys(sort JobSort, includeFindings bool) ([]string, []any) {
 	case JobSortRepo:
 		return []string{"r.name", "COALESCE(j.branch, '')"}, nil
 	case JobSortAgent:
-		return []string{resultAgentExpr}, nil
+		return []string{ResultAgentExpr}, nil
 	case JobSortReviewType:
 		return []string{jobReviewTypeLabelExpr}, nil
 	case JobSortStatus:
@@ -110,14 +110,14 @@ func jobSortKeys(sort JobSort, includeFindings bool) ([]string, []any) {
 	case JobSortClosed:
 		return []string{"j.sort_closed"}, nil
 	case JobSortElapsed:
-		asOf := preciseTimestampAt(sort.AsOf)
+		asOf := PreciseTimestampAt(sort.AsOf)
 		return []string{jobElapsedSortExpr}, slices.Repeat([]any{asOf}, strings.Count(jobElapsedSortExpr, "?"))
 	case JobSortCost:
 		return []string{"j.sort_cost"}, nil
 	case JobSortFindings:
 		return []string{"j.sort_findings"}, nil
 	default:
-		return []string{sqliteNormalizedTimestampExpr("j.enqueued_at")}, nil
+		return []string{SqliteNormalizedTimestampExpr("j.enqueued_at")}, nil
 	}
 }
 

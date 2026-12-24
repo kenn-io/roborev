@@ -53,7 +53,7 @@ func newContentEncoder() (*zstd.Encoder, error) {
 var RegisterSQLFunctions = sync.OnceValue(func() error {
 	for name, scalar := range map[string]func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error){
 		"zstd_compress":                 sqlZstdCompress,
-		"zstd_decompress":               sqlZstdDecompress,
+		"zstd_decompress":               SqlZstdDecompress,
 		"roborev_parse_verdict":         sqlParseVerdict,
 		"roborev_v26_normalize_finding": sqlV26NormalizeFinding,
 		"roborev_fold":                  sqlFold,
@@ -101,7 +101,7 @@ func sqlZstdCompress(_ *sqlite.FunctionContext, args []driver.Value) (driver.Val
 	return contentEncoder.EncodeAll(text, nil), nil
 }
 
-func sqlZstdDecompress(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+func SqlZstdDecompress(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 	var compressed []byte
 	switch v := args[0].(type) {
 	case nil:
@@ -129,13 +129,13 @@ type jobContentColumn string
 
 const (
 	jobContentPrompt jobContentColumn = "prompt"
-	jobContentDiff   jobContentColumn = "diff_content"
+	JobContentDiff   jobContentColumn = "diff_content"
 	jobContentPatch  jobContentColumn = "patch"
 )
 
-// setJobContent stores one payload for a job, compressing it. An empty value
+// SetJobContent stores one payload for a job, compressing it. An empty value
 // clears the payload.
-func setJobContent(ctx context.Context, exec execer, jobID int64, column jobContentColumn, value string) error {
+func SetJobContent(ctx context.Context, exec execer, jobID int64, column jobContentColumn, value string) error {
 	query := fmt.Sprintf(`INSERT INTO job_content (job_id, %[1]s) VALUES (?, zstd_compress(?))
 		ON CONFLICT(job_id) DO UPDATE SET %[1]s = excluded.%[1]s`, column)
 	if _, err := exec.ExecContext(ctx, query, jobID, value); err != nil {
@@ -166,7 +166,7 @@ func (db *DB) PruneJobPrompts(ctx context.Context, cutoff time.Time, keepUnpushe
 	pushedFilter := ""
 	if keepUnpushed {
 		pushedFilter = `AND synced_at IS NOT NULL
-			  AND ` + sqliteNormalizedTimestampExpr("updated_at") + ` <= ` + sqliteNormalizedTimestampExpr("synced_at")
+			  AND ` + SqliteNormalizedTimestampExpr("updated_at") + ` <= ` + SqliteNormalizedTimestampExpr("synced_at")
 	}
 	result, err := db.ExecContext(ctx, `
 		UPDATE job_content SET prompt = NULL
@@ -209,7 +209,7 @@ func migrateJobContent(ctx context.Context, db *DB) error {
 	if _, err := db.ExecContext(ctx, `UPDATE reviews SET synced_at = NULL
 		WHERE synced_at IS NOT NULL
 		AND lower(updated_by_machine_id) = (SELECT lower(value) FROM sync_state WHERE key = 'machine_id')
-		AND `+sqliteNormalizedTimestampExpr("updated_at")+` > `+sqliteNormalizedTimestampExpr("synced_at")); err != nil {
+		AND `+SqliteNormalizedTimestampExpr("updated_at")+` > `+SqliteNormalizedTimestampExpr("synced_at")); err != nil {
 		return fmt.Errorf("mark pending review edits for sync: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS job_content (

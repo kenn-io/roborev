@@ -289,7 +289,7 @@ func Open(dbPath string) (*DB, error) {
 	}
 	if done != "done" {
 		log.Printf("Database migration: converting historical reviews")
-		if err := wrapped.migrateLegacyReviews(); err != nil {
+		if err := wrapped.MigrateLegacyReviews(); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate legacy reviews: %w", err)
 		}
@@ -308,7 +308,7 @@ func Open(dbPath string) (*DB, error) {
 
 	if done != "done" {
 		log.Printf("Database migration: restoring archived reviews")
-		if err := wrapped.restoreLegacyReviews(); err != nil {
+		if err := wrapped.RestoreLegacyReviews(); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("restore legacy reviews: %w", err)
 		}
@@ -1051,7 +1051,7 @@ func (db *DB) migrate() error {
 	// call (after all pre-agent gates) and it syncs across machines. Rows that
 	// predate the column keep the default 0 and are not backfilled — a historical
 	// run that recorded token usage is still counted via the token_usage fallback
-	// in costEligible, and command_line is too unreliable a signal to seed from
+	// in CostEligible, and command_line is too unreliable a signal to seed from
 	// (it is written before some pre-agent failures, so it would re-introduce the
 	// over-count this marker exists to avoid).
 	err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = 'agent_invoked'`).Scan(&count)
@@ -1449,7 +1449,7 @@ func (db *DB) migrate() error {
 	// and ID as a stable tie-breaker. Keep that first page from sorting the
 	// entire job history. This is created after the legacy table rebuild so the
 	// rebuilt table cannot drop it during the same migration run.
-	jobListPositionExpr := sqliteNormalizedTimestampExpr("enqueued_at")
+	jobListPositionExpr := SqliteNormalizedTimestampExpr("enqueued_at")
 	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_review_jobs_enqueued_position
 		ON review_jobs (` + jobListPositionExpr + ` DESC, id DESC)`); err != nil {
 		return fmt.Errorf("create idx_review_jobs_enqueued_position: %w", err)

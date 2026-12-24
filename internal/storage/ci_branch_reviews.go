@@ -327,7 +327,7 @@ func (db *DB) CIBranchReviewFinishedAt(ctx context.Context, review CIBranchRevie
 	if err != nil {
 		return time.Time{}, err
 	}
-	return parseSQLiteTime(finished), nil
+	return ParseSQLiteTime(finished), nil
 }
 
 // ListCIBranchReviewStatuses returns recorded results whose publication is
@@ -448,7 +448,7 @@ func rerunCIBranchReviewTx(ctx context.Context, conn *sql.Conn, sourceJobID int6
 		return false, err
 	}
 	if !sentAt.Valid {
-		if claimedAt.Valid && !parseSQLiteTime(claimedAt.String).Before(now.Add(-PanelPostingStaleWindow)) {
+		if claimedAt.Valid && !ParseSQLiteTime(claimedAt.String).Before(now.Add(-PanelPostingStaleWindow)) {
 			return true, ErrCIPanelActive
 		}
 		if !current.Valid || current.Int64 != sourceJobID {

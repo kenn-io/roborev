@@ -66,7 +66,7 @@ func TestIntegrationImportedRerunSyncsContent(t *testing.T) { //nolint:parallelt
 	b := env.setupNode("rerun", "rerun-repository", "1h")
 	job, originalReview := createCompletedReview(t, a.DB, a.Repo.ID, "abc123", "Author", "Subject", "original prompt", "Original review.")
 	// The importing machine's clock is behind the original executor's.
-	_, err := a.DB.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ? WHERE id = ?`, preciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
+	_, err := a.DB.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ? WHERE id = ?`, PreciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
 	require.NoError(t, err)
 	_, err = a.DB.ExecContext(t.Context(), `UPDATE reviews SET reviewed_file_count = 3, excluded_file_count = 1 WHERE id = ?`, originalReview.ID)
 	require.NoError(t, err)

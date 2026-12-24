@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 )
 
 func writeCICostTestPage(t *testing.T, w http.ResponseWriter, truncated bool, next *string, jobs []map[string]any) {
@@ -113,7 +114,7 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			callCount++
-			opts := storage.ExportCICostOptions{
+			opts := reports.ExportCICostOptions{
 				Cursor: r.URL.Query().Get("cursor"), Limit: 1,
 			}
 			var windowSince *string
@@ -122,7 +123,7 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 				opts.Since = since
 				windowSince = &sinceText
 			}
-			page, exportErr := db.ExportCICosts(opts)
+			page, exportErr := reports.ExportCICosts(db, opts)
 			assert.NoError(t, exportErr)
 			if callCount == 1 {
 				_, updateErr := db.ExecContext(t.Context(), `UPDATE review_jobs

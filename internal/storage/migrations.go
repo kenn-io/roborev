@@ -238,7 +238,7 @@ func migrateSyncPendingIndexes(ctx context.Context, db *DB) error {
 				THEN NEW.synced_at END WHERE job_id = NEW.id AND synced_at IS NOT NULL;
 		END;
 		CREATE INDEX IF NOT EXISTS idx_review_jobs_sync_pending ON review_jobs(source_machine_id, id) WHERE status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') AND uuid IS NOT NULL
-		AND (synced_at IS NULL OR `+sqliteNormalizedTimestampExpr("updated_at")+` > `+sqliteNormalizedTimestampExpr("synced_at")+`);
+		AND (synced_at IS NULL OR `+SqliteNormalizedTimestampExpr("updated_at")+` > `+SqliteNormalizedTimestampExpr("synced_at")+`);
 		CREATE INDEX IF NOT EXISTS idx_reviews_sync_pending ON reviews(job_id) WHERE uuid IS NOT NULL
 		AND (synced_at IS NULL OR replace(rtrim(job_synced_at, 'Z'), ' ', 'T') > replace(rtrim(synced_at, 'Z'), ' ', 'T'));
 	`)
@@ -254,7 +254,7 @@ func migrateQueueStatsClosedState(ctx context.Context, db *DB) error {
 // migrateQueueListPositionIndexes's triggers keep review_jobs.review_closed equal to the job's reviews.closed.
 func migrateQueueListPositionIndexes(ctx context.Context, db *DB) error {
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_branch_position
-		ON review_jobs(branch, `+sqliteNormalizedTimestampExpr("enqueued_at")+` DESC, id DESC)`); err != nil {
+		ON review_jobs(branch, `+SqliteNormalizedTimestampExpr("enqueued_at")+` DESC, id DESC)`); err != nil {
 		return err
 	}
 	exists, err := hasColumn(ctx, db, "review_jobs", "review_closed")
@@ -278,7 +278,7 @@ func migrateQueueListPositionIndexes(ctx context.Context, db *DB) error {
 			UPDATE review_jobs SET review_closed = 0 WHERE id = OLD.job_id AND review_closed <> 0;
 		END;
 		CREATE INDEX IF NOT EXISTS idx_review_jobs_closed_position
-		ON review_jobs(`+sqliteNormalizedTimestampExpr("enqueued_at")+` DESC, id DESC) WHERE review_closed = 1;
+		ON review_jobs(`+SqliteNormalizedTimestampExpr("enqueued_at")+` DESC, id DESC) WHERE review_closed = 1;
 	`)
 	return err
 }
@@ -381,20 +381,20 @@ func migrateCIPanelRunIndex(ctx context.Context, db *DB) error {
 func migrateTokenCostStartedIndex(ctx context.Context, db *DB) error {
 	// Token-cost queries must use the same normalized started-at expression.
 	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_source_started
-		ON review_jobs(source_machine_id, `+sqliteNormalizedTimestampExpr("started_at")+`)`)
+		ON review_jobs(source_machine_id, `+SqliteNormalizedTimestampExpr("started_at")+`)`)
 	return err
 }
 
 func migrateSummaryRepoWindowIndex(ctx context.Context, db *DB) error {
 	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_repo_enqueued
-		ON review_jobs(repo_id, `+sqliteNormalizedTimestampExpr("enqueued_at")+`)`)
+		ON review_jobs(repo_id, `+SqliteNormalizedTimestampExpr("enqueued_at")+`)`)
 	return err
 }
 
 func migrateReviewExportCompletedIndex(ctx context.Context, db *DB) error {
 	// Export's ORDER BY and cursor must use the same normalized expression.
 	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_reviews_export_completed
-		ON reviews(`+sqliteNormalizedTimestampExpr("created_at")+`, uuid)`)
+		ON reviews(`+SqliteNormalizedTimestampExpr("created_at")+`, uuid)`)
 	return err
 }
 
@@ -402,7 +402,7 @@ func migrateCIPanelPostedIndex(ctx context.Context, db *DB) error {
 	// The CI metrics export's ORDER BY and cursor must use the same normalized
 	// expression.
 	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ci_panels_posted
-		ON ci_pr_panels(`+sqliteNormalizedTimestampExpr("posted_at")+`, id) WHERE posted_at IS NOT NULL`)
+		ON ci_pr_panels(`+SqliteNormalizedTimestampExpr("posted_at")+`, id) WHERE posted_at IS NOT NULL`)
 	return err
 }
 

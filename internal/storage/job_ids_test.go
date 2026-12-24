@@ -16,7 +16,7 @@ func TestJobIDsSurviveRepositoryDeletion(t *testing.T) {
 	t.Parallel()
 	env := setupJobEnv(t, t.TempDir(), "job-id-history")
 	old := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "archived", "Preserve this original review text.", 0, false)
-	require.NoError(t, env.db.migrateLegacyReviews())
+	require.NoError(t, env.db.MigrateLegacyReviews())
 	var archives int
 	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM legacy_reviews WHERE job_id = ?`, old.jobID).Scan(&archives))
 	require.Equal(t, 1, archives)
@@ -26,7 +26,7 @@ func TestJobIDsSurviveRepositoryDeletion(t *testing.T) {
 	job, err := env.db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "replacement", Agent: "test"})
 	require.NoError(t, err)
 	assert.Greater(t, job.ID, old.jobID)
-	require.NoError(t, env.db.restoreLegacyReviews())
+	require.NoError(t, env.db.RestoreLegacyReviews())
 	_, err = env.db.GetReviewByJobID(job.ID)
 	require.ErrorIs(t, err, sql.ErrNoRows)
 	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM legacy_reviews WHERE job_id = ?`, old.jobID).Scan(&archives))
@@ -51,7 +51,7 @@ func TestMigrateJobIDsPreservesHistory(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type = 'trigger'
 		AND name IN ('review_closed_insert', 'review_closed_update', 'review_closed_delete')`).Scan(&triggers))
 	require.Equal(t, 3, triggers)
-	require.NoError(t, db.migrateLegacyReviews())
+	require.NoError(t, db.MigrateLegacyReviews())
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
 	original := seedLegacyMarkdownReview(t, db, repo.ID, "retained", "Original text stays attached to this job.", 0, true)
@@ -60,12 +60,12 @@ func TestMigrateJobIDsPreservesHistory(t *testing.T) {
 	require.NoError(t, err)
 	tx := beginSeedTx(t, db)
 	for i := range 205 {
-		_, err := db.insertJobTx(t.Context(), tx, EnqueueOpts{RepoID: repo.ID, GitRef: fmt.Sprintf("copy-%d", i), Agent: "test"}, uuid.New(), machineID, time.Now())
+		_, err := db.InsertJobTx(t.Context(), tx, EnqueueOpts{RepoID: repo.ID, GitRef: fmt.Sprintf("copy-%d", i), Agent: "test"}, uuid.New(), machineID, time.Now())
 		require.NoError(t, err)
 	}
 	require.NoError(t, tx.Commit())
 	orphan := seedLegacyMarkdownReview(t, db, repo.ID, "orphan", "An orphan archive reserves its old ID.", 0, false)
-	require.NoError(t, db.migrateLegacyReviews())
+	require.NoError(t, db.MigrateLegacyReviews())
 	_, err = db.ExecContext(t.Context(), `DELETE FROM review_jobs WHERE id = ?`, orphan.jobID)
 	require.NoError(t, err)
 	var indexesBefore int

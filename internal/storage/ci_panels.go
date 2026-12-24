@@ -46,7 +46,7 @@ func rerunCIPanelTx(ctx context.Context, conn *sql.Conn, sourceJobID int64, synt
 		source.GithubRepo, source.PRNumber, source.HeadSHA).Scan(&claimedAt); err != nil {
 		return err
 	}
-	if claimedAt.Valid && !parseSQLiteTime(claimedAt.String).Before(now.Add(-PanelPostingStaleWindow)) {
+	if claimedAt.Valid && !ParseSQLiteTime(claimedAt.String).Before(now.Add(-PanelPostingStaleWindow)) {
 		return ErrCIPanelActive
 	}
 	active, err := scanCIPanel(conn.QueryRowContext(ctx, `SELECT `+ciPanelColumns+`
@@ -167,7 +167,7 @@ const ciPanelColumns = `id, github_repo, pr_number, head_sha, panel_run_uuid,
 
 // scanCIPanel hydrates a CIPanel from a row selecting ciPanelColumns. Nullable
 // columns are scanned through sql.Null* and the timestamps parsed with
-// parseSQLiteTime, mirroring how review_jobs nullable timestamps are hydrated
+// ParseSQLiteTime, mirroring how review_jobs nullable timestamps are hydrated
 // in applyReviewJobScan.
 func scanCIPanel(row sqlScanner) (*CIPanel, error) {
 	var p CIPanel
@@ -193,25 +193,25 @@ func scanCIPanel(row sqlScanner) (*CIPanel, error) {
 		p.SynthesisJobID = &synthesisJobID.Int64
 	}
 	if createdAt.Valid {
-		p.CreatedAt = parseSQLiteTime(createdAt.String)
+		p.CreatedAt = ParseSQLiteTime(createdAt.String)
 	}
 	if postingClaimedAt.Valid {
-		t := parseSQLiteTime(postingClaimedAt.String)
+		t := ParseSQLiteTime(postingClaimedAt.String)
 		p.PostingClaimedAt = &t
 	}
 	if postedAt.Valid {
-		t := parseSQLiteTime(postedAt.String)
+		t := ParseSQLiteTime(postedAt.String)
 		p.PostedAt = &t
 	}
 	if retiredAt.Valid {
-		t := parseSQLiteTime(retiredAt.String)
+		t := ParseSQLiteTime(retiredAt.String)
 		p.RetiredAt = &t
 	}
 	if outcome.Valid {
 		p.Outcome = &outcome.String
 	}
 	if firstAttemptAt.Valid {
-		t := parseSQLiteTime(firstAttemptAt.String)
+		t := ParseSQLiteTime(firstAttemptAt.String)
 		p.FirstAttemptAt = &t
 	}
 	if attemptCount.Valid {
@@ -246,7 +246,7 @@ func (db *DB) GetActiveCIPanelByPRSHA(githubRepo string, prNumber int, headSHA s
 	return getActiveCIPanelByPRSHA(db, githubRepo, prNumber, headSHA)
 }
 
-func getActiveCIPanelByPRSHA(q querier, githubRepo string, prNumber int, headSHA string) (*CIPanel, error) {
+func getActiveCIPanelByPRSHA(q Querier, githubRepo string, prNumber int, headSHA string) (*CIPanel, error) {
 	row := q.QueryRow(`SELECT `+ciPanelColumns+`
 		FROM ci_pr_panels
 		WHERE github_repo = ? AND pr_number = ? AND head_sha = ? AND retired_at IS NULL`,
@@ -805,7 +805,7 @@ func (db *DB) GetPendingPanelPRs(githubRepo string) ([]PanelPRRef, error) {
 // LatestPanelTimeForPR returns the created_at of the most recent panel run for
 // a PR (any HEAD SHA), or the zero time when no run exists. It is the
 // panel-based successor to LatestBatchTimeForPR, used by the CI poller's
-// throttle check. Timestamps are parsed with parseSQLiteTime, matching the
+// throttle check. Timestamps are parsed with ParseSQLiteTime, matching the
 // other ci_pr_panels scanners.
 func (db *DB) LatestPanelTimeForPR(githubRepo string, prNumber int) (time.Time, error) {
 	var createdAt sql.NullString
@@ -821,7 +821,7 @@ func (db *DB) LatestPanelTimeForPR(githubRepo string, prNumber int) (time.Time, 
 	if !createdAt.Valid {
 		return time.Time{}, nil
 	}
-	return parseSQLiteTime(createdAt.String), nil
+	return ParseSQLiteTime(createdAt.String), nil
 }
 
 // ErrPanelRunCanceled means a panel member was not split because its run was
@@ -883,7 +883,7 @@ func (db *DB) SplitPanelMemberJob(
 		UPDATE review_jobs
 		SET status = 'skipped', skip_reason = ?, finished_at = ?, updated_at = ?
 		WHERE id = ? AND status = 'running' AND worker_id = ?`,
-		sanitizeSkipReason(reason), preciseTimestampAt(now), now.Format(time.RFC3339), job.ID, workerID)
+		sanitizeSkipReason(reason), PreciseTimestampAt(now), now.Format(time.RFC3339), job.ID, workerID)
 	if err != nil {
 		return false, nil, fmt.Errorf("skip split panel member %d: %w", job.ID, err)
 	}
@@ -898,7 +898,7 @@ func (db *DB) SplitPanelMemberJob(
 	}
 	jobs := make([]*ReviewJob, 0, len(parts))
 	for i, part := range parts {
-		inserted, err := db.insertJobTx(ctx, conn, EnqueueOpts{
+		inserted, err := db.InsertJobTx(ctx, conn, EnqueueOpts{
 			RepoID:                job.RepoID,
 			CommitID:              commitID,
 			GitRef:                job.GitRef,
