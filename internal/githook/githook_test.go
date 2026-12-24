@@ -210,7 +210,7 @@ func TestHookReplaysStdinToFollowingCommands(t *testing.T) {
 func TestInstallUpgradeRewriteV3(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, hookPostRewrite)
-	user := "#!/bin/sh\ncat > rewritten\n"
+	user := "#!/bin/sh\nROBOREV=/custom/path\nroborev remap\nreturn 0\ncat > rewritten\n"
 	old := embedSnippet(user, `# roborev post-rewrite hook v3 - remaps reviews after rebase/amend
 _roborev_remap() {
 ROBOREV="/usr/local/bin/roborev"
