@@ -48,7 +48,11 @@ flowchart TD
     Find --> A{Found?}
     A -->|No| Branch[Run whole-branch review]
     Branch --> C{Pass?}
-    C -->|Yes| Done([Done - all reviews pass])
+    C -->|Yes| Other{Other reviews open?}
+    Other -->|None| Done([Done - all reviews pass])
+    Other -->|Failed| Fix
+    Other -->|Pending| Pending[Wait for pending review]
+    Pending --> Find
     C -->|No| Fix
     A -->|Yes| Fix[AI agent addresses findings]
     Fix --> Changes{Changes made?}
