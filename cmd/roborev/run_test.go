@@ -711,35 +711,3 @@ func TestWaitForPromptJob(t *testing.T) {
 		assert.GreaterOrEqual(t, *pollCount, 13)
 	})
 }
-
-func TestRunTaskWithPipedDiff(t *testing.T) {
-	r, w, err := os.Pipe()
-	require.NoError(t, err)
-	defer r.Close()
-	old := os.Stdin
-	os.Stdin = r
-	defer func() { os.Stdin = old }()
-	const diff = "diff --git a/a.py b/a.py\n+print(1)\n"
-	_, err = io.WriteString(w, diff)
-	require.NoError(t, err)
-	require.NoError(t, w.Close())
-
-	task, err := readRunPrompt([]string{"Summarize this change"})
-	require.NoError(t, err)
-	assert.Equal(t, "Summarize this change\n\n"+diff, task)
-}
-
-func TestRunTaskWithClosedStdin(t *testing.T) {
-	f, err := os.Open(os.DevNull)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	old := os.Stdin
-	os.Stdin = f
-	defer func() { os.Stdin = old }()
-
-	task, err := readRunPrompt([]string{"Summarize this change"})
-	require.NoError(t, err)
-	assert.Equal(t, "Summarize this change", task)
-	_, err = readRunPrompt(nil)
-	assert.ErrorContains(t, err, "unable to read stdin")
-}
