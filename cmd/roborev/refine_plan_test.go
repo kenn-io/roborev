@@ -463,7 +463,7 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 				return
 			}
 			if r.URL.Query().Get("closed") == "false" {
-				writeOpenRefineJobs(w, jobs, reviews)
+				writeJobs(w, openRefineJobs(reviews, func(id, _ int64) storage.ReviewJob { return jobs[id] }))
 				return
 			}
 			ref := r.URL.Query().Get("git_ref")

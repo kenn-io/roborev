@@ -353,11 +353,9 @@ func (state *mockRefineState) handleJobs(w http.ResponseWriter, r *http.Request)
 	state.mu.Lock()
 	var jobs []storage.ReviewJob
 	if r.URL.Query().Get("closed") == "false" {
-		for ref, review := range state.reviews {
-			if !review.Closed {
-				jobs = append(jobs, storage.ReviewJob{ID: review.JobID, GitRef: ref, Status: storage.JobStatusDone, JobType: storage.JobTypeReview})
-			}
-		}
+		jobs = openRefineJobs(state.reviews, func(ref string, id int64) storage.ReviewJob {
+			return storage.ReviewJob{ID: id, GitRef: ref, Status: storage.JobStatusDone, JobType: storage.JobTypeReview}
+		})
 	} else {
 		for _, job := range state.jobs {
 			jobs = append(jobs, *job)

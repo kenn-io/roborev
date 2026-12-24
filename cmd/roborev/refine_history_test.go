@@ -53,15 +53,15 @@ type refineHistoryDaemon struct {
 	allowBranchReview                 bool
 }
 
-func writeOpenRefineJobs(w http.ResponseWriter, jobs map[int64]storage.ReviewJob, reviews map[int64]*storage.Review) {
+func openRefineJobs[K comparable](reviews map[K]*storage.Review, jobFor func(K, int64) storage.ReviewJob) []storage.ReviewJob {
 	var open []storage.ReviewJob
-	for id, job := range jobs {
-		if job.Status == storage.JobStatusDone && !reviews[id].Closed {
+	for key, review := range reviews {
+		if job := jobFor(key, review.JobID); job.Status == storage.JobStatusDone && !review.Closed {
 			open = append(open, job)
 		}
 	}
 	slices.SortFunc(open, func(a, b storage.ReviewJob) int { return cmp.Compare(b.ID, a.ID) })
-	writeJobs(w, open)
+	return open
 }
 
 func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
@@ -137,7 +137,7 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 			ref := r.URL.Query().Get("git_ref")
 			status := r.URL.Query().Get("status")
 			if ref == "" && status == "done" {
-				writeOpenRefineJobs(w, jobs, d.reviews)
+				writeJobs(w, openRefineJobs(d.reviews, func(id, _ int64) storage.ReviewJob { return jobs[id] }))
 				return
 			}
 			if d.completePendingFixReviewOnLookup && d.pendingFixReviewMissed && d.pendingFixReviewJobID > 0 && ref == d.pendingFixReviewRef && status == "" {
