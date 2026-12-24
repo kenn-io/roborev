@@ -164,6 +164,8 @@ Examples:
 			switch {
 			case cmd.Flags().Changed("base") && branch == "":
 				return usageErr(cmd, fmt.Errorf("--base requires --branch (to review a branch against a base, use --branch --base <branch>)"))
+			case cmd.Flags().Changed("base") && baseBranch == "":
+				return usageErr(cmd, fmt.Errorf("--base requires a branch name"))
 			case len(args) > 2:
 				return usageErr(cmd, fmt.Errorf("review takes at most two commits (to review a range, use roborev review <start> <end>; both ends are included)"))
 			case dirty && hasCommit:
@@ -229,6 +231,13 @@ Examples:
 				end, err := git.ResolveCommitCtx(ctx, root, args[1])
 				if err != nil {
 					return usageErr(cmd, fmt.Errorf("cannot resolve commit %q: %w", args[1], err))
+				}
+				ancestor, err := git.IsAncestor(root, start, end)
+				if err != nil {
+					return err
+				}
+				if !ancestor {
+					return usageErr(cmd, fmt.Errorf("%s is not an ancestor of %s (pass the older commit first)", args[0], args[1]))
 				}
 				// Include the first commit by starting at its parent.
 				gitRef = start + "^.." + end

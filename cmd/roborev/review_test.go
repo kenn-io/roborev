@@ -869,7 +869,10 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	hooksDir := filepath.Join(repo.Dir, ".git", "hooks")
 
 	first := repo.CommitFile("one", "one", "first")
-	second := repo.CommitFile("two", "two", "second")
+	repo.CheckoutNewBranch("sibling", first)
+	repo.CommitFile("other", "other", "sibling")
+	repo.CheckoutNewBranch("topic", first)
+	repo.CommitFile("two", "two", "second")
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -889,7 +892,9 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 		{[]string{""}, "commit argument cannot be empty"},
 		{[]string{"HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
 		{[]string{"--sha=HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
-		{[]string{"HEAD", "HEAD~1"}, "no commits in range " + second + "^.." + first},
+		{[]string{"HEAD", "HEAD~1"}, "HEAD is not an ancestor of HEAD~1"},
+		{[]string{"sibling", "HEAD"}, "sibling is not an ancestor of HEAD"},
+		{[]string{"--branch", "--base="}, "--base requires a branch name"},
 	} {
 		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir}, tc.args...)...)
 		require.ErrorContains(t, err, tc.want)
