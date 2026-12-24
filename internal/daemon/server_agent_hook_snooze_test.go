@@ -69,9 +69,6 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 		Enabled:      false,
 	})
 	require.NoError(t, err)
-	// Older daemons saved the supplied directory verbatim.
-	_, err = db.SetAgentHookSnooze(t.Context(), mainRoot, sub, sub, "feature/api", until)
-	require.NoError(t, err)
 	off := serveHuma(
 		t, server, http.MethodPost, "/api/agent-hook/snooze", offBody,
 	)
@@ -80,29 +77,17 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	activeBeforeRemoval, err := db.ListActiveAgentHookSnoozes(time.Now())
 	require.NoError(t, err)
 	assert.Empty(activeBeforeRemoval)
-	set = serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", setBody)
-	require.Equal(t, http.StatusOK, set.Code)
 	require.NoError(t, os.Remove(sub))
-	off = serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", offBody)
-	require.Equal(t, http.StatusOK, off.Code)
-	remaining, err := db.ListActiveAgentHookSnoozes(time.Now())
-	require.NoError(t, err)
-	assert.Empty(remaining)
 	missing := serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", setBody)
 	assert.Equal(http.StatusBadRequest, missing.Code)
 
-	// A deleted nested worktree must not resume its enclosing checkout.
-	_, err = db.SetAgentHookSnooze(t.Context(), mainRoot, mainRoot, mainRoot, "feature/api", until)
-	require.NoError(t, err)
-
-	_, err = db.SetAgentHookSnooze(t.Context(), mainRoot, sub, sub, "feature/api", until)
+	_, err = db.SetAgentHookSnooze(mainRoot, sub, "feature/api", until)
 	require.NoError(t, err)
 	off = serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", offBody)
 	require.Equal(t, http.StatusOK, off.Code, off.Body.String())
 	active, err := db.ListActiveAgentHookSnoozes(time.Now())
 	require.NoError(t, err)
-	require.Len(t, active, 1)
-	assert.Equal(filepath.ToSlash(mainRoot), active[0].WorktreePath)
+	assert.Empty(active)
 
 	relative, err := json.Marshal(AgentHookSnoozeRequest{
 		RepoPath: mainRoot, WorktreePath: ".", Enabled: true, SnoozedUntil: until,

@@ -713,7 +713,7 @@ func TestDeleteRepo(t *testing.T) {
 		_, err := db.ExecContext(t.Context(), `PRAGMA foreign_keys = OFF`)
 		require.NoError(t, err)
 		_, err = db.SetAgentHookSnooze(
-			t.Context(), repo.RootPath, repo.RootPath, repo.RootPath, "main", time.Now().Add(time.Hour),
+			repo.RootPath, repo.RootPath, "main", time.Now().Add(time.Hour),
 		)
 		require.NoError(t, err)
 		other := createRepo(t, db, filepath.Join(t.TempDir(), "other"))
@@ -897,15 +897,15 @@ func TestMergeRepos(t *testing.T) {
 		now := time.Now().UTC()
 		sourceUntil := now.Add(8 * time.Hour)
 		_, err := db.SetAgentHookSnooze(
-			t.Context(), source.RootPath, sharedWorktree, sharedWorktree, "main", sourceUntil,
+			source.RootPath, sharedWorktree, "main", sourceUntil,
 		)
 		require.NoError(t, err)
 		_, err = db.SetAgentHookSnooze(
-			t.Context(), source.RootPath, uniqueWorktree, uniqueWorktree, "feature", now.Add(4*time.Hour),
+			source.RootPath, uniqueWorktree, "feature", now.Add(4*time.Hour),
 		)
 		require.NoError(t, err)
 		_, err = db.SetAgentHookSnooze(
-			t.Context(), target.RootPath, sharedWorktree, sharedWorktree, "main", now.Add(2*time.Hour),
+			target.RootPath, sharedWorktree, "main", now.Add(2*time.Hour),
 		)
 		require.NoError(t, err)
 		require.NoError(t, db.SetAnalysisScheduleRetry(t.Context(), source.ID, []AnalysisScheduleEntry{{Type: "refactor"}}))

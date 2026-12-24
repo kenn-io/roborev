@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -20,9 +19,8 @@ type AgentHookSnooze struct {
 
 // SetAgentHookSnooze creates or replaces the snooze for a tracked repository's
 // current worktree and branch.
-// Remember the supplied path so resume still works after its deletion.
 func (db *DB) SetAgentHookSnooze(
-	ctx context.Context, repoPath, worktreePath, requestPath, branch string, until time.Time,
+	repoPath, worktreePath, branch string, until time.Time,
 ) (*AgentHookSnooze, error) {
 	repo, err := db.GetRepoByPath(repoPath)
 	if err != nil {
@@ -33,16 +31,15 @@ func (db *DB) SetAgentHookSnooze(
 		return nil, fmt.Errorf("normalize worktree path: %w", err)
 	}
 	until = until.UTC()
-	_, err = db.ExecContext(ctx, `
+	_, err = db.Exec(`
 		INSERT INTO agent_hook_snoozes
-			(repo_id, worktree_path, branch, snoozed_until, updated_at, request_path)
-		VALUES (?, ?, ?, ?, ?, ?)
+			(repo_id, worktree_path, branch, snoozed_until, updated_at)
+		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(repo_id, worktree_path, branch) DO UPDATE SET
-			request_path = excluded.request_path,
 			snoozed_until = excluded.snoozed_until,
 			updated_at = excluded.updated_at`,
 		repo.ID, normalizedWorktree, branch,
-		until.Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano), normalizeRepoPathBestEffort(requestPath),
+		until.Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("set agent hook snooze: %w", err)
@@ -58,7 +55,7 @@ func (db *DB) SetAgentHookSnooze(
 
 // ClearAgentHookSnooze removes the snooze for one checkout and branch. It is
 // idempotent so `roborev snooze off` is safe when no snooze is active.
-func (db *DB) ClearAgentHookSnooze(ctx context.Context, repoPath, worktreePath, requestPath, branch string) error {
+func (db *DB) ClearAgentHookSnooze(repoPath, worktreePath, branch string) error {
 	repo, err := db.GetRepoByPath(repoPath)
 	if err != nil {
 		return err
@@ -67,13 +64,10 @@ func (db *DB) ClearAgentHookSnooze(ctx context.Context, repoPath, worktreePath, 
 	if err != nil {
 		return fmt.Errorf("normalize worktree path: %w", err)
 	}
-	// Match legacy rows by the supplied path, and current rows by either
-	// the resolved checkout or the directory used to set the snooze.
-	original := normalizeRepoPathBestEffort(requestPath)
-	_, err = db.ExecContext(ctx, `
+	_, err = db.Exec(`
 		DELETE FROM agent_hook_snoozes
-		WHERE repo_id = ? AND branch = ? AND (worktree_path IN (?, ?) OR request_path = ?)`,
-		repo.ID, branch, normalizedWorktree, original, original,
+		WHERE repo_id = ? AND worktree_path = ? AND branch = ?`,
+		repo.ID, normalizedWorktree, branch,
 	)
 	if err != nil {
 		return fmt.Errorf("clear agent hook snooze: %w", err)

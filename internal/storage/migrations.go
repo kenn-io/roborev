@@ -68,16 +68,6 @@ var schemaMigrations = []schemaMigration{
 	{28, "pending experiment assignments index", migratePendingExperimentAssignmentsIndex},
 	{29, "CI metrics export posted index", migrateCIPanelPostedIndex},
 	{30, "dropped attempt cost coverage", migrateDroppedAttemptCost},
-	{31, "agent hook snooze request path", migrateSnoozeRequestPath},
-}
-
-func migrateSnoozeRequestPath(ctx context.Context, db *DB) error {
-	exists, err := hasColumn(ctx, db, "agent_hook_snoozes", "request_path")
-	if err != nil || exists {
-		return err
-	}
-	_, err = db.ExecContext(ctx, `ALTER TABLE agent_hook_snoozes ADD COLUMN request_path TEXT`)
-	return err
 }
 
 func migratePendingExperimentAssignmentsIndex(ctx context.Context, db *DB) error {
