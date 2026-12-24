@@ -107,7 +107,7 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	}
 	job.RepoPath = repo.RootPath
 	job.RepoName = repo.Name
-	s.broadcaster.Broadcast(Event{Type: "goal_review.enqueued", TS: time.Now(), JobID: job.ID, JobUUID: job.UUID, Repo: repo.RootPath, RepoName: repo.Name, SHA: job.GitRef, Branch: job.Branch, Agent: job.Agent, WorktreePath: worktree})
+	s.broadcaster.Broadcast(Event{Type: "goal_review.enqueued", TS: time.Now(), JobID: job.ID, JobUUID: job.UUID, Source: job.Source, Repo: repo.RootPath, RepoName: repo.Name, SHA: job.GitRef, Branch: job.Branch, Agent: job.Agent, WorktreePath: worktree})
 	s.workerPool.wake()
 	return rawJSONOutput(http.StatusCreated, EnqueueCreatedResponse{ReviewJob: job, UUID: *job.UUID})
 }
@@ -172,7 +172,7 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 		fail(err)
 		return
 	}
-	event := Event{Type: "goal_review.started", TS: time.Now(), JobID: job.ID, JobUUID: job.UUID, Repo: job.RepoPath, RepoName: job.RepoName, SHA: job.GitRef, Branch: job.Branch, Agent: a.Name(), WorktreePath: job.WorktreePath}
+	event := Event{Type: "goal_review.started", TS: time.Now(), JobID: job.ID, JobUUID: job.UUID, Source: job.Source, Repo: job.RepoPath, RepoName: job.RepoName, SHA: job.GitRef, Branch: job.Branch, Agent: a.Name(), WorktreePath: job.WorktreePath}
 	wp.broadcaster.Broadcast(event)
 	wp.markAgentInvoked(workerID, job, a)
 	runner := wp.goalReviewRunner

@@ -305,7 +305,7 @@ func TestGoalWorkerFrozenEvidence(t *testing.T) {
 	registerGoalReviewPi(t, c.Pool.cfgGetter.Config())
 	goalArtifacts(t, c.TmpDir)
 	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Frozen design\n"}}}
-	job, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, GitRef: snapshot.ID(), Agent: "pi", ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
+	job, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, Source: "goal_gate", GitRef: snapshot.ID(), Agent: "pi", ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
 	require.NoError(t, err)
 	c.Pool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
 		return nil, nil
@@ -327,7 +327,9 @@ func TestGoalWorkerFrozenEvidence(t *testing.T) {
 	assert.NotEmpty(t, review.StructuredOutput, "goal findings must retain their structured representation")
 	assert.Equal(t, job.Prompt, review.Prompt)
 	require.NotEmpty(t, events)
-	require.Equal(t, "goal_review.started", (<-events).Type)
+	started := <-events
+	require.Equal(t, "goal_review.started", started.Type)
+	assert.Equal(t, "goal_gate", started.Source)
 	assertCompletionEvents(t, events, job.ID, "goal_review", true)
 }
 

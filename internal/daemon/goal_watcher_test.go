@@ -308,6 +308,8 @@ func TestGoalWatchEnqueuesInspectedSnapshot(t *testing.T) {
 	_, err := db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
 	watcher := server.newGoalWatcher()
+	id, events := server.broadcaster.Subscribe("")
+	defer server.broadcaster.Unsubscribe(id)
 	enqueue := watcher.deps.enqueue
 	watcher.deps.enqueue = func(ctx context.Context, checkout goalCheckout, snapshot goalreview.Snapshot) (pendingGoal, error) {
 		require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), "docs/superpowers/specs/feature-design.md"), []byte("# Changed after inspection\n"), 0o600))
@@ -322,6 +324,10 @@ func TestGoalWatchEnqueuesInspectedSnapshot(t *testing.T) {
 	require.Contains(t, snapshot.Artifacts, goalreview.Artifact{Kind: "spec", Path: "docs/superpowers/specs/feature-design.md", Content: "# Feature\n"})
 	assert.Equal(t, snapshot.ID(), jobs[0].GitRef)
 	assert.Equal(t, goalRetry{id: jobs[0].ID, attempt: 1}, watcher.retries[repo.Path()])
+	require.NotEmpty(t, events)
+	event := <-events
+	assert.Equal(t, "goal_review.enqueued", event.Type)
+	assert.Equal(t, "goal_watch", event.Source)
 }
 
 func TestGoalPendingReturnsFrozenSnapshotWatchID(t *testing.T) {

@@ -365,11 +365,11 @@ func matchBranch(patterns []string, branch string) bool {
 // HookSources are the job sources a hook's sources allowlist can match. Add a
 // source here when hooks start receiving its events, so configuration checks
 // such as roborev doctor accept hooks that filter on it. Rebuttal jobs are
-// left out: their events never reach hooks. Goal review sources are left out
-// too: some goal review events carry no source, so a filter would miss them.
+// left out: their events never reach hooks.
 var HookSources = []string{
 	storage.JobSourceCI, storage.JobSourceCIBranch, storage.JobSourcePostCommit,
 	storage.JobSourceAutoDesign, storage.JobSourceReviewPrompt, storage.JobSourceScheduled,
+	"goal_watch", "goal_gate",
 }
 
 // matchSource reports whether an event's job source satisfies a hook's sources
