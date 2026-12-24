@@ -1106,6 +1106,12 @@ agent must support session resume. Availability and checkout requirements depend
 on the agent. If the adapter reports that the supplied session cannot resume,
 the fix exits with an error.
 
+`fix` refuses a job recorded for another repository. When a job fails or its
+review can't be closed, `fix` prints a warning, continues with the remaining
+jobs, and exits 1 at the end. With listed job IDs and no `--batch` or
+`--batch-size`, it stops at the first failed job instead. A failed goal stops
+the run. An invalid `--min-severity` or `--reasoning` exits 4 before any job runs.
+
 Planned fixes require a clean working tree. Each planning call uses a fresh
 session in a disposable worktree using the agent's planning or read-only
 controls. For example, Claude uses plan permission mode with only Read, Glob,

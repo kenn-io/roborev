@@ -448,10 +448,10 @@ func TestRunFix_ResumeCascadeBrokenOnError(t *testing.T) {
 			quiet:   true,
 			out:     cmd.OutOrStdout(),
 		}
-		// Errors are expected mid-run; runFixBatch logs and continues.
+		// Report the failure after the third batch starts a fresh session.
 		return runFixBatch(cmd, []int64{30, 31, 32, 33, 34, 35}, "", false, false, false, 2, opts, tracker)
 	})
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "error in batch 2")
 
 	calls := tester.Calls()
 	require.GreaterOrEqual(t, len(calls), 3,

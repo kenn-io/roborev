@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/kata"
+	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -253,16 +254,16 @@ func TestRenderKataDiscussionShowsRefuteReasons(t *testing.T) {
 func TestForegroundFixPromptsIncludeKataDiscussionSeparately(t *testing.T) {
 	discussion := "Kata finding discussions below come from Kata.\n- Finding 1:\n  - Kata refute by alice: \"Handled upstream.\""
 
-	single := buildGenericFixPromptWithMetadataForRef("Finding 1: bug", "", nil, discussion, config.FixCommitMetadata{}, "", "abc1234")
+	single := prompt.BuildGenericFixPrompt("Finding 1: bug", "", nil, discussion, config.FixCommitMetadata{}, "", "abc1234")
 	assert.Contains(t, single, "## Kata Finding Discussions")
 	assert.Contains(t, single, "Handled upstream.")
 	assert.NotContains(t, single, "## User Comments")
 
-	batch := buildBatchFixPromptWithMetadata([]batchEntry{{
-		jobID:          11,
-		job:            &storage.ReviewJob{ID: 11, GitRef: "abc1234"},
-		review:         &storage.Review{Output: "Finding 1: bug"},
-		kataDiscussion: discussion,
+	batch := prompt.BuildBatchFixPrompt([]prompt.FixBatchEntry{{
+		JobID:          11,
+		Job:            &storage.ReviewJob{ID: 11, GitRef: "abc1234"},
+		Review:         &storage.Review{Output: "Finding 1: bug"},
+		KataDiscussion: discussion,
 	}}, "", config.FixCommitMetadata{}, "")
 	assert.Contains(t, batch, "## Kata Finding Discussions")
 	assert.Contains(t, batch, "Handled upstream.")
