@@ -62,7 +62,7 @@ func repairRepoHooksAtStartup(ctx context.Context, root, binaryPath string) {
 		}
 		return
 	}
-	if _, err := githook.RepairRepoHooks(ctx, root, binaryPath); err != nil {
+	if _, err := githook.RepairRepoHooks(ctx, root, binaryPath, true); err != nil {
 		log.Printf("Warning: failed to repair hooks in %s: %v", root, err)
 	}
 	for _, name := range githook.HookNames[1:] {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/spf13/cobra"
@@ -143,7 +144,8 @@ func autoInstallHooks(ctx context.Context, repoPath string) {
 		marker := githook.VersionMarker(name)
 		if githook.NeedsUpgradeInDir(hooksDir, name, marker) ||
 			githook.MissingInDir(hooksDir, name) {
-			if err := githook.Install(hooksDir, name, false); err != nil {
+			opts := githook.InstallOptions{BinaryPath: githook.WorkingBinary(filepath.Join(hooksDir, name))}
+			if err := githook.InstallWithOptions(hooksDir, name, opts); err != nil {
 				// Non-shell hooks are a persistent condition;
 				// don't warn on every invocation.
 				if !errors.Is(err, githook.ErrNonShellHook) {

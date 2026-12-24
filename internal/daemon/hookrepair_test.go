@@ -44,12 +44,37 @@ func TestRepairRepoHooksAtStartup(t *testing.T) {
 		assert.Empty(t, repo.Run("status", "--porcelain"))
 	})
 
+	for _, tc := range []string{"current shim", "old hook", "mise version"} {
+		t.Run(tc, func(t *testing.T) {
+			repo := testutil.NewTestRepo(t)
+			shim := writeFakeBinary(t, "my shim")
+			current := writeFakeBinary(t, "roborev")
+			want := shim
+			if tc == "mise version" {
+				shim = filepath.Join(t.TempDir(), "mise", "installs", "tool", "1", "roborev")
+				require.NoError(t, os.MkdirAll(filepath.Dir(shim), 0755))
+				require.NoError(t, os.WriteFile(shim, []byte("#!/bin/sh\n"), 0755))
+				want = current
+			}
+			hook := githook.GeneratePostCommitWithBinary(shim)
+			if tc == "old hook" {
+				hook = strings.Replace(hook, githook.PostCommitVersionMarker, "post-commit hook v0", 1)
+			}
+			repo.WriteHook(hook)
+			repairRepoHooksAtStartup(t.Context(), repo.Root, current)
+			body, err := os.ReadFile(repo.HookPath)
+			require.NoError(t, err)
+			assert.Contains(t, string(body), fmt.Sprintf("ROBOREV=%q", want))
+			assert.Contains(t, string(body), githook.PostCommitVersionMarker)
+		})
+	}
 	t.Run("rewrites stale managed hook to current binary", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
 		oldBinary := writeFakeBinary(t, "roborev")
 		newBinary := writeFakeBinary(t, "roborev")
 		repo.WriteHook(githook.GeneratePostCommitWithBinary(oldBinary))
+		require.NoError(t, os.Remove(oldBinary))
 
 		repairRepoHooksAtStartup(t.Context(), repo.Root, newBinary)
 
@@ -120,6 +145,7 @@ func TestRepairRepoHooksAtStartup(t *testing.T) {
 		oldBinary := writeFakeBinary(t, "roborev")
 		newBinary := writeFakeBinary(t, "roborev")
 		repo.WriteHook(githook.GeneratePostCommitWithBinary(oldBinary))
+		require.NoError(t, os.Remove(oldBinary))
 		repo.Run("branch", "hooks-wt")
 		wtDir := filepath.Join(t.TempDir(), "wt")
 		repo.Run("worktree", "add", wtDir, "hooks-wt")
@@ -158,7 +184,10 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 		oldBinary := writeFakeBinary(t, "roborev")
 		require.NoError(t, githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{BinaryPath: oldBinary}))
 
-		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
+		current := writeFakeBinary(t, "roborev")
+		assert.Empty(t, ReadOnlyHookWarnings(t.Context(), repo.Root, current))
+		require.NoError(t, os.Remove(oldBinary))
+		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, current)
 		require.Len(t, warnings, len(githook.HookNames))
 		for i, name := range githook.HookNames {
 			assert.Contains(t, warnings[i], name)

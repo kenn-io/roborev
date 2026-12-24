@@ -58,7 +58,7 @@ func TestRepairRepoHooks(t *testing.T) {
 		repo.WriteHook(GeneratePostCommitWithBinary(oldBinary))
 		repo.WriteNamedHook(hookPostRewrite, GeneratePostRewriteWithBinary(oldBinary))
 
-		found, err := RepairRepoHooks(t.Context(), repo.Root, newBinary)
+		found, err := RepairRepoHooks(t.Context(), repo.Root, newBinary, false)
 		require.NoError(t, err)
 		assert.True(t, found)
 
@@ -78,7 +78,7 @@ func TestRepairRepoHooks(t *testing.T) {
 		custom := "#!/bin/sh\necho custom\n"
 		repo.WriteHook(custom)
 
-		found, err := RepairRepoHooks(t.Context(), repo.Root, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
+		found, err := RepairRepoHooks(t.Context(), repo.Root, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")), false)
 		require.NoError(t, err)
 		assert.False(t, found)
 
@@ -91,7 +91,7 @@ func TestRepairRepoHooks(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
 
-		found, err := RepairRepoHooks(t.Context(), repo.Root, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
+		found, err := RepairRepoHooks(t.Context(), repo.Root, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")), false)
 		require.NoError(t, err)
 		assert.False(t, found)
 		assert.NoFileExists(t, repo.GetHookPath(hookPostCommit))
@@ -101,7 +101,7 @@ func TestRepairRepoHooks(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		testutil.NonGitDir(t, dir)
-		found, err := RepairRepoHooks(t.Context(), dir, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
+		found, err := RepairRepoHooks(t.Context(), dir, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")), false)
 		require.NoError(t, err)
 		assert.False(t, found)
 	})
@@ -115,7 +115,7 @@ func TestRepairRepoHooks(t *testing.T) {
 		custom := "#!/bin/sh\necho custom rewrite\n"
 		repo.WriteNamedHook(hookPostRewrite, custom)
 
-		found, err := RepairRepoHooks(t.Context(), repo.Root, newBinary)
+		found, err := RepairRepoHooks(t.Context(), repo.Root, newBinary, false)
 		require.NoError(t, err)
 		assert.True(t, found)
 
@@ -138,6 +138,8 @@ func TestHookBinaryStale(t *testing.T) {
 		oldBinary := writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev"))
 		repo.WriteHook(GeneratePostCommitWithBinary(oldBinary))
 		newBinary := filepath.Join(t.TempDir(), "roborev")
+		assert.False(t, HookBinaryStale(t.Context(), repo.Root, hookPostCommit, newBinary))
+		require.NoError(t, os.Remove(oldBinary))
 		assert.True(t, HookBinaryStale(t.Context(), repo.Root, hookPostCommit, newBinary))
 	})
 

@@ -99,7 +99,8 @@ Before running it, ask the user:
     pass `--no-daemon` so `init` only registers the repository.
 1. Is roborev installed through a version manager shim (mise, asdf, and
     similar)? If so, pass `--binary <shim path>` so the hooks keep working
-    after upgrades.
+    after upgrades. Automatic repairs keep the path while it’s executable,
+    except for versioned mise and Homebrew installs.
 
 Then run, with the chosen flags:
 
