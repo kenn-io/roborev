@@ -1347,7 +1347,7 @@ func resolveRerunOpts(
 		provider = strings.TrimSpace(job.Provider)
 		model = strings.TrimSpace(job.Model)
 	}
-	if requested != "" || (agent.CanonicalName(job.Agent) == "codex" && provider != "" && model != "") {
+	if requested != "" || (agent.CanonicalName(job.Agent) == "codex" && provider != "" && rerunAgent == "") {
 		return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 	}
 

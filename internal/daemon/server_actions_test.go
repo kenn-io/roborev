@@ -679,6 +679,27 @@ func TestHandleRerunJob(t *testing.T) {
 	})
 }
 
+func TestRerunRetainsBlankCodexProviderModel(t *testing.T) {
+	server, db, repoPath := newTestServer(t)
+	server.configWatcher.Config().CodexCmd = "go"
+	repo, err := db.GetOrCreateRepo(repoPath)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "fixture", Agent: "codex",
+		Provider: "openai", RequestedProvider: "openai",
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.CancelJob(job.ID))
+
+	server.configWatcher.Config().ReviewModel = "new-model"
+	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
+	require.NoError(t, err)
+	stored, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Empty(t, stored.Model)
+	assert.Equal(t, "openai", stored.Provider)
+}
+
 func TestRerunRetainsCodexProvider(t *testing.T) {
 	server, db, repoPath := newTestServer(t)
 	server.configWatcher.Config().Agent.Codex = openRouterConfig().Agent.Codex
