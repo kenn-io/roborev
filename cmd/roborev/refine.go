@@ -1286,7 +1286,7 @@ func runRefineList(
 			return err
 		}
 		failed = slices.DeleteFunc(failed, func(job storage.ReviewJob) bool {
-			return !matcher.Matches(job.GitRef)
+			return job.GitRef == "dirty" || !matcher.Matches(job.GitRef)
 		})
 	} else {
 		failed, err = queryRefineBranchFailures(ctx, worktreeRoot, branch)

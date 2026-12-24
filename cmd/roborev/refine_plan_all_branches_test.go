@@ -385,6 +385,7 @@ func TestRefineListDetachedHistory(t *testing.T) {
 	repo.CheckoutNewBranch("topic")
 	head := repo.CommitFile("b", "b", "topic")
 	other := repo.CommitFile("b", "c", "later")
+	repo.Run("branch", "dirty", head)
 	repo.Run("checkout", "--detach", head)
 	chdir(t, repo.Dir)
 	newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
