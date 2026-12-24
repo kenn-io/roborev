@@ -22,18 +22,18 @@ func TestPanelFallbacksAfterQuota(t *testing.T) {
 			var opts storage.EnqueueOpts
 			if role == storage.PanelRoleSynthesis {
 				var err error
-				opts, err = panelSynthesisOpts(targetDescriptor{}, "full", run, config.SynthesisSpec{Agent: "pi", Model: "a", Fallbacks: targets, BackupAgent: "test"}, nil, config.DefaultConfig())
+				opts, err = panelSynthesisOpts(targetDescriptor{}, "full", run, config.SynthesisSpec{Agent: "pi", Model: "a", Fallbacks: targets, BackupAgent: "opencode", BackupModel: "d"}, nil, config.DefaultConfig())
 				require.NoError(t, err)
 				opts.ClaimBlocked = false
 			} else {
 				raw, err := json.Marshal(config.ResolvedMember{Agent: "pi", Model: "a", Fallbacks: targets})
 				require.NoError(t, err)
-				opts = storage.EnqueueOpts{Agent: "pi", Model: "a", BackupAgent: "test", PanelRole: role, PanelMemberConfigJSON: string(raw)}
+				opts = storage.EnqueueOpts{Agent: "pi", Model: "a", BackupAgent: "opencode", BackupModel: "d", PanelRole: role, PanelMemberConfigJSON: string(raw)}
 			}
 			opts.RepoID, opts.GitRef = tc.Repo.ID, "abc1234"
 			job, err := tc.DB.EnqueueJob(opts)
 			require.NoError(t, err)
-			for i, want := range []config.FallbackTarget{targets[0], targets[1], {Agent: "test"}} {
+			for i, want := range []config.FallbackTarget{targets[0], targets[1], {Agent: "opencode", Model: "d"}} {
 				claimed, err := tc.DB.ClaimJob(testWorkerID)
 				require.NoError(t, err)
 				require.NotNil(t, claimed)
@@ -74,4 +74,28 @@ func TestPanelFallbackValidation(t *testing.T) {
 	require.ErrorContains(t, err, "opencode")
 	member.ReviewType = "default"
 	require.NoError(t, validateMemberFallbacks(member, agent.WorkflowConfig{}))
+}
+
+func TestUnavailablePanelPrimaryKeepsFallbackOrder(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = t.TempDir() + "/missing"
+	cfg.ReviewBackupModel = "last"
+	member := config.ResolvedMember{Name: "bug", Agent: "codex", AgentExplicit: true, Model: "primary", ModelExplicit: true, ReviewType: "default", Fallbacks: []config.FallbackTarget{{Agent: "test", Model: "first"}}}
+	for _, backup := range []string{"test", "codex"} {
+		cfg.ReviewBackupAgent = backup
+		for _, ci := range []bool{false, true} {
+			var got, model, last, lastModel string
+			var err error
+			if ci {
+				got, model, last, lastModel, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, member)
+			} else {
+				got, model, last, lastModel, err = resolvePanelMemberExecution(member, targetDescriptor{}, nil, cfg)
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "codex", got)
+			assert.Equal(t, "primary", model)
+			assert.Equal(t, backup, last)
+			assert.Equal(t, "last", lastModel)
+		}
+	}
 }

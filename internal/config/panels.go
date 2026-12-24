@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"go.kenn.io/roborev/internal/agentname"
 )
 
 // FallbackTarget names an ordered failover target for a panel member or
@@ -417,6 +419,9 @@ func validateFallbacks(targets []FallbackTarget) error {
 	for i, target := range targets {
 		if strings.TrimSpace(target.Agent) == "" {
 			return fmt.Errorf("entry %d requires an agent", i+1)
+		}
+		if err := agentname.ValidateReference(target.Agent); err != nil {
+			return fmt.Errorf("entry %d: %w", i+1, err)
 		}
 	}
 	return nil

@@ -754,4 +754,6 @@ func TestPanelFallbackRequiresAgent(t *testing.T) {
 	err := rc.Validate()
 	require.ErrorContains(t, err, `subagent "bug" fallbacks`)
 	require.ErrorContains(t, err, `panel "full" synthesis_fallbacks`)
+	invalid[0].Agent = "codxe"
+	require.ErrorContains(t, rc.Validate(), `unknown agent "codxe"`)
 }

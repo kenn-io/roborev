@@ -3191,7 +3191,7 @@ func (wp *WorkerPool) jobCoolingDown(job *storage.ReviewJob, name string) bool {
 	}
 	// A quota may apply to only one model. Let each explicit target run.
 	s := jobFallbacks(job)
-	return s.Progress == nil || s.Progress.Next > len(s.Fallbacks)
+	return s.Progress == nil
 }
 
 func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob, agentName string) bool {
@@ -3218,10 +3218,17 @@ func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob,
 	}
 	if target.Agent == "" {
 		backup := wp.resolveBackupAgent(job)
-		if backup == "" || agent.CanonicalName(backup) == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(backup) {
+		if backup == "" {
 			return false
 		}
 		target = config.FallbackTarget{Agent: backup, Model: wp.resolveBackupModel(job)}
+		if len(s.Fallbacks) > 0 {
+			if agent.CanonicalName(backup) == current.Agent && target.Model == current.Model {
+				return false
+			}
+		} else if agent.CanonicalName(backup) == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(backup) {
+			return false
+		}
 		s.Progress.Next++
 	}
 	var snapshot string

@@ -800,7 +800,10 @@ func resolvePanelMemberExecution(
 		) ||
 		strings.TrimSpace(resolution.BackupAgent) != ""
 	var selected agent.Agent
-	if strictWorkflowAgent {
+	if len(m.Fallbacks) > 0 {
+		// Queue the primary even when unavailable so the worker tries the list before the backup.
+		selected, err = agent.ReviewCandidate(resolution.PreferredAgent, repoCfg, cfg)
+	} else if strictWorkflowAgent {
 		selected, err = agent.GetPreferredOrBackupWithConfigFromConfig(
 			repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
@@ -836,8 +839,14 @@ func resolvePanelMemberExecution(
 	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(selectedName) {
 		model = override
 	}
+	backupSelection := selectedName
+	if len(m.Fallbacks) > 0 && resolution.AgentMatches(selectedName, resolution.BackupAgent) {
+		// Resolve the backup model even when its agent also runs the primary.
+		resolution.PreferredAgent = ""
+		backupSelection = ""
+	}
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
-		resolution, selectedName, repoCfg, cfg,
+		resolution, backupSelection, repoCfg, cfg,
 	)
 	return selectedName, model, backupAgent, backupModel, nil
 }

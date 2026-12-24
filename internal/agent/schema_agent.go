@@ -98,7 +98,7 @@ func ValidateStructuredReviewBackup(
 		return nil
 	}
 
-	backup, err := structuredReviewCandidate(
+	backup, err := ReviewCandidate(
 		backupName, resolution.RepoConfig, resolution.GlobalConfig,
 	)
 	if err != nil {
@@ -110,12 +110,12 @@ func ValidateStructuredReviewBackup(
 	return nil
 }
 
-// structuredReviewCandidate returns the agent a name would run as, without
+// ReviewCandidate returns the agent a name would run as, without
 // requiring it to be installed. An installed agent carries the command it
 // resolved to, which decides schema support for Gemini (agy versus the legacy
 // gemini CLI); an uninstalled one is checked as registered, with its configured
 // command override, such as gemini_cmd = "agy".
-func structuredReviewCandidate(
+func ReviewCandidate(
 	name string, repoCfg *config.RepoConfig, globalCfg *config.Config,
 ) (Agent, error) {
 	if available, err := GetAvailableExactWithConfigFromConfig(repoCfg, name, globalCfg); err == nil {
@@ -207,7 +207,7 @@ func validateStructuredReviewWorkflow(
 	if err != nil {
 		return err
 	}
-	selected, err := structuredReviewCandidate(
+	selected, err := ReviewCandidate(
 		resolution.PreferredAgent, repoCfg, globalCfg,
 	)
 	if err != nil {

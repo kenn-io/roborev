@@ -1475,6 +1475,13 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 	cfg *config.Config,
 	member config.ResolvedMember,
 ) (string, string, string, string, error) {
+	if len(member.Fallbacks) > 0 {
+		primary, model, backup, backupModel, err := resolvePanelMemberExecution(member, targetDescriptor{}, repoCfg, cfg)
+		if err != nil {
+			return "", "", "", "", fmt.Errorf("panel member %q: %w", member.Name, err)
+		}
+		return primary, model, backup, backupModel, nil
+	}
 	workflow := workflowForPanelReviewType(member.ReviewType)
 	resolution, err := agent.ResolveWorkflowConfigFromConfig(
 		member.Agent, repoCfg, cfg, workflow, member.Reasoning,
@@ -1483,9 +1490,6 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 		return "", "", "", "", fmt.Errorf("resolve workflow config: %w", err)
 	}
 	resolvedAgent := resolution.PreferredAgent
-	if err := validateMemberFallbacks(member, resolution); err != nil {
-		return "", "", "", "", fmt.Errorf("panel member %q: %w", member.Name, err)
-	}
 	strictWorkflowAgent := member.AgentExplicit ||
 		config.HasWorkflowAgentOverrideFromConfig(
 			repoCfg, cfg, workflow, member.Reasoning,
