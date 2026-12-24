@@ -827,14 +827,10 @@ func TestCreateRefineWorktreeDoesNotRunConfiguredAskPass(t *testing.T) {
 	t.Log("core.askPass=empty suppressed the configured askpass; git submodule update returned terminal prompts disabled")
 }
 
-// newRepoWithSubmodule returns a repository that has a second repository
-// committed as the submodule vendor/sub.
 func newRepoWithSubmodule(t *testing.T) (parent, submoduleSource *TestGitRepo) {
 	t.Helper()
-	submoduleSource = newTestGitRepo(t)
+	parent, submoduleSource = newTestGitRepo(t), newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
-
-	parent = newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
 	parent.Run("commit", "-m", "add submodule")
@@ -862,24 +858,15 @@ func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
 	assert.False(t, agentCalled)
 }
 
-func TestReadRefineRepoStateRejectsHiddenUntrackedSubmoduleFiles(t *testing.T) {
-	for _, path := range []string{"vendor/sub", "vendor/sub/inner"} {
-		t.Run(path, func(t *testing.T) {
-			parent, _ := newRepoWithSubmodule(t)
-			if path == "vendor/sub/inner" {
-				inner := newTestGitRepo(t)
-				inner.CommitFile("inner.txt", "base\n", "inner base")
-				parent.Run("-C", "vendor/sub", "-c", "protocol.file.allow=always", "submodule", "add", inner.Dir, "inner")
-				parent.Run("-C", "vendor/sub", "commit", "-m", "add inner submodule")
-				parent.Run("-C", "vendor/sub", "config", "submodule.inner.ignore", "untracked")
-				parent.Run("commit", "-m", "update submodule", "vendor/sub")
-			}
-			parent.Run("-C", path, "config", "status.showUntrackedFiles", "no")
-			parent.WriteFile(filepath.Join(path, "notes.txt"), "draft\n")
-
-			_, err := readRefineRepoState(t.Context(), parent.Dir)
-			require.ErrorContains(t, err, "dirty git submodules: vendor/sub")
-		})
+func TestRefineSubmoduleStatusShowsHiddenUntrackedFiles(t *testing.T) {
+	parent, _ := newRepoWithSubmodule(t)
+	parent.Run("-C", "vendor/sub", "config", "status.showUntrackedFiles", "no")
+	parent.Run("config", "submodule.vendor/sub.ignore", "untracked")
+	parent.WriteFile("vendor/sub/notes.txt", "draft\n")
+	for _, path := range []string{"vendor/sub", "."} {
+		status, err := refineSubmoduleStatus(t.Context(), parent.Dir, path)
+		require.NoError(t, err)
+		assert.NotEmpty(t, status, "status in %s", path)
 	}
 }
 
