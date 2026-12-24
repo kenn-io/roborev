@@ -577,8 +577,12 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 	}
 	hookContent := generateContentWithBinary(hookName, resolution.Path)
 
-	existing, err := os.ReadFile(hookPath)
-	if err == nil && !opts.Force {
+	if opts.Force {
+		// Replace the hook itself, not another hook it links to.
+		if err := os.Remove(hookPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove %s hook: %w", hookName, err)
+		}
+	} else if existing, err := os.ReadFile(hookPath); err == nil {
 		// Upgrade cleanup can remove a standalone hook. Resolve the target
 		// first so cleanup and replacement preserve the user's symlink.
 		hookPath, err = pathresolve.EvalSymlinks(hookPath)

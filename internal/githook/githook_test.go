@@ -892,7 +892,8 @@ func TestInstallSharedApplypatch(t *testing.T) {
 			opts := InstallOptions{BinaryPath: binary}
 			require.NoError(t, InstallWithOptions(repo.HooksDir, name, opts))
 			require.NoError(t, os.Symlink(name, filepath.Join(repo.HooksDir, "post-applypatch")))
-			for i := range 2 {
+			for i := range 3 {
+				opts.Force = i == 2
 				require.NoError(t, InstallAllWithOptions(repo.HooksDir, opts))
 				if i == 1 {
 					other := filepath.Join(t.TempDir(), "roborev")
