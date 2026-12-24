@@ -1041,27 +1041,35 @@ func readRefineRepoState(ctx context.Context, repoPath string) (refineRepoState,
 	return refineRepoState{clean: clean, head: head, branch: branch, submodules: submodules}, nil
 }
 
-// holdSignals lets Git and the agent stop before we remove the checkout.
-// Release only after cleanup, before applying changes or retrying.
-func holdSignals(parent context.Context) (context.Context, func()) {
-	// A downstream reader may exit first on Ctrl-C.
-	pipe := make(chan os.Signal, 1)
-	signal.Notify(pipe, syscall.SIGPIPE)
+func refineSignals() []os.Signal {
 	var signals []os.Signal
 	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
 		if !signal.Ignored(sig) {
 			signals = append(signals, sig)
 		}
 	}
+	return signals
+}
+
+// holdSignals lets Git and the agent stop before we remove the checkout.
+// Release only after cleanup, before applying changes or retrying.
+func holdSignals(parent context.Context) (context.Context, func()) {
+	// A downstream reader may exit first on Ctrl-C.
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	signals := refineSignals()
 	if len(signals) == 0 {
 		return parent, func() { signal.Stop(pipe) }
 	}
+	// Keep a copy in case release runs before NotifyContext cancels ctx.
+	pending := make(chan os.Signal, 1)
+	signal.Notify(pending, signals...)
 	ctx, stop := signal.NotifyContext(parent, signals...)
 	return ctx, func() {
-		interrupted := ctx.Err() != nil && parent.Err() == nil
 		stop()
+		signal.Stop(pending)
 		signal.Stop(pipe)
-		if interrupted {
+		if len(pending) != 0 {
 			os.Exit(130)
 		}
 	}
@@ -1134,24 +1142,22 @@ retryImplementation:
 	if prepared.Cleanup != nil {
 		prepared.Cleanup()
 	}
+	if step.liveTimer {
+		timer.stopLive()
+	}
 	if err := ctx.Err(); err != nil {
 		cleanup()
-		if step.liveTimer {
-			timer.stopLive()
-		}
 		return refineFixResult{}, err
 	}
 	if fmtr != nil {
 		fmtr.Flush()
+		_, err = fmt.Printf("Agent completed %s\n", timer.elapsed())
+	} else if !step.liveTimer {
+		_, err = fmt.Printf("Addressing review (job %d)... %s\n", step.jobID, timer.elapsed())
 	}
-
-	// Show elapsed time
-	if step.liveTimer {
-		timer.stopLive()
-	} else if step.quiet {
-		fmt.Printf("Addressing review (job %d)... %s\n", step.jobID, timer.elapsed())
-	} else {
-		fmt.Printf("Agent completed %s\n", timer.elapsed())
+	if isBrokenPipe(err) {
+		cleanup()
+		return refineFixResult{}, err
 	}
 
 	// Safety checks on main repo (before applying any changes)

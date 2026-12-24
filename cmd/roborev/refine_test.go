@@ -1368,7 +1368,7 @@ func TestRefineInterruptedAgent(t *testing.T) {
 	if phase == "" {
 		exe, err := os.Executable()
 		require.NoError(t, err)
-		for _, phase := range []string{"fix", "term", "hup", "pipe", "plan", "plan-only"} {
+		for _, phase := range []string{"fix", "term", "hup", "pipe", "closed-pipe", "timer", "plan", "plan-only"} {
 			t.Run(phase, func(t *testing.T) {
 				t.Parallel()
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -1404,7 +1404,15 @@ func TestRefineInterruptedAgent(t *testing.T) {
 				}
 				err := cmd.Wait()
 				out := output.String()
-				require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
+				if phase == "closed-pipe" {
+					assert.NoError(t, err, out)
+				} else {
+					require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
+				}
+				if phase == "timer" {
+					assert.True(t, strings.HasSuffix(out, "\n"), "%q", out)
+					assert.Contains(t, out, "\rAddressing review")
+				}
 				assert.Equal(t, 1, strings.Count(out, "agent started"))
 				assert.Equal(t, 1, strings.Count(repo.Run("worktree", "list", "--porcelain"), "worktree "))
 				assert.Equal(t, expected, repo.HeadSHA())
@@ -1455,6 +1463,9 @@ func TestRefineInterruptedAgent(t *testing.T) {
 			_, err := fmt.Fprintln(os.Stdout, "progress")
 			require.Error(t, err)
 		}
+		if phase == "closed-pipe" {
+			return "fixed", nil
+		}
 		sig := os.Interrupt
 		if phase == "hup" {
 			sig = syscall.SIGHUP
@@ -1466,6 +1477,13 @@ func TestRefineInterruptedAgent(t *testing.T) {
 		<-ctx.Done()
 		return "", ctx.Err()
 	}})
+	if phase == "timer" {
+		runRefineFix = func(ctx context.Context, step refineFixStep) (refineFixResult, error) {
+			step.quiet = true
+			step.liveTimer = true
+			return fixInWorktree(ctx, step)
+		}
+	}
 	cmd := refineCmd()
 	args := []string{"--since", base, "--agent", name}
 	if phase == "plan-only" {
@@ -1474,5 +1492,34 @@ func TestRefineInterruptedAgent(t *testing.T) {
 		args = append(args, "--plan")
 	}
 	cmd.SetArgs(args)
-	t.Fatalf("refine returned after interrupt: %v", cmd.Execute())
+	err := cmd.Execute()
+	if phase == "closed-pipe" {
+		require.ErrorIs(t, err, syscall.EPIPE)
+		os.Exit(0) // The test runner would write PASS to the closed pipe.
+	}
+	t.Fatalf("refine returned after interrupt: %v", err)
+}
+
+func TestRefineInterruptAtRelease(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix signals")
+	}
+	const child = "ROBOREV_TEST_REFINE_RELEASE"
+	if os.Getenv(child) == "" {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRefineInterruptAtRelease$")
+		cmd.Env = append(os.Environ(), child+"=1", "GOMAXPROCS=1")
+		out, err := cmd.CombinedOutput()
+		require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
+		return
+	}
+	self, err := os.FindProcess(os.Getpid())
+	require.NoError(t, err)
+	_, release := holdSignals(t.Context())
+	if err := self.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	t.Fatal("continued after interrupt")
 }
