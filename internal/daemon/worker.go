@@ -3256,9 +3256,6 @@ func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob,
 		target = config.FallbackTarget{Agent: backup, Model: wp.resolveBackupModel(job), Provider: s.Progress.Primary.Provider}
 		primary := s.Progress.Primary
 		primary.Agent = agent.CanonicalName(primary.Agent)
-		if len(s.Fallbacks) == 0 && target.Agent == current.Agent && target.Model == current.Model {
-			return false
-		}
 		for _, tried := range s.Fallbacks {
 			if normalizedFallback(tried) == target {
 				return false
