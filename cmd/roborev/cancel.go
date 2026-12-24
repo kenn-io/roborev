@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 )
 
 func cancelCmd() *cobra.Command {
@@ -30,7 +31,7 @@ already finished (done, failed, canceled, etc.) cannot.`,
 			}
 
 			ep := lifecycle.GetDaemonEndpoint()
-			if err := cancelJob(ep.BaseURL(), jobID); err != nil {
+			if err := session.CancelJob(ep.BaseURL(), jobID); err != nil {
 				return err
 			}
 

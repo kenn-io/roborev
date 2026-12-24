@@ -21,7 +21,6 @@ import (
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
-	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
@@ -365,7 +364,7 @@ func formatAgentLimitMessage(cls agent.LimitClassification, now time.Time) strin
 				"Original error: %s",
 			cls.Agent,
 			label,
-			truncateString(flat, 200),
+			cli.Truncate(flat, 200),
 		)
 	}
 }
@@ -1097,7 +1096,7 @@ func runFixList(
 			fmt.Fprintf(out, "  Branch:   %s\n", job.Branch)
 		}
 		if job.CommitSubject != "" {
-			fmt.Fprintf(out, "  Subject:  %s\n", truncateString(sanitizeSearchSingleLine(job.CommitSubject), 60))
+			fmt.Fprintf(out, "  Subject:  %s\n", cli.Truncate(cli.SanitizeLine(job.CommitSubject), 60))
 		}
 		fmt.Fprintf(out, "  Agent:    %s\n", job.Agent)
 		if job.Model != "" {
@@ -1117,7 +1116,7 @@ func runFixList(
 		}
 		summary := firstLine(output)
 		if summary != "" {
-			fmt.Fprintf(out, "  Summary:  %s\n", sanitizeSearchSingleLine(summary))
+			fmt.Fprintf(out, "  Summary:  %s\n", cli.SanitizeLine(summary))
 		}
 		fmt.Fprintln(out)
 	}
@@ -1144,26 +1143,16 @@ func isConnectionError(err error) bool {
 	return errors.As(err, &netErr)
 }
 
-// truncateString truncates s to maxLen characters, adding "..." if truncated.
-// It keeps each character whole.
-func truncateString(s string, maxLen int) string {
-	head := textcut.PrefixRunes(s, maxLen)
-	if head == s || maxLen <= 3 {
-		return head
-	}
-	return textcut.PrefixRunes(s, maxLen-3) + "..."
-}
-
 // firstLine returns the first non-empty line of s, truncated to 80 chars.
 func firstLine(s string) string {
 	s = streamfmt.SanitizeBlock(s)
 	for line := range strings.SplitSeq(s, "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" && !strings.HasPrefix(line, "#") {
-			return truncateString(line, 80)
+			return cli.Truncate(line, 80)
 		}
 	}
-	return truncateString(s, 80)
+	return cli.Truncate(s, 80)
 }
 
 // checkFixLevels rejects a bad level flag before any job is read.
@@ -1464,7 +1453,7 @@ func runFixStep(
 				cmd.PrintErrf(
 					"warning: unclassified agent error from %s: %s\n",
 					agentName,
-					truncateString(flat, 200),
+					cli.Truncate(flat, 200),
 				)
 			}
 		}

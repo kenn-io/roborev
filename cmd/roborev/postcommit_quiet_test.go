@@ -148,7 +148,7 @@ func TestPostCommitQuietPeriodScheduleFailureEnqueuesRange(t *testing.T) {
 			assert.Equal(t, base+".."+head, (<-requests).GitRef)
 			if deferred {
 				assert.Equal(t, 1, reads)
-				log, err := os.ReadFile(postCommitLogPath())
+				log, err := os.ReadFile(postcommit.LogPath())
 				require.NoError(t, err)
 				assert.NotContains(t, string(log), `"outcome":"fail"`)
 			}

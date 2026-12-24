@@ -396,7 +396,7 @@ func TestShowPromptResult(t *testing.T) {
 
 		cmd, out := clitest.NewTestCmd(t)
 		clitest.PatchServerAddr(t, server.URL)
-		err := showPromptResult(cmd, server.URL, 123, false, "")
+		err := session.ShowPromptResult(cmd, server.URL, 123, false, "")
 
 		require.NoError(t, err)
 
@@ -411,7 +411,7 @@ func TestShowPromptResult(t *testing.T) {
 
 		cmd, _ := clitest.NewTestCmd(t)
 		clitest.PatchServerAddr(t, server.URL)
-		err := showPromptResult(cmd, server.URL, 123, false, "")
+		err := session.ShowPromptResult(cmd, server.URL, 123, false, "")
 
 		require.NoError(t, err)
 	})
@@ -422,7 +422,7 @@ func TestShowPromptResult(t *testing.T) {
 
 		cmd, out := clitest.NewTestCmd(t)
 		clitest.PatchServerAddr(t, server.URL)
-		err := showPromptResult(cmd, server.URL, 123, true, "") // quiet=true
+		err := session.ShowPromptResult(cmd, server.URL, 123, true, "") // quiet=true
 
 		require.NoError(t, err)
 
@@ -437,7 +437,7 @@ func TestShowPromptResult(t *testing.T) {
 
 		cmd, _ := clitest.NewTestCmd(t)
 		clitest.PatchServerAddr(t, server.URL)
-		err := showPromptResult(cmd, server.URL, 999, false, "")
+		err := session.ShowPromptResult(cmd, server.URL, 999, false, "")
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "no result found")
@@ -447,7 +447,7 @@ func TestShowPromptResult(t *testing.T) {
 		server := newRunTestServer(t, mockServerConfig{status: http.StatusInternalServerError})
 		cmd, _ := clitest.NewTestCmd(t)
 		clitest.PatchServerAddr(t, server.URL)
-		err := showPromptResult(cmd, server.URL, 123, false, "")
+		err := session.ShowPromptResult(cmd, server.URL, 123, false, "")
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "server error")
@@ -577,7 +577,7 @@ func TestWaitForPromptJob(t *testing.T) {
 			clitest.PatchServerAddr(t, server.URL)
 			var err error
 			result, output := clitest.CaptureStdoutStderr(t, func() {
-				err = waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, tt.quiet, time.Millisecond)
+				err = session.WaitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, tt.quiet, time.Millisecond)
 			})
 
 			if tt.expectError != "" {
@@ -611,7 +611,7 @@ func TestWaitForPromptJob(t *testing.T) {
 
 		cmd, _ := clitest.NewTestCmd(t)
 		clitest.PatchServerAddr(t, server.URL)
-		err := waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
+		err := session.WaitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.NoError(t, err)
 
@@ -627,7 +627,7 @@ func TestWaitForPromptJob(t *testing.T) {
 
 		cmd, _ := clitest.NewTestCmd(t)
 		clitest.PatchServerAddr(t, server.URL)
-		err := waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
+		err := session.WaitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.NoError(t, err)
 
@@ -647,7 +647,7 @@ func TestWaitForPromptJob(t *testing.T) {
 
 		cmd, _ := clitest.NewTestCmd(t)
 		clitest.PatchServerAddr(t, server.URL)
-		err := waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
+		err := session.WaitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.Error(t, err, "Expected error for max unknown retries")
 
@@ -663,9 +663,9 @@ func TestWaitForPromptJob(t *testing.T) {
 	} {
 		t.Run("falls back to default interval when pollInterval is "+tt.name, func(t *testing.T) {
 			// Override the fallback interval to a known value
-			origInterval := promptPollInterval
-			promptPollInterval = 5 * time.Millisecond
-			t.Cleanup(func() { promptPollInterval = origInterval })
+			origInterval := session.PromptPollInterval
+			session.PromptPollInterval = 5 * time.Millisecond
+			t.Cleanup(func() { session.PromptPollInterval = origInterval })
 
 			var pollTimes []time.Time
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -687,7 +687,7 @@ func TestWaitForPromptJob(t *testing.T) {
 
 			cmd, _ := clitest.NewTestCmd(t)
 			clitest.PatchServerAddr(t, server.URL)
-			err := waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, tt.interval)
+			err := session.WaitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, tt.interval)
 
 			require.NoError(t, err, "Expected no error, got: %v")
 
@@ -717,7 +717,7 @@ func TestWaitForPromptJob(t *testing.T) {
 
 		cmd, _ := clitest.NewTestCmd(t)
 		clitest.PatchServerAddr(t, server.URL)
-		err := waitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
+		err := session.WaitForPromptJob(cmd, clitest.MustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.NoError(t, err)
 

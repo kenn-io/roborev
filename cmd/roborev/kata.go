@@ -94,9 +94,9 @@ func kataCreateCmd() *cobra.Command {
 			}
 			if resp.State != "complete" {
 				if resp.Message != nil && strings.TrimSpace(*resp.Message) != "" {
-					return fmt.Errorf("publication incomplete: %s", sanitizeSearchSingleLine(*resp.Message))
+					return fmt.Errorf("publication incomplete: %s", cli.SanitizeLine(*resp.Message))
 				}
-				return fmt.Errorf("publication incomplete (state: %s)", sanitizeSearchSingleLine(resp.State))
+				return fmt.Errorf("publication incomplete (state: %s)", cli.SanitizeLine(resp.State))
 			}
 			return nil
 		},
@@ -185,19 +185,19 @@ func kataCommentCmd() *cobra.Command {
 			if !resp.Changed {
 				action = "Reused existing"
 			}
-			issueLabel := sanitizeSearchSingleLine(resp.IssueUID)
+			issueLabel := cli.SanitizeLine(resp.IssueUID)
 			if resp.IssueRef != nil && *resp.IssueRef != "" {
-				issueLabel = fmt.Sprintf("%s (%s)", sanitizeSearchSingleLine(*resp.IssueRef), issueLabel)
+				issueLabel = fmt.Sprintf("%s (%s)", cli.SanitizeLine(*resp.IssueRef), issueLabel)
 			}
-			fmt.Fprintf(out, "%s %s on %s\n", action, sanitizeSearchSingleLine(resp.Kind), issueLabel)
+			fmt.Fprintf(out, "%s %s on %s\n", action, cli.SanitizeLine(resp.Kind), issueLabel)
 			if resp.Reason != nil && *resp.Reason != "" {
-				fmt.Fprintf(out, "Reason: %s\n", sanitizeSearchSingleLine(*resp.Reason))
+				fmt.Fprintf(out, "Reason: %s\n", cli.SanitizeLine(*resp.Reason))
 			}
-			fmt.Fprintf(out, "Comment UID: %s\n", sanitizeSearchSingleLine(resp.CommentUID))
-			fmt.Fprintf(out, "Reply to: %s\n", sanitizeSearchSingleLine(resp.ReplyToUID))
-			author := sanitizeSearchSingleLine(resp.Author)
+			fmt.Fprintf(out, "Comment UID: %s\n", cli.SanitizeLine(resp.CommentUID))
+			fmt.Fprintf(out, "Reply to: %s\n", cli.SanitizeLine(resp.ReplyToUID))
+			author := cli.SanitizeLine(resp.Author)
 			if resp.Teammate != nil && *resp.Teammate != "" {
-				fmt.Fprintf(out, "Author: %s (teammate: %s)\n", author, sanitizeSearchSingleLine(*resp.Teammate))
+				fmt.Fprintf(out, "Author: %s (teammate: %s)\n", author, cli.SanitizeLine(*resp.Teammate))
 			} else {
 				fmt.Fprintf(out, "Author: %s\n", author)
 			}
@@ -241,46 +241,46 @@ func renderKataDiscussion(out io.Writer, resp *generated.KataDiscussionResponse)
 	if resp == nil {
 		return
 	}
-	fmt.Fprintf(out, "Status: %s", sanitizeSearchSingleLine(resp.State))
+	fmt.Fprintf(out, "Status: %s", cli.SanitizeLine(resp.State))
 	if resp.Expired != nil && *resp.Expired {
 		fmt.Fprint(out, " (expired)")
 	}
 	fmt.Fprintln(out)
 	if resp.Policy != nil && *resp.Policy != "" {
-		fmt.Fprintf(out, "Policy: %s\n", sanitizeSearchSingleLine(*resp.Policy))
+		fmt.Fprintf(out, "Policy: %s\n", cli.SanitizeLine(*resp.Policy))
 	}
 	if resp.IssueUID != nil && *resp.IssueUID != "" {
 		short := ""
 		if resp.IssueShortID != nil && *resp.IssueShortID != "" {
-			short = sanitizeSearchSingleLine(*resp.IssueShortID)
+			short = cli.SanitizeLine(*resp.IssueShortID)
 			if resp.Project != nil && *resp.Project != "" {
-				short = sanitizeSearchSingleLine(*resp.Project) + "#" + short
+				short = cli.SanitizeLine(*resp.Project) + "#" + short
 			}
 		}
 		if short != "" {
-			fmt.Fprintf(out, "Issue: %s (%s)\n", short, sanitizeSearchSingleLine(*resp.IssueUID))
+			fmt.Fprintf(out, "Issue: %s (%s)\n", short, cli.SanitizeLine(*resp.IssueUID))
 		} else {
-			fmt.Fprintf(out, "Issue: %s\n", sanitizeSearchSingleLine(*resp.IssueUID))
+			fmt.Fprintf(out, "Issue: %s\n", cli.SanitizeLine(*resp.IssueUID))
 		}
 	}
 	if resp.IssueStatus != nil && *resp.IssueStatus != "" {
-		fmt.Fprintf(out, "Issue status: %s\n", sanitizeSearchSingleLine(*resp.IssueStatus))
+		fmt.Fprintf(out, "Issue status: %s\n", cli.SanitizeLine(*resp.IssueStatus))
 	}
 	if resp.IssueTitle != nil && *resp.IssueTitle != "" {
-		fmt.Fprintf(out, "Title: %s\n", sanitizeSearchSingleLine(*resp.IssueTitle))
+		fmt.Fprintf(out, "Title: %s\n", cli.SanitizeLine(*resp.IssueTitle))
 	}
 	for _, root := range resp.Roots {
-		fmt.Fprintf(out, "\nFinding %d: %s", root.Position+1, sanitizeSearchSingleLine(root.State))
+		fmt.Fprintf(out, "\nFinding %d: %s", root.Position+1, cli.SanitizeLine(root.State))
 		if root.Handle != nil && *root.Handle != "" {
-			fmt.Fprintf(out, " %s", sanitizeSearchSingleLine(*root.Handle))
+			fmt.Fprintf(out, " %s", cli.SanitizeLine(*root.Handle))
 		}
 		if root.UID != nil && *root.UID != "" {
-			fmt.Fprintf(out, " (UID: %s", sanitizeSearchSingleLine(*root.UID))
+			fmt.Fprintf(out, " (UID: %s", cli.SanitizeLine(*root.UID))
 			if root.Author != nil && *root.Author != "" {
-				fmt.Fprintf(out, ", author: %s", sanitizeSearchSingleLine(*root.Author))
+				fmt.Fprintf(out, ", author: %s", cli.SanitizeLine(*root.Author))
 			}
 			if root.Teammate != nil && *root.Teammate != "" {
-				fmt.Fprintf(out, ", teammate: %s", sanitizeSearchSingleLine(*root.Teammate))
+				fmt.Fprintf(out, ", teammate: %s", cli.SanitizeLine(*root.Teammate))
 			}
 			if root.Edited != nil && *root.Edited {
 				fmt.Fprint(out, ", edited")
@@ -289,7 +289,7 @@ func renderKataDiscussion(out io.Writer, resp *generated.KataDiscussionResponse)
 		}
 		fmt.Fprintln(out)
 		if root.Body != nil {
-			if body := sanitizeSearchExcerpt(kata.StripFindingMarker(*root.Body)); body != "" {
+			if body := cli.SanitizeExcerpt(kata.StripFindingMarker(*root.Body)); body != "" {
 				for line := range strings.SplitSeq(body, "\n") {
 					fmt.Fprintf(out, "  %s\n", line)
 				}
@@ -298,7 +298,7 @@ func renderKataDiscussion(out io.Writer, resp *generated.KataDiscussionResponse)
 		if len(root.Backlinks) > 0 {
 			safeLinks := make([]string, len(root.Backlinks))
 			for i, bl := range root.Backlinks {
-				safeLinks[i] = sanitizeSearchSingleLine(bl)
+				safeLinks[i] = cli.SanitizeLine(bl)
 			}
 			fmt.Fprintf(out, "  Backlinks: %s\n", strings.Join(safeLinks, ", "))
 		}
@@ -317,36 +317,36 @@ func renderKataDiscussion(out io.Writer, resp *generated.KataDiscussionResponse)
 		}
 	}
 	if resp.Message != nil && strings.TrimSpace(*resp.Message) != "" {
-		fmt.Fprintf(out, "\nNote: %s\n", sanitizeSearchSingleLine(*resp.Message))
+		fmt.Fprintf(out, "\nNote: %s\n", cli.SanitizeLine(*resp.Message))
 	}
 }
 
 func renderKataReply(out io.Writer, indent string, reply generated.FindingReply, rootUID string) {
 	kind := "reply"
 	if reply.Kind != nil && *reply.Kind != "" {
-		kind = sanitizeSearchSingleLine(*reply.Kind)
+		kind = cli.SanitizeLine(*reply.Kind)
 	}
-	author := sanitizeSearchSingleLine(reply.Author)
+	author := cli.SanitizeLine(reply.Author)
 	fmt.Fprintf(out, "%s- Kata %s by %s", indent, kind, author)
 	if reply.Teammate != nil && *reply.Teammate != "" {
-		fmt.Fprintf(out, "/%s", sanitizeSearchSingleLine(*reply.Teammate))
+		fmt.Fprintf(out, "/%s", cli.SanitizeLine(*reply.Teammate))
 	}
 	if reply.Handle != nil && *reply.Handle != "" {
-		fmt.Fprintf(out, " %s", sanitizeSearchSingleLine(*reply.Handle))
+		fmt.Fprintf(out, " %s", cli.SanitizeLine(*reply.Handle))
 	}
-	fmt.Fprintf(out, " (%s)", sanitizeSearchSingleLine(reply.UID))
+	fmt.Fprintf(out, " (%s)", cli.SanitizeLine(reply.UID))
 	if reply.ReplyToUID != nil && *reply.ReplyToUID != "" && !strings.EqualFold(*reply.ReplyToUID, rootUID) {
 		parent := ""
 		if reply.ReplyToHandle != nil {
-			parent = sanitizeSearchSingleLine(*reply.ReplyToHandle)
+			parent = cli.SanitizeLine(*reply.ReplyToHandle)
 		}
 		if parent == "" {
-			parent = sanitizeSearchSingleLine(*reply.ReplyToUID)
+			parent = cli.SanitizeLine(*reply.ReplyToUID)
 		}
 		fmt.Fprintf(out, " [in reply to %s]", parent)
 	}
 	if reply.ReasonState != nil && *reply.ReasonState == kata.ReasonStateExplicit && reply.Reason != nil && *reply.Reason != "" {
-		fmt.Fprintf(out, " [%s]", sanitizeSearchSingleLine(*reply.Reason))
+		fmt.Fprintf(out, " [%s]", cli.SanitizeLine(*reply.Reason))
 	} else if reply.ReasonState != nil && *reply.ReasonState == kata.ReasonStateInvalid {
 		fmt.Fprint(out, " [invalid reason]")
 	}
@@ -358,7 +358,7 @@ func renderKataReply(out io.Writer, indent string, reply generated.FindingReply,
 	if reply.ReasonState != nil && *reply.ReasonState == kata.ReasonStateExplicit && reply.Evidence != nil {
 		rawBody = *reply.Evidence
 	}
-	body := sanitizeSearchExcerpt(rawBody)
+	body := cli.SanitizeExcerpt(rawBody)
 	for line := range strings.SplitSeq(body, "\n") {
 		fmt.Fprintf(out, "%s    %s\n", indent, line)
 	}
@@ -366,7 +366,7 @@ func renderKataReply(out io.Writer, indent string, reply generated.FindingReply,
 
 func formatKataCLIError(action string, err error) error {
 	if problem, ok := errors.AsType[generated.ErrorModel](err); ok && problem.Detail != nil {
-		detail := sanitizeSearchSingleLine(*problem.Detail)
+		detail := cli.SanitizeLine(*problem.Detail)
 		problem.Detail = &detail
 		err = problem
 	}
