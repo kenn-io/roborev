@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,11 +16,6 @@ import (
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
-
-func daemonNotFound(err error) bool {
-	var status interface{ StatusCode() int }
-	return errors.As(err, &status) && status.StatusCode() == http.StatusNotFound
-}
 
 // waitForJob polls until a job completes and displays the review
 // Uses the provided serverAddr to ensure we poll the same daemon that received the job.

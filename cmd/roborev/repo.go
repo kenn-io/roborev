@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -54,14 +54,14 @@ func lookupBareRepo(ctx context.Context, api *roborevclient.Client, ref repoIden
 	byName, nameErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
 		Query: &generated.GetRepoQuery{Identifier: ref.arg, ByPath: new(false)},
 	})
-	if nameErr != nil && !daemonNotFound(nameErr) {
+	if nameErr != nil && !repopath.NotFound(nameErr) {
 		return nil, nameErr
 	}
 
 	byPath, pathErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
 		Query: &generated.GetRepoQuery{Identifier: ref.pathCand, ByPath: new(true)},
 	})
-	if pathErr != nil && !daemonNotFound(pathErr) {
+	if pathErr != nil && !repopath.NotFound(pathErr) {
 		return nil, pathErr
 	}
 
@@ -86,116 +86,26 @@ func lookupBareRepo(ctx context.Context, api *roborevclient.Client, ref repoIden
 }
 
 func resolveRepoIdentifier(ctx context.Context, arg string) (repoIdentifier, error) {
-	id := repoIdentifier{arg: arg, root: arg}
-	if !isExplicitRepoPath(arg) {
-		id.pathCand, _ = bareLocalRepoPath(ctx, arg)
-		return id, nil
+	if repopath.IsExplicit(arg) {
+		root, err := repopath.Root(ctx, arg)
+		return repoIdentifier{arg: arg, root: root}, err
 	}
-	path, err := filepath.Abs(arg)
-	if err != nil {
-		return repoIdentifier{}, err
-	}
-	id.root = path
-	root, err := gitrepo.Root(ctx, path)
-	if err != nil {
-		return id, nil // A stored checkout may no longer exist.
-	}
-	id.root = root
-	if arg == "." {
-		main, err := git.MainCheckoutRoot(ctx, path)
-		if err != nil {
-			return repoIdentifier{}, fmt.Errorf("resolve main checkout: %w", err)
-		}
-		id.root = main
-	}
-	return id, nil
+	candidate, _ := bareLocalRepoPath(ctx, arg)
+	return repoIdentifier{arg: arg, root: arg, pathCand: candidate}, nil
 }
 
 func getManagedRepo(ctx context.Context, api *roborevclient.Client, id repoIdentifier) (*generated.GetRepoResponse, error) {
 	if exact, err := lookupRepo(ctx, api, id); err != nil || exact != nil {
 		return exact, err
 	}
-	return fetchManagedRepo(ctx, api, id.root)
+	return repopath.Fetch(ctx, api, id.root)
 }
 
-func fetchManagedRepo(ctx context.Context, api *roborevclient.Client, identifier string) (*generated.GetRepoResponse, error) {
-	return api.GetRepo(ctx, &generated.GetRepoRequestOptions{
-		Query: &generated.GetRepoQuery{Identifier: identifier, ByPath: new(filepath.IsAbs(identifier))},
-	})
-}
-
-func fetchEnclosingRepo(ctx context.Context, api *roborevclient.Client, root string) (*generated.GetRepoResponse, error) {
-	enclosing, err := fetchManagedRepo(ctx, api, root)
-	if daemonNotFound(err) {
-		// A stored path can now be inside an unregistered worktree.
-		if main, gitErr := git.MainCheckoutRoot(ctx, root); gitErr == nil && main != root {
-			return fetchManagedRepo(ctx, api, main)
-		}
-	}
-	return enclosing, err
-}
-
-// lookupRepo returns nil when the caller should use the resolved identifier.
-// A retired checkout can become an ordinary subdirectory of another repository.
 func lookupRepo(ctx context.Context, api *roborevclient.Client, id repoIdentifier) (*generated.GetRepoResponse, error) {
 	if id.pathCand != "" {
 		return lookupBareRepo(ctx, api, id)
 	}
-	arg, root := id.arg, id.root
-	if !filepath.IsAbs(root) {
-		return nil, nil
-	}
-	path, err := filepath.Abs(arg)
-	if err != nil || path == root {
-		return nil, err
-	}
-	exact, err := fetchManagedRepo(ctx, api, path)
-	var checkout string
-	if arg == "." {
-		checkout, _ = gitrepo.Root(ctx, path)
-		if daemonNotFound(err) && checkout != "" && checkout != path && checkout != root {
-			path = checkout
-			exact, err = fetchManagedRepo(ctx, api, path)
-		}
-	}
-	if daemonNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if checkout != "" && checkout != path {
-		root = checkout
-	}
-	enclosing, err := fetchEnclosingRepo(ctx, api, root)
-	if daemonNotFound(err) {
-		return exact, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if exact.Repo.ID == enclosing.Repo.ID {
-		return exact, nil
-	}
-	if checkout == path {
-		return nil, fmt.Errorf("worktree and main checkout have separate histories; pass the full path to select one: %s or %s", path, root)
-	}
-	return nil, nestedRepoError(exact, enclosing)
-}
-
-func nestedRepoError(exact, enclosing *generated.GetRepoResponse) error {
-	return fmt.Errorf("%s is stored as repository %q, but Git now resolves it to repository %q at %s\n"+
-		"To select %q, temporarily rename %s on disk and retry with that full path.\n"+
-		"To select %q, pass %s",
-		exact.Repo.RootPath, exact.Repo.Name, enclosing.Repo.Name, enclosing.Repo.RootPath,
-		exact.Repo.Name, exact.Repo.RootPath,
-		enclosing.Repo.Name, enclosing.Repo.RootPath)
-}
-
-func isExplicitRepoPath(path string) bool {
-	path = filepath.ToSlash(path)
-	return filepath.IsAbs(path) || path == "." || path == ".." ||
-		strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../")
+	return repopath.Lookup(ctx, api, id.arg, id.root)
 }
 
 // resolveRepoFlag resolves a --repo flag value to the main repo root.
@@ -327,9 +237,9 @@ Examples:
 			}
 
 			stats, err := getManagedRepo(cmd.Context(), api, id)
-			if daemonNotFound(err) && filepath.IsAbs(id.root) {
+			if repopath.NotFound(err) && filepath.IsAbs(id.root) {
 				if main, gitErr := git.MainCheckoutRoot(cmd.Context(), id.root); gitErr == nil && main != id.root {
-					stats, err = fetchManagedRepo(cmd.Context(), api, main)
+					stats, err = repopath.Fetch(cmd.Context(), api, main)
 				}
 			}
 			if err != nil {
@@ -499,7 +409,7 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			newPathArg := args[1]
 
-			newPath, err := resolveMoveTargetPath(cmd.Context(), newPathArg)
+			newPath, err := repopath.MoveTarget(cmd.Context(), newPathArg)
 			if err != nil {
 				return err
 			}
@@ -534,38 +444,6 @@ Examples:
 			return nil
 		},
 	}
-}
-
-// resolveMoveTargetPath resolves the second argument to roborev repo move.
-// It accepts:
-//   - "." or relative paths starting with ./ or ../
-//   - absolute paths
-//   - bare identifiers (treated as relative to cwd)
-//
-// Inside a git repository, return the main checkout.
-func resolveMoveTargetPath(ctx context.Context, p string) (string, error) {
-	if err := checkMoveDirectory(p); err != nil {
-		return "", err
-	}
-	root, err := git.MainCheckoutRoot(ctx, p)
-	if err == nil {
-		err = checkMoveDirectory(root)
-	}
-	if err == nil {
-		_, err = gitrepo.Root(ctx, root)
-	}
-	return filepath.ToSlash(root), err
-}
-
-func checkMoveDirectory(path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("cannot use new repository path: %w", err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("new repository path %q is not a directory", path)
-	}
-	return nil
 }
 
 func repoDeleteCmd() *cobra.Command {

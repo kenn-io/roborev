@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestRepoLabels(t *testing.T) {
@@ -440,7 +441,7 @@ func TestReportCheckoutScope(t *testing.T) {
 	queries := make(chan url.Values, 1)
 	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/repos/detail" {
-			registeredPath(repo.Dir, repo.Dir)(w, r)
+			testutil.RegisteredPath(repo.Dir, repo.Dir)(w, r)
 			return
 		}
 		queries <- r.URL.Query()

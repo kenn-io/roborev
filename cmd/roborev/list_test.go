@@ -48,18 +48,19 @@ func TestNormalizeListFile(t *testing.T) {
 }
 
 type listTestCase struct {
-	name          string
-	args          []string
-	handler       http.HandlerFunc
-	repoSetup     func(t *testing.T) repoSetupResult
-	check         func(t *testing.T, output string, query string, repo *TestGitRepo, wd string)
-	wantOutput    []string
-	notWantOutput []string
-	wantError     string
-	wantQuery     []string
-	notWantQuery  []string
-	wantStderr    []string
-	notWantStderr []string
+	registeredRepo string
+	name           string
+	args           []string
+	handler        http.HandlerFunc
+	repoSetup      func(t *testing.T) repoSetupResult
+	check          func(t *testing.T, output string, query string, repo *TestGitRepo, wd string)
+	wantOutput     []string
+	notWantOutput  []string
+	wantError      string
+	wantQuery      []string
+	notWantQuery   []string
+	wantStderr     []string
+	notWantStderr  []string
 }
 
 func assertListContainsAll(t *testing.T, name, subject string, wants []string) {
@@ -275,9 +276,10 @@ func TestListCommand(t *testing.T) {
 			},
 		},
 		{
-			name:    "explicit --repo to non-git path sends no branch",
-			args:    []string{"--repo", "/some/other/repo"},
-			handler: jobsHandler([]storage.ReviewJob{}, false),
+			name:           "explicit --repo to non-git path sends no branch",
+			registeredRepo: otherRepo,
+			args:           []string{"--repo", "/some/other/repo"},
+			handler:        jobsHandler([]storage.ReviewJob{}, false),
 			wantQuery: []string{
 				"repo=" + url.QueryEscape(otherRepo),
 			},
@@ -391,13 +393,30 @@ func TestListCommand(t *testing.T) {
 }
 
 func runListTest(t *testing.T, tc listTestCase) {
-	// Setup mock daemon to capture query and handle request
-	var capturedQuery, wd string
+	// Setup repo and cwd
+	var extraArgs []string
+	var wd string
 	var repo *TestGitRepo
+	if tc.repoSetup != nil {
+		res := tc.repoSetup(t)
+		wd, repo, extraArgs = res.workingDir, res.repo, res.extraArgs
+	} else {
+		repo = newTestGitRepo(t)
+		repo.CommitFile("file.txt", "content", "initial")
+		wd = repo.Dir
+	}
+	chdir(t, wd)
+
+	// Setup mock daemon to capture query and handle request
+	var capturedQuery string
+	registered := tc.registeredRepo
+	if registered == "" && repo != nil {
+		registered = repo.Dir
+	}
+	detail := testutil.RegisteredPath(registered, registered)
 	wrapperHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/repos/detail" {
-			path := r.URL.Query().Get("identifier")
-			assert.NoError(t, json.NewEncoder(w).Encode(storage.RepoStats{Repo: &storage.Repo{RootPath: path}}))
+			detail(w, r)
 			return
 		}
 		if r.URL.Path == "/api/jobs" && capturedQuery == "" {
@@ -408,18 +427,6 @@ func runListTest(t *testing.T, tc listTestCase) {
 		}
 	})
 	daemonFromHandler(t, wrapperHandler)
-
-	// Setup repo and cwd
-	var extraArgs []string
-	if tc.repoSetup != nil {
-		res := tc.repoSetup(t)
-		wd, repo, extraArgs = res.workingDir, res.repo, res.extraArgs
-	} else {
-		repo = newTestGitRepo(t)
-		repo.CommitFile("file.txt", "content", "initial")
-		wd = repo.Dir
-	}
-	chdir(t, wd)
 
 	// Execute command
 	var cmdErr error

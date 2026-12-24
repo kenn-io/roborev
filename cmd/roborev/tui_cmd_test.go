@@ -1,14 +1,16 @@
-package main
+package main_test
 
 import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	cli "go.kenn.io/roborev/cmd/roborev"
 )
 
 func TestTUIFiltersInLinkedWorktree(t *testing.T) {
-	root, worktree, _, _ := setupRepoWithWorktree(t)
+	root, worktree, _, _ := cli.SetupRepoWithWorktree(t)
 	t.Chdir(worktree)
 
 	for _, tc := range []struct {
@@ -21,10 +23,10 @@ func TestTUIFiltersInLinkedWorktree(t *testing.T) {
 		{"--repo=" + root, "--branch", "main"},
 		{"--repo", "--branch=feature", "feature"},
 	} {
-		cmd := tuiCmd()
+		cmd := cli.TUICmd()
 		cmd.SetContext(t.Context())
 		require.NoError(t, cmd.ParseFlags([]string{tc.repoFlag, tc.branchFlag}))
-		repo, branch, err := resolveTUIFilters(cmd, cmd.Flag("repo").Value.String(), cmd.Flag("branch").Value.String())
+		repo, branch, err := cli.ResolveTUIFilters(cmd, cmd.Flag("repo").Value.String(), cmd.Flag("branch").Value.String())
 		require.NoError(t, err)
 		assert.Equal(t, root, repo)
 		assert.Equal(t, tc.wantBranch, branch)

@@ -15,6 +15,7 @@ import (
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -137,7 +138,7 @@ func boolCount(values ...bool) int {
 }
 
 func searchRepo(cmd *cobra.Command, endpoint daemon.DaemonEndpoint, value string) (string, error) {
-	if !isExplicitRepoPath(value) {
+	if !repopath.IsExplicit(value) {
 		return value, nil
 	}
 	root, err := resolveKnownRepo(cmd, endpoint, value)

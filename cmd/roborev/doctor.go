@@ -14,6 +14,7 @@ import (
 	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -465,7 +466,7 @@ func (d liveDoctorDaemon) RegisteredRepo(ctx context.Context, path string) (*gen
 		Query: &generated.GetRepoQuery{Identifier: path, ByPath: new(true)},
 	})
 	if err != nil {
-		if daemonNotFound(err) {
+		if repopath.NotFound(err) {
 			return nil, nil
 		}
 		return nil, daemonRequestError("get repository", err)
