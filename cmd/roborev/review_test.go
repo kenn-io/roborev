@@ -956,7 +956,7 @@ func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
 }
 
 func TestReviewDirtyExcludedFiles(t *testing.T) {
-	repo, _ := setupTestEnvironment(t)
+	repo, _ := clitest.SetupTestEnvironment(t)
 	repo.CommitFile(".roborev.toml", "exclude_patterns = [\"gen/\"]\n", "exclude generated files")
 	repo.CommitFile("gen/a.py", "initial\n", "initial")
 	repo.WriteFile("gen/a.py", "changed\n")
@@ -965,14 +965,14 @@ func TestReviewDirtyExcludedFiles(t *testing.T) {
 }
 
 func TestReviewDirtyExcludedLocalKataFile(t *testing.T) {
-	repo, _ := setupTestEnvironment(t)
+	repo, _ := clitest.SetupTestEnvironment(t)
 	repo.WriteFile("nested/.kata.local.toml", "[project]\n")
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
 	require.ErrorContains(t, err, "the only changed file is excluded")
 }
 
 func TestReviewDirtyStagedTrackedKataFile(t *testing.T) {
-	repo, _ := setupTestEnvironment(t)
+	repo, _ := clitest.SetupTestEnvironment(t)
 	repo.CommitFile(".kata.local.toml", "[project]\n", "track local override")
 	repo.WriteFile(".kata.local.toml", "[server]\n")
 	repo.RunGit("add", ".kata.local.toml")
