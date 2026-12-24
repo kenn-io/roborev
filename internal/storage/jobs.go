@@ -1418,13 +1418,9 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 		return err
 	}
 
-	// Only store a verdict for non-empty output, matching CompleteJob:
-	// listings treat a non-NULL verdict_bool as proof that a non-empty
-	// review output exists and skip reading the output column.
-	verdictBoolVal := verdictBoolFromOutput(finalOutput)
 	_, err = conn.ExecContext(ctx,
-		`INSERT INTO reviews (job_id, agent, output, verdict_bool, uuid, updated_by_machine_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		jobID, agent, finalOutput, verdictBoolVal, reviewUUID, machineID, now)
+		`INSERT INTO reviews (job_id, agent, output, uuid, updated_by_machine_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		jobID, agent, finalOutput, reviewUUID, machineID, now)
 	if err != nil {
 		return err
 	}
@@ -2813,7 +2809,7 @@ func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, option
 	// still need their output here. Keep the large text expressions lazy.
 	query := `
 		SELECT ` + jobWithReviewSelectColumns(
-		jobTextColumns{Prompt: promptExpr, Diff: diffContentExpr, Patch: "NULL"}, structuredOutputExpr,
+		resultJobSelectColumns(jobTextColumns{Prompt: promptExpr, Diff: diffContentExpr, Patch: "NULL"}), structuredOutputExpr,
 	) + sortKeyColumns.String() + `
 		FROM ` + jobsTable + `
 		JOIN repos r ON r.id = j.repo_id
@@ -2908,7 +2904,7 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 			if err != nil {
 				return nil, err
 			}
-			if _, err = tx.ExecContext(ctx, v26SortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
+			if _, err = tx.ExecContext(ctx, liveSortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
 				return nil, err
 			}
 		}
@@ -3625,7 +3621,7 @@ func (db *DB) GetPanelMembers(panelRunUUID uuid.UUID) ([]ReviewJob, error) {
 		return nil, nil
 	}
 	rows, err := db.Query(`
-		SELECT `+jobWithReviewSelectColumns(jobTextPrompt, "''")+`
+		SELECT `+jobWithReviewSelectColumns(jobSelectColumns(jobTextPrompt), "''")+`
 		FROM review_jobs j
 		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id
@@ -3671,7 +3667,7 @@ func (db *DB) GetSynthesisJob(panelRunUUID uuid.UUID) (*ReviewJob, error) {
 	var fields reviewJobScanFields
 	var review jobReviewScanFields
 	err := db.QueryRow(`
-		SELECT `+jobWithReviewSelectColumns(jobTextPrompt, "''")+`
+		SELECT `+jobWithReviewSelectColumns(jobSelectColumns(jobTextPrompt), "''")+`
 		FROM review_jobs j
 		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id

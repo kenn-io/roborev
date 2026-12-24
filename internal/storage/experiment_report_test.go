@@ -704,6 +704,14 @@ func TestExperimentReportCheckedSynthesisAttribution(t *testing.T) {
 			reportFinish(t, db, synth.ID, "done", new(2.0), clean)
 			_, err = db.ExecContext(t.Context(), `UPDATE reviews SET agent=? WHERE job_id=?`, tc.executor, synth.ID)
 			require.NoError(t, err)
+			compare, known := synthesisExecutorEvidence(experimentReportJob{status: "done", reviewAgent: tc.executor, structured: clean, synthesisConfig: tc.config})
+			var copied bool
+			err = db.QueryRowContext(t.Context(), `
+				SELECT `+panelPassthroughExpr+`
+				FROM (SELECT id, job_type, ? AS panel_member_config_json FROM review_jobs WHERE id = ?) j
+				JOIN reviews rv ON rv.job_id = j.id`, tc.config, synth.ID).Scan(&copied)
+			require.NoError(t, err)
+			assert.Equal(t, known && !compare, copied)
 			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET agent=? WHERE id=?`, tc.storedAgent, synth.ID)
 			require.NoError(t, err)
 			r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
