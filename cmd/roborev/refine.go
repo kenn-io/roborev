@@ -1775,7 +1775,7 @@ func commitWithHookRetry(
 			); restoreErr != nil {
 				return "", fmt.Errorf("%w; failed to restore parent submodule state: %w; commit hook failed: %w", refineSubmoduleChangesError(changedSubmodules), restoreErr, err)
 			}
-			return "", fmt.Errorf("roborev refine cannot modify git submodules from the parent repo; restored %s after the commit hook failed: %w", strings.Join(changedSubmodules, ", "), err)
+			return "", fmt.Errorf("roborev refine cannot modify git submodules from the parent repo: %s; commit hook failed: %w", strings.Join(changedSubmodules, ", "), err)
 		}
 		if submodulesBeforeRetry.HasSubmodules() {
 			return "", fmt.Errorf(

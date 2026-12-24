@@ -1068,7 +1068,7 @@ exit 1
 			var commitErr *git.CommitError
 			require.ErrorAs(t, err, &commitErr)
 			if tc.restored {
-				assert.Contains(t, err.Error(), "restored vendor/sub")
+				assert.Contains(t, err.Error(), "from the parent repo: vendor/sub; commit hook failed: ")
 				assert.NotContains(t, err.Error(), repairInstructions)
 				assert.Equal(t, branch, parent.Run("-C", "vendor/sub", "branch", "--show-current"))
 			} else {
