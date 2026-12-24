@@ -1195,7 +1195,7 @@ retryImplementation:
 		return refineFixResult{}, fmt.Errorf("apply worktree patch: %w", err)
 	}
 
-	commitMsg := fmt.Sprintf("Address review findings (job %d)\n\n%s", step.jobID, summarizeAgentOutput(output))
+	commitMsg := fmt.Sprintf("Address review findings (job %d)\n\n%s", step.jobID, agent.SummarizeOutput(output))
 	newCommit, err := commitWithHookRetry(ctx, step.repoPath, commitMsg, fixer, step.quiet, step.commit, step.failover)
 	if err != nil {
 		return refineFixResult{}, fmt.Errorf("failed to commit changes: %w", err)
@@ -1559,11 +1559,10 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 	for _, job := range slices.Backward(jobs) {
 		if daemon.IsRefineReview(job) {
 			byCommit[job.GitRef] = append(byCommit[job.GitRef], job.ID)
-		} else if job.Source == storage.JobSourceCIBranch && isFixCandidateJob(job) && !job.IncompletePanel() {
-			// A default-branch review covers the range ending at the commit.
-			if endpoint, ok := refinePlanReviewEndpoint(job.GitRef); ok {
-				defaultFailures[endpoint] = append(defaultFailures[endpoint], job.ID)
-			}
+		} else if endpoint, err := defaultReviewEndpoint(ctx, repoPath, job); err != nil {
+			return nil, err
+		} else if endpoint != "" {
+			defaultFailures[endpoint] = append(defaultFailures[endpoint], job.ID)
 		}
 	}
 	for _, sha := range commits {
@@ -1587,6 +1586,20 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 	}
 
 	return nil, nil
+}
+
+// defaultReviewEndpoint returns the commit a fixable default-branch review's
+// range ends at, or "" if the job is not one or the local branch lacks it.
+func defaultReviewEndpoint(ctx context.Context, repoPath string, job storage.ReviewJob) (string, error) {
+	if job.Source != storage.JobSourceCIBranch || !isFixCandidateJob(job) || job.IncompletePanel() {
+		return "", nil
+	}
+	target, err := refineBranchTarget(ctx, repoPath, job)
+	if err != nil || target == "" {
+		return "", err
+	}
+	endpoint, _ := refinePlanReviewEndpoint(job.GitRef)
+	return endpoint, nil
 }
 
 // findPendingJobForBranch finds a queued or running job for any of the given commits.
@@ -1645,26 +1658,6 @@ func reviewRangeCoversRefineRange(
 	}
 	covers, err := gitrepo.IsAncestor(ctx, repoPath, reviewBase, refineBase)
 	return err == nil && covers
-}
-
-// summarizeAgentOutput extracts a short summary from agent output
-func summarizeAgentOutput(output string) string {
-	lines := strings.Split(output, "\n")
-	// Take first non-empty lines as summary
-	var summary []string
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			summary = append(summary, line)
-			if len(summary) >= 10 {
-				break
-			}
-		}
-	}
-	if len(summary) == 0 {
-		return "Automated fix"
-	}
-	return strings.Join(summary, "\n")
 }
 
 // commitWithHookRetry attempts git.CreateCommit and, on failure,

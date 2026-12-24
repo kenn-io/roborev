@@ -269,6 +269,7 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 				c.listedJobs[1].Source = storage.JobSourceCI
 				c.listedJobs[2].Source = storage.JobSourceCIBranch
 				c.listedJobs[2].Verdict = new("F")
+				c.listedJobs[2].Branch = "main"
 			},
 			commits:   []string{"head"},
 			wantJobID: 300,
@@ -410,7 +411,11 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			slices.Reverse(client.listedJobs)
 			newMockDaemonBuilder(t).WithJobs(client.listedJobs).Build()
 
-			found, err := findFailedReviewForBranch(t.Context(), client, t.TempDir(), tt.commits, tt.skip)
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo.Run("branch", "-M", "main")
+			repo.Run("tag", "head")
+
+			found, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, tt.commits, tt.skip)
 
 			if len(tt.wantErrs) > 0 {
 				require.Error(t, err)

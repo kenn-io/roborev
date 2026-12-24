@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -151,6 +152,31 @@ func completeRefineReview(t *testing.T, db *storage.DB, opts storage.EnqueueOpts
 	require.NoError(t, err)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", output))
 	return job.ID
+}
+
+func TestRefineSkipsDefaultReviewOutsideLocalMain(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo.Run("branch", "-M", "main")
+	base := repo.HeadSHA()
+	repo.CheckoutNewBranch("feature")
+	head := repo.CommitFile("next.go", "package source\n", "Feature")
+	db := testutil.OpenTestDB(t)
+	owner, err := db.GetOrCreateRepo(repo.Dir, "", "")
+	require.NoError(t, err)
+	completeRefineReview(t, db, storage.EnqueueOpts{
+		RepoID: owner.ID, GitRef: base + ".." + head, Branch: "main",
+		JobType: storage.JobTypeReview, Source: storage.JobSourceCIBranch,
+	}, "High: missing cancellation check")
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	daemonFromHandler(t, server.Handler())
+	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
+	require.NoError(t, err)
+	commits, err := git.GetCommitsSince(repo.Dir, base)
+	require.NoError(t, err)
+	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, commits, nil)
+	require.NoError(t, err)
+	require.Nil(t, review)
 }
 
 func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
