@@ -458,7 +458,7 @@ func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 		{"member unsupported provider", func(in *EnqueueSuppliedPanelInput) { in.Body.Members[1].Provider = "unknown" }},
 		{"synthesis unsupported provider", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.Provider = "unknown" }},
 		{"member unknown profile", func(in *EnqueueSuppliedPanelInput) {
-			in.Body.Members[1].Agent, in.Body.Members[1].Provider = "codex", "unknown"
+			in.Body.Members[1].Agent, in.Body.Members[1].Provider, in.Body.Members[1].Model = "codex", "unknown", "vendor/model"
 		}},
 		{"unsupported checker provider", func(in *EnqueueSuppliedPanelInput) {
 			t.Setenv("OPENROUTER_API_KEY", "fixture")
@@ -485,6 +485,9 @@ func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 			w := httptest.NewRecorder()
 			server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/panel/enqueue", in.Body))
 			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			if tc.name == "member unknown profile" {
+				require.Contains(t, w.Body.String(), "unknown Codex provider profile")
+			}
 			jobs, err := db.ListJobs("", "", 10, 0)
 			require.NoError(t, err)
 			assert.Empty(t, jobs)

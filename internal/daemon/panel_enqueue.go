@@ -827,9 +827,6 @@ func resolvePanelMemberExecution(
 		return "", "", "", "", err
 	}
 	selectedName := agent.StorageNameFromConfig(selected.Name(), repoCfg, cfg)
-	if customCodexProvider(selectedName, m.Provider) {
-		resolution.BackupAgent = ""
-	}
 	if err := agent.ValidateReviewToolBackup(m.Tools, resolution, selectedName); err != nil {
 		return "", "", "", "", err
 	}

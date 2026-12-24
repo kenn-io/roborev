@@ -459,6 +459,20 @@ func TestSynthesisAvailabilityFallbackExperimentReport(t *testing.T) {
 	}
 }
 
+func TestConfigureSynthesisAgentClearsPiProviderForCodexBackup(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := tc.Pool.cfgGetter.Config()
+	cfg.PiCmd = "missing-synthesis-pi"
+	cfg.CodexCmd = "go"
+	job := runningSynthesisJob(t, tc, "pi-provider-panel", "pi", "primary-model", "codex", "backup-model")
+	job.Provider = "pi-only"
+
+	_, name, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
+	require.NoError(t, err)
+	require.Equal(t, "codex", name)
+	require.Empty(t, job.Provider)
+}
+
 func TestConfigureSynthesisAgentKeepsPrimaryModelWhenBackupMatchesPrimary(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

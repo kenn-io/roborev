@@ -1100,23 +1100,25 @@ func TestPanelCodexProviderRequiresSelectedAgent(t *testing.T) {
 	require.ErrorContains(t, err, "unknown Codex provider")
 }
 
-func TestCustomCodexProviderIgnoresCopilotBackup(t *testing.T) {
+func TestCodexProviderUsesConfiguredBackupModel(t *testing.T) {
 	cfg := openRouterConfig()
 	cfg.Review.Types = map[string]config.ReviewTypeSpec{"custom": {Template: "custom-review.md"}}
 	cfg.CodexCmd = "go"
-	cfg.DefaultBackupAgent = "copilot"
+	cfg.PiCmd = "missing-panel-pi"
+	cfg.DefaultBackupAgent = "codex"
+	cfg.DefaultBackupModel = "vendor/backup"
 	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
-	m := config.ResolvedMember{Agent: "codex", AgentExplicit: true, Provider: "openrouter", Model: "vendor/model", ModelExplicit: true, ReviewType: "custom"}
-	_, _, backup, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+	m := config.ResolvedMember{Agent: "pi", AgentExplicit: true, Provider: "openrouter", Model: "vendor/model", ModelExplicit: true, ReviewType: "custom"}
+	_, model, _, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
 	require.NoError(t, err)
-	require.Empty(t, backup)
-	_, _, backup, _, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, m)
+	require.Equal(t, cfg.DefaultBackupModel, model)
+	_, model, _, _, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, m)
 	require.NoError(t, err)
-	require.Empty(t, backup)
+	require.Equal(t, cfg.DefaultBackupModel, model)
 	execution, failure := (&Server{}).resolveSingleAgent(singleAgentInputs{
-		cfg: cfg, workflow: workflowForPanelReviewType(m.ReviewType), requestedModel: m.Model,
+		cfg: cfg, workflow: workflowForPanelReviewType(m.ReviewType),
 		req: EnqueueRequest{Agent: m.Agent, Provider: m.Provider, ReviewType: m.ReviewType},
 	})
 	require.Nil(t, failure)
-	require.Empty(t, execution.BackupAgent)
+	require.Equal(t, cfg.DefaultBackupModel, execution.Model)
 }

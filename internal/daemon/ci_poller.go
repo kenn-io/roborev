@@ -1518,9 +1518,6 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 		resolvedAgent = selected.Name()
 	}
 	resolvedAgent = agent.StorageNameFromConfig(resolvedAgent, repoCfg, cfg)
-	if customCodexProvider(resolvedAgent, member.Provider) {
-		resolution.BackupAgent = ""
-	}
 	if err := agent.ValidateStructuredReviewBackup(
 		member.ReviewType, resolution, resolvedAgent,
 	); err != nil {
