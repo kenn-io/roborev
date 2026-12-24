@@ -40,7 +40,7 @@ func TestLiteralQueryQuotesSegmentsAndCountsSearchableWords(t *testing.T) {
 		match string
 		words []string
 	}{
-		"界/面.go:42 retry-safe": {`"retry-safe"`, []string{"界/面.go:42"}},
+		"界/面.go:42 retry-safe": {"", []string{"界/面.go:42", "retry-safe"}},
 		"超时，重试":                {"", []string{"超时", "重试"}},
 	} {
 		match, words := splitQuery(input)
@@ -481,7 +481,7 @@ func TestSearchLexicalUnspacedWords(t *testing.T) {
 	require.NoError(t, err)
 	for query, ids := range map[string][]int{
 		"超时": {1, 3}, "小龙": {2}, "龙小": {}, "龙-龙": {},
-		"retry 超时": {1}, "超时，重试": {1, 3}, "api超时": {3}, "修复": {5, 4, 6},
+		"retry 超时": {1}, "超时，重试": {1, 3}, "api超时": {3}, "API 超时": {3}, "修复": {5, 4, 6},
 	} {
 		t.Run(query, func(t *testing.T) {
 			hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))

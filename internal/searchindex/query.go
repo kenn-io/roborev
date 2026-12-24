@@ -84,16 +84,31 @@ func literalFTSQuery(query string) string {
 	return prepared.Match
 }
 
-// unicode61 indexes a sentence without spaces as one token. Match those
-// words against the original text, leaving ordinary words to FTS5.
-func splitQuery(query string) (string, []string) {
-	var ordinary, unspaced []string
+func queryWords(query string) (ordinary, unspaced []string) {
 	for field := range strings.FieldsSeq(query) {
 		words, parts := lexical.SplitUnspaced(field)
 		ordinary = append(ordinary, words...)
 		unspaced = append(unspaced, parts...)
 	}
-	return literalFTSQuery(strings.Join(ordinary, " ")), unspaced
+	return ordinary, unspaced
+}
+
+// unicode61 can index adjoining Latin and Han text as one token.
+func splitQuery(query string) (string, []string) {
+	ordinary, unspaced := queryWords(query)
+	if len(unspaced) == 0 {
+		return literalFTSQuery(strings.Join(ordinary, " ")), nil
+	}
+	return "", appendSearchable(unspaced, ordinary)
+}
+
+func appendSearchable(dst, words []string) []string {
+	for _, word := range words {
+		if containsSearchToken(word) {
+			dst = append(dst, word)
+		}
+	}
+	return dst
 }
 
 // foldFTSQuery is the fallback for a word SQLite's lower() may miss. unicode61
@@ -105,51 +120,45 @@ func foldFTSQuery(word string) string {
 	return literalFTSQuery(word)
 }
 
-func lexicalPredicate(alias, match string, words []string) sqlquery.Predicate {
-	var clauses []string
-	var args []any
+// Bind long queries once and collect unicode61 matches before scanning reviews.
+func lexicalTerms(words []string) (string, []any) {
+	if len(words) == 0 {
+		return "", nil
+	}
+	terms := make([][2]string, len(words))
+	for i, word := range words {
+		terms[i] = [2]string{word, foldFTSQuery(word)}
+	}
+	data, _ := json.Marshal(terms)
+	return `terms AS MATERIALIZED (
+		SELECT key, lower(value ->> 0) AS word, value ->> 1 AS fold FROM json_each(?)
+	),
+	folded AS MATERIALIZED (
+		SELECT terms.key, review_fts.rowid AS rid FROM terms CROSS JOIN review_fts
+		 WHERE terms.fold != '' AND review_fts MATCH terms.fold
+	),`, []any{string(data)}
+}
+
+func lexicalPredicate(alias, match string) sqlquery.Predicate {
 	if match != "" {
-		clauses = append(clauses, "review_fts MATCH ?")
-		args = append(args, match)
+		return sqlquery.Predicate{SQL: "review_fts MATCH ?", Args: []any{match}}
 	}
-	if len(words) > 0 {
-		// Bind the list once so long queries don't exceed SQLite's expression depth.
-		terms := make([][2]string, len(words))
-		for i, word := range words {
-			terms[i] = [2]string{word, foldFTSQuery(word)}
-		}
-		data, _ := json.Marshal(terms)
-		rid := "d.rowid"
-		if alias == "mates" {
-			rid = "mates.rid"
-		}
-		// Keep unicode61's case and accent matching when lower() misses a word.
-		clauses = append(clauses, fmt.Sprintf(`NOT EXISTS (
-			SELECT 1 FROM json_each(?) AS w
-			 WHERE instr(lower(%[1]s.content), lower(w.value ->> 0)) = 0
-			   AND instr(lower(%[1]s.identifiers), lower(w.value ->> 0)) = 0
-			   AND (w.value ->> 1 = '' OR NOT EXISTS (
-			       SELECT 1 FROM review_fts WHERE rowid = %[2]s AND review_fts MATCH (w.value ->> 1)
-			   ))
-		)`, alias, rid))
-		args = append(args, string(data))
+	rid := "d.rowid"
+	if alias == "mates" {
+		rid = "mates.rid"
 	}
-	return sqlquery.Predicate{SQL: strings.Join(clauses, " AND "), Args: args}
+	return sqlquery.Predicate{SQL: fmt.Sprintf(`NOT EXISTS (
+		SELECT 1 FROM terms AS w
+		 WHERE instr(lower(%[1]s.content), w.word) = 0
+		   AND instr(lower(%[1]s.identifiers), w.word) = 0
+		   AND (w.fold = '' OR NOT EXISTS (SELECT 1 FROM folded WHERE folded.key = w.key AND folded.rid = %[2]s))
+	)`, alias, rid)}
 }
 
 // LiteralWordCount counts the searchable words required for a lexical match.
 func LiteralWordCount(query string) int {
-	count := 0
-	for field := range strings.FieldsSeq(query) {
-		ordinary, unspaced := lexical.SplitUnspaced(field)
-		count += len(unspaced)
-		for _, word := range ordinary {
-			if containsSearchToken(word) {
-				count++
-			}
-		}
-	}
-	return count
+	ordinary, unspaced := queryWords(query)
+	return len(unspaced) + len(appendSearchable(ordinary[:0], ordinary))
 }
 
 func containsSearchToken(value string) bool {
@@ -245,8 +254,8 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	finished := finishedTime("d.finished_at")
 	lexOrder := `score DESC, finished_key DESC, job_id DESC, doc_key ASC`
 	order := `identifier DESC, ` + lexOrder
-	win := lexicalPredicate("d", match, words)
-	hits := lexicalPredicate("mates", match, words)
+	win := lexicalPredicate("d", match)
+	hits := lexicalPredicate("mates", match)
 	source := "review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid"
 	members := "review_fts JOIN mates ON mates.rid = review_fts.rowid"
 	score := "-bm25(review_fts)"
@@ -265,9 +274,9 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	          FROM ` + source + `
 	         WHERE (SELECT n FROM idg) < ? AND ` + win.SQL + ` AND (` + predicate.SQL + `)
 	         ORDER BY score DESC, finished_key DESC, d.job_id DESC, d.doc_key ASC`
-	var args []any
+	terms, args := lexicalTerms(words)
 	statement := `
-	WITH ident AS MATERIALIZED (
+	WITH ` + terms + ` ident AS MATERIALIZED (
 		SELECT d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key
 		  FROM review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid
 		 WHERE review_fts MATCH ? AND (` + exact + `) AND (` + predicate.SQL + `)
