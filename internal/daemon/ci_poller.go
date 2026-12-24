@@ -3496,7 +3496,6 @@ func (p *CIPoller) retryDueReviewAttempt(
 	}
 	reason, skip, err := p.ciPRSkip(ctx, ghRepo, pr, &cfg.CI)
 	if err != nil {
-		err = errors.Join(err, p.expireMergedRetry(ghRepo, pr, now.Sub(attempt.FirstAttemptAt)))
 		log.Printf("CI poller: error checking review filters for deferred attempt %s#%d@%s: %v",
 			ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), err)
 		p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, err)
@@ -3546,7 +3545,10 @@ func (p *CIPoller) retryDueReviewAttempt(
 		return false
 	}
 	if err != nil {
-		err = errors.Join(err, p.expireMergedRetry(ghRepo, pr, now.Sub(firstAttemptAt)))
+		// ClaimDueReviewAttempt already CAS-claimed this attempt to 'pending'
+		// (incremented attempt, cleared next_attempt_at), so a failed re-enqueue
+		// leaves it 'pending' with no active panel; reconcileStuckAttempts
+		// (Task 10) re-arms such rows for a later sweep.
 		log.Printf("CI poller: error re-enqueuing panel run for %s#%d@%s: %v",
 			ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), err)
 		p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, err)
@@ -3572,17 +3574,6 @@ func (p *CIPoller) retryDueReviewAttempt(
 		firstAttemptAt.Format(time.RFC3339), nextAttemptAt, attempt.LastErrorClass,
 		logExcerpt(attempt.LastErrorExcerpt))
 	return true
-}
-
-func (p *CIPoller) expireMergedRetry(ghRepo string, pr ghPR, age time.Duration) error {
-	if !pr.Merged || !reviewpkg.DefaultRetrySchedule.TransientExhausted(age) {
-		return nil
-	}
-	// Keep the attempt until GitHub accepts the terminal status.
-	if err := p.callSetCommitStatus(ghRepo, pr.HeadRefOid, "error", "Review unavailable"); err != nil {
-		return err
-	}
-	return p.db.DeleteReviewAttempt(ghRepo, pr.Number, pr.HeadRefOid)
 }
 
 func logExcerpt(excerpt string) string {
