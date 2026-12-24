@@ -1054,12 +1054,11 @@ severity. A commit, a change to a tracked file (even one with uncommitted
 edits), or adding or removing an untracked file that Git doesn't ignore counts
 as a change. Edits to existing untracked files count, too.
 
-If the agent ends its report with a `NO_CHANGES_MADE` line, as the fix prompt
-asks, `fix` and `analyze --fix` leave the job open, even if HEAD moved during
-the run. They leave any uncommitted edits in place. If a backup agent takes
-over after the first one left a commit or edits, `fix` ignores the line and
-checks for changes as usual. `fix` still closes a review when the agent reports
-only that every finding is below `--min-severity`.
+The fix prompt tells an agent that changed nothing to end its report with
+`NO_CHANGES_MADE`. `fix` and `analyze --fix` then leave the job open, even if
+HEAD moved or files changed during the run, and don't commit those edits. If a
+backup agent takes over after the first one left a commit or edits, `fix`
+ignores the marker and checks for changes as usual.
 
 With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including

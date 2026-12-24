@@ -165,7 +165,7 @@ const SeverityThresholdMarker = "SEVERITY_THRESHOLD_MET"
 
 const (
 	NoChangesMarker      = "NO_CHANGES_MADE"
-	NoChangesInstruction = "If you edited no files and made no commit, end your report with a line containing only " + NoChangesMarker + ". If a severity filter tells you to output a marker, output only that marker.\n"
+	NoChangesInstruction = "If you edited no files and made no commit, end your report with " + NoChangesMarker + " on its own line. If a severity filter tells you to output a marker, output only that marker instead.\n"
 )
 
 // ReportsNoChanges recognizes a final no-change line or a standalone severity verdict.

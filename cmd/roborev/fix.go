@@ -439,7 +439,7 @@ type fixJobResult struct {
 }
 
 func otherCommitMessage(sha string) string {
-	return fmt.Sprintf("HEAD moved to %s during the run, but the agent reported no changes, so that commit wasn't counted as the fix.", gitrepo.ShortSHA(sha))
+	return fmt.Sprintf("HEAD moved to %s during the run, but that commit wasn't counted as the fix.", gitrepo.ShortSHA(sha))
 }
 
 // detectNewCommit checks whether HEAD has moved past headBefore.
