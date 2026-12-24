@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
@@ -25,14 +27,14 @@ func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 	s.notify = func() { notifications++ }
 	now := time.Now().UTC()
 	job := PulledJob{
-		UUID: testUUID("batch-first"), RepoIdentity: "https://example.com/batch.git",
+		UUID: storagetest.TestUUID("batch-first"), RepoIdentity: "https://example.com/batch.git",
 		CommitSHA: "abc123", CommitTimestamp: now, GitRef: "first", Agent: "test",
 		JobType: storage.JobTypeReview, Status: "done", EnqueuedAt: now, UpdatedAt: now,
-		SourceMachineID: testUUID("peer"),
+		SourceMachineID: storagetest.TestUUID("peer"),
 	}
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
 	second := job
-	second.UUID = testUUID("batch-second")
+	second.UUID = storagetest.TestUUID("batch-second")
 	require.NoError(t, worker.pullJob(t.Context(), s, second))
 	assert.Zero(t, notifications)
 	var count int
@@ -47,12 +49,12 @@ func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 
 	_, err = h.db.ExecContext(t.Context(), `CREATE TRIGGER fail_pull BEFORE INSERT ON review_jobs WHEN NEW.git_ref = 'fail' BEGIN SELECT RAISE(ABORT, 'injected row failure'); END`)
 	require.NoError(t, err)
-	job.UUID = testUUID("rollback-first")
+	job.UUID = storagetest.TestUUID("rollback-first")
 	job.RepoIdentity = "https://example.com/rollback.git"
 	job.CommitSHA = "def456"
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
 	second = job
-	second.UUID = testUUID("rollback-second")
+	second.UUID = storagetest.TestUUID("rollback-second")
 	second.GitRef = "fail"
 	require.ErrorContains(t, worker.pullJob(t.Context(), s, second), "injected row failure")
 	assert.Equal(t, 1, notifications)
@@ -113,7 +115,7 @@ func TestPullSessionRollbackReleasesLocks(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, s.commit(ctx), context.Canceled)
 	require.NoError(t, UpsertPulledJob(h.db, PulledJob{
-		UUID: testUUID("after-cancel"), GitRef: "main", Agent: "test", JobType: storage.JobTypeReview,
+		UUID: storagetest.TestUUID("after-cancel"), GitRef: "main", Agent: "test", JobType: storage.JobTypeReview,
 		Status: "done", EnqueuedAt: time.Now(), UpdatedAt: time.Now(),
 	}, h.repo.ID, nil))
 	require.NoError(t, s.begin(t.Context(), true))
@@ -127,7 +129,7 @@ func TestPullSessionRollbackReleasesLocks(t *testing.T) {
 	}
 	// Closing an abandoned session also releases the writer and attempt lock.
 	require.NoError(t, UpsertPulledJob(h.db, PulledJob{
-		UUID: testUUID("after-close"), GitRef: "main", Agent: "test", JobType: storage.JobTypeReview,
+		UUID: storagetest.TestUUID("after-close"), GitRef: "main", Agent: "test", JobType: storage.JobTypeReview,
 		Status: "done", EnqueuedAt: time.Now(), UpdatedAt: time.Now(),
 	}, h.repo.ID, nil))
 }
@@ -136,7 +138,7 @@ func TestPullSessionCancelsAttemptOnlyAfterCommit(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
 	h.createPendingJob("active-pull")
-	job := claimJob(t, h.db, "worker")
+	job := storagetest.ClaimJob(t, h.db, "worker")
 	require.NotNil(t, job)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -183,7 +185,7 @@ func TestPullSessionClosesStatementsBeforeDiscard(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []string{"begin", "close"} {
 		t.Run(failure, func(t *testing.T) {
-			db := openTestDB(t)
+			db := testutil.OpenTestDB(t)
 			s, err := newPullSession(t.Context(), db)
 			require.NoError(t, err)
 			require.NoError(t, s.begin(t.Context(), true))
@@ -207,7 +209,7 @@ func TestPullSessionClosesStatementsBeforeDiscard(t *testing.T) {
 
 func TestPullSessionKeepsCommitEffectsAfterCancellation(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	var path string
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path))
 	ctx, cancel := context.WithCancel(t.Context())
@@ -243,10 +245,10 @@ func TestPullJobKeepsExistingRepositoryAndCommit(t *testing.T) {
 	s := newNotifyingPullSession(t, worker)
 	now := time.Now().UTC().Truncate(time.Second)
 	job := PulledJob{
-		UUID: testUUID("remote-identity-old-job"), RepoIdentity: "https://example.com/team/project.git", RepoIdentitySource: "remote",
+		UUID: storagetest.TestUUID("remote-identity-old-job"), RepoIdentity: "https://example.com/team/project.git", RepoIdentitySource: "remote",
 		CommitSHA: "abc123", CommitTimestamp: now, GitRef: "main", Agent: "test",
 		JobType: storage.JobTypeReview, Status: "done", EnqueuedAt: now, UpdatedAt: now,
-		SourceMachineID: testUUID("remote-identity-peer"),
+		SourceMachineID: storagetest.TestUUID("remote-identity-peer"),
 	}
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
 	var oldRepo, oldCommit int64
@@ -267,7 +269,7 @@ func TestPullJobKeepsExistingRepositoryAndCommit(t *testing.T) {
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))
 	assert.Equal(t, oldCommit, commitID)
 	assert.Equal(t, oldRepo, repoID)
-	job.UUID = testUUID("remote-identity-new-job")
+	job.UUID = storagetest.TestUUID("remote-identity-new-job")
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))
 	assert.Equal(t, checkout.ID, repoID)
@@ -289,14 +291,14 @@ func TestPullReviewSharedAcrossCheckouts(t *testing.T) {
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	job := PulledJob{
-		UUID: testUUID("ssh-job"), RepoIdentity: ssh, RepoIdentitySource: "remote",
+		UUID: storagetest.TestUUID("ssh-job"), RepoIdentity: ssh, RepoIdentitySource: "remote",
 		CommitSHA: "abc123", CommitTimestamp: now, GitRef: "abc123", Agent: "test",
 		JobType: storage.JobTypeReview, Status: "done", EnqueuedAt: now, UpdatedAt: now,
-		SourceMachineID: testUUID("ssh-peer"),
+		SourceMachineID: storagetest.TestUUID("ssh-peer"),
 	}
 	require.NoError(t, worker.pullJob(ctx, s, job))
 	require.NoError(t, worker.pullReview(ctx, s, PulledReview{
-		UUID: testUUID("ssh-review"), JobUUID: job.UUID, Agent: job.Agent, StructuredOutput: reviewFixtureJSON("shared review"),
+		UUID: storagetest.TestUUID("ssh-review"), JobUUID: job.UUID, Agent: job.Agent, StructuredOutput: testutil.ReviewFixtureJSON("shared review"),
 		JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID, UpdatedByMachineID: job.SourceMachineID,
 		CreatedAt: now, UpdatedAt: now,
 	}))
@@ -310,7 +312,7 @@ func TestPullReviewSharedAcrossCheckouts(t *testing.T) {
 		require.NoError(t, err)
 		review, err := h.db.ReviewByRef(ctx, job.GitRef, scope)
 		require.NoError(t, err)
-		assert.Equal(t, new(testUUID("ssh-review")), review.UUID)
+		assert.Equal(t, new(storagetest.TestUUID("ssh-review")), review.UUID)
 		_, duplicate, err := h.db.EnqueuePostCommitJob(ctx, storage.EnqueueOpts{RepoID: id, GitRef: job.GitRef, JobType: storage.JobTypeReview, Agent: "test"})
 		require.NoError(t, err)
 		assert.True(t, duplicate)
@@ -324,7 +326,7 @@ func TestPullReviewSharedAcrossCheckouts(t *testing.T) {
 
 func TestPlaceholderIdentitySource(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	const ssh = "git@example.com:team/project.git"
 	placeholder, err := GetOrCreateRepoByIdentity(db, ssh, "")
 	require.NoError(t, err)
@@ -368,14 +370,14 @@ func TestPullKeepsConflictingPlaceholderSourcesSeparate(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Second)
 			for _, source := range sources {
 				job := PulledJob{
-					UUID: testUUID(source + "-job"), RepoIdentity: identity, RepoIdentitySource: source,
+					UUID: storagetest.TestUUID(source + "-job"), RepoIdentity: identity, RepoIdentitySource: source,
 					GitRef: "abc123", Agent: "test", JobType: storage.JobTypeReview, Status: "done",
-					EnqueuedAt: now, UpdatedAt: now, SourceMachineID: testUUID(source + "-peer"),
+					EnqueuedAt: now, UpdatedAt: now, SourceMachineID: storagetest.TestUUID(source + "-peer"),
 				}
 				require.NoError(t, worker.pullJob(ctx, s, job))
 				require.NoError(t, worker.pullReview(ctx, s, PulledReview{
-					UUID: testUUID(source + "-review"), JobUUID: job.UUID, Agent: job.Agent,
-					StructuredOutput: reviewFixtureJSON(source), CreatedAt: now, UpdatedAt: now,
+					UUID: storagetest.TestUUID(source + "-review"), JobUUID: job.UUID, Agent: job.Agent,
+					StructuredOutput: testutil.ReviewFixtureJSON(source), CreatedAt: now, UpdatedAt: now,
 					JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID, UpdatedByMachineID: job.SourceMachineID,
 				}))
 			}
@@ -396,7 +398,7 @@ func TestPullKeepsConflictingPlaceholderSourcesSeparate(t *testing.T) {
 				assert.ElementsMatch(t, []int64{owner, clone.ID}, ids)
 				review, err := h.db.ReviewByRef(ctx, "abc123", ids)
 				require.NoError(t, err)
-				assert.Equal(t, new(testUUID(source+"-review")), review.UUID)
+				assert.Equal(t, new(storagetest.TestUUID(source+"-review")), review.UUID)
 				next, err := GetOrCreateRepoByIdentity(h.db, identity, source)
 				require.NoError(t, err)
 				assert.Equal(t, clone.ID, next)

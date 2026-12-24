@@ -13,6 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func importedAttemptNodes(t *testing.T) (*integrationEnv, testNode, testNode, int64, int64) {
@@ -42,16 +45,16 @@ func startImportedAttempt(t *testing.T, node testNode, id int64, prompt string) 
 
 func TestIntegrationSyncedRetryCost(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	_, a, b, sourceID, _ := importedAttemptNodes(t)
-	seedCost(t, a.DB, sourceID, `{"has_cost":true,"cost_usd":2}`)
+	storagetest.SeedCost(t, a.DB, sourceID, `{"has_cost":true,"cost_usd":2}`)
 	startImportedAttempt(t, a, sourceID, "retry")
-	require.NoError(t, completeReviewFixture(a.DB, sourceID, "test", "retry", "Retried review."))
-	seedCost(t, a.DB, sourceID, `{"has_cost":true,"cost_usd":1}`)
+	require.NoError(t, testutil.CompleteReviewFixture(a.DB, sourceID, "test", "retry", "Retried review."))
+	storagetest.SeedCost(t, a.DB, sourceID, `{"has_cost":true,"cost_usd":1}`)
 	_, err := a.Worker.SyncNow()
 	require.NoError(t, err)
 	_, err = b.Worker.SyncNow()
 	require.NoError(t, err)
 	for _, node := range []testNode{a, b} {
-		cost, err := node.DB.GetCostAggregate(storage.CostOptions{})
+		cost, err := storage.GetCostAggregate(node.DB, storage.CostOptions{})
 		require.NoError(t, err)
 		assert.Equal(t, storage.CostAggregate{TotalUSD: 1, JobsTotal: 1}, cost)
 	}
@@ -130,17 +133,17 @@ func TestIntegrationOlderAttemptFinishesLast(t *testing.T) { //nolint:parallelte
 	env, a, b, sourceID, importedID := importedAttemptNodes(t)
 	startImportedAttempt(t, a, sourceID, "obsolete overlapping attempt")
 	startImportedAttempt(t, b, importedID, "current attempt prompt")
-	require.NoError(t, completeReviewFixture(b.DB, importedID, "test", "current attempt prompt", "Current review."))
+	require.NoError(t, testutil.CompleteReviewFixture(b.DB, importedID, "test", "current attempt prompt", "Current review."))
 	_, err := b.Worker.SyncNow()
 	require.NoError(t, err)
 	// The earlier executor finishes and uploads after the newer attempt.
-	require.NoError(t, completeReviewFixture(a.DB, sourceID, "test", "obsolete overlapping attempt", "Obsolete review."))
+	require.NoError(t, testutil.CompleteReviewFixture(a.DB, sourceID, "test", "obsolete overlapping attempt", "Obsolete review."))
 	_, err = a.Worker.SyncNow()
 	require.NoError(t, err)
 	_, err = b.Worker.SyncNow()
 	require.NoError(t, err)
 	c := env.setupNode("observer", "attempt-repository", "1h")
-	jobs, err := c.DB.ListJobs("", "", 10, 0)
+	jobs, err := listing.ListJobs(c.DB, "", "", 10, 0)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, "current attempt prompt", jobs[0].Prompt)
@@ -152,7 +155,7 @@ func TestIntegrationOlderAttemptFinishesLast(t *testing.T) { //nolint:parallelte
 func TestIntegrationReviewWaitsForProducingAttempt(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	_, a, b, sourceID, importedID := importedAttemptNodes(t)
 	startImportedAttempt(t, b, importedID, "current prompt")
-	require.NoError(t, completeReviewFixture(b.DB, importedID, "test", "current prompt", "Current review."))
+	require.NoError(t, testutil.CompleteReviewFixture(b.DB, importedID, "test", "current prompt", "Current review."))
 	_, err := b.Worker.SyncNow()
 	require.NoError(t, err)
 	// Skip the job phase to model a newer attempt arriving between this
@@ -203,7 +206,7 @@ func TestIntegrationConcurrentRerunsWithTiedTimes(t *testing.T) { //nolint:paral
 				require.NoError(t, node.DB.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&id))
 				label := []string{"Winning result.", "Losing result."}[i]
 				startImportedAttempt(t, node, id, label)
-				require.NoError(t, node.DB.CompleteJobResult(id, "test", storage.ReviewCompletion{StructuredOutput: reviewFixtureJSON(label)}))
+				require.NoError(t, node.DB.CompleteJobResult(id, "test", storage.ReviewCompletion{StructuredOutput: testutil.ReviewFixtureJSON(label)}))
 				current, err := node.DB.GetJobByID(id)
 				require.NoError(t, err)
 				attempts = append(attempts, current.EnqueuedAt)
@@ -260,7 +263,7 @@ func TestIntegrationPendingReviewEditSurvivesAttemptRepair(t *testing.T) { //nol
 			if conversion {
 				var archiveID int64
 				require.NoError(t, b.DB.QueryRowContext(t.Context(), `SELECT archive_id FROM legacy_reviews WHERE uuid = ?`, originalReview.UUID).Scan(&archiveID))
-				require.NoError(t, b.DB.ResolveLegacyReview(archiveID, reviewFixtureJSON("Converted review.")))
+				require.NoError(t, b.DB.ResolveLegacyReview(archiveID, testutil.ReviewFixtureJSON("Converted review.")))
 			} else {
 				require.NoError(t, b.DB.MarkReviewClosedByJobID(importedID, true))
 			}
@@ -344,7 +347,7 @@ func TestIntegrationRejectedReviewUploadIsNotAcknowledged(t *testing.T) { //noli
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
 	startImportedAttempt(t, b, importedID, "new attempt")
-	require.NoError(t, completeReviewFixture(b.DB, importedID, "test", "new attempt", "New review."))
+	require.NoError(t, testutil.CompleteReviewFixture(b.DB, importedID, "test", "new attempt", "New review."))
 	producer, err := b.DB.GetMachineID()
 	require.NoError(t, err)
 	jobs, err := GetJobsToSync(b.DB, producer, 10)
@@ -425,7 +428,7 @@ func TestIntegrationReviewEditAfterPushSurvivesRepairPull(t *testing.T) { //noli
 			if conversion {
 				var archiveID int64
 				require.NoError(t, b.DB.QueryRowContext(t.Context(), `SELECT archive_id FROM legacy_reviews WHERE uuid = ?`, review.UUID).Scan(&archiveID))
-				require.NoError(t, b.DB.ResolveLegacyReview(archiveID, reviewFixtureJSON("Converted review.")))
+				require.NoError(t, b.DB.ResolveLegacyReview(archiveID, testutil.ReviewFixtureJSON("Converted review.")))
 			} else {
 				require.NoError(t, b.DB.MarkReviewClosedByJobID(importedID, true))
 			}
@@ -473,7 +476,7 @@ func TestIntegrationReviewEditBeyondPushCapSurvivesRepairPull(t *testing.T) { //
 		_, err := a.Worker.SyncNow()
 		require.NoError(t, err)
 	}
-	jobs, err := b.DB.ListJobs("", "", 1000, 0)
+	jobs, err := listing.ListJobs(b.DB, "", "", 1000, 0)
 	require.NoError(t, err)
 	require.Len(t, jobs, 501)
 	for _, job := range jobs {
@@ -516,7 +519,7 @@ func TestIntegrationLegacyClosureMergesWithPeerConversion(t *testing.T) { //noli
 			var convertedID, closedJobID int64
 			require.NoError(t, converter.DB.QueryRowContext(t.Context(), `SELECT id FROM reviews WHERE uuid = ?`, review.UUID).Scan(&convertedID))
 			require.NoError(t, closer.DB.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&closedJobID))
-			require.NoError(t, converter.DB.MigrateReview(convertedID, reviewFixtureJSON(`{"schema_version":2,"summary":"Converted review.","verdict":"pass","findings":[]}`)))
+			require.NoError(t, converter.DB.MigrateReview(convertedID, testutil.ReviewFixtureJSON(`{"schema_version":2,"summary":"Converted review.","verdict":"pass","findings":[]}`)))
 			_, err = converter.DB.ExecContext(t.Context(), `UPDATE reviews SET reviewed_file_count = 3, excluded_file_count = 2 WHERE id = ?`, convertedID)
 			require.NoError(t, err)
 			_, err = converter.Worker.SyncNow()
@@ -597,12 +600,12 @@ func TestIntegrationSyncCursorKeepsReviewsBehindPendingJobs(t *testing.T) { //no
 	node := env.setupNode("producer", "cursor-repository", "1h")
 	jobs := createSyncJobs(t, node.DB, node.Repo.ID, 27)
 	lastJob := jobs[len(jobs)-1]
-	require.NoError(t, completeReviewFixture(node.DB, lastJob.ID, "test", "prompt", "output"))
+	require.NoError(t, testutil.CompleteReviewFixture(node.DB, lastJob.ID, "test", "prompt", "output"))
 	_, err := node.Worker.SyncNow()
 	require.NoError(t, err)
 	require.NoError(t, node.DB.CancelJob(jobs[0].ID))
 	for _, job := range jobs[1 : len(jobs)-1] {
-		require.NoError(t, completeReviewFixture(node.DB, job.ID, "test", "prompt", "output"))
+		require.NoError(t, testutil.CompleteReviewFixture(node.DB, job.ID, "test", "prompt", "output"))
 	}
 	require.NoError(t, node.DB.MarkReviewClosedByJobID(lastJob.ID, true))
 

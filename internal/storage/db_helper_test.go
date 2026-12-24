@@ -158,12 +158,6 @@ func backdateJobStartWithOffset(t *testing.T, db *DB, jobID int64, d time.Durati
 	require.NoError(t, err, "failed to backdate job with offset: %v")
 }
 
-func setJobBranch(t *testing.T, db *DB, jobID int64, branch string) {
-	t.Helper()
-	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET branch = ? WHERE id = ?`, branch, jobID)
-	require.NoError(t, err, "failed to set job branch: %v")
-}
-
 // setJobAgentInvoked marks a job as having actually invoked an agent, which is
 // what cost eligibility keys on. Cost-eligible test jobs must set it; no-agent
 // rows leave it unset. It writes the marker directly (like the other seed
@@ -251,4 +245,10 @@ func enqueueJobBeforeSessionCLIMigration(t *testing.T, db *DB, repoID, commitID 
 		ID: id, RepoID: repoID, CommitID: &commitID, GitRef: sha,
 		Agent: "codex", Status: JobStatusQueued, UUID: &jobUUID, SourceMachineID: &machineID,
 	}
+}
+
+func setJobBranch(t *testing.T, db *DB, jobID int64, branch string) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET branch = ? WHERE id = ?`, branch, jobID)
+	require.NoError(t, err, "failed to set job branch: %v")
 }

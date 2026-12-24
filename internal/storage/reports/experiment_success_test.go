@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 func successBar() *config.ExperimentSuccess {
@@ -30,7 +31,7 @@ func successAssignment(t *testing.T, bar *config.ExperimentSuccess, arm, subject
 
 func successReportFixture(t *testing.T, bar *config.ExperimentSuccess, n int, defaultCost, experimentalCost float64) (*storage.DB, int64) {
 	t.Helper()
-	db, repo := setupDBAndRepo(t, "success-report")
+	db, repo := storagetest.SetupDBAndRepo(t, "success-report")
 	for _, arm := range []string{"default", "experiment"} {
 		for i := range n {
 			subject := fmt.Sprintf("%s-%d", arm, i)

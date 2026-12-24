@@ -9,15 +9,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 func TestLegacySyncCannotReplaceConvertedReview(t *testing.T) {
 	t.Parallel()
 	env := setupJobEnv(t, t.TempDir(), "sync-head")
-	setStatus(t, env.db, env.job.ID, storage.JobStatusDone)
+	storagetest.SetStatus(t, env.db, env.job.ID, storage.JobStatusDone)
 	incoming := PulledReview{
 		JobEnqueuedAt: storedJobEnqueuedAt(t, env.db, env.job.ID), JobSourceMachineID: storedJobSourceMachineID(t, env.db, env.job.ID),
-		UUID: testUUID("legacy-sync-document"), JobUUID: *env.job.UUID, Agent: "test", CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		UUID: storagetest.TestUUID("legacy-sync-document"), JobUUID: *env.job.UUID, Agent: "test", CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		StructuredOutput: jsontext.Value(`{"schema_version":0,"legacy":{"markdown":"The write loses data.","recorded_verdict":null}}`),
 	}
 	require.NoError(t, UpsertPulledReview(env.db, incoming))

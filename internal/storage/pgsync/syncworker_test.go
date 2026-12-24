@@ -21,6 +21,8 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestSyncHealthCheckConnectionError(t *testing.T) {
@@ -327,7 +329,7 @@ func TestSyncHealthRecordsSyncLoopPingAfterFailedProbe(t *testing.T) {
 	var reachable atomic.Bool
 	reachable.Store(true)
 	pool, _, _ := newSyncHealthPool(t, &reachable)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.running, worker.pgPool = true, pool
 	worker.pgReachable = false
@@ -481,11 +483,11 @@ func TestSyncPullWritesNotifyAfterEachCommittedMutation(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	finished := now
 	job := PulledJob{
-		UUID: testUUID("search-wake-job"), RepoIdentity: "github.com/example/search-wake",
+		UUID: storagetest.TestUUID("search-wake-job"), RepoIdentity: "github.com/example/search-wake",
 		CommitSHA: "abc123", CommitAuthor: "Test", CommitSubject: "search wake",
 		CommitTimestamp: now, GitRef: "abc123", Agent: "test", Reasoning: "thorough",
 		JobType: storage.JobTypeReview, ReviewType: "code", Status: string(storage.JobStatusDone),
-		EnqueuedAt: now, FinishedAt: &finished, SourceMachineID: testUUID("search-wake-machine"),
+		EnqueuedAt: now, FinishedAt: &finished, SourceMachineID: storagetest.TestUUID("search-wake-machine"),
 		UpdatedAt: now,
 	}
 	require.NoError(t, worker.pullJob(t.Context(), session, job))
@@ -493,16 +495,16 @@ func TestSyncPullWritesNotifyAfterEachCommittedMutation(t *testing.T) {
 
 	review := PulledReview{
 		JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID,
-		UUID: testUUID("search-wake-review"), JobUUID: job.UUID, Agent: "test",
-		StructuredOutput:   reviewFixtureJSON("searchable finding"),
-		UpdatedByMachineID: testUUID("search-wake-review-machine"), CreatedAt: now, UpdatedAt: now,
+		UUID: storagetest.TestUUID("search-wake-review"), JobUUID: job.UUID, Agent: "test",
+		StructuredOutput:   testutil.ReviewFixtureJSON("searchable finding"),
+		UpdatedByMachineID: storagetest.TestUUID("search-wake-review-machine"), CreatedAt: now, UpdatedAt: now,
 	}
 	require.NoError(t, worker.pullReview(t.Context(), session, review))
 	assert.Equal(t, int64(2), notifications.Load())
 
 	response := PulledResponse{
-		UUID: testUUID("search-wake-response"), JobUUID: job.UUID,
-		Responder: "human", Response: "fixed", SourceMachineID: testUUID("search-wake-response-machine"),
+		UUID: storagetest.TestUUID("search-wake-response"), JobUUID: job.UUID,
+		Responder: "human", Response: "fixed", SourceMachineID: storagetest.TestUUID("search-wake-response-machine"),
 		CreatedAt: now,
 	}
 	require.NoError(t, worker.pullResponse(t.Context(), session, response))
@@ -524,32 +526,32 @@ func TestSyncPullWritesDoNotNotifyRejectedRolledBackOrOrphanRows(t *testing.T) {
 	worker.SetAfterPullWrite(func() { notifications.Add(1) })
 
 	now := time.Now().UTC()
-	missingJob := testUUID("missing-search-wake-job")
+	missingJob := storagetest.TestUUID("missing-search-wake-job")
 	require.NoError(t, worker.pullReview(t.Context(), session, PulledReview{
 		JobEnqueuedAt: now,
-		UUID:          testUUID("orphan-review"), JobUUID: missingJob, Agent: "test",
-		UpdatedByMachineID: testUUID("orphan-review-machine"), CreatedAt: now, UpdatedAt: now,
+		UUID:          storagetest.TestUUID("orphan-review"), JobUUID: missingJob, Agent: "test",
+		UpdatedByMachineID: storagetest.TestUUID("orphan-review-machine"), CreatedAt: now, UpdatedAt: now,
 	}))
 	require.NoError(t, worker.pullResponse(t.Context(), session, PulledResponse{
-		UUID: testUUID("orphan-response"), JobUUID: missingJob,
-		Responder: "human", Response: "orphan", SourceMachineID: testUUID("orphan-response-machine"),
+		UUID: storagetest.TestUUID("orphan-response"), JobUUID: missingJob,
+		Responder: "human", Response: "orphan", SourceMachineID: storagetest.TestUUID("orphan-response-machine"),
 		CreatedAt: now,
 	}))
 	assert.Zero(t, notifications.Load())
 
 	job := PulledJob{
-		UUID: testUUID("invalid-review-parent"), RepoIdentity: "github.com/example/no-notify",
+		UUID: storagetest.TestUUID("invalid-review-parent"), RepoIdentity: "github.com/example/no-notify",
 		GitRef: "main", Agent: "test", Reasoning: "thorough", JobType: storage.JobTypeReview,
 		ReviewType: "code", Status: string(storage.JobStatusDone), EnqueuedAt: now,
-		SourceMachineID: testUUID("invalid-review-parent-machine"), UpdatedAt: now,
+		SourceMachineID: storagetest.TestUUID("invalid-review-parent-machine"), UpdatedAt: now,
 	}
 	require.NoError(t, worker.pullJob(t.Context(), session, job))
 	before := notifications.Load()
 	err := worker.pullReview(t.Context(), session, PulledReview{
 		JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID,
-		UUID: testUUID("invalid-review"), JobUUID: job.UUID, Agent: "test",
+		UUID: storagetest.TestUUID("invalid-review"), JobUUID: job.UUID, Agent: "test",
 		StructuredOutput:   []byte(`{"schema_version":`),
-		UpdatedByMachineID: testUUID("invalid-review-machine"), CreatedAt: now, UpdatedAt: now,
+		UpdatedByMachineID: storagetest.TestUUID("invalid-review-machine"), CreatedAt: now, UpdatedAt: now,
 	})
 	require.Error(t, err)
 	assert.Equal(t, before, notifications.Load(), "failed review transaction must not notify")
@@ -576,17 +578,17 @@ func TestSyncPullReviewRollsBackIntermediateWriteWithoutNotification(t *testing.
 
 	now := time.Now().UTC().Truncate(time.Second)
 	job := PulledJob{
-		UUID: testUUID("rollback-review-parent"), RepoIdentity: "github.com/example/rollback-review",
+		UUID: storagetest.TestUUID("rollback-review-parent"), RepoIdentity: "github.com/example/rollback-review",
 		GitRef: "main", Agent: "test", Reasoning: "thorough", JobType: storage.JobTypeReview,
 		ReviewType: "code", Status: string(storage.JobStatusDone), EnqueuedAt: now,
-		SourceMachineID: testUUID("rollback-review-parent-machine"), UpdatedAt: now,
+		SourceMachineID: storagetest.TestUUID("rollback-review-parent-machine"), UpdatedAt: now,
 	}
 	require.NoError(t, worker.pullJob(t.Context(), session, job))
 	before := notifications.Load()
 
 	var jobID int64
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&jobID))
-	reviewUUID := testUUID("rollback-review")
+	reviewUUID := storagetest.TestUUID("rollback-review")
 	_, err := h.db.ExecContext(t.Context(), `
 		INSERT INTO legacy_reviews (
 			job_id, agent, output, created_at, closed, uuid, migration_error
@@ -605,8 +607,8 @@ func TestSyncPullReviewRollsBackIntermediateWriteWithoutNotification(t *testing.
 	err = worker.pullReview(t.Context(), session, PulledReview{
 		JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID,
 		UUID: reviewUUID, JobUUID: job.UUID, Agent: "test",
-		StructuredOutput:   reviewFixtureJSON("transaction should roll back"),
-		UpdatedByMachineID: testUUID("rollback-review-machine"), CreatedAt: now, UpdatedAt: now,
+		StructuredOutput:   testutil.ReviewFixtureJSON("transaction should roll back"),
+		UpdatedByMachineID: storagetest.TestUUID("rollback-review-machine"), CreatedAt: now, UpdatedAt: now,
 	})
 	require.ErrorContains(t, err, "injected late review transaction failure")
 	assert.Equal(t, before, notifications.Load(), "rolled-back review must not notify")

@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // MigrationTestEnv manages the environment for schema migration tests.
@@ -145,7 +147,7 @@ func createTestReview(t *testing.T, pool *pgxpool.Pool, opts TestReviewOpts) {
 	_, err := pool.Exec(t.Context(), `
 		INSERT INTO reviews (uuid, job_uuid, agent, prompt, output, closed, created_at, updated_at, updated_by_machine_id, structured_output, job_enqueued_at, job_source_machine_id)
 		VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8, $9, (SELECT enqueued_at FROM review_jobs WHERE uuid = $2), (SELECT source_machine_id FROM review_jobs WHERE uuid = $2))
-	`, opts.UUID, opts.JobUUID, opts.Agent, opts.Prompt, opts.Closed, opts.CreatedAt, opts.UpdatedAt, opts.UpdatedByMachineID, reviewFixtureJSON("No issues found."))
+	`, opts.UUID, opts.JobUUID, opts.Agent, opts.Prompt, opts.Closed, opts.CreatedAt, opts.UpdatedAt, opts.UpdatedByMachineID, testutil.ReviewFixtureJSON("No issues found."))
 	require.NoError(t, err, "Failed to create review %s", opts.UUID)
 }
 

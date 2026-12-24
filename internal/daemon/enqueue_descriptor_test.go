@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -286,7 +287,7 @@ func TestEnqueueExcludedCommitSkips(t *testing.T) {
 	assert.Contains(resp.Reason, "excluded pattern")
 
 	// A skipped enqueue must not create any job row.
-	jobs, err := db.ListJobs("", "", 100, 0)
+	jobs, err := listing.ListJobs(db, "", "", 100, 0)
 	require.NoError(t, err)
 	assert.Empty(jobs, "skipped enqueue must not create a job")
 }
@@ -338,7 +339,7 @@ func TestEnqueuePostCommitDuplicateSkips(t *testing.T) {
 			assert.True(t, skipped.Skipped)
 			assert.Contains(t, skipped.Reason, "matching post-commit job")
 
-			jobs, err := db.ListJobs("", "", 100, 0)
+			jobs, err := listing.ListJobs(db, "", "", 100, 0)
 			require.NoError(t, err)
 			assert.Len(t, jobs, tc.wantJobs)
 			assert.Empty(t, eventCh, "duplicate enqueue must not broadcast an event")
@@ -359,7 +360,7 @@ func TestEnqueuePostCommitDoesNotSuppressExplicitReview(t *testing.T) {
 
 	body.Source = ""
 	require.Equal(t, http.StatusCreated, enqueueRaw(t, server, body).Code)
-	jobs, err := db.ListJobs("", "", 100, 0)
+	jobs, err := listing.ListJobs(db, "", "", 100, 0)
 	require.NoError(t, err)
 	assert.Len(t, jobs, 2)
 }
@@ -426,7 +427,7 @@ func TestEnqueuePostCommitConcurrentRequestsCreateOneJob(t *testing.T) {
 	assert.Equal(t, requestCount-1, skipped)
 	assert.Zero(t, unexpected)
 
-	jobs, err := db.ListJobs("", "", 100, 0)
+	jobs, err := listing.ListJobs(db, "", "", 100, 0)
 	require.NoError(t, err)
 	assert.Len(t, jobs, 1)
 }

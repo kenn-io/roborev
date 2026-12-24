@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -494,7 +495,7 @@ func TestListHints(t *testing.T) {
 					return
 				}
 				call := calls.Add(1)
-				jobs, stats := []storage.ReviewJob{}, storage.JobStats{Total: new(0), RepoCount: new(0)}
+				jobs, stats := []storage.ReviewJob{}, listing.JobStats{Total: new(0), RepoCount: new(0)}
 				if call == 2 {
 					q := r.URL.Query()
 					assert.Equal(t, "true", q.Get("omit_prompt"))
@@ -515,7 +516,7 @@ func TestListHints(t *testing.T) {
 				}
 				hasMore := r.URL.Query().Get("limit") == "1" && tc.probe != "empty"
 				if hasMore {
-					jobs, stats = []storage.ReviewJob{{ID: 1, RepoPath: "/repos/a"}}, storage.JobStats{Total: new(3), RepoCount: new(2)}
+					jobs, stats = []storage.ReviewJob{{ID: 1, RepoPath: "/repos/a"}}, listing.JobStats{Total: new(3), RepoCount: new(2)}
 				}
 				if tc.probe == "singular" {
 					stats.RepoCount = new(1)

@@ -1,12 +1,12 @@
-package pgsync
+package storagetest
 
 import (
 	"fmt"
 	"strings"
 )
 
-// sortDoc is a stored review document with findings of the given severities.
-func sortDoc(severities ...string) string {
+// SortDoc is a stored review document with findings of the given severities.
+func SortDoc(severities ...string) string {
 	findings := make([]string, len(severities))
 	for i, severity := range severities {
 		findings[i] = fmt.Sprintf(`{"severity":%q,"problem":"p","fix":"f","location":null}`, severity)

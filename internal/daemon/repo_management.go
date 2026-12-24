@@ -11,13 +11,14 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 type GetRepoInput struct {
 	Identifier string `query:"identifier" required:"true" doc:"Repository path or display name"`
 	ByPath     bool   `query:"by_path" doc:"Identifier was resolved to a filesystem path by the client"`
 }
-type GetRepoOutput struct{ Body *storage.RepoStats }
+type GetRepoOutput struct{ Body *listing.RepoStats }
 
 type RenameRepoInput struct {
 	Body struct {
@@ -96,7 +97,7 @@ func (s *Server) humaGetRepo(_ context.Context, input *GetRepoInput) (*GetRepoOu
 		}
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("find repository: %v", err))
 	}
-	stats, err := s.db.GetRepoStats(repo.ID)
+	stats, err := listing.GetRepoStats(s.db, repo.ID)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("get stats: %v", err))
 	}

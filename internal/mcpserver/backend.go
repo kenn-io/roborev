@@ -10,6 +10,7 @@ import (
 	"uuid"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 // Backend is the roborev data boundary used by MCP tools. The
@@ -21,8 +22,8 @@ type Backend interface {
 	Snooze(context.Context, SnoozeInput) (SnoozeOutput, error)
 	CompleteFix(context.Context, uuid.UUID) error
 	Status(context.Context) (*storage.DaemonStatus, error)
-	ListRepos(context.Context, ReposQuery) ([]storage.RepoWithCount, error)
-	ListBranches(ctx context.Context, repoPath string) ([]storage.BranchWithCount, error)
+	ListRepos(context.Context, ReposQuery) ([]listing.RepoWithCount, error)
+	ListBranches(ctx context.Context, repoPath string) ([]listing.BranchWithCount, error)
 	ListJobs(context.Context, JobsQuery) (JobsPage, error)
 	GetReview(context.Context, ReviewRef) (*storage.Review, error)
 	ListComments(context.Context, CommentRef) ([]storage.Response, error)

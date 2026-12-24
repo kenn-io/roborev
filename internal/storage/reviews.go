@@ -30,13 +30,13 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 	var r Review
 	var reviewFields reviewScanFields
 	var job ReviewJob
-	var jobFields reviewJobScanFields
+	var jobFields ReviewJobScanFields
 	reviewDestinations := reviewScanDestinations(&r, &reviewFields)
 	jobDestinations := jobScanDestinations(&job, &jobFields)
-	diffContentExpr := findingCountsDiffContentExpr(includeFindingCounts)
+	diffContentExpr := FindingCountsDiffContentExpr(includeFindingCounts)
 	err := db.QueryRow(`
 		SELECT `+reviewSelectColumns+`,
-		       `+resultJobSelectColumns(jobTextColumns{Prompt: "NULL", Diff: diffContentExpr, Patch: "NULL"})+`
+		       `+ResultJobSelectColumns(JobTextColumns{Prompt: "NULL", Diff: diffContentExpr, Patch: "NULL"})+`
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
 		JOIN repos r ON r.id = j.repo_id
@@ -58,11 +58,11 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 	if err := applyReviewScan(&r, reviewFields); err != nil {
 		return nil, err
 	}
-	applyReviewJobScan(&job, jobFields)
+	ApplyReviewJobScan(&job, jobFields)
 	if err := db.attachExperimentAssignments(&job); err != nil {
 		return nil, err
 	}
-	applyJobVerdict(&job, reviewFields.VerdictBool, r.Output, r.Output != "")
+	ApplyJobVerdict(&job, reviewFields.VerdictBool, r.Output, r.Output != "")
 	if includeFindingCounts {
 		applyJobFindingCounts(&job, reviewFields.StructuredOutput)
 	}
@@ -447,11 +447,11 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 	jobs := make([]ReviewJob, 0, len(jobIDs))
 	for rows.Next() {
 		var j ReviewJob
-		var fields reviewJobScanFields
+		var fields ReviewJobScanFields
 		if err := rows.Scan(jobScanDestinations(&j, &fields)...); err != nil {
 			return nil, fmt.Errorf("scan job: %w", err)
 		}
-		applyReviewJobScan(&j, fields)
+		ApplyReviewJobScan(&j, fields)
 		jobs = append(jobs, j)
 	}
 	if err := rows.Err(); err != nil {
@@ -460,7 +460,7 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("close jobs: %w", err)
 	}
-	if err := db.attachExperimentAssignmentsToJobs(jobs); err != nil {
+	if err := db.AttachExperimentAssignmentsToJobs(jobs); err != nil {
 		return nil, fmt.Errorf("attach experiment assignments: %w", err)
 	}
 	result := make(map[int64]JobWithReview, len(jobs))
@@ -489,7 +489,7 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 
 		if entry, ok := result[r.JobID]; ok {
 			entry.Review = &r
-			applyJobVerdict(&entry.Job, fields.VerdictBool, r.Output, r.Output != "")
+			ApplyJobVerdict(&entry.Job, fields.VerdictBool, r.Output, r.Output != "")
 			result[r.JobID] = entry
 		}
 	}

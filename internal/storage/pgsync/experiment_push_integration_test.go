@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 type assignmentPushFixture struct {
@@ -111,7 +112,7 @@ func TestIntegration_ExperimentAssignmentsRejectTwoExperimentsPerUnit(t *testing
 
 	t.Run("one batch", func(t *testing.T) {
 		a := first
-		a.ReviewUnitUUID = testUUID("two-experiments")
+		a.ReviewUnitUUID = storagetest.TestUUID("two-experiments")
 		b := a
 		b.ExperimentID = "other-v1"
 		stored, err := f.env.Pool.UpsertExperimentAssignments(t.Context(), []storage.SyncableExperimentAssignment{a, b})
@@ -121,7 +122,7 @@ func TestIntegration_ExperimentAssignmentsRejectTwoExperimentsPerUnit(t *testing
 	t.Run("concurrent pushes", func(t *testing.T) {
 		ctx := t.Context()
 		a := first
-		a.ReviewUnitUUID = testUUID("concurrent-experiments")
+		a.ReviewUnitUUID = storagetest.TestUUID("concurrent-experiments")
 		b := a
 		b.ExperimentID = "other-v1"
 		tx, err := f.env.Pool.pool.Begin(ctx)

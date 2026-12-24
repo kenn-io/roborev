@@ -33,45 +33,8 @@ type CIBranchReview struct {
 	FinalDescription string
 }
 
-func migrateCIBranchReviews(ctx context.Context, db *DB) error {
-	for _, statement := range []string{
-		`CREATE TABLE IF NOT EXISTS ci_branch_cursors (
-  github_repo TEXT PRIMARY KEY,
-  branch TEXT NOT NULL,
-  head_sha TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-)`,
-		`CREATE TABLE IF NOT EXISTS ci_branch_reviews (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  github_repo TEXT NOT NULL,
-  branch TEXT NOT NULL,
-  sha TEXT NOT NULL,
-  panel_run_uuid TEXT,
-  synthesis_job_id INTEGER,
-  final_state TEXT NOT NULL DEFAULT '',
-  final_description TEXT NOT NULL DEFAULT '',
-  status_claimed_at TEXT,
-  status_sent_at TEXT,
-  created_at TEXT NOT NULL,
-  UNIQUE(github_repo, sha)
-)`,
-		`CREATE INDEX IF NOT EXISTS idx_ci_branch_reviews_synthesis ON ci_branch_reviews(synthesis_job_id)`,
-		// Every synthesis job that ever reviewed a commit, so an explicit rerun
-		// of an earlier run still finds its commit after a newer rerun.
-		`CREATE TABLE IF NOT EXISTS ci_branch_review_runs (
-  synthesis_job_id INTEGER PRIMARY KEY,
-  review_id INTEGER NOT NULL REFERENCES ci_branch_reviews(id)
-)`,
-	} {
-		if _, err := db.ExecContext(ctx, statement); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // GetCIBranchCursor returns nil when the repository has no cursor yet.
-func (db *DB) GetCIBranchCursor(ctx context.Context, githubRepo string) (*CIBranchCursor, error) {
+func GetCIBranchCursor(ctx context.Context, db *DB, githubRepo string) (*CIBranchCursor, error) {
 	cursor := CIBranchCursor{GithubRepo: githubRepo}
 	err := db.QueryRowContext(ctx, `SELECT branch, head_sha FROM ci_branch_cursors WHERE github_repo = ?`,
 		githubRepo).Scan(&cursor.Branch, &cursor.HeadSHA)
@@ -87,13 +50,13 @@ func (db *DB) GetCIBranchCursor(ctx context.Context, githubRepo string) (*CIBran
 // SetCIBranchCursor records that every commit up to headSHA is accounted for,
 // without reviewing anything. The poller uses it for the starting point, after
 // a history rewrite, and for commits that reviews are configured to skip.
-func (db *DB) SetCIBranchCursor(ctx context.Context, githubRepo, branch, headSHA string) error {
+func SetCIBranchCursor(ctx context.Context, db *DB, githubRepo, branch, headSHA string) error {
 	return setCIBranchCursor(ctx, db, githubRepo, branch, headSHA, time.Now())
 }
 
 // DeleteCIBranchCursor forgets a repository's review position, so the next
 // enabled poll starts from the branch head again.
-func (db *DB) DeleteCIBranchCursor(ctx context.Context, githubRepo string) error {
+func DeleteCIBranchCursor(ctx context.Context, db *DB, githubRepo string) error {
 	_, err := db.ExecContext(ctx, `DELETE FROM ci_branch_cursors WHERE github_repo = ?`, githubRepo)
 	return err
 }
@@ -101,7 +64,7 @@ func (db *DB) DeleteCIBranchCursor(ctx context.Context, githubRepo string) error
 // DeleteCIBranchCursorsExcept forgets the review position of every repository
 // not in polled, so a repository that returns to the poller starts from its
 // branch head instead of reviewing what landed while it was not polled.
-func (db *DB) DeleteCIBranchCursorsExcept(ctx context.Context, polled []string) error {
+func DeleteCIBranchCursorsExcept(ctx context.Context, db *DB, polled []string) error {
 	rows, err := db.QueryContext(ctx, `SELECT github_repo FROM ci_branch_cursors`)
 	if err != nil {
 		return err
@@ -121,7 +84,7 @@ func (db *DB) DeleteCIBranchCursorsExcept(ctx context.Context, polled []string) 
 		return err
 	}
 	for _, repo := range dropped {
-		if err := db.DeleteCIBranchCursor(ctx, repo); err != nil {
+		if err := DeleteCIBranchCursor(ctx, db, repo); err != nil {
 			return err
 		}
 	}
@@ -141,7 +104,7 @@ func setCIBranchCursor(ctx context.Context, exec execer, githubRepo, branch, hea
 // advances the repository cursor to that commit in the same transaction, so a
 // crash cannot review a commit twice or skip it. created is false when the
 // commit already has a review; the cursor still advances.
-func (db *DB) CreateCIBranchReviewRun(ctx context.Context, githubRepo, branch, sha string,
+func CreateCIBranchReviewRun(ctx context.Context, db *DB, githubRepo, branch, sha string,
 	members []EnqueueOpts, synthesis EnqueueOpts,
 ) (bool, *ReviewJob, error) {
 	machineID, _ := db.GetMachineID() // writes on a pooled conn; must precede BEGIN
@@ -215,7 +178,7 @@ func (db *DB) CreateCIBranchReviewRun(ctx context.Context, githubRepo, branch, s
 // RecordCIBranchCommitOutcome accounts for a landed commit that cannot be
 // reviewed, such as one whose review configuration is invalid. The commit
 // receives its final status and the cursor moves past it.
-func (db *DB) RecordCIBranchCommitOutcome(ctx context.Context, githubRepo, branch, sha, state, description string) error {
+func RecordCIBranchCommitOutcome(ctx context.Context, db *DB, githubRepo, branch, sha, state, description string) error {
 	now := time.Now()
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -269,7 +232,7 @@ func scanCIBranchReview(row interface{ Scan(...any) error }) (CIBranchReview, er
 
 // GetCIBranchReviewBySynthesisJobID returns sql.ErrNoRows for jobs that do not
 // review a landed default-branch commit.
-func (db *DB) GetCIBranchReviewBySynthesisJobID(ctx context.Context, jobID int64) (*CIBranchReview, error) {
+func GetCIBranchReviewBySynthesisJobID(ctx context.Context, db *DB, jobID int64) (*CIBranchReview, error) {
 	review, err := scanCIBranchReview(db.QueryRowContext(ctx, `SELECT `+ciBranchReviewColumns+`
 		FROM ci_branch_reviews WHERE synthesis_job_id = ?`, jobID))
 	if err != nil {
@@ -279,7 +242,7 @@ func (db *DB) GetCIBranchReviewBySynthesisJobID(ctx context.Context, jobID int64
 }
 
 // GetCIBranchReview returns sql.ErrNoRows when the commit has no review row.
-func (db *DB) GetCIBranchReview(ctx context.Context, githubRepo, sha string) (*CIBranchReview, error) {
+func GetCIBranchReview(ctx context.Context, db *DB, githubRepo, sha string) (*CIBranchReview, error) {
 	review, err := scanCIBranchReview(db.QueryRowContext(ctx, `SELECT `+ciBranchReviewColumns+`
 		FROM ci_branch_reviews WHERE github_repo = ? AND sha = ?`, githubRepo, sha))
 	if err != nil {
@@ -291,7 +254,7 @@ func (db *DB) GetCIBranchReview(ctx context.Context, githubRepo, sha string) (*C
 // SetCIBranchReviewFinalStatus records the result of review's run to publish
 // once. A later call for the same run leaves the first result unchanged, and
 // a run that a rerun has replaced records nothing.
-func (db *DB) SetCIBranchReviewFinalStatus(ctx context.Context, review CIBranchReview, state, description string) error {
+func SetCIBranchReviewFinalStatus(ctx context.Context, db *DB, review CIBranchReview, state, description string) error {
 	_, err := db.ExecContext(ctx, `UPDATE ci_branch_reviews SET final_state = ?, final_description = ?
 		WHERE id = ? AND synthesis_job_id IS ? AND final_state = ''`,
 		state, description, review.ID, nullableJobID(review.SynthesisJobID))
@@ -312,8 +275,8 @@ func nullableJobID(id *int64) sql.NullInt64 {
 // ListCIBranchReviewsAwaitingResult returns reviews whose synthesis job has
 // finished but whose result has not been recorded, for example because the
 // completion event was lost in a restart.
-func (db *DB) ListCIBranchReviewsAwaitingResult(ctx context.Context, githubRepo string) ([]CIBranchReview, error) {
-	return db.listCIBranchReviews(ctx, `SELECT b.id, b.github_repo, b.branch, b.sha, b.panel_run_uuid,
+func ListCIBranchReviewsAwaitingResult(ctx context.Context, db *DB, githubRepo string) ([]CIBranchReview, error) {
+	return listCIBranchReviews(ctx, db, `SELECT b.id, b.github_repo, b.branch, b.sha, b.panel_run_uuid,
 		b.synthesis_job_id, b.final_state, b.final_description
 		FROM ci_branch_reviews b JOIN review_jobs j ON j.id = b.synthesis_job_id
 		WHERE b.github_repo = ? AND b.final_state = '' AND j.status IN ('done', 'failed', 'canceled')
@@ -321,7 +284,7 @@ func (db *DB) ListCIBranchReviewsAwaitingResult(ctx context.Context, githubRepo 
 }
 
 // CIBranchReviewFinishedAt returns when the result became ready for delivery.
-func (db *DB) CIBranchReviewFinishedAt(ctx context.Context, review CIBranchReview) (time.Time, error) {
+func CIBranchReviewFinishedAt(ctx context.Context, db *DB, review CIBranchReview) (time.Time, error) {
 	var finished string
 	err := db.QueryRowContext(ctx, `SELECT COALESCE(j.finished_at, b.created_at) FROM ci_branch_reviews b LEFT JOIN review_jobs j ON j.id = b.synthesis_job_id WHERE b.id = ?`, review.ID).Scan(&finished)
 	if err != nil {
@@ -332,12 +295,12 @@ func (db *DB) CIBranchReviewFinishedAt(ctx context.Context, review CIBranchRevie
 
 // ListCIBranchReviewStatuses returns recorded results whose publication is
 // still open: neither published nor given up on.
-func (db *DB) ListCIBranchReviewStatuses(ctx context.Context, githubRepo string) ([]CIBranchReview, error) {
-	return db.listCIBranchReviews(ctx, `SELECT `+ciBranchReviewColumns+` FROM ci_branch_reviews
+func ListCIBranchReviewStatuses(ctx context.Context, db *DB, githubRepo string) ([]CIBranchReview, error) {
+	return listCIBranchReviews(ctx, db, `SELECT `+ciBranchReviewColumns+` FROM ci_branch_reviews
 		WHERE github_repo = ? AND final_state != '' AND status_sent_at IS NULL ORDER BY id`, githubRepo)
 }
 
-func (db *DB) listCIBranchReviews(ctx context.Context, query string, args ...any) ([]CIBranchReview, error) {
+func listCIBranchReviews(ctx context.Context, db *DB, query string, args ...any) ([]CIBranchReview, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -357,7 +320,7 @@ func (db *DB) listCIBranchReviews(ctx context.Context, query string, args ...any
 // ClaimCIBranchReviewStatus leases review's unpublished result to one
 // publisher. A crashed publisher's lease becomes claimable after staleWindow.
 // The claim fails when a rerun has replaced the run that produced the result.
-func (db *DB) ClaimCIBranchReviewStatus(ctx context.Context, review CIBranchReview, staleWindow time.Duration) (bool, error) {
+func ClaimCIBranchReviewStatus(ctx context.Context, db *DB, review CIBranchReview, staleWindow time.Duration) (bool, error) {
 	res, err := db.ExecContext(ctx, `UPDATE ci_branch_reviews SET status_claimed_at = datetime('now')
 		WHERE id = ? AND synthesis_job_id IS ? AND final_state != '' AND status_sent_at IS NULL
 		  AND (status_claimed_at IS NULL OR datetime(status_claimed_at) < datetime('now', ?))`,
@@ -375,7 +338,7 @@ func (db *DB) ClaimCIBranchReviewStatus(ctx context.Context, review CIBranchRevi
 // result stays listed for another attempt. It returns
 // ErrCIBranchReviewReplaced when a rerun took over the review after its lease
 // went stale, leaving the rerun's publication untouched.
-func (db *DB) FinishCIBranchReviewStatus(ctx context.Context, review CIBranchReview, settled bool) error {
+func FinishCIBranchReviewStatus(ctx context.Context, db *DB, review CIBranchReview, settled bool) error {
 	query := `UPDATE ci_branch_reviews SET status_claimed_at = NULL
 		WHERE id = ? AND synthesis_job_id IS ? AND status_sent_at IS NULL`
 	if settled {
@@ -399,7 +362,7 @@ func (db *DB) FinishCIBranchReviewStatus(ctx context.Context, review CIBranchRev
 // GetTimedOutCIBranchReviewRuns returns the panel runs of unfinished
 // default-branch reviews with a member running longer than maxAge, for the
 // same batch-timeout handling as pull request panels.
-func (db *DB) GetTimedOutCIBranchReviewRuns(ctx context.Context, githubRepo string, maxAge time.Duration) ([]uuid.UUID, error) {
+func GetTimedOutCIBranchReviewRuns(ctx context.Context, db *DB, githubRepo string, maxAge time.Duration) ([]uuid.UUID, error) {
 	rows, err := db.QueryContext(ctx, `SELECT b.panel_run_uuid FROM ci_branch_reviews b
 		WHERE b.github_repo = ? AND b.final_state = '' AND b.panel_run_uuid IS NOT NULL
 		  AND EXISTS (

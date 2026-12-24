@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestClaimSetupFinishedRequiresReadableReview(t *testing.T) {
@@ -30,13 +32,13 @@ func TestClaimSetupFinishedRequiresReadableReview(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			db := openTestDB(t)
+			db := testutil.OpenTestDB(t)
 			if tc.name == "done" {
 				claimed, err := ClaimSetupFinished(t.Context(), db)
 				require.NoError(t, err)
 				require.Equal(t, SetupFinishedIneligible, claimed, "an empty install has no review")
 			}
-			repoID, commitID := seedSearchFeedBase(t, db)
+			repoID, commitID := storagetest.SeedSearchFeedBase(t, db)
 			reviewID := seedSearchFeedReview(t, db, repoID, commitID, 1, tc.fixture)
 			machineID, err := db.GetMachineID()
 			require.NoError(t, err)
@@ -106,8 +108,8 @@ func TestClaimSetupFinishedQueuedWriter(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				db := openTestDB(t)
-				repoID, commitID := seedSearchFeedBase(t, db)
+				db := testutil.OpenTestDB(t)
+				repoID, commitID := storagetest.SeedSearchFeedBase(t, db)
 				seedSearchFeedReview(t, db, repoID, commitID, 1, searchFeedFixture{jobType: storage.JobTypeReview, status: storage.JobStatusDone, output: "Review"})
 				writer, err := db.BeginTx(t.Context(), nil)
 				require.NoError(t, err)
@@ -184,8 +186,8 @@ func (c *cancelSetupClaimConn) ExecContext(ctx context.Context, query string, ar
 
 func TestClaimSetupFinishedKeepsCommittedResultAfterCancellation(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repoID, commitID := seedSearchFeedBase(t, db)
+	db := testutil.OpenTestDB(t)
+	repoID, commitID := storagetest.SeedSearchFeedBase(t, db)
 	seedSearchFeedReview(t, db, repoID, commitID, 1, searchFeedFixture{jobType: storage.JobTypeReview, status: storage.JobStatusDone, output: "Review"})
 	var path string
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path))

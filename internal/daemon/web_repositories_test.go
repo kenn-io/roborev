@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -183,7 +184,7 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	response = postCommitEnqueue(t, server, other, otherSHA)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 	enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: third})
-	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
+	jobs, err := listing.ListJobs(server.db, "", filepath.ToSlash(repo.Path()), 0, 0)
 	require.NoError(t, err)
 	assert.Len(jobs, 3)
 
@@ -456,7 +457,7 @@ func TestPostCommitStateChangeBeforeEnqueue(t *testing.T) {
 			response := postCommitEnqueue(t, server, repo, sha)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			assert.Contains(t, response.Body.String(), "paused")
-			jobs, err := server.db.ListJobs("", "", 0, 0)
+			jobs, err := listing.ListJobs(server.db, "", "", 0, 0)
 			require.NoError(t, err)
 			assert.Empty(t, jobs)
 		})
@@ -902,7 +903,7 @@ func TestWebRepositoryReview(t *testing.T) {
 				assert.False(t, out.Body.Queued)
 				assert.NotEmpty(t, out.Body.Reason)
 			}
-			jobs, err := server.db.ListJobs("", "", 0, 0)
+			jobs, err := listing.ListJobs(server.db, "", "", 0, 0)
 			require.NoError(t, err)
 			if outcome == "queued" {
 				require.Len(t, jobs, 1)
@@ -922,7 +923,7 @@ func reviewWebRepositoryRequest(ctx context.Context, server *Server, path string
 
 func countJobs(t *testing.T, server *Server) int {
 	t.Helper()
-	jobs, err := server.db.ListJobs("", "", 0, 0)
+	jobs, err := listing.ListJobs(server.db, "", "", 0, 0)
 	require.NoError(t, err)
 	return len(jobs)
 }

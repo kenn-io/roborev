@@ -75,11 +75,11 @@ func (r Review) Verdict() Verdict {
 	return VerdictUnknown
 }
 
-// applyJobVerdict derives the job's verdict from the stored verdict_bool,
+// ApplyJobVerdict derives the job's verdict from the stored verdict_bool,
 // falling back to parsing the review output. hasReview reports whether a
 // non-empty review output exists; callers that skip hydrating the output for
 // rows with a stored verdict pass the existence flag from SQL instead.
-func applyJobVerdict(job *ReviewJob, verdictBool sql.NullInt64, output string, hasReview bool) {
+func ApplyJobVerdict(job *ReviewJob, verdictBool sql.NullInt64, output string, hasReview bool) {
 	if !hasReview || job.Error != "" || job.IsTaskJob() || job.IsFixJob() || (RequiresReviewDocument(job.JobType) && !verdictBool.Valid) {
 		return
 	}

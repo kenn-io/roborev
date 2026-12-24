@@ -58,14 +58,14 @@ func TestReconcilePanelPostingBackfillsMissingAttempt(t *testing.T) {
 	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 23, headSHA, "base.."+headSHA,
 		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Finding U"}})
 	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nVerified finding U.")
-	require.NoError(t, h.DB.DeleteReviewAttempt("acme/api", 23, headSHA))
+	require.NoError(t, storage.DeleteReviewAttempt(h.DB, "acme/api", 23, headSHA))
 
 	h.Poller.reconcilePanelPosting(t.Context(), "acme/api")
 
 	assert.Len(*comments, 1, "reconcile posts terminal panel after attempt backfill")
 	assert.True(h.panelPostedAt(t, panel.ID), "panel finalized after reconcile")
 	assert.NotEmpty(*statuses, "commit status set")
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 23, headSHA)
+	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 23, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	assert.Equal("done", attempt.State, "backfilled attempt is marked done")
@@ -102,7 +102,7 @@ func TestReconcilePanelPostingNoop(t *testing.T) {
 	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 22, "headrec333", "base..headrec333",
 		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Finding T"}})
 	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nVerified finding T.")
-	require.NoError(t, h.DB.MarkPanelPosted(panel.ID, storage.PanelOutcomeReviewPosted, "", ""))
+	require.NoError(t, storage.MarkPanelPosted(h.DB, panel.ID, storage.PanelOutcomeReviewPosted, "", ""))
 
 	h.Poller.reconcilePanelPosting(t.Context(), "acme/api")
 

@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kit/tui/helplayout"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -1038,7 +1039,7 @@ func controlTestServer(t *testing.T) *httptest.Server {
 				json.NewEncoder(w).Encode(map[string]any{
 					"jobs":     []any{},
 					"has_more": false,
-					"stats":    storage.JobStats{},
+					"stats":    listing.JobStats{},
 				})
 			case "/api/status":
 				json.NewEncoder(w).Encode(

@@ -8,18 +8,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 func TestGetExperimentDefinitionsToSyncIncludesForeignDefinitionForLocalAssignment(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "experiment-definition-dependency")
+	db, repo := storagetest.SetupDBAndRepo(t, "experiment-definition-dependency")
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	definition := storage.SyncableExperimentDefinition{
 		ExperimentID: "session-v1", DefinitionHash: "definition-a",
 		DefinitionJSON:  `{"ratio":0.5}`,
 		FirstSeenAt:     time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC),
-		SourceMachineID: testUUID("machine-a"),
+		SourceMachineID: storagetest.TestUUID("machine-a"),
 	}
 	require.NoError(t, db.UpsertPulledExperimentDefinition(definition))
 

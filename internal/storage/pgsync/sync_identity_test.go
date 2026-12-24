@@ -6,11 +6,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestGetOrCreateRepoByIdentity(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	t.Run("creates placeholder repo for local identity", func(t *testing.T) {
 		localIdentity := "local:my-local-project"
@@ -154,7 +156,7 @@ func TestGetOrCreateRepoByIdentity(t *testing.T) {
 
 func TestSetRepoIdentity(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	// Create test repo
 	repo, err := db.GetOrCreateRepo(t.TempDir())
@@ -175,7 +177,7 @@ func TestSetRepoIdentity(t *testing.T) {
 
 func TestGetRepoByIdentity_NotFound(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	found, err := GetRepoByIdentity(db, "nonexistent")
 	require.NoError(t, err, "GetRepoByIdentity failed: %v")
@@ -188,7 +190,7 @@ func TestGetRepoByIdentity_DuplicateError(t *testing.T) {
 	// This test verifies GetRepoByIdentity returns an error if duplicates exist.
 	// Multiple repos can share the same identity (e.g., multiple clones of the same remote),
 	// but GetRepoByIdentity should return an error when asked to find a unique repo.
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	// Create two repos with same identity (simulates two clones of the same remote)
 	_, err := db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name, identity) VALUES ('/path1', 'repo1', 'same-id')`)
@@ -227,7 +229,7 @@ func TestSyncRemoteIdentityMatching(t *testing.T) {
 		{"user-relative SSH path", "remote", "remote", []string{"alice@example.com:team/project.git"}, false, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db := openTestDB(t)
+			db := testutil.OpenTestDB(t)
 			if tc.placeholderBefore {
 				_, err := GetOrCreateRepoByIdentity(db, incoming, tc.incomingSource)
 				require.NoError(t, err)

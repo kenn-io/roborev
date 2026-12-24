@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 type daemonAgentHookSource struct {
@@ -114,7 +115,7 @@ func (s daemonAgentHookSource) listReviewJobs(
 	if len(ids) == 1 && branch != "" {
 		opts = append(opts, storage.WithBranchOrEmpty(branch))
 	}
-	jobs, err := s.db.ListJobs(status, "", 0, 0, opts...)
+	jobs, err := listing.ListJobs(s.db, status, "", 0, 0, opts...)
 	if err != nil || len(ids) == 1 || branch == "" {
 		return jobs, err
 	}

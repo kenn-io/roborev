@@ -31,7 +31,7 @@ func (h *ciPollerHarness) seedBlockedPanelRun(
 		RepoID: h.Repo.ID, GitRef: gitRef, Agent: "test", PanelName: "ci",
 		JobType: storage.JobTypeSynthesis, ClaimBlocked: true,
 	}
-	created, memberJobs, synthJob, err := h.DB.CreateCIPanelRun(ghRepo, pr, headSHA, members, synthesis)
+	created, memberJobs, synthJob, err := storage.CreateCIPanelRun(h.DB, ghRepo, pr, headSHA, members, synthesis)
 	require.NoError(t, err)
 	require.True(t, created, "panel run should be created")
 
@@ -48,7 +48,7 @@ func (h *ciPollerHarness) seedBlockedPanelRun(
 		}
 	}
 
-	panel, err := h.DB.GetCIPanelByPRSHA(ghRepo, pr, headSHA)
+	panel, err := storage.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
 	require.NoError(t, err)
 	return panel, synthJob, memberJobs
 }

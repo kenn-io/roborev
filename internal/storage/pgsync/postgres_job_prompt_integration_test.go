@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestIntegrationJobPromptFollowsLaterAttempts(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
@@ -92,7 +94,7 @@ func TestIntegrationImportedRerunSyncsContent(t *testing.T) { //nolint:parallelt
 	require.Equal(t, localID, claimed.ID)
 	require.NoError(t, b.DB.SaveJobPrompt(localID, "complete rerun prompt"))
 	require.NoError(t, b.DB.CompleteJobResult(localID, "second-agent", storage.ReviewCompletion{
-		StructuredOutput: reviewFixtureJSON("Rerun review."),
+		StructuredOutput: testutil.ReviewFixtureJSON("Rerun review."),
 	}))
 	comment, err := b.DB.AddCommentToJob(localID, "reviewer", "Rerun follow-up.")
 	require.NoError(t, err)
@@ -183,7 +185,7 @@ func TestIntegrationPullJobsPrefersNewestReviewPrompt(t *testing.T) { //nolint:p
 			_, err = pool.pool.Exec(ctx, `
 				INSERT INTO reviews (uuid, job_uuid, job_enqueued_at, job_source_machine_id, agent, prompt, output, structured_output, updated_by_machine_id, created_at)
 				VALUES ($1, $2, (SELECT enqueued_at FROM review_jobs WHERE uuid = $2), (SELECT source_machine_id FROM review_jobs WHERE uuid = $2), 'test', $3, '', $4, $5, $6)`,
-				uuid.New(), jobUUID, reviewPrompt, string(reviewFixtureJSON("No issues found.")), machineID,
+				uuid.New(), jobUUID, reviewPrompt, string(testutil.ReviewFixtureJSON("No issues found.")), machineID,
 				created.Add(time.Duration(i)*time.Hour))
 			require.NoError(t, err)
 		}
@@ -264,8 +266,8 @@ func TestIntegrationMigrationRepushesLegacyRerunPrompt(t *testing.T) { //nolint:
 			assert := assert.New(t)
 			pool := openTestPgPool(t)
 			ctx := t.Context()
-			path, db := openLegacyContentDB(t)
-			repo := createLegacyRepo(t, db, t.TempDir())
+			path, db := storagetest.OpenLegacyContentDB(t)
+			repo := storagetest.CreateLegacyRepo(t, db, t.TempDir())
 			machineID, jobUUID, reviewUUID := uuid.New(), uuid.New(), uuid.New()
 			finished := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 			const completePrompt = "complete prompt of the successful rerun"
@@ -284,7 +286,7 @@ func TestIntegrationMigrationRepushesLegacyRerunPrompt(t *testing.T) { //nolint:
 			}, pgRepoID, nil))
 			_, err = pool.pool.Exec(ctx, `INSERT INTO reviews (uuid, job_uuid, job_enqueued_at, job_source_machine_id, agent, prompt, output, structured_output, updated_by_machine_id)
 		VALUES ($1, $2, (SELECT enqueued_at FROM review_jobs WHERE uuid = $2), (SELECT source_machine_id FROM review_jobs WHERE uuid = $2), 'test', $3, '', $4, $5)`, reviewUUID, jobUUID, handoff,
-				string(reviewFixtureJSON("No issues found.")), machineID)
+				string(testutil.ReviewFixtureJSON("No issues found.")), machineID)
 			require.NoError(t, err)
 			assert.Equal("prompt of the first attempt", pulledJobPrompt(t, pool, jobUUID))
 
@@ -298,7 +300,7 @@ func TestIntegrationMigrationRepushesLegacyRerunPrompt(t *testing.T) { //nolint:
 			require.NoError(t, err)
 			_, err = db.ExecContext(t.Context(), `INSERT INTO reviews (uuid, synced_at, updated_at, updated_by_machine_id, job_id, agent, prompt, output, structured_output)
 		SELECT ?, ?, ?, ?, id, 'test', ?, '', ? FROM review_jobs WHERE uuid = ?`, reviewUUID, finished.Format(time.RFC3339), finished.Format(time.RFC3339), machineID, handoff,
-				string(reviewFixtureJSON("No issues found.")), jobUUID)
+				string(testutil.ReviewFixtureJSON("No issues found.")), jobUUID)
 			require.NoError(t, err)
 			jobType := storage.JobTypeRange
 			if status != "done" {

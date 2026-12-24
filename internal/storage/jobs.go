@@ -12,8 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -443,18 +441,21 @@ func (db *DB) InsertJobTx(ctx context.Context, exec execer, opts EnqueueOpts, ui
 // rows persist. The older enqueue entry points below have no caller context;
 // request-aware enqueue passes its handler context into the shared transaction.
 func (db *DB) EnqueuePanelRun(members []EnqueueOpts, synthesis EnqueueOpts) ([]*ReviewJob, *ReviewJob, error) {
-	memberJobs, synthJob, _, err := db.enqueuePanelRun(context.Background(), members, synthesis, false, uuid.Nil(), 0, nil)
+	memberJobs, synthJob, _, err := db.enqueuePanelRun(context.Background(), members, synthesis, false, uuid.Nil(), 0, nil, nil)
 	return memberJobs, synthJob, err
 }
 
-// EnqueuePanelRerun atomically creates one replacement for a source panel and
-// records the result. Repeating a request ID always returns its original
-// result. A different request returns an existing successor only while that
-// panel is active; once it finishes, the source may be rerun again.
-func (db *DB) EnqueuePanelRerun(
-	members []EnqueueOpts, synthesis EnqueueOpts, requestID uuid.UUID, sourceJobID int64,
+// PanelRerunHook updates what refers to the source panel, in the transaction
+// that creates its replacement.
+type PanelRerunHook func(ctx context.Context, conn *sql.Conn, sourceJobID int64, synthesis *ReviewJob, now time.Time) error
+
+// EnqueuePanelRerunWith creates one replacement for a source panel and runs hook
+// in the same transaction. Use cistore.EnqueuePanelRerun, which keeps the CI
+// records of the source panel correct.
+func (db *DB) EnqueuePanelRerunWith(
+	members []EnqueueOpts, synthesis EnqueueOpts, requestID uuid.UUID, sourceJobID int64, hook PanelRerunHook,
 ) ([]*ReviewJob, *ReviewJob, bool, error) {
-	return db.enqueuePanelRun(context.Background(), members, synthesis, false, requestID, sourceJobID, nil)
+	return db.enqueuePanelRun(context.Background(), members, synthesis, false, requestID, sourceJobID, hook, nil)
 }
 
 // EnqueuePostCommitPanelRun atomically inserts a hook-originated panel unless
@@ -471,12 +472,12 @@ func (db *DB) EnqueuePostCommitPanelRun(
 		members[i].Source = JobSourcePostCommit
 	}
 	synthesis.Source = JobSourcePostCommit
-	return db.enqueuePanelRun(ctx, members, synthesis, true, uuid.Nil(), 0, nil)
+	return db.enqueuePanelRun(ctx, members, synthesis, true, uuid.Nil(), 0, nil, nil)
 }
 
 func (db *DB) enqueuePanelRun(
 	ctx context.Context, members []EnqueueOpts, synthesis EnqueueOpts, deduplicate bool,
-	rerunRequestID uuid.UUID, rerunSourceJobID int64,
+	rerunRequestID uuid.UUID, rerunSourceJobID int64, rerunHook PanelRerunHook,
 	enqueueRequest *PanelEnqueueRequest,
 ) ([]*ReviewJob, *ReviewJob, bool, error) {
 	machineID, _ := db.GetMachineID()
@@ -581,7 +582,7 @@ func (db *DB) enqueuePanelRun(
 		}
 	}
 	if rerunSourceJobID != 0 {
-		if err := rerunCIPanelTx(ctx, conn, rerunSourceJobID, synthJob, now); err != nil {
+		if err := rerunHook(ctx, conn, rerunSourceJobID, synthJob, now); err != nil {
 			return nil, nil, false, err
 		}
 		ledgerRequestID := rerunRequestID
@@ -788,7 +789,7 @@ func (db *DB) claimJobAttempt(
 
 	// Now fetch the job we just claimed
 	var job ReviewJob
-	var fields reviewJobScanFields
+	var fields ReviewJobScanFields
 	err = conn.QueryRowContext(ctx, `
 		SELECT `+jobSelectColumns(jobTextAll)+`
 		FROM review_jobs j
@@ -800,7 +801,7 @@ func (db *DB) claimJobAttempt(
 	if err != nil {
 		return nil, err
 	}
-	applyReviewJobScan(&job, fields)
+	ApplyReviewJobScan(&job, fields)
 	job.Status = JobStatusRunning
 	job.WorkerID = workerID
 	job.StartedAt = &now
@@ -2190,55 +2191,55 @@ func (db *DB) GetJobRetryCount(jobID int64) (int, error) {
 }
 
 // ListJobsOption configures optional filters for ListJobs.
-type ListJobsOption func(*listJobsOptions)
+type ListJobsOption func(*ListJobsOptions)
 
-// emptyBranchCondition matches branchless jobs. Requires review_jobs aliased as "j".
-const emptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '(none)')"
+// EmptyBranchCondition matches branchless jobs. Requires review_jobs aliased as "j".
+const EmptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '(none)')"
 
-type listJobsOptions struct {
-	gitRef             string
-	gitRefsOrRanges    bool
-	activeOrJobIDs     []int64
-	activeOrJobIDsSet  bool
-	gitRefs            []string
-	search             string
-	branch             string
-	branchEmpty        bool
-	branchIncludeEmpty bool
-	closed             *bool
-	closedJobColumn    bool
-	includeTotals      bool
-	openFailedReviews  bool
-	jobType            string
-	excludeJobType     string
-	analysisType       string
-	analysisFiles      []string
-	hideClassifyJobs   bool
-	repoPrefix         string
-	repoPaths          []string
+type ListJobsOptions struct {
+	GitRef             string
+	GitRefsOrRanges    bool
+	ActiveOrJobIDs     []int64
+	ActiveOrJobIDsSet  bool
+	GitRefs            []string
+	Search             string
+	Branch             string
+	BranchEmpty        bool
+	BranchIncludeEmpty bool
+	Closed             *bool
+	ClosedJobColumn    bool
+	IncludeTotals      bool
+	OpenFailedReviews  bool
+	JobType            string
+	ExcludeJobType     string
+	AnalysisType       string
+	AnalysisFiles      []string
+	HideClassifyJobs   bool
+	RepoPrefix         string
+	RepoPaths          []string
 	repoIDs            []int64
 	repoIDsSet         bool
 	historyCheckout    int64
-	beforeCursor       *int64
-	sort               JobSort
-	sortAfter          *JobSortPosition
-	panelRun           uuid.UUID
-	excludePanelRole   string
-	omitPrompt         bool
-	omitActivePrompt   bool
-	includeFindings    bool
-	failedReviewsSince *time.Time
-	failedReviewsAsOf  time.Time
+	BeforeCursor       *int64
+	Sort               JobSort
+	SortAfter          *JobSortPosition
+	PanelRun           uuid.UUID
+	ExcludePanelRole   string
+	OmitPrompt         bool
+	OmitActivePrompt   bool
+	IncludeFindings    bool
+	FailedReviewsSince *time.Time
+	FailedReviewsAsOf  time.Time
 }
 
 // selective reports whether a filter can seek jobs through its own index
 // instead of walking every closed job in enqueue order.
-func (o listJobsOptions) selective(statusFilter, repoFilter string) bool {
+func (o ListJobsOptions) Selective(statusFilter, repoFilter string) bool {
 	// Repository sets, prefixes, and branch disjunctions cannot read one index
 	// range in enqueue order, so closed pages need the closed-position index.
 	// Done status does not narrow closed reviews, which belong to done jobs.
-	return (statusFilter != "" && statusFilter != string(JobStatusDone)) || repoFilter != "" || len(o.repoPaths) == 1 || len(o.repoIDs) == 1 ||
-		(o.branch != "" && !o.branchEmpty && !o.branchIncludeEmpty) || o.gitRef != "" || o.panelRun != uuid.Nil()
+	return (statusFilter != "" && statusFilter != string(JobStatusDone)) || repoFilter != "" || len(o.RepoPaths) == 1 || len(o.repoIDs) == 1 ||
+		(o.Branch != "" && !o.BranchEmpty && !o.BranchIncludeEmpty) || o.GitRef != "" || o.PanelRun != uuid.Nil()
 }
 
 // WithFailedReviewsInWindow selects completed review, range, dirty, or
@@ -2246,24 +2247,24 @@ func (o listJobsOptions) selective(statusFilter, repoFilter string) bool {
 // inclusive at millisecond resolution. Done jobs without a finish time are
 // excluded.
 func WithFailedReviewsInWindow(since, asOf time.Time) ListJobsOption {
-	return func(o *listJobsOptions) {
-		o.failedReviewsSince = &since
-		o.failedReviewsAsOf = asOf
+	return func(o *ListJobsOptions) {
+		o.FailedReviewsSince = &since
+		o.FailedReviewsAsOf = asOf
 	}
 }
 
 // WithGitRef filters jobs by git ref.
 func WithGitRef(ref string) ListJobsOption {
-	return func(o *listJobsOptions) { o.gitRef = ref }
+	return func(o *ListJobsOptions) { o.GitRef = ref }
 }
 
 // WithActiveOrJobIDs selects active jobs, previously observed jobs, and the
 // newest code review of each requested ref or range, so a review canceled or
 // failed before the caller first looked still shows.
 func WithActiveOrJobIDs(ids []int64) ListJobsOption {
-	return func(o *listJobsOptions) {
-		o.activeOrJobIDsSet = true
-		o.activeOrJobIDs = ids
+	return func(o *ListJobsOptions) {
+		o.ActiveOrJobIDsSet = true
+		o.ActiveOrJobIDs = ids
 	}
 }
 
@@ -2271,11 +2272,11 @@ func WithActiveOrJobIDs(ids []int64) ListJobsOption {
 // ref (a..b or a...b), in any status. Empty refs are skipped; with no refs it
 // matches range refs only.
 func WithGitRefsOrRanges(refs ...string) ListJobsOption {
-	return func(o *listJobsOptions) {
-		o.gitRefsOrRanges = true
+	return func(o *ListJobsOptions) {
+		o.GitRefsOrRanges = true
 		for _, ref := range refs {
 			if ref != "" {
-				o.gitRefs = append(o.gitRefs, ref)
+				o.GitRefs = append(o.GitRefs, ref)
 			}
 		}
 	}
@@ -2285,81 +2286,50 @@ func WithGitRefsOrRanges(refs ...string) ListJobsOption {
 // with query, or whose branch contains it. A number, optionally written as
 // "#123" or "PR 123", also matches CI reviews of that pull request.
 func WithSearch(query string) ListJobsOption {
-	return func(o *listJobsOptions) { o.search = strings.TrimSpace(query) }
-}
-
-// searchPRNumber returns the pull request number a search names, or 0 when it
-// names none.
-func searchPRNumber(query string) int64 {
-	digits := strings.TrimSpace(query)
-	if len(digits) >= 2 && strings.EqualFold(digits[:2], "pr") {
-		digits = strings.TrimSpace(digits[2:])
-	}
-	digits = strings.TrimPrefix(digits, "#")
-	n, err := strconv.ParseInt(digits, 10, 64)
-	if err != nil || n <= 0 {
-		return 0
-	}
-	return n
+	return func(o *ListJobsOptions) { o.Search = strings.TrimSpace(query) }
 }
 
 // WithAnalysisType filters jobs by the recorded analysis type.
 func WithAnalysisType(analysisType string) ListJobsOption {
-	return func(o *listJobsOptions) { o.analysisType = analysisType }
+	return func(o *ListJobsOptions) { o.AnalysisType = analysisType }
 }
-
-// analysisFileCondition matches exact membership in a well-formed file list.
-// Entries are plain strings or rawFileEntry objects for non-UTF-8 paths.
-const analysisFileCondition = `
-	CASE WHEN json_valid(j.analysis_files) THEN json_type(j.analysis_files) ELSE '' END = 'array'
-	AND NOT EXISTS (
-		SELECT 1
-		FROM json_each(CASE WHEN json_valid(j.analysis_files) THEN j.analysis_files ELSE '[]' END) AS analysis_file
-		WHERE analysis_file.type NOT IN ('text', 'object')
-	)
-	AND EXISTS (
-		SELECT 1
-		FROM json_each(CASE WHEN json_valid(j.analysis_files) THEN j.analysis_files ELSE '[]' END) AS analysis_file
-		WHERE (analysis_file.type = 'text' AND analysis_file.value = ?)
-		   OR (analysis_file.type = 'object' AND json_extract(analysis_file.value, '$.bytes') = ?)
-	)`
 
 // WithAnalysisFile filters jobs by exact membership in the recorded file list.
 func WithAnalysisFile(file string) ListJobsOption {
-	return func(o *listJobsOptions) {
+	return func(o *ListJobsOptions) {
 		if file != "" {
-			o.analysisFiles = append(o.analysisFiles, file)
+			o.AnalysisFiles = append(o.AnalysisFiles, file)
 		}
 	}
 }
 
 // WithBranch filters jobs by exact branch name.
 func WithBranch(branch string) ListJobsOption {
-	return func(o *listJobsOptions) { o.branch = branch }
+	return func(o *ListJobsOptions) { o.Branch = branch }
 }
 
 // WithEmptyBranch filters jobs whose branch is empty, unset, or the "(none)" backfill sentinel.
 func WithEmptyBranch() ListJobsOption {
-	return func(o *listJobsOptions) { o.branchEmpty = true }
+	return func(o *ListJobsOptions) { o.BranchEmpty = true }
 }
 
 // WithBranchOrEmpty filters jobs by branch name, also including jobs
 // with no branch set (empty string or NULL).
 func WithBranchOrEmpty(branch string) ListJobsOption {
-	return func(o *listJobsOptions) {
-		o.branch = branch
-		o.branchIncludeEmpty = true
+	return func(o *ListJobsOptions) {
+		o.Branch = branch
+		o.BranchIncludeEmpty = true
 	}
 }
 
 // WithClosed filters jobs by closed state (true/false).
 func WithClosed(closed bool) ListJobsOption {
-	return func(o *listJobsOptions) { o.closed = &closed }
+	return func(o *ListJobsOptions) { o.Closed = &closed }
 }
 
 // WithOpenFailedReviews selects jobs with an open review and a stored failed verdict.
 func WithOpenFailedReviews() ListJobsOption {
-	return func(o *listJobsOptions) { o.openFailedReviews = true }
+	return func(o *ListJobsOptions) { o.OpenFailedReviews = true }
 }
 
 // WithoutPrompt selects an empty string in place of the prompt column for
@@ -2369,33 +2339,33 @@ func WithOpenFailedReviews() ListJobsOption {
 // listing. Queued/running jobs keep their prompt: the active set is small and
 // the TUI prompt view renders it straight from list rows.
 func WithoutPrompt() ListJobsOption {
-	return func(o *listJobsOptions) { o.omitPrompt = true }
+	return func(o *ListJobsOptions) { o.OmitPrompt = true }
 }
 
 // WithoutAnyPrompt is WithoutPrompt for callers that never render prompts, so
 // queued and running jobs skip the prompt column too.
 func WithoutAnyPrompt() ListJobsOption {
-	return func(o *listJobsOptions) { o.omitPrompt, o.omitActivePrompt = true, true }
+	return func(o *ListJobsOptions) { o.OmitPrompt, o.OmitActivePrompt = true, true }
 }
 
 // WithJobTotals includes total jobs and distinct repositories in aggregate stats.
 func WithJobTotals() ListJobsOption {
-	return func(o *listJobsOptions) { o.includeTotals = true }
+	return func(o *ListJobsOptions) { o.IncludeTotals = true }
 }
 
 // WithFindingCounts requests the nullable finding-count projection for listed jobs.
 func WithFindingCounts() ListJobsOption {
-	return func(o *listJobsOptions) { o.includeFindings = true }
+	return func(o *ListJobsOptions) { o.IncludeFindings = true }
 }
 
 // WithJobType filters jobs by job_type (e.g. "fix", "review").
 func WithJobType(jobType string) ListJobsOption {
-	return func(o *listJobsOptions) { o.jobType = jobType }
+	return func(o *ListJobsOptions) { o.JobType = jobType }
 }
 
 // WithExcludeJobType excludes jobs of the given type.
 func WithExcludeJobType(jobType string) ListJobsOption {
-	return func(o *listJobsOptions) { o.excludeJobType = jobType }
+	return func(o *ListJobsOptions) { o.ExcludeJobType = jobType }
 }
 
 // WithHideClassifyJobs excludes auto-design-router byproducts: rows
@@ -2405,28 +2375,28 @@ func WithExcludeJobType(jobType string) ListJobsOption {
 // future pipeline that creates classify jobs or skipped jobs for a
 // different reason is not silently swallowed by this filter.
 func WithHideClassifyJobs() ListJobsOption {
-	return func(o *listJobsOptions) { o.hideClassifyJobs = true }
+	return func(o *ListJobsOptions) { o.HideClassifyJobs = true }
 }
 
 // WithBeforeCursor resumes after the enqueue-time position of the cursor job.
 // Unknown cursor IDs retain the legacy numeric-ID fallback.
 func WithBeforeCursor(id int64) ListJobsOption {
-	return func(o *listJobsOptions) { o.beforeCursor = &id }
+	return func(o *ListJobsOptions) { o.BeforeCursor = &id }
 }
 
 // WithRepoPrefix filters jobs to repos whose root_path starts with the given prefix.
 func WithRepoPrefix(prefix string) ListJobsOption {
-	return func(o *listJobsOptions) {
+	return func(o *ListJobsOptions) {
 		// Trim trailing slash so LIKE "prefix/%"  doesn't become "prefix//%".
 		// Root prefix "/" trims to "" which disables the filter (all repos match).
-		o.repoPrefix = escapeLike(normalizeRepoPathPrefix(prefix))
+		o.RepoPrefix = EscapeLike(normalizeRepoPathPrefix(prefix))
 	}
 }
 
 // WithRepoIDs intersects every query filter with stable repository identities.
 // An explicitly empty set denies all rows, including aggregate counts.
 func WithRepoIDs(ids []int64) ListJobsOption {
-	return func(o *listJobsOptions) {
+	return func(o *ListJobsOptions) {
 		o.repoIDs = append([]int64(nil), ids...)
 		o.repoIDsSet = true
 	}
@@ -2435,7 +2405,7 @@ func WithRepoIDs(ids []int64) ListJobsOption {
 // WithHistoryCheckout keeps checkout-specific jobs such as dirty reviews
 // and fixes local while including committed reviews from sibling checkouts.
 func WithHistoryCheckout(id int64) ListJobsOption {
-	return func(o *listJobsOptions) { o.historyCheckout = id }
+	return func(o *ListJobsOptions) { o.historyCheckout = id }
 }
 
 // WithRepoPaths filters jobs to the given set of repo root paths via an
@@ -2443,33 +2413,33 @@ func WithHistoryCheckout(id int64) ListJobsOption {
 // daemon scopes the query server-side instead of returning every job for
 // the client to filter. An empty slice disables the filter.
 func WithRepoPaths(paths []string) ListJobsOption {
-	return func(o *listJobsOptions) { o.repoPaths = paths }
+	return func(o *ListJobsOptions) { o.RepoPaths = paths }
 }
 
 // WithPanelRun filters jobs to a single panel run (member + synthesis rows).
 func WithPanelRun(id uuid.UUID) ListJobsOption {
-	return func(o *listJobsOptions) { o.panelRun = id }
+	return func(o *ListJobsOptions) { o.PanelRun = id }
 }
 
 // WithExcludePanelRole excludes jobs with the given panel_role (e.g. "member"),
 // so the default listing and SHA-resolution path stay parent-only — the same
 // caller-driven exclusion mechanism fix jobs use via WithExcludeJobType.
 func WithExcludePanelRole(role string) ListJobsOption {
-	return func(o *listJobsOptions) { o.excludePanelRole = role }
+	return func(o *ListJobsOptions) { o.ExcludePanelRole = role }
 }
 
-// escapeLike escapes SQL LIKE wildcards (% and _) in a literal string.
+// EscapeLike escapes SQL LIKE wildcards (% and _) in a literal string.
 // Uses '!' as the ESCAPE character to avoid conflicts with backslashes
 // in Windows paths stored in root_path.
-func escapeLike(s string) string {
+func EscapeLike(s string) string {
 	s = strings.ReplaceAll(s, "!", "!!")
 	s = strings.ReplaceAll(s, "%", "!%")
 	s = strings.ReplaceAll(s, "_", "!_")
 	return s
 }
 
-func collectListJobsOptions(opts ...ListJobsOption) listJobsOptions {
-	var o listJobsOptions
+func CollectListJobsOptions(opts ...ListJobsOption) ListJobsOptions {
+	var o ListJobsOptions
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -2477,7 +2447,7 @@ func collectListJobsOptions(opts ...ListJobsOption) listJobsOptions {
 }
 
 // Typed rows identify their review kind, so finding counts only need diff_content for legacy rows.
-func findingCountsDiffContentExpr(includeFindings bool) string {
+func FindingCountsDiffContentExpr(includeFindings bool) string {
 	if !includeFindings {
 		return "NULL"
 	}
@@ -2493,7 +2463,7 @@ const LogicalCodeReviewJobSQL = `(j.job_type IN ('review','range','dirty','synth
  OR (COALESCE(j.job_type,'')='' AND (j.commit_id IS NOT NULL OR j.git_ref='dirty' OR instr(j.git_ref,'..')>0
  OR EXISTS (SELECT 1 FROM job_content legacy_content WHERE legacy_content.job_id=j.id AND legacy_content.diff_content IS NOT NULL))))`
 
-func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([]string, []any) {
+func (o ListJobsOptions) AppendHistoryFilter(conditions []string, args []any) ([]string, []any) {
 	if o.repoIDsSet {
 		clause, values := RepoIDFilter(o.repoIDs)
 		conditions = append(conditions, clause)
@@ -2502,7 +2472,7 @@ func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([
 	if o.historyCheckout != 0 {
 		// A ref lookup must select the same job as ReviewByRef, even when
 		// a newer fix or classifier has inherited the same ref.
-		if o.gitRef != "" {
+		if o.GitRef != "" {
 			conditions = append(conditions, refReviewSQL)
 		}
 		conditions = append(conditions, `(j.repo_id = ? OR
@@ -2510,504 +2480,6 @@ func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([
 		args = append(args, o.historyCheckout)
 	}
 	return conditions, args
-}
-
-func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, enqueueOrder bool) (string, []any) {
-	var args []any
-	var conditions []string
-	if o.openFailedReviews {
-		conditions = append(conditions, `j.id IN (
-			SELECT job_id FROM reviews INDEXED BY idx_reviews_open_failed
-			WHERE closed = 0 AND verdict_bool = 0)`)
-	}
-
-	if statusFilter != "" {
-		statusColumn := "j.status"
-		if statusFilter == string(JobStatusDone) && enqueueOrder {
-			// Done usually matches most jobs. Disqualify the status index so
-			// SQLite can walk enqueue positions and stop when the page is full.
-			statusColumn = "+j.status"
-		}
-		conditions = append(conditions, statusColumn+" = ?")
-		args = append(args, statusFilter)
-	}
-	if o.failedReviewsSince != nil {
-		// The indexed probe lets SQLite skip non-failing reviews before the full verdict check.
-		conditions = append(conditions,
-			"j.finished_at IS NOT NULL",
-			"datetime(j.finished_at) BETWEEN datetime(?) AND datetime(?)",
-			"julianday(j.finished_at) BETWEEN julianday(?) AND julianday(?)",
-			"rv.verdict_bool = 0",
-			"COALESCE(j.error, '') = ''",
-			LogicalCodeReviewJobSQL)
-		since := o.failedReviewsSince.UTC().Format(time.RFC3339Nano)
-		asOf := o.failedReviewsAsOf.UTC().Format(time.RFC3339Nano)
-		args = append(args, since, asOf, since, asOf)
-	}
-
-	// Repo scoping precedence: a single positional repoFilter wins, then a
-	// multi-repo IN set (display names spanning repos), then a path prefix.
-	// At most one applies so the clauses never compound into an empty result.
-	switch {
-	case repoFilter != "":
-		conditions = append(conditions, "r.root_path = ?")
-		args = append(args, repoFilter)
-	case len(o.repoPaths) > 0:
-		placeholders := make([]string, len(o.repoPaths))
-		for i, p := range o.repoPaths {
-			placeholders[i] = "?"
-			args = append(args, p)
-		}
-		conditions = append(conditions, "r.root_path IN ("+strings.Join(placeholders, ",")+")")
-	case o.repoPrefix != "":
-		conditions = append(conditions, "r.root_path LIKE ? || '/%' ESCAPE '!'")
-		args = append(args, o.repoPrefix)
-	}
-	conditions, args = o.appendHistoryFilter(conditions, args)
-
-	if o.gitRef != "" {
-		conditions = append(conditions, "j.git_ref = ?")
-		args = append(args, o.gitRef)
-	}
-	if o.activeOrJobIDsSet {
-		clause := "j.status IN ('queued', 'running')"
-		refs := "j.git_ref LIKE '%..%'"
-		if len(o.gitRefs) > 0 {
-			placeholders := make([]string, len(o.gitRefs))
-			for i, ref := range o.gitRefs {
-				placeholders[i] = "?"
-				args = append(args, ref)
-			}
-			refs += " OR j.git_ref IN (" + strings.Join(placeholders, ",") + ")"
-		}
-		// A later sync can insert an older attempt with a higher local ID.
-		// The ref index avoids scanning the whole repository for every range.
-		clause += " OR ((" + refs + `)
-				AND j.id = (SELECT l.id FROM review_jobs l INDEXED BY idx_review_jobs_git_ref
-					WHERE l.repo_id = j.repo_id AND l.git_ref = j.git_ref
-						AND COALESCE(l.branch, '') = COALESCE(j.branch, '')
-						AND COALESCE(l.panel_role, '') != 'member'
-						AND COALESCE(l.review_type, '') != 'design'
-						AND COALESCE(l.job_type, '') IN ('', 'review', 'range', 'dirty', 'compact', 'synthesis')
-					ORDER BY ` + sqlitePreciseJulianExpr("l.enqueued_at") + ` DESC, l.id DESC LIMIT 1))`
-		if len(o.activeOrJobIDs) > 0 {
-			placeholders := make([]string, len(o.activeOrJobIDs))
-			for i, id := range o.activeOrJobIDs {
-				placeholders[i] = "?"
-				args = append(args, id)
-			}
-			clause += " OR j.id IN (" + strings.Join(placeholders, ",") + ")"
-		}
-		conditions = append(conditions, "("+clause+")")
-	}
-	if o.gitRefsOrRanges {
-		clause := "j.git_ref LIKE '%..%'"
-		if len(o.gitRefs) > 0 {
-			placeholders := make([]string, len(o.gitRefs))
-			for i, ref := range o.gitRefs {
-				placeholders[i] = "?"
-				args = append(args, ref)
-			}
-			clause = "j.git_ref IN (" + strings.Join(placeholders, ",") + ") OR " + clause
-		}
-		conditions = append(conditions, "("+clause+")")
-	}
-	if o.search != "" {
-		escaped := escapeLike(o.search)
-		clause := `(j.git_ref LIKE ? ESCAPE '!' OR j.git_ref LIKE ? ESCAPE '!'
-			OR j.branch LIKE ? ESCAPE '!'`
-		args = append(args, escaped+"%", "%.."+escaped+"%", "%"+escaped+"%")
-		if pr := searchPRNumber(o.search); pr > 0 {
-			// Uncorrelated subqueries read the PR tables once per search. A
-			// correlated EXISTS here scans them again for every job.
-			clause += `
-			OR j.id IN (SELECT synthesis_job_id FROM ci_pr_panels WHERE pr_number = ?)
-			OR j.panel_run_uuid IN (SELECT panel_run_uuid FROM ci_pr_panels WHERE pr_number = ?)
-			OR j.id IN (SELECT job_id FROM ci_pr_reviews WHERE pr_number = ?)`
-			args = append(args, pr, pr, pr)
-		}
-		conditions = append(conditions, clause+")")
-	}
-	if o.analysisType != "" {
-		conditions = append(conditions, "j.analysis_type = ?")
-		args = append(args, o.analysisType)
-	}
-	for _, analysisFile := range o.analysisFiles {
-		conditions = append(conditions, analysisFileCondition)
-		args = append(args, analysisFile, base64.StdEncoding.EncodeToString([]byte(analysisFile)))
-	}
-	if o.branchEmpty {
-		conditions = append(conditions, emptyBranchCondition)
-	} else if o.branch != "" {
-		if o.branchIncludeEmpty {
-			conditions = append(conditions, "(j.branch = ? OR j.branch = '' OR j.branch IS NULL)")
-		} else {
-			conditions = append(conditions, "j.branch = ?")
-		}
-		args = append(args, o.branch)
-	}
-	if o.closed != nil {
-		if *o.closed {
-			if o.closedJobColumn {
-				conditions = append(conditions, "j.review_closed = 1")
-			} else {
-				conditions = append(conditions, "rv.closed = 1")
-			}
-		} else {
-			if o.closedJobColumn {
-				conditions = append(conditions, "j.review_closed = 0")
-			} else {
-				conditions = append(conditions, "(rv.closed IS NULL OR rv.closed = 0)")
-			}
-			// Failed, canceled, and skipped jobs never produce a review to
-			// resolve, so they are not open. An explicit status filter wins:
-			// asking for failed jobs with the open filter on must still list
-			// them.
-			if statusFilter == "" {
-				conditions = append(conditions, "j.status NOT IN (?, ?, ?)")
-				args = append(args, JobStatusFailed, JobStatusCanceled, JobStatusSkipped)
-			}
-		}
-	}
-	if o.jobType != "" {
-		conditions = append(conditions, "j.job_type = ?")
-		args = append(args, o.jobType)
-	}
-	if o.excludeJobType != "" {
-		conditions = append(conditions, "j.job_type != ?")
-		args = append(args, o.excludeJobType)
-	}
-	if o.hideClassifyJobs {
-		// source is nullable, so guard the comparison with COALESCE.
-		// Without it, j.source = 'auto_design' returns NULL for rows
-		// where source IS NULL, NOT (TRUE AND NULL) is also NULL, and
-		// the row gets silently dropped from results.
-		//
-		// Both predicates are scoped to source='auto_design' so a
-		// future pipeline that adopts classify jobs or status='skipped'
-		// for an unrelated reason isn't silently hidden.
-		conditions = append(conditions,
-			"NOT (COALESCE(j.source, '') = 'auto_design' AND (j.job_type = ? OR j.status = ?))")
-		args = append(args,
-			JobTypeClassify, string(JobStatusSkipped))
-	}
-	if o.panelRun != uuid.Nil() {
-		conditions = append(conditions, "j.panel_run_uuid = ?")
-		args = append(args, o.panelRun)
-	}
-	if o.excludePanelRole != "" {
-		// panel_role is nullable, so guard with COALESCE — a NULL role
-		// (non-panel job) must NOT be excluded.
-		conditions = append(conditions, "COALESCE(j.panel_role, '') != ?")
-		args = append(args, o.excludePanelRole)
-	}
-	if o.beforeCursor != nil {
-		conditions = append(conditions, "("+
-			"(EXISTS (SELECT 1 FROM review_jobs cursor WHERE cursor.id = ?) AND ("+
-			SqliteNormalizedTimestampExpr("j.enqueued_at")+", j.id) < (SELECT "+
-			SqliteNormalizedTimestampExpr("cursor.enqueued_at")+", cursor.id "+
-			"FROM review_jobs cursor WHERE cursor.id = ?)) OR "+
-			"(NOT EXISTS (SELECT 1 FROM review_jobs cursor WHERE cursor.id = ?) AND j.id < ?))")
-		args = append(args, *o.beforeCursor, *o.beforeCursor, *o.beforeCursor, *o.beforeCursor)
-	}
-
-	if len(conditions) == 0 {
-		return "", args
-	}
-	return " WHERE " + strings.Join(conditions, " AND "), args
-}
-
-// listJobsQuery builds the ListJobs query. It returns the query, its
-// arguments, and how many sort key columns follow the job columns.
-func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options listJobsOptions) (string, []any, int, error) {
-	// Without a limit there are no bounded candidate pages to merge, so calculate elapsed for the full listing.
-	if options.sort.Column != JobSortElapsed || limit <= 0 {
-		return listJobsQueryArm(statusFilter, repoFilter, limit, offset, options, 0)
-	}
-	first, firstArgs, count, err := listJobsQueryArm(statusFilter, repoFilter, limit+offset, 0, options, 1)
-	if err != nil {
-		return "", nil, 0, err
-	}
-	second, secondArgs, _, err := listJobsQueryArm(statusFilter, repoFilter, limit+offset, 0, options, 2)
-	if err != nil {
-		return "", nil, 0, err
-	}
-	direction := " DESC"
-	if options.sort.Ascending {
-		direction = " ASC"
-	}
-	query := "SELECT * FROM (" + first + ") UNION ALL SELECT * FROM (" + second + ") ORDER BY sort_key_0" + direction + ", id" + direction + " LIMIT ? OFFSET ?"
-	args := append(firstArgs, secondArgs...)
-	args = append(args, limit, offset)
-	return query, args, count, nil
-}
-
-func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, options listJobsOptions, elapsedArm int) (string, []any, int, error) {
-	// Metadata-only listings skip the prompt column for terminal jobs; the
-	// scan still binds the same positional field, it just never touches the
-	// large TEXT payload. Queued/running rows keep their prompt: the active
-	// set is small and the TUI prompt view reads it straight from list rows.
-	promptExpr := jobPromptExpr
-	if options.omitActivePrompt {
-		promptExpr = "''"
-	} else if options.omitPrompt {
-		promptExpr = "CASE WHEN j.status IN ('queued', 'running') THEN " + jobPromptExpr + " ELSE '' END"
-	}
-	structuredOutputExpr := "''"
-	diffContentExpr := findingCountsDiffContentExpr(options.includeFindings)
-	if options.includeFindings {
-		structuredOutputExpr = "rv.structured_output"
-	}
-	// Each row also selects its sort keys, so the caller can resume after the
-	// last row from the values this query ordered by.
-	sortKeys, sortKeyArgs := jobSortKeys(options.sort, options.includeFindings)
-	if elapsedArm == 1 {
-		sortKeys, sortKeyArgs = []string{"j.sort_elapsed"}, nil
-	}
-	if options.sortAfter != nil && len(options.sortAfter.Keys) != len(sortKeys) {
-		return "", nil, 0, fmt.Errorf("%w: %s sort takes %d keys, got %d",
-			ErrInvalidSortPosition, options.sort.Column, len(sortKeys), len(options.sortAfter.Keys))
-	}
-	var sortKeyColumns strings.Builder
-	for i, expr := range sortKeys {
-		fmt.Fprintf(&sortKeyColumns, ",\n\t\t       %s AS sort_key_%d", expr, i)
-	}
-	enqueueOrder := options.sort.Column == "" || options.sort.Column == JobSortEnqueuedAt
-	queryFilters, filterArgs := buildJobFilterClause(statusFilter, repoFilter, options, enqueueOrder)
-	if elapsedArm != 0 {
-		condition := "j.sort_elapsed_from <= julianday(?)"
-		if elapsedArm == 2 {
-			condition = "(j.sort_elapsed_from IS NULL OR j.sort_elapsed_from > julianday(?))"
-		}
-		if queryFilters == "" {
-			queryFilters = " WHERE " + condition
-		} else {
-			queryFilters += " AND " + condition
-		}
-		filterArgs = append(filterArgs, PreciseTimestampAt(options.sort.AsOf))
-	}
-	jobsTable := "review_jobs j"
-	if options.closed != nil && *options.closed && (options.sort.Column == "" || options.sort.Column == JobSortEnqueuedAt) &&
-		!options.selective(statusFilter, repoFilter) {
-		// Closed-position pages skip open history. Selectively filtered pages keep
-		// their own repo, branch, ref, panel, status, or finished-time index.
-		jobsTable += " INDEXED BY idx_review_jobs_closed_position"
-		queryFilters += " AND j.review_closed = 1"
-	} else if options.openFailedReviews {
-		// Without statistics, SQLite otherwise scans the repo's job index.
-		// NOT INDEXED keeps rowid lookups driven by the failed-review IN list.
-		jobsTable += " NOT INDEXED"
-	} else if options.failedReviewsSince != nil {
-		// Like analyticsRowsQuery, seek the finished window through the covering
-		// analytics index instead of scanning the repo in enqueue order.
-		jobsTable += " INDEXED BY idx_review_jobs_analytics"
-	}
-	// Stored verdicts avoid loading a result body in queue listings. Review
-	// verdicts come from JSON at write time; only free-form job types may
-	// still need their output here. Keep the large text expressions lazy.
-	query := `
-		SELECT ` + jobWithReviewSelectColumns(
-		resultJobSelectColumns(jobTextColumns{Prompt: promptExpr, Diff: diffContentExpr, Patch: "NULL"}), structuredOutputExpr,
-	) + sortKeyColumns.String() + `
-		FROM ` + jobsTable + `
-		JOIN repos r ON r.id = j.repo_id
-		LEFT JOIN commits c ON c.id = j.commit_id
-		LEFT JOIN job_content jc ON jc.job_id = j.id
-		LEFT JOIN reviews rv ON rv.job_id = j.id
-	`
-	args := append(slices.Clone(sortKeyArgs), filterArgs...)
-	query += queryFilters
-
-	direction, after := " DESC", "<"
-	if options.sort.Ascending {
-		direction, after = " ASC", ">"
-	}
-	if position := options.sortAfter; position != nil {
-		if queryFilters == "" {
-			query += " WHERE "
-		} else {
-			query += " AND "
-		}
-		query += "(" + strings.Join(append(slices.Clone(sortKeys), "j.id"), ", ") + ") " + after +
-			" (" + strings.Repeat("?, ", len(sortKeys)) + "?)"
-		args = append(args, sortKeyArgs...)
-		args = append(args, position.Keys...)
-		args = append(args, position.JobID)
-	}
-
-	orderBy := make([]string, 0, len(sortKeys)+1)
-	for i := range sortKeys {
-		orderBy = append(orderBy, fmt.Sprintf("sort_key_%d%s", i, direction))
-	}
-	query += " ORDER BY " + strings.Join(append(orderBy, "j.id"+direction), ", ")
-
-	if limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, limit)
-		// OFFSET requires LIMIT in SQLite
-		if offset > 0 {
-			query += " OFFSET ?"
-			args = append(args, offset)
-		}
-	}
-
-	return query, args, len(sortKeys), nil
-}
-
-// ListJobs returns jobs with optional status, repo, branch, and closed filters.
-func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int, opts ...ListJobsOption) ([]ReviewJob, error) {
-	options := collectListJobsOptions(opts...)
-	query, args, sortKeyCount, err := listJobsQuery(statusFilter, repoFilter, limit, offset, options)
-	if err != nil {
-		return nil, err
-	}
-	// ListJobs has no context parameter; use a background context at this boundary.
-	ctx := context.Background()
-	var q Querier = db.DB
-	var tx *sql.Tx
-	cached := options.sort.Column == JobSortClosed || options.sort.Column == JobSortCost ||
-		options.sort.Column == JobSortFindings || (options.sort.Column == JobSortVerdict && options.includeFindings) ||
-		(options.sort.Column == JobSortElapsed && limit > 0)
-	if cached {
-		tx, err = db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			return nil, err
-		}
-		defer func() {
-			if tx != nil {
-				_ = tx.Rollback()
-			}
-		}()
-		// Refresh all rows eligible for the listing before applying its cursor.
-		filterOptions := options
-		filterOptions.beforeCursor = nil
-		filters, filterArgs := buildJobFilterClause(statusFilter, repoFilter, filterOptions, false)
-		if filters == "" {
-			filters = " WHERE j.sort_stale = 1"
-		} else {
-			filters += " AND j.sort_stale = 1"
-		}
-		staleJobs := `SELECT j.id FROM review_jobs j
-			JOIN repos r ON r.id = j.repo_id
-			LEFT JOIN reviews rv ON rv.job_id = j.id` + filters
-		var stale bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(`+staleJobs+`)`, filterArgs...).Scan(&stale); err != nil {
-			return nil, err
-		}
-		if stale {
-			if err = tx.Rollback(); err != nil {
-				return nil, err
-			}
-			tx, err = db.BeginTx(ctx, nil)
-			if err != nil {
-				return nil, err
-			}
-			if _, err = tx.ExecContext(ctx, liveSortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
-				return nil, err
-			}
-		}
-		q = tx
-	}
-	rows, err := q.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var jobs []ReviewJob
-	for rows.Next() {
-		var j ReviewJob
-		var fields reviewJobScanFields
-		var review jobReviewScanFields
-		j.SortKey = make([]any, sortKeyCount)
-		destinations := jobWithReviewScanDestinations(&j, &fields, &review)
-		for i := range j.SortKey {
-			destinations = append(destinations, &j.SortKey[i])
-		}
-		if err := rows.Scan(destinations...); err != nil {
-			return nil, err
-		}
-		applyJobWithReviewScan(&j, fields, review, options.includeFindings)
-		jobs = append(jobs, j)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-	}
-	if err := db.attachExperimentAssignmentsToJobs(jobs); err != nil {
-		return nil, err
-	}
-	return jobs, nil
-}
-
-// GetJobByID returns a job by ID with joined fields
-// JobStats holds aggregate counts for the queue status line.
-type JobStats struct {
-	Total     *int `json:"total,omitempty"`
-	RepoCount *int `json:"repo_count,omitempty"`
-
-	Queued   int `json:"queued"`
-	Running  int `json:"running"`
-	Done     int `json:"done"`
-	Failed   int `json:"failed"`
-	Canceled int `json:"canceled"`
-	Skipped  int `json:"skipped"`
-	Closed   int `json:"closed"`
-	Open     int `json:"open"`
-}
-
-// CountJobStats returns aggregate status and resolution counts using the same
-// filter logic as ListJobs.
-func (db *DB) CountJobStats(statusFilter, repoFilter string, opts ...ListJobsOption) (JobStats, error) {
-	query, args := jobStatsQuery(statusFilter, repoFilter, opts...)
-	var stats JobStats
-	err := db.QueryRow(query, args...).Scan(
-		&stats.Total,
-		&stats.RepoCount,
-		&stats.Queued,
-		&stats.Running,
-		&stats.Done,
-		&stats.Failed,
-		&stats.Canceled,
-		&stats.Skipped,
-		&stats.Closed,
-		&stats.Open,
-	)
-	return stats, err
-}
-
-func jobStatsQuery(statusFilter, repoFilter string, opts ...ListJobsOption) (string, []any) {
-	o := collectListJobsOptions(opts...)
-	o.closedJobColumn = true
-	totals := "NULL, NULL,"
-	if o.includeTotals {
-		totals = "COUNT(*), COUNT(DISTINCT j.repo_id),"
-	}
-	query := `
-		SELECT ` + totals + `
-			COALESCE(SUM(CASE WHEN j.status = 'queued' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN j.status = 'running' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN j.status = 'done' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN j.status = 'failed' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN j.status = 'canceled' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN j.status = 'skipped' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN j.status = 'done' AND j.review_closed = 1 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN j.status = 'done' AND j.review_closed = 0 THEN 1 ELSE 0 END), 0)
-		FROM review_jobs j
-	`
-	if repoFilter != "" || len(o.repoPaths) > 0 || o.repoPrefix != "" {
-		query += " JOIN repos r ON r.id = j.repo_id"
-	}
-	queryFilters, args := buildJobFilterClause(statusFilter, repoFilter, o, false)
-	return query + queryFilters, args
 }
 
 // CompletedJobModel records the agent and model fields for a successful job.
@@ -3065,9 +2537,9 @@ func (db *DB) GetJobMetadataContext(ctx context.Context, id int64) (*ReviewJob, 
 	return db.readJobByID(ctx, id, jobTextNone)
 }
 
-func (db *DB) readJobByID(ctx context.Context, id int64, text jobTextColumns) (*ReviewJob, error) {
+func (db *DB) readJobByID(ctx context.Context, id int64, text JobTextColumns) (*ReviewJob, error) {
 	var j ReviewJob
-	var fields reviewJobScanFields
+	var fields ReviewJobScanFields
 	err := db.QueryRowContext(ctx, `
 		SELECT `+jobSelectColumns(text)+`
 		FROM review_jobs j
@@ -3079,7 +2551,7 @@ func (db *DB) readJobByID(ctx context.Context, id int64, text jobTextColumns) (*
 	if err != nil {
 		return nil, err
 	}
-	applyReviewJobScan(&j, fields)
+	ApplyReviewJobScan(&j, fields)
 	return &j, nil
 }
 
@@ -3619,7 +3091,7 @@ func (db *DB) GetPanelMembers(panelRunUUID uuid.UUID) ([]ReviewJob, error) {
 		return nil, nil
 	}
 	rows, err := db.Query(`
-		SELECT `+jobWithReviewSelectColumns(jobSelectColumns(jobTextPrompt), "''")+`
+		SELECT `+JobWithReviewSelectColumns(jobSelectColumns(jobTextPrompt), "''")+`
 		FROM review_jobs j
 		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id
@@ -3636,18 +3108,18 @@ func (db *DB) GetPanelMembers(panelRunUUID uuid.UUID) ([]ReviewJob, error) {
 	var jobs []ReviewJob
 	for rows.Next() {
 		var j ReviewJob
-		var fields reviewJobScanFields
-		var review jobReviewScanFields
-		if err := rows.Scan(jobWithReviewScanDestinations(&j, &fields, &review)...); err != nil {
+		var fields ReviewJobScanFields
+		var review JobReviewScanFields
+		if err := rows.Scan(JobWithReviewScanDestinations(&j, &fields, &review)...); err != nil {
 			return nil, fmt.Errorf("scan panel member: %w", err)
 		}
-		applyJobWithReviewScan(&j, fields, review, false)
+		ApplyJobWithReviewScan(&j, fields, review, false)
 		jobs = append(jobs, j)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := db.attachExperimentAssignmentsToJobs(jobs); err != nil {
+	if err := db.AttachExperimentAssignmentsToJobs(jobs); err != nil {
 		return nil, err
 	}
 	return jobs, nil
@@ -3662,10 +3134,10 @@ func (db *DB) GetSynthesisJob(panelRunUUID uuid.UUID) (*ReviewJob, error) {
 		return nil, nil
 	}
 	var j ReviewJob
-	var fields reviewJobScanFields
-	var review jobReviewScanFields
+	var fields ReviewJobScanFields
+	var review JobReviewScanFields
 	err := db.QueryRow(`
-		SELECT `+jobWithReviewSelectColumns(jobSelectColumns(jobTextPrompt), "''")+`
+		SELECT `+JobWithReviewSelectColumns(jobSelectColumns(jobTextPrompt), "''")+`
 		FROM review_jobs j
 		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id
@@ -3673,14 +3145,14 @@ func (db *DB) GetSynthesisJob(panelRunUUID uuid.UUID) (*ReviewJob, error) {
 		LEFT JOIN reviews rv ON rv.job_id = j.id
 		WHERE j.panel_run_uuid = ? AND j.panel_role = 'synthesis'
 		LIMIT 1
-	`, panelRunUUID).Scan(jobWithReviewScanDestinations(&j, &fields, &review)...)
+	`, panelRunUUID).Scan(JobWithReviewScanDestinations(&j, &fields, &review)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("query panel synthesis: %w", err)
 	}
-	applyJobWithReviewScan(&j, fields, review, false)
+	ApplyJobWithReviewScan(&j, fields, review, false)
 	if err := db.attachExperimentAssignments(&j); err != nil {
 		return nil, err
 	}

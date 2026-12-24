@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 const (
@@ -55,7 +56,7 @@ type listReposInput struct {
 }
 
 type listReposOutput struct {
-	Repos []storage.RepoWithCount `json:"repos"`
+	Repos []listing.RepoWithCount `json:"repos"`
 }
 
 type listBranchesInput struct {
@@ -63,7 +64,7 @@ type listBranchesInput struct {
 }
 
 type listBranchesOutput struct {
-	Branches []storage.BranchWithCount `json:"branches"`
+	Branches []listing.BranchWithCount `json:"branches"`
 }
 
 type listJobsInput struct {
@@ -370,7 +371,7 @@ func (s *Server) listRepos(ctx context.Context, in listReposInput) (listReposOut
 		return listReposOutput{}, err
 	}
 	if repos == nil {
-		repos = []storage.RepoWithCount{}
+		repos = []listing.RepoWithCount{}
 	}
 	return listReposOutput{Repos: repos}, nil
 }
@@ -385,7 +386,7 @@ func (s *Server) listBranches(ctx context.Context, in listBranchesInput) (listBr
 		return listBranchesOutput{}, err
 	}
 	if branches == nil {
-		branches = []storage.BranchWithCount{}
+		branches = []listing.BranchWithCount{}
 	}
 	return listBranchesOutput{Branches: branches}, nil
 }

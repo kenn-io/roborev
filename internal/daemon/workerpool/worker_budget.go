@@ -90,7 +90,7 @@ func (wp *WorkerPool) selectBudgetJobAgent(ctx context.Context, workerID string,
 		fallbackAgent = job.Agent
 		fallbackModel = job.Model
 	}
-	updated, err := wp.db.SetJobBudgetAgent(
+	updated, err := storage.SetJobBudgetAgent(wp.db,
 		job.ID, workerID, selected.Name(), model, fallbackAgent, fallbackModel,
 	)
 	if err != nil {

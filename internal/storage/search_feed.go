@@ -278,7 +278,7 @@ func (db *DB) attachSearchResponses(source *SearchReviewSource, job ReviewJob) e
 }
 
 func searchVerdict(job ReviewJob, verdictBool sql.NullInt64, output string) string {
-	applyJobVerdict(&job, verdictBool, output, output != "" || verdictBool.Valid)
+	ApplyJobVerdict(&job, verdictBool, output, output != "" || verdictBool.Valid)
 	if job.Verdict == nil {
 		return ""
 	}

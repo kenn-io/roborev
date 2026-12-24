@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -899,7 +900,7 @@ func TestTasksParentReviewOpensDespiteReconcileFollowRace(t *testing.T) {
 	// ordinary fetch's response arrives. splitReconcileDetail runs
 	// regardless of currentView, sees the parent job (Done) selected with no
 	// matching currentReview loaded, and dispatches its own follow fetch.
-	res2, reconcileCmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res2, reconcileCmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	got2 := res2.(model)
 	require.NotNil(reconcileCmd, "reconcile must dispatch a follow fetch for the parent job")
 	require.Greater(got2.reviewFetchSeq, ordinarySeq, "the follow dispatch must have advanced the shared epoch")
@@ -960,7 +961,7 @@ func TestTasksParentReviewOpensInStackedDespiteJobsRefresh(t *testing.T) {
 	ordinarySeq := got.reviewFetchSeq
 	ordinaryGen := got.detailFollowGen
 
-	res2, reconcileCmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res2, reconcileCmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	got2 := res2.(model)
 	assert.Nil(reconcileCmd, "splitReconcileDetail must no-op outside split layout")
 	assert.Equal(ordinarySeq, got2.reviewFetchSeq, "no competing dispatch in stacked layout")
@@ -1293,7 +1294,7 @@ func TestFollowFailureAfterTasksParentReviewShowsVisibleFlashNotSilence(t *testi
 	require.NotNil(cmd)
 	require.Equal(parentID, got.pendingReviewOpenJobID)
 
-	res, reconcileCmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res, reconcileCmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	got2 := res.(model)
 	require.NotNil(reconcileCmd)
 	followSeq := got2.reviewFetchSeq

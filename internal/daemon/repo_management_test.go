@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -115,7 +116,7 @@ func TestRepoManagementWaitsForScheduledEnqueue(t *testing.T) {
 				require.Len(t, repos, 1)
 				assert.Equal(t, target.ID, repos[0].ID)
 			}
-			jobs, err := db.ListJobs("", "", 0, 0)
+			jobs, err := listing.ListJobs(db, "", "", 0, 0)
 			require.NoError(t, err)
 			switch action {
 			case "merge":
@@ -149,7 +150,7 @@ func TestRepoManagementDetailsAndRename(t *testing.T) {
 	require.NoError(t, err)
 	recorder := serveHuma(t, server, http.MethodGet, "/api/repos/detail?identifier="+url.QueryEscape(repo.Name), nil)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var details storage.RepoStats
+	var details listing.RepoStats
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &details))
 	assert.Equal(t, repo.ID, details.Repo.ID)
 	assert.Equal(t, 1, details.TotalJobs)
@@ -267,7 +268,7 @@ func TestRepoManagementNameDoesNotResolveAgainstDaemonDirectory(t *testing.T) {
 
 	recorder := serveHuma(t, server, http.MethodGet, "/api/repos/detail?identifier="+url.QueryEscape(name), nil)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var details storage.RepoStats
+	var details listing.RepoStats
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &details))
 	require.Equal(t, namedRepo.ID, details.Repo.ID)
 
@@ -283,7 +284,7 @@ func TestRepoManagementNameDoesNotResolveAgainstDaemonDirectory(t *testing.T) {
 	pathRecorder := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(pathRecorder, pathRequest)
 	require.Equal(t, http.StatusOK, pathRecorder.Code, pathRecorder.Body.String())
-	var pathDetails storage.RepoStats
+	var pathDetails listing.RepoStats
 	require.NoError(t, json.Unmarshal(pathRecorder.Body.Bytes(), &pathDetails))
 	assert.Equal(t, pathRepo.ID, pathDetails.Repo.ID)
 
@@ -367,7 +368,7 @@ func TestRepoManagementAmbiguousName(t *testing.T) {
 	// These registered paths never existed on disk; paths still select exactly one.
 	w = serveHuma(t, server, http.MethodGet, "/api/repos/detail?by_path=true&identifier="+url.QueryEscape(repos[1].RootPath), nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var details storage.RepoStats
+	var details listing.RepoStats
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &details))
 	assert.Equal(t, repos[1].ID, details.Repo.ID)
 	w = postRepoManagement(t, server, "rename", map[string]any{"identifier": repos[1].RootPath, "by_path": true, "name": "unique"})

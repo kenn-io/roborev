@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPulledWritesWaitForWriter(t *testing.T) {
@@ -17,7 +19,7 @@ func TestPulledWritesWaitForWriter(t *testing.T) {
 			t.Parallel()
 			h := newSyncTestHelper(t)
 			job := h.createPendingJob("pull-contention")
-			setStatus(t, h.db, job.ID, storage.JobStatusDone)
+			storagetest.SetStatus(t, h.db, job.ID, storage.JobStatusDone)
 			now := time.Now().UTC()
 			enqueuedAt := storedJobEnqueuedAt(t, h.db, job.ID)
 			owner := storedJobSourceMachineID(t, h.db, job.ID)
@@ -31,10 +33,10 @@ func TestPulledWritesWaitForWriter(t *testing.T) {
 			if kind == "review" {
 				pull = func() error {
 					return UpsertPulledReview(h.db, PulledReview{
-						UUID: testUUID("contended-review"), JobUUID: *job.UUID, Agent: "test",
+						UUID: storagetest.TestUUID("contended-review"), JobUUID: *job.UUID, Agent: "test",
 						JobEnqueuedAt: enqueuedAt, JobSourceMachineID: owner,
-						StructuredOutput:   reviewFixtureJSON("pulled finding"),
-						UpdatedByMachineID: testUUID("peer"), CreatedAt: now, UpdatedAt: now,
+						StructuredOutput:   testutil.ReviewFixtureJSON("pulled finding"),
+						UpdatedByMachineID: storagetest.TestUUID("peer"), CreatedAt: now, UpdatedAt: now,
 					})
 				}
 			}
@@ -67,7 +69,7 @@ func TestPulledWritesWaitForWriter(t *testing.T) {
 			} else {
 				stored, err := h.db.GetReviewByJobID(job.ID)
 				require.NoError(t, err)
-				assert.Equal(t, testUUID("contended-review"), *stored.UUID)
+				assert.Equal(t, storagetest.TestUUID("contended-review"), *stored.UUID)
 			}
 		})
 	}

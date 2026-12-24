@@ -652,7 +652,7 @@ func TestHumaExportCIMetrics(t *testing.T) {
 	repo := testutil.CreateTestRepo(t, db)
 
 	// Seed one finalized panel exactly as the storage tests do.
-	created, err := db.ReserveReviewAttempt("o/r", 5, "headsha5",
+	created, err := storage.ReserveReviewAttempt(db, "o/r", 5, "headsha5",
 		time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
 	require.True(t, created)
@@ -660,12 +660,12 @@ func TestHumaExportCIMetrics(t *testing.T) {
 		{RepoID: repo.ID, GitRef: "b..headsha5", Agent: "test", PanelMemberIndex: 0},
 	}
 	synthesis := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "b..headsha5", Agent: "test"}
-	ok, _, _, err := db.CreateCIPanelRun("o/r", 5, "headsha5", members, synthesis)
+	ok, _, _, err := storage.CreateCIPanelRun(db, "o/r", 5, "headsha5", members, synthesis)
 	require.NoError(t, err)
 	require.True(t, ok)
-	panel, err := db.GetCIPanelByPRSHA("o/r", 5, "headsha5")
+	panel, err := storage.GetCIPanelByPRSHA(db, "o/r", 5, "headsha5")
 	require.NoError(t, err)
-	require.NoError(t, db.MarkPanelPosted(panel.ID, storage.PanelOutcomeReviewPosted, "", ""))
+	require.NoError(t, storage.MarkPanelPosted(db, panel.ID, storage.PanelOutcomeReviewPosted, "", ""))
 
 	rr := serveHuma(t, srv, http.MethodGet, "/api/export/ci-metrics", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())

@@ -1,4 +1,4 @@
-package reports
+package storagetest
 
 import (
 	"testing"
@@ -8,9 +8,9 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// forgetSchemaVersion makes a database look like one written before numbered
+// ForgetSchemaVersion makes a database look like one written before numbered
 // migrations existed, so the next Open runs the baseline migration again.
-func forgetSchemaVersion(t *testing.T, db *storage.DB) {
+func ForgetSchemaVersion(t *testing.T, db *storage.DB) {
 	t.Helper()
 	_, err := db.ExecContext(t.Context(), `DROP TABLE schema_migrations`)
 	require.NoError(t, err)

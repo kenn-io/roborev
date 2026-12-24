@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -29,7 +30,7 @@ func TestGoalReviewCannotParentCodeFix(t *testing.T) {
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", daemonapi.FixJobRequest{ParentJobID: job.ID}))
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "goal reviews")
-	jobs, err := db.ListJobs("", "", 0, 0)
+	jobs, err := listing.ListJobs(db, "", "", 0, 0)
 	require.NoError(t, err)
 	assert.Len(t, jobs, 1)
 }

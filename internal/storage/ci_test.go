@@ -31,7 +31,7 @@ func TestCancelJobWithError(t *testing.T) {
 
 	t.Run("sets error on cancel", func(t *testing.T) {
 		job := mustEnqueueReviewJob(t, db, repo.ID, "a..b", testAgent, testReview)
-		err := db.CancelJobWithError(job.ID, "timeout: posted early")
+		err := CancelJobWithError(db, job.ID, "timeout: posted early")
 		require.NoError(t, err)
 
 		updated, err := db.GetJobByID(job.ID)
@@ -44,7 +44,7 @@ func TestCancelJobWithError(t *testing.T) {
 		job := mustEnqueueReviewJob(t, db, repo.ID, "a..b", testAgent, testReview)
 		setJobStatus(t, db, job.ID, JobStatusDone)
 
-		err := db.CancelJobWithError(job.ID, "timeout: posted early")
+		err := CancelJobWithError(db, job.ID, "timeout: posted early")
 		require.ErrorIs(t, err, sql.ErrNoRows)
 	})
 }

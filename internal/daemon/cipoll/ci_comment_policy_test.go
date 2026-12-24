@@ -137,7 +137,7 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 			}
 			_, err := h.DB.ExecContext(t.Context(), `UPDATE review_jobs SET min_severity = ? WHERE id = ?`, threshold, synth.ID)
 			require.NoError(t, err)
-			won, err := h.DB.ClaimPanelForPosting(panel.ID, panelPostingStaleWindow)
+			won, err := storage.ClaimPanelForPosting(h.DB, panel.ID, panelPostingStaleWindow)
 			require.NoError(t, err)
 			require.True(t, won)
 			members, err := h.DB.GetPanelMemberReviews(panel.PanelRunUUID)
@@ -145,7 +145,7 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 			h.Poller.postPanelComment(panel, members)
 			assert.Equal(t, tc.posts, posts)
 			assert.Equal(t, tc.patches, patches)
-			stored, err := h.DB.GetCIPanelByPRSHA("acme/api", 7, "head-a")
+			stored, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 7, "head-a")
 			require.NoError(t, err)
 			if tc.outcome != "" {
 				require.NotNil(t, stored.Outcome)
@@ -163,7 +163,7 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 				assert.Contains(t, rev.Output, "Minor concern.")
 			}
 			if tc.outcome == "review_suppressed" {
-				attempt, err := h.DB.GetReviewAttempt("acme/api", 7, "head-a")
+				attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 7, "head-a")
 				require.NoError(t, err)
 				assert.Equal(t, "done", attempt.State)
 				reviewed, _, err := h.Poller.AlreadyReviewedPR("acme/api", GhPR{Number: 7, HeadRefOid: "head-a"})
@@ -229,7 +229,7 @@ func TestCIPanelCappedPublicationPreservesOmissionNotice(t *testing.T) {
 	require.NoError(t, err)
 	members, err := h.DB.GetPanelMemberReviews(panel.PanelRunUUID)
 	require.NoError(t, err)
-	won, err := h.DB.ClaimPanelForPosting(panel.ID, panelPostingStaleWindow)
+	won, err := storage.ClaimPanelForPosting(h.DB, panel.ID, panelPostingStaleWindow)
 	require.NoError(t, err)
 	require.True(t, won)
 	h.Poller.postPanelComment(panel, members)

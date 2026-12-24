@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 func TestJobAttemptRejectsPromptBuiltBeforeReplacement(t *testing.T) {
@@ -18,7 +19,7 @@ func TestJobAttemptRejectsPromptBuiltBeforeReplacement(t *testing.T) {
 		t.Run(map[bool]string{false: "before registration", true: "during prompt build"}[registered], func(t *testing.T) {
 			t.Parallel()
 			env := setupJobEnv(t, t.TempDir(), "superseded-prompt")
-			job := claimJob(t, env.db, "old-worker")
+			job := storagetest.ClaimJob(t, env.db, "old-worker")
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if registered {
@@ -27,7 +28,7 @@ func TestJobAttemptRejectsPromptBuiltBeforeReplacement(t *testing.T) {
 				defer release()
 			}
 			remote := PulledJob{
-				UUID: *job.UUID, SourceMachineID: testUUID("new-owner"),
+				UUID: *job.UUID, SourceMachineID: storagetest.TestUUID("new-owner"),
 				GitRef: job.GitRef, Agent: "test", JobType: job.JobType, Status: "done",
 				Prompt: "new attempt prompt", EnqueuedAt: job.EnqueuedAt.Add(time.Hour), UpdatedAt: time.Now(),
 			}
@@ -56,9 +57,9 @@ func TestJobAttemptRejectsPromptBuiltBeforeReplacement(t *testing.T) {
 func TestPulledCanceledAttemptReleasesUnregisteredClaim(t *testing.T) {
 	t.Parallel()
 	env := setupJobEnv(t, t.TempDir(), "unregistered-claim")
-	job := claimJob(t, env.db, "old-worker")
+	job := storagetest.ClaimJob(t, env.db, "old-worker")
 	require.NoError(t, UpsertPulledJob(env.db, PulledJob{
-		UUID: *job.UUID, SourceMachineID: testUUID("new-owner"), GitRef: job.GitRef,
+		UUID: *job.UUID, SourceMachineID: storagetest.TestUUID("new-owner"), GitRef: job.GitRef,
 		Agent: "test", JobType: job.JobType, Status: "canceled",
 		EnqueuedAt: job.EnqueuedAt.Add(time.Hour), UpdatedAt: time.Now(),
 	}, job.RepoID, job.CommitID))

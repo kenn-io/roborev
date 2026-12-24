@@ -9,33 +9,36 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestListReposWithReviewCountsByBranch(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo1 := createRepo(t, db, "/tmp/repo1")
-	repo2 := createRepo(t, db, "/tmp/repo2")
+	repo1 := storagetest.CreateRepo(t, db, "/tmp/repo1")
+	repo2 := storagetest.CreateRepo(t, db, "/tmp/repo2")
 	repo1Identity := "https://github.com/test/repo1.git"
 	repo2Identity := "https://github.com/test/repo2.git"
 	require.NoError(t, SetRepoIdentity(db, repo1.ID, repo1Identity))
 	require.NoError(t, SetRepoIdentity(db, repo2.ID, repo2Identity))
 
-	commit1 := createCommit(t, db, repo1.ID, "abc123")
-	commit2 := createCommit(t, db, repo1.ID, "def456")
-	commit3 := createCommit(t, db, repo2.ID, "ghi789")
+	commit1 := storagetest.CreateCommit(t, db, repo1.ID, "abc123")
+	commit2 := storagetest.CreateCommit(t, db, repo1.ID, "def456")
+	commit3 := storagetest.CreateCommit(t, db, repo2.ID, "ghi789")
 
-	job1 := enqueueJob(t, db, repo1.ID, commit1.ID, "abc123")
-	job2 := enqueueJob(t, db, repo1.ID, commit2.ID, "def456")
-	job3 := enqueueJob(t, db, repo2.ID, commit3.ID, "ghi789")
+	job1 := storagetest.EnqueueJob(t, db, repo1.ID, commit1.ID, "abc123")
+	job2 := storagetest.EnqueueJob(t, db, repo1.ID, commit2.ID, "def456")
+	job3 := storagetest.EnqueueJob(t, db, repo2.ID, commit3.ID, "ghi789")
 
-	setJobBranch(t, db, job1.ID, "main")
-	setJobBranch(t, db, job3.ID, "main")
-	setJobBranch(t, db, job2.ID, "feature")
+	storagetest.SetJobBranch(t, db, job1.ID, "main")
+	storagetest.SetJobBranch(t, db, job3.ID, "main")
+	storagetest.SetJobBranch(t, db, job2.ID, "feature")
 
 	t.Run("filter by main branch", func(t *testing.T) {
-		repos, totalCount, err := db.ListReposWithReviewCounts(storage.WithRepoBranch("main"))
+		repos, totalCount, err := listing.ListReposWithReviewCounts(db, storage.WithRepoBranch("main"))
 		require.NoError(t, err, "ListReposWithReviewCounts(branch=main) failed: %v")
 
 		assert.Len(t, repos, 2)
@@ -49,7 +52,7 @@ func TestListReposWithReviewCountsByBranch(t *testing.T) {
 	})
 
 	t.Run("filter by feature branch", func(t *testing.T) {
-		repos, totalCount, err := db.ListReposWithReviewCounts(storage.WithRepoBranch("feature"))
+		repos, totalCount, err := listing.ListReposWithReviewCounts(db, storage.WithRepoBranch("feature"))
 		require.NoError(t, err, "ListReposWithReviewCounts(branch=feature) failed: %v")
 
 		assert.Len(t, repos, 1)
@@ -58,10 +61,10 @@ func TestListReposWithReviewCountsByBranch(t *testing.T) {
 	})
 
 	t.Run("filter by (none) branch", func(t *testing.T) {
-		commit4 := createCommit(t, db, repo1.ID, "jkl012")
-		enqueueJob(t, db, repo1.ID, commit4.ID, "jkl012")
+		commit4 := storagetest.CreateCommit(t, db, repo1.ID, "jkl012")
+		storagetest.EnqueueJob(t, db, repo1.ID, commit4.ID, "jkl012")
 
-		repos, totalCount, err := db.ListReposWithReviewCounts(storage.WithRepoBranch("(none)"))
+		repos, totalCount, err := listing.ListReposWithReviewCounts(db, storage.WithRepoBranch("(none)"))
 		require.NoError(t, err, "ListReposWithReviewCounts(branch=(none)) failed: %v")
 
 		assert.Len(t, repos, 1)
@@ -69,7 +72,7 @@ func TestListReposWithReviewCountsByBranch(t *testing.T) {
 	})
 
 	t.Run("empty filter returns all", func(t *testing.T) {
-		repos, _, err := db.ListReposWithReviewCounts()
+		repos, _, err := listing.ListReposWithReviewCounts(db)
 		require.NoError(t, err, "ListReposWithReviewCounts() failed: %v")
 
 		assert.Len(t, repos, 2)
@@ -83,18 +86,18 @@ func TestListJobsClosedFlagUpkeep(t *testing.T) {
 		open func(*testing.T) *storage.DB
 	}{
 		{"fresh schema", func(t *testing.T) *storage.DB {
-			db := openTestDB(t)
+			db := testutil.OpenTestDB(t)
 			return db
 		}},
 		{"migrated legacy schema", func(t *testing.T) *storage.DB {
-			return prepareMigratedDB(t, "closed-upkeep-legacy.db", legacyReviewJobSchema, legacyReviewJobSeed)
+			return storagetest.PrepareMigratedDB(t, "closed-upkeep-legacy.db", legacyReviewJobSchema, legacyReviewJobSeed)
 		}},
 	} {
 		t.Run(schema.name, func(t *testing.T) {
 			db := schema.open(t)
-			_, jobs := seedJobs(t, db, "/tmp/closed-upkeep", 1)
+			_, jobs := storagetest.SeedJobs(t, db, "/tmp/closed-upkeep", 1)
 			job := jobs[0]
-			setStatus(t, db, job.ID, storage.JobStatusDone)
+			storagetest.SetStatus(t, db, job.ID, storage.JobStatusDone)
 			for _, operation := range []struct {
 				name  string
 				apply func() error
@@ -102,7 +105,7 @@ func TestListJobsClosedFlagUpkeep(t *testing.T) {
 			}{
 				{"sync closed review", func() error {
 					return UpsertPulledReview(db, PulledReview{
-						UUID: uuid.New(), JobUUID: *job.UUID, Agent: "test", Closed: true, StructuredOutput: reviewFixtureJSON("PASS"),
+						UUID: uuid.New(), JobUUID: *job.UUID, Agent: "test", Closed: true, StructuredOutput: testutil.ReviewFixtureJSON("PASS"),
 						JobEnqueuedAt: storedJobEnqueuedAt(t, db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, db, job.ID),
 						CreatedAt: time.Now(), UpdatedAt: time.Now(), UpdatedByMachineID: uuid.New(),
 					})

@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -82,7 +83,7 @@ func (s *Server) humaScanTokenUsage(ctx context.Context, input *ScanTokenUsageIn
 	if err != nil {
 		return nil, huma.Error500InternalServerError("configure usage provider", err)
 	}
-	jobs, err := s.db.ListJobs("", "", 0, 0, storage.WithoutPrompt())
+	jobs, err := listing.ListJobs(s.db, "", "", 0, 0, storage.WithoutPrompt())
 	if err != nil {
 		return nil, huma.Error500InternalServerError("list jobs", err)
 	}
@@ -92,7 +93,7 @@ func (s *Server) humaScanTokenUsage(ctx context.Context, input *ScanTokenUsageIn
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		page, err := s.db.ListTokenCostCandidates(cursor, 1000, time.Time{})
+		page, err := storage.ListTokenCostCandidates(s.db, cursor, 1000, time.Time{})
 		if err != nil {
 			return nil, huma.Error500InternalServerError("list cost candidates", err)
 		}

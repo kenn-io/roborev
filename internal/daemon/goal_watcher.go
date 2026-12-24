@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 type goalWatchInput struct {
@@ -289,7 +290,7 @@ func goalJobMatches(job storage.ReviewJob, root string) bool {
 }
 
 func (s *Server) goalSucceeded(root, ref string) (bool, error) {
-	jobs, err := s.db.ListJobs("done", "", 0, 0, storage.WithGitRef(ref), storage.WithJobType(storage.JobTypeGoalReview), storage.WithoutPrompt())
+	jobs, err := listing.ListJobs(s.db, "done", "", 0, 0, storage.WithGitRef(ref), storage.WithJobType(storage.JobTypeGoalReview), storage.WithoutPrompt())
 	if err != nil {
 		return false, err
 	}
@@ -304,7 +305,7 @@ func (s *Server) goalSucceeded(root, ref string) (bool, error) {
 func (s *Server) goalPending(root string, watch []string) ([]pendingGoal, error) {
 	pending := []pendingGoal{}
 	for _, status := range []string{"queued", "running"} {
-		jobs, err := s.db.ListJobs(status, "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview), storage.WithoutPrompt())
+		jobs, err := listing.ListJobs(s.db, status, "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview), storage.WithoutPrompt())
 		if err != nil {
 			return nil, err
 		}

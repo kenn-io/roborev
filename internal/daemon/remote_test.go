@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/requestsigning"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -117,7 +118,7 @@ func TestRemoteScopesIDListAndReplay(t *testing.T) {
 		out = httptest.NewRecorder()
 		remote.ServeHTTP(out, replay)
 		assert.Equal(t, 401, out.Code)
-		jobs, err := s.db.ListJobs("", denied.RootPath, 1, 0)
+		jobs, err := listing.ListJobs(s.db, "", denied.RootPath, 1, 0)
 		require.NoError(t, err)
 		require.Len(t, jobs, 1)
 		for _, path := range []string{fmt.Sprintf("/api/jobs?id=%d", jobs[0].ID), fmt.Sprintf("/api/review?job_id=%d", jobs[0].ID), fmt.Sprintf("/api/comments?job_id=%d", jobs[0].ID)} {

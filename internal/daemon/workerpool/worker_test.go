@@ -563,7 +563,7 @@ func TestWorkerCIPanelMemberRunsAgainstReviewedHeadWorktree(t *testing.T) {
 	})
 
 	gitRef := baseSHA + ".." + headSHA
-	created, members, _, err := db.CreateCIPanelRun("kenn-io/middleman", 20446, headSHA,
+	created, members, _, err := storage.CreateCIPanelRun(db, "kenn-io/middleman", 20446, headSHA,
 		[]storage.EnqueueOpts{{
 			RepoID:           storedRepo.ID,
 			GitRef:           gitRef,
@@ -660,7 +660,7 @@ func TestWorkerCIPanelPromptSnapshotUsesTrustedConfigAndAgentCheckout(t *testing
 	cfg := config.DefaultConfig()
 	cfg.DefaultMaxPromptSize = 10000
 	gitRef := baseSHA + ".." + headSHA
-	created, members, _, err := db.CreateCIPanelRun("acme/api", 104, headSHA,
+	created, members, _, err := storage.CreateCIPanelRun(db, "acme/api", 104, headSHA,
 		[]storage.EnqueueOpts{{
 			RepoID:           storedRepo.ID,
 			GitRef:           gitRef,
@@ -797,7 +797,7 @@ func TestWorkerCIPanelMembersAtDifferentHeadsRunConcurrentlyInSeparateWorktrees(
 
 	createRun := func(pr int, head, gitRef string) *storage.ReviewJob {
 		t.Helper()
-		created, members, _, err := db.CreateCIPanelRun("acme/api", pr, head,
+		created, members, _, err := storage.CreateCIPanelRun(db, "acme/api", pr, head,
 			[]storage.EnqueueOpts{{
 				RepoID:           storedRepo.ID,
 				GitRef:           gitRef,

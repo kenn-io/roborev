@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestGetKnownJobUUIDs(t *testing.T) {
@@ -276,7 +278,7 @@ func TestUpsertPulledJobPerAttemptMarkers(t *testing.T) {
 			dst := newSyncTestHelper(t)
 			started := t1.Add(-time.Minute)
 			first := PulledJob{
-				UUID:            testUUID("rerun"),
+				UUID:            storagetest.TestUUID("rerun"),
 				GitRef:          "ref",
 				SessionID:       "session-1",
 				Agent:           "test",
@@ -287,7 +289,7 @@ func TestUpsertPulledJobPerAttemptMarkers(t *testing.T) {
 				EnqueuedAt:      t1,
 				StartedAt:       &started,
 				FinishedAt:      &t1,
-				SourceMachineID: testUUID("remote-machine"),
+				SourceMachineID: storagetest.TestUUID("remote-machine"),
 				UpdatedAt:       t1,
 			}
 			require.NoError(t, UpsertPulledJob(dst.db, first, dst.repo.ID, nil))
@@ -345,7 +347,7 @@ func TestReenqueueClearsSyncedAtForSameSecondRerun(t *testing.T) {
 
 	job := h.createCompletedJob("same-second-rerun-sha")
 	// Attempt 1 ran an agent and recorded cost.
-	seedCost(t, h.db, job.ID, `{"cost_usd":5.0,"has_cost":true}`)
+	storagetest.SeedCost(t, h.db, job.ID, `{"cost_usd":5.0,"has_cost":true}`)
 
 	// It was synced. Pin updated_at and synced_at to the same RFC3339 second —
 	// the worst case for the second-precise sync comparison.
@@ -359,13 +361,13 @@ func TestReenqueueClearsSyncedAtForSameSecondRerun(t *testing.T) {
 
 	// Rerun clears the prior attempt's cost metadata, and with it synced_at.
 	require.NoError(t, h.db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
-	assert.False(getJobAgentInvoked(t, h.db, job.ID), "rerun clears the agent-ran marker")
+	assert.False(storagetest.GetJobAgentInvoked(t, h.db, job.ID), "rerun clears the agent-ran marker")
 
 	// Attempt 2 completes unpriced, in the same second as the prior sync mark.
 	claimed, err := h.db.ClaimJob("worker")
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
-	require.NoError(t, completeReviewFixture(h.db, job.ID, "test", "prompt", "output"))
+	require.NoError(t, testutil.CompleteReviewFixture(h.db, job.ID, "test", "prompt", "output"))
 	_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET updated_at = ? WHERE id = ?`, sameSecond, job.ID)
 	require.NoError(t, err)
 
@@ -395,7 +397,7 @@ func TestGetCommentsToSync_LegacyCommentsExcluded(t *testing.T) {
 	result, err := h.db.ExecContext(t.Context(), `
 		INSERT INTO responses (commit_id, responder, response, uuid, source_machine_id, created_at)
 		VALUES (?, 'human', 'This is a legacy response', ?, ?, datetime('now'))
-	`, commit.ID, testUUID("legacy-response"), h.machineID)
+	`, commit.ID, storagetest.TestUUID("legacy-response"), h.machineID)
 	require.NoError(t, err, "Failed to insert legacy response: %v")
 
 	legacyRespID, _ := result.LastInsertId()
@@ -421,12 +423,12 @@ func TestGetCommentsToSync_LegacyCommentsExcluded(t *testing.T) {
 
 func TestGetJobsToSync_IncludesSkipped(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repoID := createRepo(t, db, "/tmp/repo-sync-skipped").ID
-	commitID := createCommit(t, db, repoID, "deadf00d").ID
-	jobUUID := testUUID("sync-skipped-job")
-	machineID := testUUID("sync-skipped-machine")
+	repoID := storagetest.CreateRepo(t, db, "/tmp/repo-sync-skipped").ID
+	commitID := storagetest.CreateCommit(t, db, repoID, "deadf00d").ID
+	jobUUID := storagetest.TestUUID("sync-skipped-job")
+	machineID := storagetest.TestUUID("sync-skipped-machine")
 	_, err := db.ExecContext(t.Context(), `
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, status, review_type, uuid, source_machine_id, updated_at)
@@ -567,7 +569,7 @@ func TestSyncQueriesPageHistory(t *testing.T) {
 		}
 		// Review IDs run opposite to job IDs.
 		for _, i := range []int{4, 2, 1} {
-			require.NoError(t, completeReviewFixture(h.db, jobs[i].ID, "test", "prompt", "output"))
+			require.NoError(t, testutil.CompleteReviewFixture(h.db, jobs[i].ID, "test", "prompt", "output"))
 		}
 		for _, job := range jobs {
 			require.NoError(t, MarkJobSynced(h.db, job.ID))
@@ -599,9 +601,9 @@ func TestSyncQueriesPageHistory(t *testing.T) {
 
 func TestPulledAutoDesignDuplicate(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/synthetic/repo")
-	commit := createCommit(t, db, repo.ID, "deadbeef")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/synthetic/repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "deadbeef")
 	id, err := db.EnqueueAutoDesignJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, ReviewType: "design"})
 	require.NoError(t, err)
 	remote := PulledJob{UUID: uuid.New(), RepoIdentity: "local://synthetic", GitRef: commit.SHA, Agent: "test", JobType: "review", ReviewType: "design", Source: storage.JobSourceAutoDesign, Status: "done", EnqueuedAt: time.Now(), UpdatedAt: time.Now(), SourceMachineID: uuid.New()}
@@ -628,7 +630,7 @@ func TestJobColumnsSyncRoundTrip(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	src := newSyncTestHelper(t)
-	runUUID := testUUID("run-9")
+	runUUID := storagetest.TestUUID("run-9")
 	const configJSON = `{"agent":"test","review_type":"design"}`
 	job := src.createCompletedJob("columns-sync-sha")
 	_, err := src.db.ExecContext(t.Context(), `UPDATE review_jobs SET

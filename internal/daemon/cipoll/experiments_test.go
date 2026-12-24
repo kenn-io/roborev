@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestCIPollerUsesStoredRepoAndSourceBranchExperimentIdentity(t *testing.T) {
@@ -35,7 +36,7 @@ func TestCIPollerUsesStoredRepoAndSourceBranchExperimentIdentity(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err)
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 41, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 41, head)
 	require.NoError(t, err)
 	members, err := db.GetPanelMembers(panel.PanelRunUUID)
 	require.NoError(t, err)
@@ -88,7 +89,7 @@ func TestCIPollerExperimentFreezesSynthesisSeverity(t *testing.T) {
 	}, cfg)
 	require.NoError(t, err)
 
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 42, head)
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 42, head)
 	require.NoError(t, err)
 	require.NotNil(t, panel)
 	synthesis, err := db.GetJobByID(*panel.SynthesisJobID)

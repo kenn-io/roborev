@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -41,7 +42,7 @@ func TestUpgradeConvertsMarkdownReviewsRoborevWroteAndArchivesTheRest(t *testing
 
 		review, err := env.db.GetReviewByJobID(findings.jobID)
 		require.NoError(t, err)
-		assert.Equal(testUUID("legacy-findings"), *review.UUID, "review identity is unchanged")
+		assert.Equal(storagetest.TestUUID("legacy-findings"), *review.UUID, "review identity is unchanged")
 		assert.Contains(review.Output, "The write is not atomic.")
 	})
 

@@ -1,10 +1,13 @@
-package storage
+package listing
 
 import (
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // BenchmarkJobSearchByPR measures a pull request search as history grows. Jobs,
@@ -14,17 +17,17 @@ import (
 func BenchmarkJobSearchByPR(b *testing.B) {
 	for _, jobs := range []int{5000, 50000} {
 		b.Run(fmt.Sprintf("jobs-%d", jobs), func(b *testing.B) {
-			db := openTestDB(b)
-			opts := []ListJobsOption{
-				WithoutPrompt(),
-				WithExcludePanelRole(PanelRoleMember),
-				WithSearch(fmt.Sprintf("#%d", seedJobSearchHistory(b, db, jobs))),
+			db := testutil.OpenTestDB(b)
+			opts := []storage.ListJobsOption{
+				storage.WithoutPrompt(),
+				storage.WithExcludePanelRole(storage.PanelRoleMember),
+				storage.WithSearch(fmt.Sprintf("#%d", seedJobSearchHistory(b, db, jobs))),
 			}
 
 			b.Run("list", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					got, err := db.ListJobs("", "", 50, 0, opts...)
+					got, err := ListJobs(db, "", "", 50, 0, opts...)
 					require.NoError(b, err)
 					require.Len(b, got, 5)
 				}
@@ -32,7 +35,7 @@ func BenchmarkJobSearchByPR(b *testing.B) {
 			b.Run("stats", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					stats, err := db.CountJobStats("", "", opts...)
+					stats, err := CountJobStats(db, "", "", opts...)
 					require.NoError(b, err)
 					require.Equal(b, 5, stats.Done)
 				}
@@ -45,7 +48,7 @@ func BenchmarkJobSearchByPR(b *testing.B) {
 // them for CI, and the rest as panel runs of three members and a synthesis job.
 // Each pull request has five panel runs. It returns the oldest pull request
 // with a panel run. The jobs count must be a multiple of 100.
-func seedJobSearchHistory(b *testing.B, db *DB, jobs int) int {
+func seedJobSearchHistory(b *testing.B, db *storage.DB, jobs int) int {
 	b.Helper()
 	repo, err := db.GetOrCreateRepo(b.TempDir())
 	require.NoError(b, err)
