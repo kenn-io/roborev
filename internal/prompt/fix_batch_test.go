@@ -86,8 +86,10 @@ func TestBuildBatchFixPrompt(t *testing.T) {
 			"git commit",
 		}, notContains: []string{"Severity filter"}},
 		{name: "critical filter", minSeverity: "critical", contains: []string{"Severity filter", "Only include Critical"}},
-		{name: "commit metadata", metadata: config.FixCommitMetadata{Author: "Fix Author <fix-author@example.com>", CoAuthors: []string{"Reviewer One <one@example.com>"}},
-			contains: []string{"## Commit Metadata", "Use this commit author: `Fix Author <fix-author@example.com>`", "Co-authored-by: Reviewer One <one@example.com>"}},
+		{
+			name: "commit metadata", metadata: config.FixCommitMetadata{Author: "Fix Author <fix-author@example.com>", CoAuthors: []string{"Reviewer One <one@example.com>"}},
+			contains: []string{"## Commit Metadata", "Use this commit author: `Fix Author <fix-author@example.com>`", "Co-authored-by: Reviewer One <one@example.com>"},
+		},
 		{name: "mixed responses", responses: []storage.Response{
 			{Responder: "roborev-refine", Response: "Created commit def456", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
 			{Responder: "alice", Response: "The foo.go finding is a false positive", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
