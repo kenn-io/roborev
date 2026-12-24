@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -598,9 +599,9 @@ func TestWaitWorktreeResolvesRefFromWorktreeAndRepoFromMain(t *testing.T) {
 }
 
 func TestWaitFoldedFindings(t *testing.T) {
-	previousFromSkill := fromSkill
-	fromSkill = false
-	t.Cleanup(func() { fromSkill = previousFromSkill })
+	previousFromSkill := session.FromSkill
+	session.FromSkill = false
+	t.Cleanup(func() { session.FromSkill = previousFromSkill })
 	setupFastPolling(t)
 	doc := structuredreview.Document{SchemaVersion: 4, Summary: "Summary", Findings: []structuredreview.Finding{
 		{Severity: "low", Problem: "nit problem", Fix: "fix"},

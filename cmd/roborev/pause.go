@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 )
 
 func pauseCmd() *cobra.Command {
@@ -52,7 +53,7 @@ func setQueuePaused(ctx context.Context, paused bool) error {
 	}
 	result, err := update(ctx)
 	if err != nil {
-		return daemonRequestError("update queue pause state", err)
+		return session.DaemonRequestError("update queue pause state", err)
 	}
 
 	if result.QueuePaused {

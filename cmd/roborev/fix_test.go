@@ -27,6 +27,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -4321,7 +4322,7 @@ func TestCoreActionFixReadAndCommit(t *testing.T) {
 		for _, outcome := range []string{"commit", "stdout commit", "quiet commit", "no change"} {
 			t.Run(map[bool]string{false: "single", true: "batch"}[batch]+"/"+outcome, func(t *testing.T) {
 				resetCLIUse(t)
-				cliOutputIsTerminal = func(w io.Writer) bool {
+				session.CLIOutputIsTerminal = func(w io.Writer) bool {
 					return outcome == "stdout commit" && w == os.Stdout || outcome != "stdout commit" && w == os.Stderr
 				}
 				t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
@@ -4336,7 +4337,7 @@ func TestCoreActionFixReadAndCommit(t *testing.T) {
 				md.State.mu.Unlock()
 				patchServerAddr(t, md.Server.URL)
 				ep := mustParseEndpoint(t, md.Server.URL)
-				cliUseEndpoint.Store(&ep)
+				session.CLIUseEndpoint.Store(&ep)
 				fixAgent := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, dir, _, _ string, _ io.Writer) (string, error) {
 					if outcome == "no change" {
 						return "No change needed", nil
@@ -4556,7 +4557,7 @@ func TestIncompletePanelFix(t *testing.T) {
 	counting := &agent.FakeAgent{NameStr: "test-incomplete", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) { calls.Add(1); return "", nil }}
 	opts := fixOptions{agentName: counting.Name()}
 	tracker := &fixSessionTracker{base: counting, out: io.Discard}
-	command := followupCommand(lifecycle.GetDaemonEndpoint())
+	command := session.FollowupCommand(lifecycle.GetDaemonEndpoint())
 	for _, mode := range []string{"single", "batch", "list", "quiet"} {
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			switch mode {

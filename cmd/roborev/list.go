@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -152,7 +153,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")
 			}
-			jobsResp, err := decodeDaemonResponse[struct {
+			jobsResp, err := session.DecodeDaemonResponse[struct {
 				Jobs    []storage.ReviewJob `json:"jobs"`
 				HasMore bool                `json:"has_more"`
 			}](resp, "list jobs")

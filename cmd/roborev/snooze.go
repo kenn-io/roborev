@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -82,7 +83,7 @@ func runSnooze(cmd *cobra.Command, enabled bool, duration time.Duration) error {
 		return fmt.Errorf("update agent hook snooze: %w", err)
 	}
 	defer resp.Body.Close()
-	if err := checkDaemonResponse(resp, "update agent hook snooze"); err != nil {
+	if err := session.CheckDaemonResponse(resp, "update agent hook snooze"); err != nil {
 		return err
 	}
 

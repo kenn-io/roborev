@@ -22,6 +22,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -287,7 +288,7 @@ Examples:
 					query.Set("repo", root)
 				}
 			}
-			resp, err := newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
+			resp, err := session.NewDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")
 			}
@@ -303,14 +304,14 @@ Examples:
 				query.Set("job_id", numericRefArg)
 				displayRef = "job " + numericRefArg
 				jobIDForPromptFallback = numericRefJobID
-				resp, err = newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
+				resp, err = session.NewDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
 				if err != nil {
 					return fmt.Errorf("failed to connect to daemon while looking up %s", displayRef)
 				}
 			}
 			defer resp.Body.Close()
 
-			command := followupCommand(ep)
+			command := session.FollowupCommand(ep)
 
 			var review storage.Review
 			skipped := false
@@ -323,7 +324,7 @@ Examples:
 					}
 					skipped = true
 				} else {
-					job, err := newDaemonReviewAPI(addr, client).getJob(ctx, jobIDForPromptFallback)
+					job, err := session.NewDaemonReviewAPI(addr, client).GetJob(ctx, jobIDForPromptFallback)
 					switch {
 					case errors.Is(err, lifecycle.ErrJobNotFound):
 						return fmt.Errorf("job %d not found", jobIDForPromptFallback)
@@ -372,7 +373,7 @@ Examples:
 			var allComments []storage.Response
 			if ep.IsRemote() {
 				// Remote job comments already include eligible legacy comments.
-				allComments, err = getCommentsForJob(review.JobID)
+				allComments, err = session.GetCommentsForJob(review.JobID)
 				if err != nil {
 					return err
 				}
@@ -402,7 +403,7 @@ Examples:
 					return err
 				}
 				if !showPrompt && review.Job != nil && review.Job.IsReadableReview() {
-					reportCLIActionOutput(cmd.OutOrStdout(), telemetry.EventReviewViewed)
+					session.ReportActionOutput(cmd.OutOrStdout(), telemetry.EventReviewViewed)
 				}
 				return nil
 			}
@@ -438,7 +439,7 @@ Examples:
 			if showPrompt {
 				fmt.Println(streamfmt.SanitizeBlock(review.Prompt))
 			} else {
-				fmt.Println(streamfmt.SanitizeBlock(reviewText(&review, all, ep)))
+				fmt.Println(streamfmt.SanitizeBlock(session.ReviewText(&review, all, ep)))
 			}
 
 			// Fetch and display comments (including legacy commit-based)
@@ -460,7 +461,7 @@ Examples:
 			}
 
 			if !showPrompt && review.Job != nil && review.Job.IsReadableReview() {
-				reportCLIActionOutput(os.Stdout, telemetry.EventReviewViewed)
+				session.ReportActionOutput(os.Stdout, telemetry.EventReviewViewed)
 			}
 			return nil
 		},
@@ -484,7 +485,7 @@ func fetchSkippedCommitReview(ctx context.Context, sha string, out *storage.Revi
 	if repoRoot == "" {
 		return false
 	}
-	job, err := findJobForCommitMatching(ctx, repoRoot, sha, isCommitReviewLookupJob)
+	job, err := session.FindJobForCommitMatching(ctx, repoRoot, sha, isCommitReviewLookupJob)
 	if err != nil || job == nil || job.Status != storage.JobStatusSkipped {
 		return false
 	}
@@ -545,11 +546,11 @@ func jobWithoutReviewError(job *storage.ReviewJob, command string) error {
 // with >=50 rows is not truncated (the synthesis row also counts toward the
 // default cap).
 func fetchPanelRun(ctx context.Context, client *http.Client, addr string, runUUID uuid.UUID) ([]storage.ReviewJob, *storage.ReviewJob, error) {
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), PanelRun: new(runUUID), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue), Limit: new(int64(0))}})
+	resp, err := session.NewDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), PanelRun: new(runUUID), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue), Limit: new(int64(0))}})
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := decodeDaemonResponse[jobsResponse](resp, "list panel run")
+	result, err := session.DecodeDaemonResponse[session.JobsResponse](resp, "list panel run")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -576,9 +577,9 @@ func fetchShowComments(client *http.Client, addr string, review storage.Review) 
 	var responses []storage.Response
 
 	// Fetch by job ID
-	if resp, err := newDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &review.JobID}}); err != nil {
+	if resp, err := session.NewDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &review.JobID}}); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not fetch comments for job %d: %v\n", review.JobID, err)
-	} else if result, err := decodeDaemonResponse[commentsResponse](resp, "fetch comments"); err == nil {
+	} else if result, err := session.DecodeDaemonResponse[session.CommentsResponse](resp, "fetch comments"); err == nil {
 		responses = result.Responses
 	}
 
@@ -594,9 +595,9 @@ func fetchShowComments(client *http.Client, addr string, review storage.Review) 
 		}
 	}
 	if legacyQuery != nil {
-		if resp, err := newDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: legacyQuery}); err != nil {
+		if resp, err := session.NewDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: legacyQuery}); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not fetch legacy comments: %v\n", err)
-		} else if result, err := decodeDaemonResponse[commentsResponse](resp, "fetch legacy comments"); err == nil {
+		} else if result, err := session.DecodeDaemonResponse[session.CommentsResponse](resp, "fetch legacy comments"); err == nil {
 			responses = storage.MergeResponses(responses, result.Responses)
 		}
 	}

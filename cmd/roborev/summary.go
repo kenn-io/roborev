@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -124,7 +125,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)
 			}
-			summary, err := decodeDaemonResponse[storage.Summary](resp, "fetch summary")
+			summary, err := session.DecodeDaemonResponse[storage.Summary](resp, "fetch summary")
 			if err != nil {
 				return err
 			}

@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -87,8 +88,8 @@ Examples:
 	cmd.Flags().StringVar(&reasoning, "reasoning", "", "reasoning level: legacy presets fast, standard, thorough, maximum; exact tiers low, medium, high, xhigh, max")
 	cmd.Flags().BoolVar(&wait, "wait", true, "wait for completion and display result")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output job info as JSON without waiting (incompatible with explicit --wait)")
-	registerAgentCompletion(cmd)
-	registerReasoningCompletion(cmd)
+	cli.RegisterAgentCompletion(cmd)
+	cli.RegisterReasoningCompletion(cmd)
 
 	return cmd
 }
@@ -142,7 +143,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 		cmd.Printf("Queueing insights analysis since %s...\n", sinceTime.Format("2006-01-02"))
 	}
 
-	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
+	reqBody, err := session.EncodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:  repoPath,
 		GitRef:    "insights",
 		Branch:    opts.branch,

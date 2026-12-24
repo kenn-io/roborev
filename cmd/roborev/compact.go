@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
@@ -209,7 +210,7 @@ func fetchJobBatch(ctx context.Context, ids []int64) (map[int64]storage.JobWithR
 	if err != nil {
 		return nil, fmt.Errorf("batch fetch: %w", err)
 	}
-	batchResp, err := decodeDaemonResponse[struct {
+	batchResp, err := session.DecodeDaemonResponse[struct {
 		Results map[int64]storage.JobWithReview `json:"results"`
 	}](resp, "batch fetch failed")
 	return batchResp.Results, err
@@ -292,19 +293,19 @@ func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, 
 	}
 
 	ep := lifecycle.GetDaemonEndpoint()
-	review, err := waitForJobCompletion(ctx, ep.BaseURL(), jobID, output)
+	review, err := session.WaitForJobCompletion(ctx, ep.BaseURL(), jobID, output)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			if output != nil {
 				fmt.Fprintln(output)
 			}
-			return fmt.Errorf("stopped waiting at the --timeout limit; the job was not canceled. To wait for its result, run: %s job wait --job %d", followupCommand(ep), jobID)
+			return fmt.Errorf("stopped waiting at the --timeout limit; the job was not canceled. To wait for its result, run: %s job wait --job %d", session.FollowupCommand(ep), jobID)
 		}
 		return fmt.Errorf("verification failed: %w", err)
 	}
 
 	if output != nil && review.Output != "" && review.Job != nil && review.Job.IsReadableReview() {
-		reportCLIActionOutput(output, telemetry.EventReviewViewed)
+		session.ReportActionOutput(output, telemetry.EventReviewViewed)
 	}
 
 	return nil
@@ -578,7 +579,7 @@ func enqueueCompactJob(ctx context.Context, repoRoot, prompt, outputPrefix, labe
 	if err != nil {
 		return nil, fmt.Errorf("connect to daemon: %w", err)
 	}
-	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
+	job, err := session.DecodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
 	if err != nil {
 		return nil, err
 	}
@@ -607,10 +608,10 @@ func cancelJob(serverAddr string, jobID int64) error {
 	if err != nil {
 		return fmt.Errorf("marshal cancel request: %w", err)
 	}
-	resp, err := newDaemonAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 10*time.Second)).CancelJobRaw(context.Background(), nil, roborevclient.WithBody(reqBody))
+	resp, err := session.NewDaemonAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 10*time.Second)).CancelJobRaw(context.Background(), nil, roborevclient.WithBody(reqBody))
 	if err != nil {
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
 	defer resp.Body.Close()
-	return checkDaemonResponse(resp, "cancel failed")
+	return session.CheckDaemonResponse(resp, "cancel failed")
 }

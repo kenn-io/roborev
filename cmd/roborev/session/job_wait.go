@@ -1,6 +1,4 @@
-// ABOUTME: Shared helper functions for job polling and completion
-// ABOUTME: Consolidates duplicate polling logic from compact, analyze, fix, and run commands
-package main
+package session
 
 import (
 	"context"
@@ -15,10 +13,10 @@ import (
 	"go.kenn.io/roborev/internal/streamfmt"
 )
 
-// waitForJobCompletion polls a job until it completes, streaming output if provided.
+// WaitForJobCompletion polls a job until it completes, streaming output if provided.
 // This consolidates polling logic used across compact, analyze, fix, and run commands.
-func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, output io.Writer) (*storage.Review, error) {
-	api := newDaemonReviewAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second))
+func WaitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, output io.Writer) (*storage.Review, error) {
+	api := NewDaemonReviewAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second))
 	pollInterval := lifecycle.PollStartInterval
 	maxInterval := lifecycle.PollMaxInterval
 	lastOutputLen := 0
@@ -32,11 +30,11 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 		case <-time.After(pollInterval):
 		}
 
-		job, err := api.getJob(ctx, jobID)
+		job, err := api.GetJob(ctx, jobID)
 		if err != nil {
 			if _, ok := errors.AsType[*lifecycle.DaemonEndpointSelectionError](err); ok {
 				if errors.Is(err, lifecycle.ErrDaemonNotRunning) {
-					api = newDaemonReviewAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second))
+					api = NewDaemonReviewAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second))
 					continue
 				}
 				return nil, err
@@ -76,7 +74,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 
 		// Stream partial output while running
 		if output != nil && job.Status == storage.JobStatusRunning {
-			review, err := api.getReview(ctx, jobID, "review")
+			review, err := api.GetReview(ctx, jobID, "review")
 			if daemon.IsDaemonAccessError(err) {
 				return nil, err
 			}
@@ -92,7 +90,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 
 		switch job.Status {
 		case storage.JobStatusDone:
-			review, err := api.getReview(ctx, jobID, "review")
+			review, err := api.GetReview(ctx, jobID, "review")
 			if err != nil {
 				return nil, err
 			}

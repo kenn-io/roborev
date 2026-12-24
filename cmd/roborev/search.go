@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -292,7 +293,7 @@ func printSearchResults(cmd *cobra.Command, response generated.SearchResponse) {
 
 	if len(response.Hits) == 0 {
 		cmd.Println("No matching reviews.")
-		reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventSearchEmpty)
+		session.ReportActionOutput(cmd.OutOrStderr(), telemetry.EventSearchEmpty)
 		return
 	}
 	cmd.Println()

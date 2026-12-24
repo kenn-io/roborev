@@ -11,6 +11,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -83,7 +84,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)
 			}
-			cost, err := decodeDaemonResponse[storage.CostAggregate](resp, "fetch cost")
+			cost, err := session.DecodeDaemonResponse[storage.CostAggregate](resp, "fetch cost")
 			if err != nil {
 				return err
 			}

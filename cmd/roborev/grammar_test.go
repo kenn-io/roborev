@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -55,7 +56,7 @@ func TestCommandGrammarCompatibility(t *testing.T) {
 				})
 				assert.Equal(t, cli.StableCommandPath(old), cli.StableCommandPath(current))
 				assert.Equal(t, cli.IsHook(old), cli.IsHook(current))
-				assert.Equal(t, cliUseCommands[cli.StableCommandPath(old)], cliUseCommands[cli.StableCommandPath(current)])
+				assert.Equal(t, session.CLIUseCommands[cli.StableCommandPath(old)], session.CLIUseCommands[cli.StableCommandPath(current)])
 				for _, child := range old.Commands() {
 					replacement := cli.DirectCommand(current, child.Name())
 					require.NotNil(t, replacement, child.CommandPath())
@@ -162,10 +163,10 @@ func TestCommandGrammarErrorsAndRemote(t *testing.T) {
 	lifecycle.ServerAddr = "https://reviews.example.com/history"
 	t.Cleanup(func() { lifecycle.ServerAddr = oldAddr })
 	for _, path := range []string{"job list", "job show", "job wait", "job stream"} {
-		require.NoError(t, validateRemoteCommandFor(grammarCommand(t, root, path)))
+		require.NoError(t, session.ValidateRemoteCommandFor(grammarCommand(t, root, path)))
 	}
 	for _, path := range []string{"job cancel", "daemon resume", "agent hook run", "hook install", "storage legacy-reviews import"} {
-		require.Error(t, validateRemoteCommandFor(grammarCommand(t, root, path)))
+		require.Error(t, session.ValidateRemoteCommandFor(grammarCommand(t, root, path)))
 	}
 	for _, path := range []string{"agent-hook run", "agent hook run", "agent hook fix-done"} {
 		var diagnostics bytes.Buffer

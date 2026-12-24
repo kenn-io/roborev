@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/session"
 )
 
 func TestSearchCmdUsesGlobalDefaults(t *testing.T) {
@@ -374,14 +375,14 @@ func TestSearchCmdEmptySearchTelemetry(t *testing.T) {
 				}},
 			}, nil)
 			ep := mustParseEndpoint(t, md.Server.URL)
-			cliUseEndpoint.Store(&ep)
-			cliTelemetryEnabled = func() bool { return true }
+			session.CLIUseEndpoint.Store(&ep)
+			session.CLITelemetryEnabled = func() bool { return true }
 			args := []string{"nothing"}
 			if mode == "json" || mode == "agent" {
 				args = append(args, "--"+mode)
 			}
 			_, output := captureStdoutStderr(t, func() {
-				cliOutputIsTerminal = func(w io.Writer) bool {
+				session.CLIOutputIsTerminal = func(w io.Writer) bool {
 					if w == os.Stdout {
 						return mode == "stdout terminal"
 					}

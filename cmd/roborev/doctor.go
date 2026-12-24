@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -152,9 +153,9 @@ func doctorRepoRoot(cmd *cobra.Command) (string, error) {
 			return "", err
 		}
 	}
-	root, err := findRepoRootFrom(path)
+	root, err := cli.FindRepoRoot(path)
 	if err != nil {
-		if errors.Is(err, errNotGitRepository) {
+		if errors.Is(err, cli.ErrNotGitRepository) {
 			return "", nil
 		}
 		return "", err
@@ -297,11 +298,11 @@ func (d liveDoctorDaemon) Agents(ctx context.Context, repo string, names []strin
 	if err != nil {
 		var status interface{ StatusCode() int }
 		if errors.As(err, &status) {
-			if accessErr := daemonAccessError(status.StatusCode()); accessErr != nil {
+			if accessErr := session.DaemonAccessError(status.StatusCode()); accessErr != nil {
 				return nil, accessErr
 			}
 		}
-		return nil, daemonRequestError("ask the daemon about agents", err)
+		return nil, session.DaemonRequestError("ask the daemon about agents", err)
 	}
 	return doctorAgentsFromAPI(resp), nil
 }
@@ -379,7 +380,7 @@ func deref(s *string) string {
 func (d liveDoctorDaemon) Status(ctx context.Context) (*generated.DaemonStatus, error) {
 	status, err := d.client().GetStatus(ctx)
 	if err != nil {
-		return nil, daemonRequestError("get daemon status", err)
+		return nil, session.DaemonRequestError("get daemon status", err)
 	}
 	return status, nil
 }
@@ -387,7 +388,7 @@ func (d liveDoctorDaemon) Status(ctx context.Context) (*generated.DaemonStatus, 
 func (d liveDoctorDaemon) Health(ctx context.Context) (*generated.HealthStatus, error) {
 	health, err := d.client().GetHealth(ctx)
 	if err != nil {
-		return nil, daemonRequestError("get daemon health", err)
+		return nil, session.DaemonRequestError("get daemon health", err)
 	}
 	return health, nil
 }
@@ -400,7 +401,7 @@ func (d liveDoctorDaemon) Summary(ctx context.Context) (*generated.Summary, erro
 		},
 	})
 	if err != nil {
-		return nil, daemonRequestError("get review summary", err)
+		return nil, session.DaemonRequestError("get review summary", err)
 	}
 	return summary, nil
 }
@@ -428,7 +429,7 @@ func (d liveDoctorDaemon) FailedJobs(ctx context.Context, since time.Time) ([]ge
 			},
 		})
 		if err != nil {
-			return nil, daemonRequestError("list failed jobs", err)
+			return nil, session.DaemonRequestError("list failed jobs", err)
 		}
 		reachedCutoff := false
 		for _, j := range page.Jobs {
@@ -450,7 +451,7 @@ func (d liveDoctorDaemon) RepoTracked(ctx context.Context, repo string) (bool, e
 		Query: &generated.ResolveRepoQuery{Path: new(repo)},
 	})
 	if err != nil {
-		return false, daemonRequestError("resolve repository", err)
+		return false, session.DaemonRequestError("resolve repository", err)
 	}
 	return resp.Tracked, nil
 }
@@ -464,7 +465,7 @@ func (d liveDoctorDaemon) RegisteredRepo(ctx context.Context, path string) (*gen
 		if errors.As(err, &status) && status.StatusCode() == http.StatusNotFound {
 			return nil, nil
 		}
-		return nil, daemonRequestError("get repository", err)
+		return nil, session.DaemonRequestError("get repository", err)
 	}
 	return &resp.Repo, nil
 }
