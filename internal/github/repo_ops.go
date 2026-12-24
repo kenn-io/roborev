@@ -18,6 +18,7 @@ type OpenPullRequest struct {
 	Number      int
 	HeadRefOID  string
 	HeadRefName string
+	BaseRefOID  string
 	BaseRefName string
 	Title       string
 	Body        string
@@ -35,6 +36,7 @@ type PullRequestInfo struct {
 	Merged      bool
 	HeadRefOID  string
 	HeadRefName string
+	BaseRefOID  string
 	BaseRefName string
 	Title       string
 	Body        string
@@ -70,6 +72,7 @@ func (c *Client) ListOpenPullRequests(ctx context.Context, ghRepo string) ([]Ope
 				Number:            pr.GetNumber(),
 				HeadRefOID:        pr.GetHead().GetSHA(),
 				HeadRefName:       pr.GetHead().GetRef(),
+				BaseRefOID:        pr.GetBase().GetSHA(),
 				BaseRefName:       pr.GetBase().GetRef(),
 				Title:             pr.GetTitle(),
 				Body:              pr.GetBody(),
@@ -112,6 +115,7 @@ func (c *Client) GetPullRequest(ctx context.Context, ghRepo string, prNumber int
 		Merged:            pr.GetMerged(),
 		HeadRefOID:        pr.GetHead().GetSHA(),
 		HeadRefName:       pr.GetHead().GetRef(),
+		BaseRefOID:        pr.GetBase().GetSHA(),
 		BaseRefName:       pr.GetBase().GetRef(),
 		Title:             pr.GetTitle(),
 		Body:              pr.GetBody(),

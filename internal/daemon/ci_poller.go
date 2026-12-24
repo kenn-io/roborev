@@ -80,6 +80,7 @@ type ghPR struct {
 	Number      int        `json:"number"`
 	HeadRefOid  string     `json:"headRefOid"`
 	HeadRefName string     `json:"headRefName"`
+	BaseRefOid  string     `json:"baseRefOid"`
 	BaseRefName string     `json:"baseRefName"`
 	Title       string     `json:"title"`
 	Body        string     `json:"body"`
@@ -94,6 +95,7 @@ type panelPostTarget struct {
 	Merged            bool
 	Open              bool
 	HeadSHA           string
+	BaseSHA           string
 	HeadRefName       string
 	BaseRefName       string
 	Title             string
@@ -812,7 +814,7 @@ func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *c
 		return nil
 	}
 
-	if _, err := p.enqueuePanelRun(ctx, ghRepo, pr, cfg, ""); err != nil {
+	if _, err := p.enqueuePanelRun(ctx, ghRepo, pr, cfg); err != nil {
 		if nothing, ok := errors.AsType[*ciNothingToReviewError](err); ok {
 			return p.skipPR(ghRepo, pr, nothing.skip(), attempt)
 		}
@@ -830,22 +832,6 @@ func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *c
 	return nil
 }
 
-func (p *CIPoller) panelMergeBase(repoPath string, pr ghPR, saved string) (string, error) {
-	if pr.Merged && saved != "" {
-		return saved, nil
-	}
-	baseRef := "origin/" + pr.BaseRefName
-	base, err := p.callMergeBase(repoPath, baseRef, pr.HeadRefOid)
-	if err != nil {
-		return "", fmt.Errorf("merge-base %s %s: %w", baseRef, pr.HeadRefOid, err)
-	}
-	// The PR may have merged between listing and fetching.
-	if base == pr.HeadRefOid && saved != "" {
-		return saved, nil
-	}
-	return base, nil
-}
-
 // enqueuePanelRun runs the post-gate panel enqueue for a PR HEAD: find/clone the
 // repo, fetch, compute the frozen merge-base range, supersede older runs,
 // resolve members + synthesis, build the panel opts, create the run, and set the
@@ -854,7 +840,7 @@ func (p *CIPoller) panelMergeBase(repoPath string, pr ghPR, saved string) (strin
 // deferred attempt), so the two paths build identical runs. The attempt row is
 // reserved atomically inside CreateCIPanelRun; the sweep's already-claimed
 // (pending) attempt is left intact by that idempotent reserve.
-func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, cfg *config.Config, savedBase string) (bool, error) {
+func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, cfg *config.Config) (bool, error) {
 	// Find local repo matching this GitHub repo (auto-clones if needed).
 	repo, err := p.findOrCloneRepo(ctx, ghRepo)
 	if err != nil {
@@ -869,9 +855,17 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 		return false, &ciPRHeadError{prNumber: pr.Number, headSHA: pr.HeadRefOid, err: err}
 	}
 
-	mergeBase, err := p.panelMergeBase(repo.RootPath, pr, savedBase)
+	// The base branch may already contain the head by the time we fetch.
+	baseRef := "origin/" + pr.BaseRefName
+	if cfg.CI.CompleteMergedReviews && pr.BaseRefOid != "" {
+		baseRef = pr.BaseRefOid
+		if err := p.callGitFetchPRHead(ctx, ghRepo, repo.RootPath, baseRef); err != nil {
+			return false, fmt.Errorf("fetch PR base %s: %w", baseRef, err)
+		}
+	}
+	mergeBase, err := p.callMergeBase(repo.RootPath, baseRef, pr.HeadRefOid)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("merge-base %s %s: %w", baseRef, pr.HeadRefOid, err)
 	}
 	gitRef := mergeBase + ".." + pr.HeadRefOid // frozen range for the whole run
 
@@ -884,8 +878,10 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 	// fetch/merge-base so a transient clone/fetch failure never cancels the prior
 	// run. Throttled rapid re-pushes supersede before returning above, without
 	// enqueuing a replacement run.
-	if err := p.supersedePriorPanelsContext(ctx, ghRepo, pr.Number, pr.HeadRefOid, true); err != nil {
-		return false, err
+	if !pr.Merged {
+		if err := p.supersedePriorPanelsContext(ctx, ghRepo, pr.Number, pr.HeadRefOid, true); err != nil {
+			return false, err
+		}
 	}
 
 	prDiscussionContext, err := p.buildPRDiscussionContext(ctx, ghRepo, pr.Number)
@@ -1122,9 +1118,13 @@ func (p *CIPoller) ciPRSkip(ctx context.Context, ghRepo string, pr ghPR, ci *con
 	}
 	allowed := ci.IsPRAuthorAllowed(pr.Author.Login, pr.AuthorAssociation)
 	if !allowed && ci.AllowCodeowners && pr.Author.Login != "" {
-		owners, err := p.codeownerLogins(ctx, ghRepo, pr.BaseRefName)
+		ref := pr.BaseRefName
+		if pr.Merged {
+			ref = pr.BaseRefOid
+		}
+		owners, err := p.codeownerLogins(ctx, ghRepo, ref)
 		if err != nil {
-			return ciSkip{}, false, fmt.Errorf("read CODEOWNERS for %s@%s: %w", ghRepo, pr.BaseRefName, err)
+			return ciSkip{}, false, fmt.Errorf("read CODEOWNERS for %s@%s: %w", ghRepo, ref, err)
 		}
 		_, allowed = owners[strings.ToLower(pr.Author.Login)]
 	}
@@ -2537,6 +2537,7 @@ func (p *CIPoller) listOpenPRs(ctx context.Context, ghRepo string) ([]ghPR, erro
 		prs = append(prs, ghPR{
 			Number:            pr.Number,
 			HeadRefOid:        pr.HeadRefOID,
+			BaseRefOid:        pr.BaseRefOID,
 			HeadRefName:       pr.HeadRefName,
 			BaseRefName:       pr.BaseRefName,
 			Title:             pr.Title,
@@ -2815,7 +2816,7 @@ func (p *CIPoller) guardPanelPostTarget(ctx context.Context, row *storage.CIPane
 		p.retirePanelAndDeleteAttempt(row, storage.PanelRetireReasonClosedPR)
 		return false
 	}
-	if target.HeadSHA != "" && !strings.EqualFold(target.HeadSHA, row.HeadSHA) {
+	if !target.Merged && target.HeadSHA != "" && !strings.EqualFold(target.HeadSHA, row.HeadSHA) {
 		// Retire-unless-flagged as one atomic statement. An in-memory
 		// row.AllowStalePost check would race with a quiet-hours poll
 		// marking the panel during the target lookup above; the database
@@ -3508,19 +3509,6 @@ func (p *CIPoller) retryDueReviewAttempt(
 		}
 		return false
 	}
-	// A PR can merge between listing and fetching. The synthesis job keeps
-	// the whole original range even when the panel split it across members.
-	var base string
-	if cfg.CI.CompleteMergedReviews && attempt.LastPanelRunUUID != nil {
-		synth, err := p.db.GetSynthesisJob(*attempt.LastPanelRunUUID)
-		if err != nil {
-			p.recordPollResult(ghRepo, pr.Number, pr.HeadRefOid, err)
-			return false
-		}
-		if synth != nil {
-			base, _, _ = gitpkg.ParseRange(synth.GitRef)
-		}
-	}
 	// Own the dispatch before its durable state changes to pending. Health can
 	// observe slow clone/fetch/prompt preparation before a panel exists.
 	target := ciPollTarget{repo: ghRepo, prNumber: attempt.PRNumber, headSHA: attempt.HeadSHA}
@@ -3545,7 +3533,7 @@ func (p *CIPoller) retryDueReviewAttempt(
 	if !claimed {
 		return false // another sweep won the CAS
 	}
-	enqueued, err := p.enqueuePanelRun(ctx, ghRepo, pr, cfg, base)
+	enqueued, err := p.enqueuePanelRun(ctx, ghRepo, pr, cfg)
 	if nothing, ok := errors.AsType[*ciNothingToReviewError](err); ok {
 		// The exclusions changed after the failed run: there is nothing left
 		// to retry. Drop the attempt so it is not re-armed; the earlier run's
@@ -3557,10 +3545,12 @@ func (p *CIPoller) retryDueReviewAttempt(
 		return false
 	}
 	if err != nil {
-		// ClaimDueReviewAttempt already CAS-claimed this attempt to 'pending'
-		// (incremented attempt, cleared next_attempt_at), so a failed re-enqueue
-		// leaves it 'pending' with no active panel; reconcileStuckAttempts
-		// (Task 10) re-arms such rows for a later sweep.
+		// Reconciliation re-arms a pending attempt with no panel. Stop
+		// retrying a merged PR once the normal retry window has elapsed.
+		if pr.Merged && reviewpkg.DefaultRetrySchedule.TransientExhausted(now.Sub(firstAttemptAt)) {
+			err = errors.Join(err, p.db.DeleteReviewAttempt(ghRepo, pr.Number, pr.HeadRefOid),
+				p.callSetCommitStatus(ghRepo, pr.HeadRefOid, "error", "Review unavailable"))
+		}
 		log.Printf("CI poller: error re-enqueuing panel run for %s#%d@%s: %v",
 			ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), err)
 		p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, err)
@@ -3618,8 +3608,11 @@ func (p *CIPoller) retryAttemptPR(
 	}
 
 	headSHA := strings.TrimSpace(target.HeadSHA)
+	if target.Merged {
+		headSHA = attempt.HeadSHA
+	}
 	baseRefName := strings.TrimSpace(target.BaseRefName)
-	if headSHA == "" || baseRefName == "" {
+	if headSHA == "" || baseRefName == "" || (target.Merged && target.BaseSHA == "") {
 		log.Printf("CI poller: due review attempt PR %s#%d@%s direct lookup missing refs, leaving deferred",
 			ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA))
 		p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, errors.New("PR lookup missing refs"))
@@ -3627,6 +3620,7 @@ func (p *CIPoller) retryAttemptPR(
 	}
 	return ghPR{
 		Merged:      target.Merged,
+		BaseRefOid:  target.BaseSHA,
 		Number:      attempt.PRNumber,
 		HeadRefOid:  headSHA,
 		HeadRefName: target.HeadRefName,
@@ -3650,7 +3644,7 @@ func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 		return fmt.Errorf("list closed-PR cleanup candidates: %w", err)
 	}
 	var cleanupErrors []error
-	for _, prNumber := range prNumbers {
+	for prNumber, unfinished := range prNumbers {
 		if openPRs[prNumber] {
 			continue
 		}
@@ -3662,25 +3656,8 @@ func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 		if target.Open {
 			continue
 		}
-		if p.keepPanelTarget(target) {
-			panels, err := p.db.GetActivePanelsForPR(ghRepo, prNumber)
-			if err != nil {
-				cleanupErrors = append(cleanupErrors, fmt.Errorf("list active panels for PR #%d: %w", prNumber, err))
-				continue
-			}
-			if slices.ContainsFunc(panels, func(row storage.CIPanel) bool {
-				return row.AllowStalePost || strings.EqualFold(row.HeadSHA, target.HeadSHA)
-			}) {
-				continue
-			}
-			attempt, err := p.db.GetReviewAttempt(ghRepo, prNumber, target.HeadSHA)
-			if err != nil {
-				cleanupErrors = append(cleanupErrors, fmt.Errorf("get review attempt for PR #%d: %w", prNumber, err))
-				continue
-			}
-			if attempt != nil && attempt.State != "done" {
-				continue
-			}
+		if p.keepPanelTarget(target) && unfinished {
+			continue
 		}
 		if err := p.cancelClosedPRPanelRuns(ctx, ghRepo, prNumber); err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("cancel closed PR #%d panels: %w", prNumber, err))
@@ -3693,13 +3670,9 @@ func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 	return errors.Join(cleanupErrors...)
 }
 
-// closedPRCleanupCandidates returns the deduplicated PR numbers to open-check for
-// closed-PR cleanup: the union of PRs with an un-posted panel run
-// (GetPendingPanelPRs) and PRs with an unfinished or failed attempt.
-// Unioning the sets means a PR in both is
-// open-checked once. A failure to list either set is returned so the caller logs
-// and skips the sweep this poll.
-func (p *CIPoller) closedPRCleanupCandidates(ghRepo string) ([]int, error) {
+// closedPRCleanupCandidates maps each PR needing cleanup to whether it
+// still has a pending panel or unfinished attempt at any commit.
+func (p *CIPoller) closedPRCleanupCandidates(ghRepo string) (map[int]bool, error) {
 	panelRefs, err := p.db.GetPendingPanelPRs(ghRepo)
 	if err != nil {
 		return nil, fmt.Errorf("list pending panel PRs: %w", err)
@@ -3712,24 +3685,17 @@ func (p *CIPoller) closedPRCleanupCandidates(ghRepo string) ([]int, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list failed review attempts: %w", err)
 	}
+	prNumbers := make(map[int]bool)
 	for _, attempt := range failed {
 		if attempt.State == "done" {
-			attemptRefs = append(attemptRefs, storage.PanelPRRef{GithubRepo: ghRepo, PRNumber: attempt.PRNumber})
+			prNumbers[attempt.PRNumber] = false
 		}
 	}
-	seen := make(map[int]bool, len(panelRefs)+len(attemptRefs))
-	prNumbers := make([]int, 0, len(panelRefs)+len(attemptRefs))
 	for _, ref := range panelRefs {
-		if !seen[ref.PRNumber] {
-			seen[ref.PRNumber] = true
-			prNumbers = append(prNumbers, ref.PRNumber)
-		}
+		prNumbers[ref.PRNumber] = true
 	}
 	for _, ref := range attemptRefs {
-		if !seen[ref.PRNumber] {
-			seen[ref.PRNumber] = true
-			prNumbers = append(prNumbers, ref.PRNumber)
-		}
+		prNumbers[ref.PRNumber] = true
 	}
 	return prNumbers, nil
 }
@@ -4212,6 +4178,7 @@ func (p *CIPoller) panelPostTarget(
 		Open:              strings.EqualFold(pr.State, "open"),
 		Merged:            pr.Merged,
 		HeadSHA:           pr.HeadRefOID,
+		BaseSHA:           pr.BaseRefOID,
 		HeadRefName:       pr.HeadRefName,
 		BaseRefName:       pr.BaseRefName,
 		Title:             pr.Title,

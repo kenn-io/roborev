@@ -2,15 +2,13 @@ package daemon
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -25,7 +23,7 @@ func TestMergedPanelDelivery(t *testing.T) {
 		{"default", false, true, "head", false, false},
 		{"merged", true, true, "head", true, true},
 		{"closed", true, false, "head", false, false},
-		{"advanced", true, true, "new", false, false},
+		{"advanced", true, true, "new", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const repo = "acme/api"
@@ -62,22 +60,17 @@ func TestMergedPanelRetry(t *testing.T) {
 	}{
 		{name: "merged", enabled: true, merged: true, wantRetry: true},
 		{name: "retargeted open PR", enabled: true, listed: true, retargeted: true, wantRetry: true},
-		{name: "merged after listing", enabled: true, listed: true, wantRetry: true},
+		{name: "merged after listing", enabled: true, listed: true, retargeted: true, merged: true, wantRetry: true},
+		{name: "retargeted merged PR", enabled: true, merged: true, retargeted: true, wantRetry: true},
 		{name: "default", merged: true},
 		{name: "closed", enabled: true},
-		{name: "advanced", enabled: true, merged: true, advanced: true},
+		{name: "advanced", enabled: true, merged: true, advanced: true, wantRetry: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const repo = "acme/api"
 			h := newProcessPRHarness(t, "https://github.com/acme/api.git")
 			h.CaptureCommitStatuses()
-			if tc.enabled {
-				path := filepath.Join(t.TempDir(), "config.toml")
-				require.NoError(t, os.WriteFile(path, []byte("[ci]\ncomplete_merged_reviews = true\n"), 0o600))
-				cfg, err := config.LoadGlobalFrom(path)
-				require.NoError(t, err)
-				h.Cfg.CI.CompleteMergedReviews = cfg.CI.CompleteMergedReviews
-			}
+			h.Cfg.CI.CompleteMergedReviews = tc.enabled
 			git := testutil.InitTestGitRepo(t, h.RepoPath)
 			base := git.HeadSHA()
 			git.CheckoutNewBranch("feature")
@@ -87,27 +80,37 @@ func TestMergedPanelRetry(t *testing.T) {
 			}
 			head := git.CommitFile("main.go", "package main\n", "feature")
 			git.CheckoutNewBranch("target", wantBase)
-			if !tc.retargeted {
+			baseSHA := git.CommitFile("other", "other", "unrelated target change")
+			if tc.merged {
 				git.RunGit("merge", "--no-ff", "feature", "-m", "merge feature")
 			}
 			git.RunGit("update-ref", "refs/remotes/origin/target", "HEAD")
 			h.Poller.mergeBaseFn = nil
 			h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-				target := panelPostTarget{Merged: tc.merged, HeadSHA: head, BaseRefName: "target"}
+				target := panelPostTarget{Merged: tc.merged, HeadSHA: head, BaseSHA: baseSHA, AuthorLogin: "alice", BaseRefName: "target"}
 				if tc.advanced {
 					target.HeadSHA = "new"
 				}
 				return target, nil
 			}
 			now := time.Now()
-			_, err := h.DB.ReserveReviewAttempt(repo, 7, head, now.Add(-time.Hour))
-			require.NoError(t, err)
+			if tc.merged && !tc.listed && tc.retargeted {
+				h.Cfg.CI.AllowCodeowners = true
+				h.Poller.codeownersFn = func(_ context.Context, _, ref string) (map[string]struct{}, error) {
+					if ref == "target" {
+						// GitHub returns 404 for every path on a deleted branch.
+						return map[string]struct{}{}, nil
+					}
+					require.Equal(t, baseSHA, ref)
+					return map[string]struct{}{"alice": {}}, nil
+				}
+			}
 			panel, _, _ := h.seedCIPanelRun(t, repo, 7, head, base+".."+head, []jobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "unavailable"}})
 			require.NoError(t, h.DB.MarkPanelRetired(panel.ID, storage.PanelRetireReasonDeferredRetry))
 			require.NoError(t, h.DB.DeferReviewAttempt(repo, 7, head, "transient", "unavailable", &panel.PanelRunUUID, now.Add(-time.Minute), false))
 			var open []ghPR
 			if tc.listed {
-				open = []ghPR{{Number: 7, HeadRefOid: head, BaseRefName: "target"}}
+				open = []ghPR{{Number: 7, HeadRefOid: head, BaseRefOid: baseSHA, BaseRefName: "target"}}
 			} else if tc.wantRetry {
 				require.NoError(t, h.Poller.cleanupClosedPRPanels(t.Context(), repo, nil))
 			}
@@ -142,6 +145,24 @@ func TestMergedPanelCleanup(t *testing.T) {
 
 	require.NoError(t, h.Poller.cleanupClosedPRPanels(t.Context(), repo, nil))
 	attempt, err := h.DB.GetReviewAttempt(repo, 1, "head")
+	require.NoError(t, err)
+	assert.Nil(t, attempt)
+}
+
+func TestMergedPanelRetryEnqueueFailureExpires(t *testing.T) {
+	const repo = "acme/api"
+	h := newProcessPRHarness(t, "https://github.com/acme/api.git")
+	h.Cfg.CI.CompleteMergedReviews = true
+	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
+		return panelPostTarget{Merged: true, HeadSHA: "head", BaseSHA: "base", BaseRefName: "main"}, nil
+	}
+	h.Poller.gitFetchFn = func(context.Context, string, []string) error { return errors.New("fetch failed") }
+	now := time.Now()
+	_, err := h.DB.ReserveReviewAttempt(repo, 7, "head", now.Add(-73*time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, h.DB.DeferReviewAttempt(repo, 7, "head", "transient", "unavailable", nil, now.Add(-time.Minute), false))
+	require.NoError(t, h.Poller.retryDueReviewAttempts(t.Context(), repo, nil, h.Cfg))
+	attempt, err := h.DB.GetReviewAttempt(repo, 7, "head")
 	require.NoError(t, err)
 	assert.Nil(t, attempt)
 }

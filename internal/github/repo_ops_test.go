@@ -420,7 +420,7 @@ func TestPullRequestAuthorAssociationAndMergeState(t *testing.T) {
 		case "/api/v3/repos/acme/api/pulls":
 			fmt.Fprint(w, "["+pr+"]")
 		case "/api/v3/repos/acme/api/pulls/7":
-			fmt.Fprint(w, `{"number":7,"state":"closed","merged":true,"author_association":"MEMBER"}`)
+			fmt.Fprint(w, `{"number":7,"state":"closed","merged":true,"base":{"sha":"before"},"author_association":"MEMBER"}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -439,4 +439,5 @@ func TestPullRequestAuthorAssociationAndMergeState(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "MEMBER", info.AuthorAssociation)
 	assert.True(t, info.Merged)
+	assert.Equal(t, "before", info.BaseRefOID)
 }
