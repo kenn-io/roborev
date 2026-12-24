@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -2161,7 +2162,7 @@ func (db *DB) FailoverJob(jobID int64, workerID, backupAgent, backupModel string
 	result, err := db.Exec(`
 		UPDATE review_jobs
 		SET agent = ?, budget_routing_locked = 1,
-		    model = ?, provider = NULL,
+		    model = ?, provider = CASE WHEN ? = 'codex' THEN NULL ELSE provider END,
 		    retry_count = 0,
 		    status = 'queued',
 		    worker_id = NULL,
@@ -2180,7 +2181,7 @@ func (db *DB) FailoverJob(jobID int64, workerID, backupAgent, backupModel string
 		  AND status = 'running'
 		  AND worker_id = ?
 		  AND agent != ?
-	`, backupAgent, nullString(backupModel), jobID, workerID, backupAgent)
+	`, backupAgent, nullString(backupModel), agentname.Canonical(backupAgent), jobID, workerID, backupAgent)
 	if err != nil {
 		return false, err
 	}

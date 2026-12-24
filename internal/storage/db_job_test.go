@@ -1033,7 +1033,7 @@ func TestFailoverJob(t *testing.T) {
 		require.NoError(t, err)
 
 		// Failover should succeed
-		ok, err := db.FailoverJob(job.ID, "worker-1", "backup", "")
+		ok, err := db.FailoverJob(job.ID, "worker-1", "codex", "")
 		require.NoError(t, err, "FailoverJob: %v")
 
 		assert.True(t, ok)
@@ -1042,7 +1042,7 @@ func TestFailoverJob(t *testing.T) {
 		updated, err := db.GetJobByID(job.ID)
 		require.NoError(t, err, "GetJobByID: %v")
 
-		assert.Equal(t, "backup", updated.Agent)
+		assert.Equal(t, "codex", updated.Agent)
 		assert.Empty(t, updated.Provider)
 		assert.Equal(t, "anthropic", updated.RequestedProvider)
 		assert.Equal(t, JobStatusQueued, updated.Status)
@@ -2628,4 +2628,18 @@ func TestClaimableForegroundReviews(t *testing.T) {
 		require.NotNil(t, claimed)
 		assert.Equal(t, task.ID, claimed.ID)
 	})
+}
+
+func TestPiFailoverKeepsProvider(t *testing.T) {
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/pi-failover")
+	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "claude-code", Provider: "anthropic"})
+	require.NoError(t, err)
+	claimJob(t, db, "worker-1")
+	ok, err := db.FailoverJob(job.ID, "worker-1", "pi", "")
+	require.NoError(t, err)
+	require.True(t, ok)
+	updated, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "anthropic", updated.Provider)
 }

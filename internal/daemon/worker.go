@@ -2394,13 +2394,12 @@ func separateCodexProvider(agentName, provider string, cfg *config.Config) bool 
 		(provider != "openai" || (defaultProvider != "" && defaultProvider != "openai"))
 }
 
-// providerAuthError keeps Codex's error as details, without the profile's key.
-func providerAuthError(provider, details string, cfg *config.Config) string {
+func redactProviderKey(agentName, provider, details string, cfg *config.Config) string {
 	provider = strings.TrimSpace(provider)
-	if key := strings.TrimSpace(os.Getenv(cfg.Agent.Codex.Providers[provider].EnvKey)); key != "" {
+	if key := strings.TrimSpace(os.Getenv(cfg.Agent.Codex.Providers[provider].EnvKey)); agent.CanonicalName(agentName) == "codex" && key != "" {
 		details = strings.ReplaceAll(details, key, "[redacted]")
 	}
-	return fmt.Sprintf("Codex provider %q authentication failed; check the daemon credential\n\nDetails: %s", provider, details)
+	return details
 }
 
 func (wp *WorkerPool) isJobCoolingDown(job *storage.ReviewJob, cfg *config.Config) bool {
@@ -2507,7 +2506,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 		)
 		return
 	}
-	errorMsg := fmt.Sprintf("agent: %v", executionErr)
+	errorMsg := redactProviderKey(agentName, job.Provider, fmt.Sprintf("agent: %v", executionErr), cfg)
 	classification, attached := agent.LimitClassificationFromError(executionErr)
 	if !attached {
 		classification = wp.classify(agent.CanonicalName(agentName), errorMsg)
@@ -2516,7 +2515,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 		(classification.SignIn || agent.IsSignInError(errorMsg)) {
 		if separateCodexProvider(agentName, job.Provider, cfg) {
 			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName,
-				providerAuthError(job.Provider, errorMsg, cfg))
+				fmt.Sprintf("Codex provider %q authentication failed; check the daemon credential\n\nDetails: %s", strings.TrimSpace(job.Provider), errorMsg))
 			return
 		}
 		// Retrying cannot help until the person signs in.
