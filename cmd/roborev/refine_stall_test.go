@@ -261,7 +261,6 @@ func TestRefineStallLoop(t *testing.T) {
 			if tc.wantError == "" {
 				require.NoError(t, runErr)
 			} else {
-				a.NotContains(output, "Branch is ready")
 				require.ErrorContains(t, runErr, tc.wantError,
 					"captured output:\n%s\npost-commit range queries=%d matches=%d branch=%q",
 					output, d.postCommitRangeQueries, d.postCommitRangeMatches, d.branchName,

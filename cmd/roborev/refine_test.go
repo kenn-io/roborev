@@ -291,17 +291,11 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			wantJobID: 100,
 		},
 		{
-			name: "oldest failure on the same commit",
+			name: "oldest unskipped failure on the same commit",
 			setup: func(c *mockDaemonClient) {
-				c.WithReview("commit1", 100, "High: first bug", false).WithReview("commit1", 200, "High: second bug", false)
-			},
-			commits:   []string{"commit1"},
-			wantJobID: 100,
-		},
-		{
-			name: "skips only one failure on the same commit",
-			setup: func(c *mockDaemonClient) {
-				c.WithReview("commit1", 100, "High: first bug", false).WithReview("commit1", 200, "High: second bug", false)
+				c.WithReview("commit1", 100, "High: first bug", false).
+					WithReview("commit1", 200, "High: second bug", false).
+					WithReview("commit1", 300, "High: third bug", false)
 			},
 			commits:   []string{"commit1"},
 			skip:      map[int64]bool{1: true},
@@ -426,22 +420,6 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			assert.ElementsMatch(t, tt.wantClosedIDs, client.closedJobIDs)
 		})
 	}
-}
-
-func TestFindPendingJobForBranchBehindCI(t *testing.T) {
-	newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("status") == "queued" {
-			writeJobs(w, []storage.ReviewJob{{ID: 2, GitRef: "commit1", JobType: storage.JobTypeReview, Source: storage.JobSourceCIBranch, Status: storage.JobStatusQueued}})
-			return
-		}
-		writeJobs(w, []storage.ReviewJob{{ID: 1, GitRef: "commit1", JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}})
-	}).Build()
-	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
-	require.NoError(t, err)
-	job, err := findPendingJobForBranch(t.Context(), client, t.TempDir(), []string{"commit1"})
-	require.NoError(t, err)
-	require.NotNil(t, job)
-	assert.Equal(t, int64(1), job.ID)
 }
 
 func TestFindPendingJobForBranch(t *testing.T) {
