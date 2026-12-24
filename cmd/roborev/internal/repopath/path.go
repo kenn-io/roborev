@@ -22,6 +22,34 @@ func NotFound(err error) bool {
 	return errors.As(err, &status) && status.StatusCode() == http.StatusNotFound
 }
 
+// BareCandidate returns a local path candidate for a bare argument when it
+// names an existing directory that is either a git repository root itself or
+// outside any git repository. Subdirectories inside an enclosing git repository
+// return false so they cannot silently resolve to the enclosing repository.
+func BareCandidate(ctx context.Context, identifier string) (string, bool) {
+	info, err := os.Stat(identifier)
+	if err != nil || !info.IsDir() {
+		return "", false
+	}
+
+	absPath, err := filepath.Abs(identifier)
+	if err != nil {
+		return "", false
+	}
+
+	repoRoot, err := gitrepo.Root(ctx, absPath)
+	if err != nil {
+		return absPath, true
+	}
+
+	rootInfo, err := os.Stat(repoRoot)
+	if err != nil || !os.SameFile(info, rootInfo) {
+		return "", false
+	}
+
+	return repoRoot, true
+}
+
 func Root(ctx context.Context, arg string) (string, error) {
 	path, err := filepath.Abs(arg)
 	if err != nil {

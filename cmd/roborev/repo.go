@@ -22,34 +22,6 @@ type repoIdentifier struct {
 	arg, root, pathCand string
 }
 
-// bareLocalRepoPath returns a local path candidate for a bare argument when it
-// names an existing directory that is either a git repository root itself or
-// outside any git repository. Subdirectories inside an enclosing git repository
-// return false so they cannot silently resolve to the enclosing repository.
-func bareLocalRepoPath(ctx context.Context, identifier string) (string, bool) {
-	info, err := os.Stat(identifier)
-	if err != nil || !info.IsDir() {
-		return "", false
-	}
-
-	absPath, err := filepath.Abs(identifier)
-	if err != nil {
-		return "", false
-	}
-
-	repoRoot, err := gitrepo.Root(ctx, absPath)
-	if err != nil {
-		return absPath, true
-	}
-
-	rootInfo, err := os.Stat(repoRoot)
-	if err != nil || !os.SameFile(info, rootInfo) {
-		return "", false
-	}
-
-	return repoRoot, true
-}
-
 func lookupBareRepo(ctx context.Context, api *roborevclient.Client, ref repoIdentifier) (*generated.GetRepoResponse, error) {
 	byName, nameErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
 		Query: &generated.GetRepoQuery{Identifier: ref.arg, ByPath: new(false)},
@@ -90,7 +62,7 @@ func resolveRepoIdentifier(ctx context.Context, arg string) (repoIdentifier, err
 		root, err := repopath.Root(ctx, arg)
 		return repoIdentifier{arg: arg, root: root}, err
 	}
-	candidate, _ := bareLocalRepoPath(ctx, arg)
+	candidate, _ := repopath.BareCandidate(ctx, arg)
 	return repoIdentifier{arg: arg, root: arg, pathCand: candidate}, nil
 }
 

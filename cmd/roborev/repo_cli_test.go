@@ -493,7 +493,7 @@ func TestDoctorExplicitRepoSymlinks(t *testing.T) {
 	cmd := cli.DoctorCmd()
 	require.NoError(t, cmd.Flags().Set("repo", escape))
 	_, err := cli.DoctorRepoRoot(cmd)
-	assert.Error(t, err)
+	require.Error(t, err)
 	require.NoError(t, cmd.Flags().Set("repo", alias))
 	want, err := filepath.EvalSymlinks(repo.Root)
 	require.NoError(t, err)

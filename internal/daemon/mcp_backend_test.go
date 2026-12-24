@@ -768,7 +768,7 @@ func TestMCPBackendsFindRepoWithoutReviewHistory(t *testing.T) {
 	require.NoError(t, err)
 	api := httptest.NewServer(server.httpServer.Handler)
 	t.Cleanup(api.Close)
-	_, err = db.Exec("ALTER TABLE reviews RENAME TO unavailable_reviews")
+	_, err = db.ExecContext(t.Context(), "ALTER TABLE reviews RENAME TO unavailable_reviews")
 	require.NoError(t, err)
 
 	for _, backend := range []mcpserver.Backend{
