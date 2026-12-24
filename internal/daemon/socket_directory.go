@@ -9,11 +9,25 @@ import (
 	"go.kenn.io/kit/safefileio"
 )
 
+// resolveSocketDirectory follows a symlinked socket directory, which the
+// listener refuses. Clients keep using the path from the configuration.
+func resolveSocketDirectory(ep DaemonEndpoint) (DaemonEndpoint, error) {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(ep.Address))
+	if err != nil {
+		return ep, err
+	}
+	ep.Address = filepath.Join(dir, filepath.Base(ep.Address))
+	return ep, nil
+}
+
 // checkUnixSocketDirectory applies the listener's rules for the socket
 // directory, so an unusable one fails before the daemon replaces a running one.
 // A missing directory is fine: the daemon creates it.
 func checkUnixSocketDirectory(ep DaemonEndpoint) error {
-	err := safefileio.ValidatePrivateDir(filepath.Dir(ep.Address))
+	ep, err := resolveSocketDirectory(ep)
+	if err == nil {
+		err = safefileio.ValidatePrivateDir(filepath.Dir(ep.Address))
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("socket directory: %w", err)
 	}

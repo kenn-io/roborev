@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/config"
 )
 
 func TestListenAuxiliaryEndpointForTCP(t *testing.T) {
@@ -58,6 +60,27 @@ func TestListenUnixEndpointKeepsLiveSocket(t *testing.T) {
 	conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", path)
 	require.NoError(t, err, "the first daemon must stay reachable")
 	require.NoError(t, conn.Close())
+}
+
+func TestListenUnixEndpointThroughSymlinkedDirectory(t *testing.T) {
+	dir := setShortRuntimeDir(t)
+	target, link := filepath.Join(dir, "private"), filepath.Join(dir, "link")
+	require.NoError(t, os.Mkdir(target, 0o700))
+	require.NoError(t, os.Symlink(target, link))
+	ep := DaemonEndpoint{Network: "unix", Address: filepath.Join(link, "daemon.sock")}
+	cfg := config.DefaultConfig()
+	cfg.ServerAddr = "unix://" + ep.Address
+	_, err := PrepareStartup(cfg)
+	require.NoError(t, err)
+
+	listener, err := listenUnixEndpoint(t.Context(), ep)
+	require.NoError(t, err)
+
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", ep.Address)
+	require.NoError(t, err, "clients use the configured path")
+	require.NoError(t, conn.Close())
+	require.NoError(t, listener.Close())
+	assert.NoFileExists(t, ep.Address)
 }
 
 func TestListenUnixEndpointReplacesStaleSocket(t *testing.T) {

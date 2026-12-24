@@ -106,20 +106,6 @@ func TestPrepareStartupRejectsRegularFileAsSocket(t *testing.T) {
 	require.ErrorContains(t, err, "is not a socket")
 }
 
-func TestPrepareStartupRejectsSymlinkedSocketDirectory(t *testing.T) {
-	dir := setShortRuntimeDir(t)
-	target := filepath.Join(dir, "private")
-	require.NoError(t, os.Mkdir(target, 0o700))
-	link := filepath.Join(dir, "link")
-	require.NoError(t, os.Symlink(target, link))
-	cfg := config.DefaultConfig()
-	cfg.ServerAddr = "unix://" + filepath.Join(link, "daemon.sock")
-
-	_, err := PrepareStartup(cfg)
-
-	require.ErrorContains(t, err, "is a symlink")
-}
-
 func TestPrepareStartupRejectsUnsafeExistingSocketDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix sockets are not supported on Windows")

@@ -23,9 +23,13 @@ func listenUnixEndpoint(ctx context.Context, ep DaemonEndpoint) (net.Listener, e
 	if err := checkUnixSocketDirectory(ep); err != nil {
 		return nil, err
 	}
+	resolved, err := resolveSocketDirectory(ep)
+	if err != nil {
+		return nil, fmt.Errorf("resolve socket directory: %w", err)
+	}
 
 	// kit removes the path only when it is a socket nobody answers on.
-	listener, err := kitdaemon.Listen(ctx, ep.kitEndpoint())
+	listener, err := kitdaemon.Listen(ctx, resolved.kitEndpoint())
 	if err != nil {
 		return nil, fmt.Errorf("listen on %s: %w", ep, err)
 	}
