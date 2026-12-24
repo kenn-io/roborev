@@ -63,15 +63,6 @@ func newWaitMockHandler(cfg mockConfig) http.HandlerFunc {
 	return mux.ServeHTTP
 }
 
-// requireExitCode asserts err is an *ExitError with the expected code.
-func requireExitCode(t *testing.T, err error, code int) {
-	t.Helper()
-	require.Error(t, err)
-	var exitErr *cli.ExitError
-	require.ErrorAs(t, err, &exitErr)
-	assert.Equal(t, exitErr.Code, code)
-}
-
 // waitEnv holds common test fixtures for wait command tests.
 type waitEnv struct {
 	repo *clitest.GitRepo
@@ -251,7 +242,7 @@ func TestWait_Scenarios(t *testing.T) {
 			stdout, err := runWait(t, tc.args...)
 
 			if tc.expectErr {
-				requireExitCode(t, err, tc.expectErrCode)
+				clitest.RequireExitCode(t, err, tc.expectErrCode)
 			} else if err != nil {
 				require.NoError(t, err)
 			}
@@ -295,7 +286,7 @@ func TestWaitJobIDPollingNon200Response(t *testing.T) {
 }
 
 func TestWaitSkippedRange(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 	newWaitEnv(t, newWaitMockHandler(mockConfig{
 		Jobs: []storage.ReviewJob{{ID: 1, GitRef: "aaaaaaa..bbbbbbb", Status: storage.JobStatusSkipped, SkipReason: "empty diff"}},
 	}))
@@ -308,7 +299,7 @@ func TestWaitSkippedRange(t *testing.T) {
 }
 
 func TestWaitNamesReviewedRange(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 	ref := strings.Repeat("a", 40) + ".." + strings.Repeat("b", 40)
 	newWaitEnv(t, newWaitMockHandler(mockConfig{
 		Jobs: []storage.ReviewJob{{ID: 1, GitRef: ref, Agent: "test", Status: "done"}},
@@ -405,7 +396,7 @@ func TestWaitMultipleJobIDsOneFailsReportsOutput(t *testing.T) {
 	newWaitEnv(t, handler)
 
 	stdout, err := runWait(t, "--job", "10", "20")
-	requireExitCode(t, err, 1)
+	clitest.RequireExitCode(t, err, 1)
 	assert.Contains(t, stdout, "Job 20: review has issues")
 	// Passing job should not appear in output.
 	assert.NotContains(t, stdout, "Job 10")
@@ -428,7 +419,7 @@ func TestWaitMultipleJobIDsNotFoundReportsOutput(t *testing.T) {
 	newWaitEnv(t, handler)
 
 	stdout, err := runWait(t, "--job", "10", "99")
-	requireExitCode(t, err, 1)
+	clitest.RequireExitCode(t, err, 1)
 	assert.Contains(t, stdout, "Job 99: no job found")
 }
 
@@ -498,7 +489,7 @@ func TestWaitMultipleGenericErrors(t *testing.T) {
 			newWaitEnv(t, handler)
 
 			stdout, err := runWait(t, tc.args...)
-			requireExitCode(t, err, 1)
+			clitest.RequireExitCode(t, err, 1)
 			assert.Contains(t, stdout, tc.wantMsg)
 		})
 	}
@@ -579,7 +570,7 @@ func TestWaitReviewFetchErrorExposesCauseInQuietMode(t *testing.T) {
 	newWaitEnv(t, newWaitMockHandler(mock))
 
 	_, err := runWait(t, "--sha", "HEAD", "--quiet")
-	requireExitCode(t, err, 1)
+	clitest.RequireExitCode(t, err, 1)
 	assert.Contains(t, err.Error(), "review", "underlying cause should remain accessible")
 }
 
@@ -695,7 +686,7 @@ func TestWaitFoldedFindings(t *testing.T) {
 			mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) { clitest.HandleJobsDone(w, r, storage.JobStatusDone) })
 			mux.HandleFunc("/api/review", func(w http.ResponseWriter, _ *http.Request) { clitest.RespondJSON(w, http.StatusOK, review) })
 			result := runCLI(t, "review", "--repo", repo.Dir, "--wait", "--all")
-			return result.stdout, result.err
+			return result.Stdout, result.Err
 		}},
 		{"wait", func(t *testing.T) (string, error) {
 			newWaitEnv(t, newWaitMockHandler(mockConfig{Jobs: []storage.ReviewJob{{ID: 1, Status: storage.JobStatusDone}}, Review: review}))
@@ -714,7 +705,7 @@ func TestWaitFoldedFindings(t *testing.T) {
 func TestWaitAnnotatedTags(t *testing.T) {
 	for _, tags := range [][]string{{"v1"}, {"v1", "v2"}} {
 		t.Run(tags[len(tags)-1], func(t *testing.T) {
-			setupFastPolling(t)
+			clitest.SetupFastPolling(t)
 			var lookups []string
 			env := newWaitEnv(t, newWaitMockHandler(mockConfig{
 				Jobs:   []storage.ReviewJob{{ID: 1, Status: "done"}},
@@ -745,7 +736,7 @@ func TestWaitIgnoresAutomaticDesignReview(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 	stored, err := db.GetOrCreateRepo(repo.Dir)
 	require.NoError(t, err)
-	completeRefineReview(t, db, storage.EnqueueOpts{
+	clitest.CompleteReview(t, db, storage.EnqueueOpts{
 		RepoID: stored.ID, GitRef: repo.HeadSHA(), JobType: storage.JobTypeReview,
 		ReviewType: "design", Source: storage.JobSourceAutoDesign,
 	}, "No issues found.")

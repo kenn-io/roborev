@@ -10,7 +10,7 @@ import (
 
 var (
 	NewTestGitRepo        = clitest.NewGitRepo
-	SetupWorktree         = setupWorktree
+	SetupWorktree         = clitest.SetupWorktree
 	RepoCmd               = repoCmd
 	ExecuteSearchCmd      = executeSearchCmd
 	WriteSearchResponse   = writeSearchResponse

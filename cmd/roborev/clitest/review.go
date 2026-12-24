@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func RespondJSON(
@@ -116,4 +117,15 @@ func WriteRoborevConfig(t *testing.T, repo *GitRepo, content string) {
 		[]byte(content), 0o644,
 	)
 	require.NoError(t, err, "write .roborev.toml: %v")
+}
+
+func CompleteReview(t *testing.T, db *storage.DB, opts storage.EnqueueOpts, output string) int64 {
+	t.Helper()
+	opts.Agent = "test"
+	job, err := db.EnqueueJob(opts)
+	require.NoError(t, err)
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", output))
+	return job.ID
 }

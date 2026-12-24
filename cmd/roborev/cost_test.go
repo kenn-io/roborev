@@ -16,7 +16,7 @@ func TestCostStdout(t *testing.T) {
 		assert.NoError(t, json.MarshalWrite(w, storage.CostAggregate{JobsTotal: 1, JobsWithCost: 1, Complete: true, TotalUSD: 1.75}))
 	}).Build()
 
-	assert.Equal(t, "Approx cost: ~$1.75\n", runForStdout(t, costCmd(), "--all"))
+	assert.Equal(t, "Approx cost: ~$1.75\n", clitest.RunForStdout(t, costCmd(), "--all"))
 }
 
 func TestFormatCostLine(t *testing.T) {

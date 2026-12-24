@@ -7,10 +7,12 @@ import (
 	"os"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/session"
 )
 
 // NOTE: Tests in this package mutate package-level variables (ServerAddr,
@@ -113,4 +115,55 @@ func CaptureStdoutStderr(t *testing.T, fn func()) (string, string) {
 	_ = outW.Close()
 	_ = errW.Close()
 	return <-outCh, <-errCh
+}
+
+type CLIRun struct {
+	Stdout string
+	Stderr string
+	Err    error
+}
+
+// NewRoot returns the root command with the flags, checks and error handling
+// of the roborev binary, and only the given commands.
+func NewRoot(commands ...*cobra.Command) *cobra.Command {
+	root := session.NewRoot()
+	root.AddCommand(commands...)
+	cli.ConfigureErrors(root)
+	return root
+}
+
+// RunCLI runs a root command the way main() does, applying the bounded exit wait after Execute.
+func RunCLI(t *testing.T, root *cobra.Command, args ...string) CLIRun {
+	t.Helper()
+	var outBuf, errBuf bytes.Buffer
+	root.SetOut(&outBuf)
+	root.SetErr(&errBuf)
+	root.SetArgs(args)
+	var run CLIRun
+	stdout, stderr := CaptureStdoutStderr(t, func() {
+		run.Err = root.Execute()
+		session.WaitCLIUse()
+	})
+	run.Stdout = stdout + outBuf.String()
+	run.Stderr = stderr + errBuf.String()
+	return run
+}
+
+func RunForStdout(t *testing.T, cmd *cobra.Command, args ...string) string {
+	t.Helper()
+	cmd.SetArgs(args)
+	var err error
+	out, stderr := CaptureStdoutStderr(t, func() { err = cmd.ExecuteContext(t.Context()) })
+	require.NoError(t, err)
+	assert.Empty(t, stderr)
+	return out
+}
+
+// RequireExitCode asserts err is an *ExitError with the expected code.
+func RequireExitCode(t *testing.T, err error, code int) {
+	t.Helper()
+	require.Error(t, err)
+	var exitErr *cli.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, exitErr.Code, code)
 }

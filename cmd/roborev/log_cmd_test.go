@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
@@ -43,10 +44,10 @@ func TestLogCleanCmd_OverflowDays(t *testing.T) {
 
 func TestIsBrokenPipe(t *testing.T) {
 	assert := assert.New(t)
-	assert.False(isBrokenPipe(nil), "nil should not be broken pipe")
-	assert.False(isBrokenPipe(fmt.Errorf("other error")), "non-EPIPE error should not be broken pipe")
-	assert.True(isBrokenPipe(syscall.EPIPE), "bare EPIPE should be broken pipe")
-	assert.True(isBrokenPipe(fmt.Errorf("write: %w", syscall.EPIPE)), "wrapped EPIPE should be broken pipe")
+	assert.False(cli.IsBrokenPipe(nil), "nil should not be broken pipe")
+	assert.False(cli.IsBrokenPipe(fmt.Errorf("other error")), "non-EPIPE error should not be broken pipe")
+	assert.True(cli.IsBrokenPipe(syscall.EPIPE), "bare EPIPE should be broken pipe")
+	assert.True(cli.IsBrokenPipe(fmt.Errorf("write: %w", syscall.EPIPE)), "wrapped EPIPE should be broken pipe")
 }
 
 func TestLogCmd_InvalidJobID(t *testing.T) {

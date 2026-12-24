@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/spf13/cobra"
+
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -147,4 +149,19 @@ func DecodeEnqueueResponse(resp *http.Response) (*EnqueueResult, error) {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 	return &EnqueueResult{ReviewJob: job}, nil
+}
+
+// ReportEnqueueSkipped emits a skipped-enqueue result: one JSON document in
+// --json mode, the daemon's reason otherwise. The exit code stays zero,
+// mirroring how `roborev insights` reports skipped enqueues.
+func ReportEnqueueSkipped(
+	cmd *cobra.Command, jsonOutput, quiet bool, skipped daemon.EnqueueSkippedResponse,
+) error {
+	if jsonOutput {
+		return json.MarshalWrite(cmd.OutOrStdout(), skipped)
+	}
+	if !quiet {
+		cmd.Println(skipped.Reason)
+	}
+	return nil
 }

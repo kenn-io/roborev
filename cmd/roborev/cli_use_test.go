@@ -34,32 +34,14 @@ import (
 
 const cliUseBody = `{"event":"app_opened","properties":{"surface":"cli"}}`
 
-type cliRun struct {
-	stdout string
-	stderr string
-	err    error
-}
-
-// runCLI runs the real root command the way main() does, applying the bounded exit wait after Execute.
-func runCLI(t *testing.T, args ...string) cliRun {
+// runCLI runs the complete root command.
+func runCLI(t *testing.T, args ...string) clitest.CLIRun {
 	t.Helper()
-	root := newRootCmd()
-	var outBuf, errBuf bytes.Buffer
-	root.SetOut(&outBuf)
-	root.SetErr(&errBuf)
-	root.SetArgs(args)
-	var run cliRun
-	stdout, stderr := clitest.CaptureStdoutStderr(t, func() {
-		run.err = root.Execute()
-		session.WaitCLIUse()
-	})
-	run.stdout = stdout + outBuf.String()
-	run.stderr = stderr + errBuf.String()
-	return run
+	return clitest.RunCLI(t, newRootCmd(), args...)
 }
 
 // runCLIFresh runs one command as its own process would: fresh telemetry state and telemetry on or off.
-func runCLIFresh(t *testing.T, telemetryOn bool, args ...string) cliRun {
+func runCLIFresh(t *testing.T, telemetryOn bool, args ...string) clitest.CLIRun {
 	t.Helper()
 	clitest.ClearCLIUseState()
 	session.CLITelemetryEnabled = func() bool { return telemetryOn }
@@ -95,23 +77,23 @@ func TestCLIUseLeavesOutputAndExitUnchanged(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 
 	off := runCLIFresh(t, false, "status", "--server", md.Server.URL)
-	require.NoError(t, off.err)
-	require.Contains(t, off.stdout, "Daemon: running")
+	require.NoError(t, off.Err)
+	require.Contains(t, off.Stdout, "Daemon: running")
 	assert.Empty(rec.TelemetryPosts())
 
 	hang := runCLIFresh(t, true, "status", "--server", md.Server.URL)
-	require.NoError(t, hang.err)
-	assert.Equal(off.stdout, hang.stdout)
-	assert.Equal(off.stderr, hang.stderr)
+	require.NoError(t, hang.Err)
+	assert.Equal(off.Stdout, hang.Stdout)
+	assert.Equal(off.Stderr, hang.Stderr)
 	// Telemetry receipt across the socket can happen before or after command completion.
 	require.Eventually(t, func() bool { return len(entered) == 1 }, 5*time.Second, 10*time.Millisecond)
 	assert.Len(rec.TelemetryPosts(), 1)
 
 	mode.Store("404")
 	notFound := runCLIFresh(t, true, "status", "--server", md.Server.URL)
-	require.NoError(t, notFound.err)
-	assert.Equal(off.stdout, notFound.stdout)
-	assert.Equal(off.stderr, notFound.stderr)
+	require.NoError(t, notFound.Err)
+	assert.Equal(off.Stdout, notFound.Stdout)
+	assert.Equal(off.Stderr, notFound.Stderr)
 	// The 404 response crosses the test-server socket.
 	require.Eventually(t, func() bool { return len(rec.TelemetryPosts()) == 2 }, 5*time.Second, 10*time.Millisecond)
 }
@@ -173,11 +155,11 @@ func TestCLIUseWithoutDaemonStartsNothing(t *testing.T) {
 		counts.Reset()
 		on := runCLIFresh(t, true, "list", "--server", server)
 
-		require.Error(t, off.err)
-		require.Error(t, on.err)
-		assert.Equal(off.err.Error(), on.err.Error())
-		assert.Equal(off.stdout, on.stdout)
-		assert.Equal(off.stderr, on.stderr)
+		require.Error(t, off.Err)
+		require.Error(t, on.Err)
+		assert.Equal(off.Err.Error(), on.Err.Error())
+		assert.Equal(off.Stdout, on.Stdout)
+		assert.Equal(off.Stderr, on.Stderr)
 		assert.Equal(offCounts, counts.Snapshot())
 		assert.Nil(session.CLIUseEndpoint.Load(), "no post may start without an answering daemon")
 	})
@@ -199,7 +181,7 @@ func TestCLIUseReportsAppOpenedAfterDaemonCommand(t *testing.T) {
 			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
 
 			run := runCLI(t, append(tc.args, "--server", md.Server.URL)...)
-			require.NoError(t, run.err)
+			require.NoError(t, run.Err)
 
 			// Activity reporting crosses the test-server socket.
 			require.Eventually(t, func() bool { return len(rec.TelemetryPosts()) == 1 }, 5*time.Second, 10*time.Millisecond)
@@ -286,7 +268,7 @@ func TestCLIUseCommandSet(t *testing.T) {
 		repo.CommitFile("file.txt", "content", "initial commit")
 
 		run := runCLI(t, "post-commit", "--repo", repo.Dir, "--server", md.Server.URL)
-		require.NoError(t, run.err)
+		require.NoError(t, run.Err)
 		require.Contains(t, rec.BusinessPaths(), "POST /api/enqueue")
 		// Activity reporting crosses the test-server socket.
 		require.Eventually(t, func() bool { return len(rec.TelemetryPosts()) == 1 }, 5*time.Second, 10*time.Millisecond)
@@ -302,7 +284,7 @@ func TestCLIUseSkipsWhenTelemetryOff(t *testing.T) {
 	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
 
 	run := runCLI(t, "status", "--server", md.Server.URL)
-	require.NoError(t, run.err)
+	require.NoError(t, run.Err)
 	require.Contains(t, rec.BusinessPaths(), "GET /api/status")
 	assert.Empty(t, rec.TelemetryPosts())
 }
@@ -310,7 +292,7 @@ func TestCLIUseSkipsWhenTelemetryOff(t *testing.T) {
 func TestCLIUseReportsOnDaemonSuccessNotExit(t *testing.T) {
 	t.Run("failing review verdict still reports the enqueue", func(t *testing.T) {
 		clitest.ResetCLIUse(t)
-		setupFastPolling(t)
+		clitest.SetupFastPolling(t)
 		mux := http.NewServeMux()
 		md := clitest.DaemonFromHandler(t, mux)
 		var posts atomic.Int32
@@ -324,7 +306,7 @@ func TestCLIUseReportsOnDaemonSuccessNotExit(t *testing.T) {
 
 		run := runCLI(t, "review", "--repo", repo.Dir, "--wait", "--quiet", "--server", md.Server.URL)
 		var exitErr *cli.ExitError
-		require.ErrorAs(t, run.err, &exitErr)
+		require.ErrorAs(t, run.Err, &exitErr)
 		assert.Equal(t, 1, exitErr.Code)
 		// Activity reporting crosses the test-server socket.
 		require.Eventually(t, func() bool { return posts.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
@@ -338,7 +320,7 @@ func TestCLIUseReportsOnDaemonSuccessNotExit(t *testing.T) {
 		repo.CommitFile("file.txt", "content", "initial commit")
 
 		run := runCLI(t, "review", "--local", "--agent", "test", "--repo", repo.Dir, "--quiet", "--server", md.Server.URL)
-		require.NoError(t, run.err)
+		require.NoError(t, run.Err)
 		assert.Empty(t, rec.TelemetryPosts())
 	})
 
@@ -353,8 +335,8 @@ func TestCLIUseReportsOnDaemonSuccessNotExit(t *testing.T) {
 		}, nil)
 
 		run := runCLI(t, "status", "--server", md.Server.URL)
-		require.NoError(t, run.err)
-		assert.Contains(t, run.stdout, "Status: unavailable")
+		require.NoError(t, run.Err)
+		assert.Contains(t, run.Stdout, "Status: unavailable")
 		assert.Empty(t, rec.TelemetryPosts())
 	})
 
@@ -370,10 +352,10 @@ func TestCLIUseReportsOnDaemonSuccessNotExit(t *testing.T) {
 
 		off := runCLIFresh(t, false, "list", "--server", md.Server.URL)
 		on := runCLIFresh(t, true, "list", "--server", md.Server.URL)
-		require.Error(t, on.err)
-		require.Error(t, off.err)
-		assert.Equal(off.err.Error(), on.err.Error())
-		assert.Equal(off.stdout, on.stdout)
+		require.Error(t, on.Err)
+		require.Error(t, off.Err)
+		assert.Equal(off.Err.Error(), on.Err.Error())
+		assert.Equal(off.Stdout, on.Stdout)
 		assert.Empty(rec.TelemetryPosts())
 	})
 }
@@ -384,7 +366,7 @@ func TestCLIUseOncePerProcess(t *testing.T) {
 	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
 
 	run := runCLI(t, "status", "--server", md.Server.URL)
-	require.NoError(t, run.err)
+	require.NoError(t, run.Err)
 	paths := rec.BusinessPaths()
 	require.Contains(t, paths, "GET /api/status")
 	require.Contains(t, paths, "GET /api/jobs")
@@ -510,13 +492,13 @@ func TestCLIUseReportsAgentActivityForSkillMarkedCommands(t *testing.T) {
 
 			rec.Reset()
 			plain := runCLIFresh(t, true, append(tc.plain, "--server", md.Server.URL)...)
-			require.NoError(t, marked.err)
-			require.NoError(t, plain.err)
+			require.NoError(t, marked.Err)
+			require.NoError(t, plain.Err)
 			// Activity reporting crosses the test-server socket.
 			require.Eventually(t, func() bool { return len(rec.TelemetryPosts()) == 1 }, 5*time.Second, 10*time.Millisecond)
 			assert.Len(rec.TelemetryPosts(), 1)
-			assert.Equal(plain.stdout, marked.stdout)
-			assert.Equal(plain.stderr, marked.stderr)
+			assert.Equal(plain.Stdout, marked.Stdout)
+			assert.Equal(plain.Stderr, marked.Stderr)
 			assert.Equal(rec.BusinessPaths(), markedBusiness)
 			assert.NotEmpty(markedBusiness)
 		})
@@ -687,42 +669,6 @@ func TestCoreActionRemoteLocalFallback(t *testing.T) {
 				assert.Zero(t, calls)
 			} else {
 				assert.Equal(t, 1, calls)
-			}
-		})
-	}
-}
-
-func TestCoreActionCompactWait(t *testing.T) {
-	setupFastPolling(t)
-	for _, mode := range []string{"terminal", "quiet"} {
-		t.Run(mode, func(t *testing.T) {
-			clitest.ResetCLIUse(t)
-			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
-			job := &storage.ReviewJob{ID: 1, GitRef: "abc123", Status: storage.JobStatusDone, JobType: storage.JobTypeCompact}
-			output := "Consolidated findings"
-			md.State.Jobs[1] = job
-			md.State.Reviews["abc123"] = &storage.Review{ID: 1, JobID: 1, Output: output, Job: job}
-			clitest.PatchServerAddr(t, md.Server.URL)
-			ep := clitest.MustParseEndpoint(t, md.Server.URL)
-			session.CLIUseEndpoint.Store(&ep)
-			var out bytes.Buffer
-			cmd := &cobra.Command{}
-			cmd.SetContext(t.Context())
-			cmd.SetOut(&out)
-			session.CLIOutputIsTerminal = func(w io.Writer) bool { return w == nil || w == &out }
-			require.NoError(t, waitForConsolidation(t.Context(), cmd, 1, compactOptions{quiet: mode == "quiet"}))
-			if mode == "quiet" {
-				assert.Empty(t, out.String())
-			} else {
-				assert.Equal(t, output, out.String())
-			}
-			if mode == "terminal" {
-				// The report can outlive the exit wait and crosses a test-server socket.
-				require.Eventually(t, func() bool { return len(rec.TelemetryPosts()) == 1 }, 5*time.Second, 10*time.Millisecond)
-				assert.JSONEq(t, `{"event":"review_viewed","properties":{"surface":"cli"}}`, rec.TelemetryPosts()[0].Body)
-			} else {
-				clitest.DrainCLIReports()
-				assert.Empty(t, rec.TelemetryPosts())
 			}
 		})
 	}

@@ -87,9 +87,9 @@ Examples:
 				jobID = id
 			} else {
 				// A numeric ref can also be a Git object.
-				if roots, err := resolveCurrentRepoRoots(ctx); err == nil && roots.inRepo {
-					repoPath = roots.mainRepoRoot
-					if resolved, err := git.ResolveCommitCtx(ctx, roots.worktreeRoot, ref); err == nil {
+				if roots, err := cli.CurrentRepoRoots(ctx); err == nil && roots.InRepo {
+					repoPath = roots.MainRepoRoot
+					if resolved, err := git.ResolveCommitCtx(ctx, roots.WorktreeRoot, ref); err == nil {
 						sha = resolved
 					}
 				}

@@ -19,10 +19,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
+	gitworktree "go.kenn.io/kit/git/worktree"
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/postcommit"
 )
@@ -1436,8 +1438,9 @@ func TestPostCommitSkipsAgentWorktree(t *testing.T) {
 	mux := http.NewServeMux()
 	clitest.DaemonFromHandler(t, mux)
 	enqueued := mockEnqueueCapture(t, mux)
-	wt, err := createRefineWorktreeAtRef(t.Context(), repo.Dir, "HEAD")
+	wt, err := gitworktree.Create(t.Context(), repo.Dir, "HEAD", gitworktree.Options{Prefix: "roborev-worktree-"})
 	require.NoError(t, err)
+	require.NoError(t, git.MarkAgentWorktree(wt.Dir))
 	t.Cleanup(func() { assert.NoError(t, wt.Close(context.WithoutCancel(t.Context()))) })
 	logFile := patchHookLog(t)
 

@@ -206,7 +206,7 @@ func TestExperimentsReport(t *testing.T) {
 			clitest.PatchServerAddr(t, srv.URL)
 			cmd := reportExperimentCmd()
 			if tc.name == "human" {
-				assert.Equal(t, formatExperimentReport(experimentReportFixture()), runForStdout(t, cmd, "example-v1"))
+				assert.Equal(t, formatExperimentReport(experimentReportFixture()), clitest.RunForStdout(t, cmd, "example-v1"))
 				return
 			}
 			var out bytes.Buffer

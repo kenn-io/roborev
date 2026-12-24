@@ -2,12 +2,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
-	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -60,7 +58,7 @@ Examples:
 			api := lifecycle.GetDaemonEndpoint().APIClient(0)
 			if !rawOutput && !showPath {
 				err := renderJobLog(cmd.Context(), jobID, cmd.OutOrStdout(), streamfmt.WriterIsTerminal(cmd.OutOrStdout()), api)
-				if isBrokenPipe(err) {
+				if cli.IsBrokenPipe(err) {
 					return nil
 				}
 				return err
@@ -84,7 +82,7 @@ Examples:
 				return err
 			}
 			_, err = io.Copy(out, resp.Body)
-			if isBrokenPipe(err) {
+			if cli.IsBrokenPipe(err) {
 				return nil
 			}
 			return err
@@ -122,13 +120,6 @@ func renderLogResponse(resp *http.Response, out io.Writer, isTTY bool) error {
 		decoder = streamfmt.LegacyMixedDecoder(name)
 	}
 	return streamfmt.RenderLogWith(resp.Body, streamfmt.New(out, isTTY, decoder))
-}
-
-// isBrokenPipe returns true if err is a broken pipe (EPIPE) error,
-// which happens when output is piped to tools like head that close
-// the read end early.
-func isBrokenPipe(err error) bool {
-	return err != nil && errors.Is(err, syscall.EPIPE)
 }
 
 func logCleanCmd() *cobra.Command {
