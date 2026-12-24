@@ -1943,7 +1943,7 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 			} else {
 				assert.Equal(1, calls)
 				if outcome == "restored" {
-					assert.NotContains(buildFixOutcomeResponse(result, "fix", "guidelines"), "left uncommitted")
+					assert.NotContains(result.Response("fix", "guidelines"), "left uncommitted")
 				}
 			}
 		})

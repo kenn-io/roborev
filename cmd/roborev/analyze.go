@@ -670,18 +670,18 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	headAfter, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 	commitCreated := err == nil && headBefore != headAfter
 	if config.ReportsNoChanges(report) {
-		result := &fixJobResult{NoChanges: true, AgentOutput: report}
+		result := &autofix.Result{NoChanges: true, AgentOutput: report}
 		if commitCreated {
 			result.OtherCommit = headAfter
 		}
-		response := buildFixOutcomeResponse(result, "`roborev analyze --fix`", "")
+		response := result.Response("`roborev analyze --fix`", "")
 		if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !opts.quiet {
 			cmd.Printf("Warning: could not save fix report: %v\n", err)
 		}
 		if !opts.quiet {
 			cmd.Println("\nNo changes were made by the fix agent.")
 			if commitCreated {
-				cmd.Println(otherCommitMessage(headAfter))
+				cmd.Println(autofix.OtherCommitMessage(headAfter))
 			}
 			cmd.Printf("Analysis job %d left open\n", jobID)
 		}
@@ -751,7 +751,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		}
 		if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, headAfter); err != nil {
 			cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\nAnalysis job %d left open\n", gitrepo.ShortSHA(headAfter), err, jobID)
-			response := buildFixOutcomeResponse(&fixJobResult{CommitCreated: true, NewCommitSHA: headAfter}, "`roborev analyze --fix`", "")
+			response := (&autofix.Result{CommitCreated: true, NewCommitSHA: headAfter}).Response("`roborev analyze --fix`", "")
 			if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !opts.quiet {
 				cmd.Printf("Warning: could not add comment: %v\n", err)
 			}

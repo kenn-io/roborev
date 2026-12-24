@@ -428,20 +428,6 @@ func classifyFixAgentError(a agent.Agent, err error, classify agent.LimitClassif
 	return classify(agent.CanonicalName(a.Name()), err.Error())
 }
 
-// fixJobResult contains the outcome of a fix operation.
-type fixJobResult struct {
-	CommitCreated bool
-	NewCommitSHA  string
-	EnqueueFailed bool
-	NoChanges     bool
-	OtherCommit   string
-	AgentOutput   string
-}
-
-func otherCommitMessage(sha string) string {
-	return fmt.Sprintf("HEAD moved to %s during the run, but that commit wasn't counted as the fix.", gitrepo.ShortSHA(sha))
-}
-
 // detectNewCommit checks whether HEAD has moved past headBefore.
 func detectNewCommit(ctx context.Context, repoRoot, headBefore string) (string, bool) {
 	head, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
@@ -486,7 +472,7 @@ func formatCommitScope(before map[string]string, changed []string) string {
 
 // fixJobDirect runs the agent directly on the repo and detects commits.
 // If the agent leaves uncommitted changes, it retries with a commit prompt.
-func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*fixJobResult, error) {
+func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*autofix.Result, error) {
 	out := params.Output
 	if out == nil {
 		out = io.Discard
@@ -520,7 +506,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 
 	if config.ReportsNoChanges(agentOutput) {
 		sha, _ := detectNewCommit(ctx, params.RepoRoot, headBefore)
-		return &fixJobResult{NoChanges: true, OtherCommit: sha, AgentOutput: agentOutput}, nil
+		return &autofix.Result{NoChanges: true, OtherCommit: sha, AgentOutput: agentOutput}, nil
 	}
 
 	snapshotAfter := func() (map[string]string, string, error) {
@@ -547,15 +533,15 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return nil, err
 	}
 	if sha != "" {
-		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
+		return &autofix.Result{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 
-	uncommittedResult := func() (*fixJobResult, error) {
+	uncommittedResult := func() (*autofix.Result, error) {
 		unchanged, err := git.DirtyFilesUnchanged(ctx, params.RepoRoot, before, after)
 		if err != nil {
 			return nil, fmt.Errorf("snapshot after fix: %w", err)
 		}
-		return &fixJobResult{AgentOutput: agentOutput, NoChanges: unchanged}, nil
+		return &autofix.Result{AgentOutput: agentOutput, NoChanges: unchanged}, nil
 	}
 	changed := agentChangedFiles(before, after)
 	if headBefore == "" || len(changed) == 0 {
@@ -609,7 +595,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return nil, err
 	}
 	if sha != "" {
-		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
+		return &autofix.Result{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 	return uncommittedResult()
 }
@@ -1478,11 +1464,11 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		return err
 	}
 
-	responseText := buildFixOutcomeResponse(
-		result, "`roborev fix` command", fixCfg.FixGuidelines,
+	responseText := result.Response(
+		"`roborev fix` command", fixCfg.FixGuidelines,
 	)
-	result.recordAndCloseFixJob(
-		ctx, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, result.keptState(minSev, job), opts.quiet,
+	recordAndCloseFixJob(
+		ctx, result, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, keptState(result, minSev, job), opts.quiet,
 	)
 
 	return nil
@@ -1495,7 +1481,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 func runFixStep(
 	ctx context.Context, cmd *cobra.Command, tracker *fixSessionTracker,
 	opts fixOptions, addr string, resuming bool, p fixJobParams, fixPrompt string,
-) (*fixJobResult, error) {
+) (*autofix.Result, error) {
 	agentName := p.Agent.Name()
 	if !opts.quiet {
 		if resuming {
@@ -1586,7 +1572,7 @@ func runFixStep(
 		} else if result.NoChanges {
 			cmd.Println("\nNo changes were made by the fix agent.")
 			if result.OtherCommit != "" {
-				cmd.Println(otherCommitMessage(result.OtherCommit))
+				cmd.Println(autofix.OtherCommitMessage(result.OtherCommit))
 			}
 		} else {
 			warnUncommittedFixChanges(ctx, p.RepoRoot, "\nWarning: Changes were made but not committed. Please review and commit manually.", cmd.OutOrStderr())
@@ -1888,13 +1874,13 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		if batchSize > 0 {
 			flagLabel = "--batch-size"
 		}
-		responseText := buildBatchFixOutcomeResponse(
-			result, fmt.Sprintf("`roborev fix %s`", flagLabel), cfg.FixGuidelines,
+		responseText := result.BatchResponse(
+			fmt.Sprintf("`roborev fix %s`", flagLabel), cfg.FixGuidelines,
 		)
 		for _, e := range batch {
-			result.recordAndCloseFixJob(
-				ctx, cmd, batchAddr, e.jobID, responseText,
-				cfg.FixGuidelines, result.keptState(minSev, e.job), opts.quiet,
+			recordAndCloseFixJob(
+				ctx, result, cmd, batchAddr, e.jobID, responseText,
+				cfg.FixGuidelines, keptState(result, minSev, e.job), opts.quiet,
 			)
 		}
 	}
@@ -2198,7 +2184,7 @@ func buildGenericCommitPromptWithMetadata(metadata config.FixCommitMetadata, fix
 
 // keptState returns "" if the run should close job. Otherwise it returns the
 // state the job keeps.
-func (r *fixJobResult) keptState(minSev string, job *storage.ReviewJob) string {
+func keptState(r *autofix.Result, minSev string, job *storage.ReviewJob) string {
 	if !r.NoChanges && !r.EnqueueFailed {
 		return ""
 	}
@@ -2211,56 +2197,8 @@ func (r *fixJobResult) keptState(minSev string, job *storage.ReviewJob) string {
 	return "open"
 }
 
-func buildFixOutcomeResponse(
-	result *fixJobResult, commandLabel, fixGuidelines string,
-) string {
-	includeReport := result.NoChanges || strings.TrimSpace(fixGuidelines) != ""
-	status := "Fix applied"
-	if includeReport {
-		switch {
-		case result.CommitCreated:
-			status = "Changes applied"
-		case result.NoChanges:
-			status = "No changes applied"
-		default:
-			status = "No commit created"
-		}
-	}
-
-	response := fmt.Sprintf("%s via %s", status, commandLabel)
-	if result.CommitCreated {
-		response += fmt.Sprintf(" (commit: %s)", gitrepo.ShortSHA(result.NewCommitSHA))
-	}
-	if result.OtherCommit != "" {
-		response += "\n" + otherCommitMessage(result.OtherCommit)
-	}
-	if includeReport {
-		if report := strings.TrimSpace(result.AgentOutput); report != "" {
-			response += "\n\nAgent report:\n" + report
-		}
-	}
-	return response
-}
-
-func buildBatchFixOutcomeResponse(
-	result *fixJobResult, commandLabel, fixGuidelines string,
-) string {
-	if result.NoChanges || strings.TrimSpace(fixGuidelines) == "" {
-		return buildFixOutcomeResponse(result, commandLabel, fixGuidelines)
-	}
-
-	response := fmt.Sprintf("Batch outcome recorded via %s", commandLabel)
-	if result.CommitCreated {
-		response += fmt.Sprintf(" (commit: %s)", gitrepo.ShortSHA(result.NewCommitSHA))
-	}
-	if report := strings.TrimSpace(result.AgentOutput); report != "" {
-		response += "\n\nAgent report:\n" + report
-	}
-	return response
-}
-
-func (r *fixJobResult) recordAndCloseFixJob(
-	ctx context.Context,
+func recordAndCloseFixJob(
+	ctx context.Context, r *autofix.Result,
 	cmd *cobra.Command,
 	serverAddr string,
 	jobID int64,
