@@ -2090,9 +2090,6 @@ otherwise, instead of silently omitting the application. The older
 `roborev status` spelling remains a hidden compatibility command with identical
 stdout.
 
-The MCP tool `roborev_snooze` accepts any directory in the checkout as
-`worktree_path`. It snoozes or resumes reminders for the branch in that checkout.
-
 When Agent Hook reminders are snoozed, `roborev daemon status` lists every
 active scope with its repository, exact worktree, branch, and local expiry time.
 The section is omitted when no snoozes are active. JSON output exposes the same
@@ -2230,7 +2227,7 @@ modified new hook.
 | `--config <path>` | Override the native config path for one explicit profile |
 | `--replace` | Take over foreign roborev hooks only, for one explicit Kit profile (not Grok or ZCode) |
 | `--command <cmd>` | Override the full command for one explicit profile; it must select the same agent |
-| `--binary <path>` | Bare `roborev` or `roborev.exe` is checked on PATH and kept as given. Other values (including shims) are saved as absolute paths; pass a full path to pin one. Passing `--binary` replaces the previous path even if it still works. Mutually exclusive with `--command` |
+| `--binary <path>` | Bare `roborev` or `roborev.exe` is checked on PATH and kept as given. Other values (including shims) are saved as absolute paths; pass a full path to pin one. Replaces the path in an existing hook, even if the old program still runs. Mutually exclusive with `--command` |
 
 If another manager owns a hook with roborev's marker, Kit leaves it alone and
 reports the conflict. Use `roborev agent setup --check` to inspect Claude Code

@@ -77,7 +77,7 @@ func inactiveCompanion(ctx context.Context, root, name string) bool {
 }
 
 // ReadOnlyHookWarnings collects hook diagnostics without writing anything:
-// outdated version markers, hooks baked with a binary other than binaryPath,
+// outdated version markers, hooks whose binary needs replacing,
 // and inactive companion hooks. The daemon logs them for repos whose hooks
 // directory it must not write; the doctor command reports them for the
 // current repo.

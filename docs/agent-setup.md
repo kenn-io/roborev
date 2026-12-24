@@ -63,8 +63,11 @@ roborev daemon status
 
 `roborev quickstart --json` reports whether the daemon is running, the git hook
 is installed, the repository is registered, a review agent is configured, and
-skills are installed. A `disabled` post-commit hook means the current branch
-is excluded or the repository was paused or removed in Settings.
+skills are installed. A `disabled` post-commit hook is installed, but automatic
+reviews are off because the current branch is excluded or someone paused or
+removed the repository in the web UI. Tell the user the reason in `details`, and
+don't turn reviews back on unless they ask.
+
 Summarize what is already done and skip those steps below.
 `roborev quickstart` without `--json` also prints a configuration playbook you
 can use in steps 5 and 7.
@@ -99,8 +102,9 @@ Before running it, ask the user:
     pass `--no-daemon` so `init` only registers the repository.
 1. Is roborev installed through a version manager shim (mise, asdf, and
     similar)? If so, pass `--binary <shim path>` so the hooks keep working
-    after upgrades. Automatic repairs keep the path while it’s executable,
-    except for versioned mise and Homebrew installs.
+    after upgrades. Pass it again each time you run `init`, which otherwise
+    picks a path itself. Daemon starts and `roborev update` keep your path while
+    that program can run, unless it is inside a mise or Homebrew version folder.
 
 Then run, with the chosen flags:
 
