@@ -2489,12 +2489,17 @@ func (s *Server) humaResolveRepo(
 		return &ResolveRepoOutput{}, nil
 	}
 
+	state, err := s.db.RepoReviewState(ctx, resolved.RootPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
 	resp := &ResolveRepoOutput{}
 	resp.Body.Tracked = true
 	resp.Body.Repo = &ResolvedRepo{
-		RootPath: resolved.RootPath,
-		Identity: resolved.Identity,
-		Name:     resolved.Name,
+		ReviewState: state,
+		RootPath:    resolved.RootPath,
+		Identity:    resolved.Identity,
+		Name:        resolved.Name,
 	}
 	if !resolved.SnoozedUntil.IsZero() {
 		resp.Body.Repo.AgentHookSnoozedUntil = &resolved.SnoozedUntil
@@ -3547,6 +3552,12 @@ func (s *Server) humaEnqueue(
 		requestedModel: requestedModel,
 		analysisAgent:  analysisAgent,
 	})
+}
+
+// PostCommitBranchExcluded applies the same exclusions as a post-commit review.
+func PostCommitBranchExcluded(root, branch string) bool {
+	cfg, _ := config.LoadRepoConfig(root)
+	return isBranchExcluded(root, cfg, branch, storage.JobSourcePostCommit)
 }
 
 func isBranchExcluded(

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/skills"
 )
 
@@ -261,6 +264,40 @@ func newTempGitRepo(t *testing.T) string {
 	cmd.Dir = dir
 	require.NoError(t, cmd.Run())
 	return dir
+}
+
+func TestDetectStateAutomaticReviews(t *testing.T) {
+	setupFastPolling(t)
+	for _, tc := range []struct{ name, cfg, state, reason string }{
+		{"normal", "", "", ""},
+		{"excluded", `excluded_branches = ["main"]`, "", "excluded"},
+		{"pattern", `excluded_branch_patterns = ["ma*"]`, "", "excluded"},
+		{"paused", "", "paused", "paused"},
+		{"removed", "", "removed", "removed"},
+		{"offline", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+			repo := newTempGitRepo(t)
+			require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", repo, "symbolic-ref", "HEAD", "refs/heads/main").Run())
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(tc.cfg), 0600))
+			require.NoError(t, githook.Install(filepath.Join(repo, ".git", "hooks"), "post-commit", false))
+			if tc.name != "offline" {
+				newMockDaemonBuilder(t).WithHandler("/api/repos/resolve", func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"tracked":true,"repo":{"review_state":%q}}`, tc.state)
+				}).Build()
+			}
+			got := quickstartCheckByID(t, detectState(t.Context(), repo, true), "post_commit_hook")
+			if tc.reason == "" {
+				assert.Equal(t, statusOK, got.Status)
+			} else {
+				assert.Equal(t, checkStatus("disabled"), got.Status)
+				assert.Contains(t, got.Details, tc.reason)
+				assert.Empty(t, got.FixCommand)
+			}
+		})
+	}
 }
 
 func TestDetectStateSchema(t *testing.T) {

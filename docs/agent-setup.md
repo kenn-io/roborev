@@ -63,7 +63,9 @@ roborev daemon status
 
 `roborev quickstart --json` reports whether the daemon is running, the git hook
 is installed, the repository is registered, a review agent is configured, and
-skills are installed. Summarize what is already done and skip those steps below.
+skills are installed. A `disabled` post-commit hook means the current branch
+is excluded or the repository was paused or removed in Settings.
+Summarize what is already done and skip those steps below.
 `roborev quickstart` without `--json` also prints a configuration playbook you
 can use in steps 5 and 7.
 

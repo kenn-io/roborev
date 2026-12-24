@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -62,10 +61,31 @@ func detectState(ctx context.Context, repoRoot string, inGitRepo bool) quickstar
 	agent := resolveQuickstartReviewAgent(repoRoot, global)
 	grokPath := agenthook.DefaultGrokHooksPath()
 
+	registered, repo := checkRepoRegistered(ctx, repoRoot, inGitRepo, daemonUp)
+	hook := checkPostCommitHook(ctx, repoRoot, inGitRepo)
+	if hook.Status == statusOK {
+		var reason, state string
+		if repo != nil && repo.ReviewState != nil {
+			state = *repo.ReviewState
+		}
+		switch state {
+		case "paused":
+			reason = "automatic reviews are paused for this repository; resume them in Settings"
+		case "removed":
+			reason = "this repository was removed in Settings; run roborev init to review it again"
+		default:
+			if branch := gitrepo.CurrentBranch(ctx, repoRoot); branch != "" && daemon.PostCommitBranchExcluded(repoRoot, branch) {
+				reason = fmt.Sprintf("branch %q is excluded from automatic reviews in .roborev.toml", branch)
+			}
+		}
+		if reason != "" {
+			hook.Status, hook.Details = "disabled", reason
+		}
+	}
 	checks := []quickstartCheck{
 		checkDaemon(probeErr),
-		checkPostCommitHook(ctx, repoRoot, inGitRepo),
-		checkRepoRegistered(repoRoot, inGitRepo, daemonUp),
+		hook,
+		registered,
 		checkRepoConfig(repoRoot, inGitRepo, agent),
 		checkConfiguredAgent(repoRoot, inGitRepo, agent),
 		checkNativeAgentHook(ctx, "agent_hook_claude", "claude"),
@@ -154,51 +174,38 @@ func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) q
 	return c
 }
 
-func checkRepoRegistered(repoRoot string, inGitRepo, daemonUp bool) quickstartCheck {
+func checkRepoRegistered(ctx context.Context, repoRoot string, inGitRepo, daemonUp bool) (quickstartCheck, *generated.ResolvedRepo) {
 	c := quickstartCheck{ID: "repo_registered"}
 	if !inGitRepo {
 		c.Status = statusUnknown
-		return c
+		return c, nil
 	}
 	if !daemonUp {
 		c.Status = statusUnknown
 		c.Details = "daemon unreachable; cannot verify registration"
-		return c
+		return c, nil
 	}
-	tracked, err := repoTracked(repoRoot)
+	resolved, err := repoTracked(ctx, repoRoot)
 	if err != nil {
 		c.Status = statusUnknown
 		c.Details = fmt.Sprintf("could not query daemon: %v", err)
-		return c
+		return c, nil
 	}
-	if tracked {
+	if resolved.Tracked {
 		c.Status = statusOK
 		c.Details = "repo is registered with the daemon"
-		return c
+		return c, resolved.Repo
 	}
 	c.Status = statusMissing
 	c.Details = "repo is not registered with the daemon"
 	c.FixCommand = "roborev init"
-	return c
+	return c, nil
 }
 
-func repoTracked(repoRoot string) (bool, error) {
-	ep := getDaemonEndpoint()
-	resp, err := ep.APIClient(5*time.Second).ResolveRepoRaw(context.Background(), &generated.ResolveRepoRequestOptions{Query: &generated.ResolveRepoQuery{Path: new(repoRoot)}})
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false, fmt.Errorf("resolve repo: daemon returned %s", resp.Status)
-	}
-	var body struct {
-		Tracked bool `json:"tracked"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &body); err != nil {
-		return false, err
-	}
-	return body.Tracked, nil
+func repoTracked(ctx context.Context, repoRoot string) (*generated.ResolveRepoResponse, error) {
+	return getDaemonEndpoint().APIClient(5*time.Second).ResolveRepo(ctx, &generated.ResolveRepoRequestOptions{
+		Query: &generated.ResolveRepoQuery{Path: new(repoRoot)},
+	})
 }
 
 func checkRepoConfig(repoRoot string, inGitRepo bool, agent string) quickstartCheck {
