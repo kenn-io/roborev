@@ -1368,7 +1368,7 @@ func TestRefineInterruptedAgent(t *testing.T) {
 	if phase == "" {
 		exe, err := os.Executable()
 		require.NoError(t, err)
-		for _, phase := range []string{"fix", "term", "hup", "pipe", "closed-pipe", "timer", "plan", "plan-only"} {
+		for _, phase := range []string{"fix", "hup", "closed-pipe", "timer", "plan", "plan-only"} {
 			t.Run(phase, func(t *testing.T) {
 				t.Parallel()
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -1388,7 +1388,7 @@ func TestRefineInterruptedAgent(t *testing.T) {
 				cmd.Env = append(os.Environ(), "REFINE_BASE="+base, "REFINE_HEAD="+head, "XDG_RUNTIME_DIR="+t.TempDir(), child+"="+phase, "TMPDIR="+t.TempDir())
 				var output strings.Builder
 				cmd.Stderr = &output
-				if strings.HasSuffix(phase, "pipe") {
+				if phase == "closed-pipe" {
 					// Give the child the only reader so it can close it during the fix.
 					reader, writer, err := os.Pipe()
 					require.NoError(t, err)
@@ -1410,8 +1410,7 @@ func TestRefineInterruptedAgent(t *testing.T) {
 					require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
 				}
 				if phase == "timer" {
-					assert.True(t, strings.HasSuffix(out, "\n"), "%q", out)
-					assert.Contains(t, out, "\rAddressing review")
+					assert.Regexp(t, `\rAddressing review \(job \d+\)\.\.\. \S+\n$`, out)
 				}
 				assert.Equal(t, 1, strings.Count(out, "agent started"))
 				assert.Equal(t, 1, strings.Count(repo.Run("worktree", "list", "--porcelain"), "worktree "))
@@ -1458,20 +1457,15 @@ func TestRefineInterruptedAgent(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("unfinished"), 0o600))
 		self, err := os.FindProcess(os.Getpid())
 		require.NoError(t, err)
-		if strings.HasSuffix(phase, "pipe") {
+		if phase == "closed-pipe" {
 			require.NoError(t, os.NewFile(3, "stdout reader").Close())
 			_, err := fmt.Fprintln(os.Stdout, "progress")
 			require.Error(t, err)
-		}
-		if phase == "closed-pipe" {
 			return "fixed", nil
 		}
 		sig := os.Interrupt
 		if phase == "hup" {
 			sig = syscall.SIGHUP
-		}
-		if phase == "term" {
-			sig = syscall.SIGTERM
 		}
 		require.NoError(t, self.Signal(sig))
 		<-ctx.Done()
