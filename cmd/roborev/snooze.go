@@ -12,6 +12,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -58,7 +59,7 @@ func runSnooze(cmd *cobra.Command, enabled bool, duration time.Duration) error {
 	if err != nil {
 		return err
 	}
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return err
 	}
 
@@ -75,7 +76,7 @@ func runSnooze(cmd *cobra.Command, enabled bool, duration time.Duration) error {
 	if err != nil {
 		return fmt.Errorf("encode agent hook snooze: %w", err)
 	}
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 	resp, err := ep.APIClient(5*time.Second).SetAgentHookSnoozeRaw(cmd.Context(), nil, roborevclient.WithBody(body))
 	if err != nil {
 		return fmt.Errorf("update agent hook snooze: %w", err)

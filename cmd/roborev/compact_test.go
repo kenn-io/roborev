@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -350,9 +351,9 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 }
 
 func TestCompactWaitAndPartialEnqueue(t *testing.T) {
-	oldInterval := pollStartInterval
-	pollStartInterval = time.Millisecond
-	t.Cleanup(func() { pollStartInterval = oldInterval })
+	oldInterval := lifecycle.PollStartInterval
+	lifecycle.PollStartInterval = time.Millisecond
+	t.Cleanup(func() { lifecycle.PollStartInterval = oldInterval })
 	for _, tc := range []struct {
 		name        string
 		failEnqueue bool
@@ -444,12 +445,12 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 
 func TestCompactWaitTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		old := pollStartInterval
-		pollStartInterval = 5 * time.Second
-		defer func() { pollStartInterval = old }()
-		oldAddr := serverAddr
-		serverAddr = "127.0.0.1:9999"
-		defer func() { serverAddr = oldAddr }()
+		old := lifecycle.PollStartInterval
+		lifecycle.PollStartInterval = 5 * time.Second
+		defer func() { lifecycle.PollStartInterval = old }()
+		oldAddr := lifecycle.ServerAddr
+		lifecycle.ServerAddr = "127.0.0.1:9999"
+		defer func() { lifecycle.ServerAddr = oldAddr }()
 		err := waitForConsolidation(t.Context(), &cobra.Command{}, 42, compactOptions{timeout: 2 * time.Second})
 		require.ErrorContains(t, err, "the job was not canceled")
 		assert.ErrorContains(t, err, "roborev --server '127.0.0.1:9999' job wait --job 42")

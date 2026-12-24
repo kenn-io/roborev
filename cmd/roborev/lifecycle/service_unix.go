@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package main
+package lifecycle
 
 import (
 	"context"
@@ -15,8 +15,8 @@ type launchdDeps struct {
 	uid       int
 }
 
-func lookupLaunchdService(ctx context.Context, pid int, deps launchdDeps) (*daemonService, error) {
-	fail := func(unit string, err error) (*daemonService, error) { return nil, &managedRecoveryError{unit, err} }
+func lookupLaunchdService(ctx context.Context, pid int, deps launchdDeps) (*DaemonService, error) {
+	fail := func(unit string, err error) (*DaemonService, error) { return nil, &ManagedRecoveryError{unit, err} }
 	chain, err := deps.ancestors(ctx, pid)
 	if err != nil {
 		return fail("unknown", err)
@@ -44,17 +44,17 @@ func lookupLaunchdService(ctx context.Context, pid int, deps launchdDeps) (*daem
 			if err != nil {
 				return fail(unit, err)
 			}
-			owner, jobType, err := parseLaunchctlService(output)
+			owner, jobType, err := ParseLaunchctlService(output)
 			if err != nil {
 				return fail(unit, err)
 			}
-			if owner.mainPID != ancestor {
+			if owner.MainPID != ancestor {
 				return fail(unit, errors.New("launchd job pid changed"))
 			}
 			if jobType != "LaunchAgent" {
 				continue
 			}
-			owner.unit = unit
+			owner.Unit = unit
 			return owner, nil
 		}
 	}

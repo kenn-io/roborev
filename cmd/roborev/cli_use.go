@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -157,14 +158,14 @@ func reportCLIActionOutput(out io.Writer, event string) {
 		return
 	}
 	ep := cliUseEndpoint.Load()
-	if ep == nil && (parsedServerEndpoint == nil || !parsedServerEndpoint.IsRemote()) {
+	if ep == nil && (lifecycle.ParsedServerEndpoint == nil || !lifecycle.ParsedServerEndpoint.IsRemote()) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cliUseTimeout)
 	cliSends.Go(func() {
 		defer cancel()
 		if ep == nil {
-			info, err := getAnyRunningDaemonForStart(ctx)
+			info, err := lifecycle.GetAnyRunningDaemonForStart(ctx)
 			if err != nil || info == nil {
 				return
 			}

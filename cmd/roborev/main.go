@@ -11,13 +11,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 )
 
-var (
-	serverAddr string
-	verbose    bool
-	fromSkill  bool
-)
+var fromSkill bool
 
 func main() {
 	snapshotCLIConsent()
@@ -36,7 +33,7 @@ func newRootCmd() *cobra.Command {
 		SilenceErrors: true,
 		Long:          "roborev automatically reviews git commits using AI agents (Codex, Claude Code, Gemini, Copilot, OpenCode, Cursor, Kiro, Pi)",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateServerFlag(); err != nil {
+			if err := lifecycle.ValidateServerFlag(); err != nil {
 				if cli.IsHook(cmd) {
 					return err
 				}
@@ -55,8 +52,8 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 
-	rootCmd.PersistentFlags().StringVar(&serverAddr, "server", "", "daemon address (loopback, unix://, or explicit remote HTTPS base URL)")
-	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
+	rootCmd.PersistentFlags().StringVar(&lifecycle.ServerAddr, "server", "", "daemon address (loopback, unix://, or explicit remote HTTPS base URL)")
+	rootCmd.PersistentFlags().BoolVarP(&cli.Verbose, "verbose", "v", false, "verbose output")
 	rootCmd.PersistentFlags().BoolVar(&fromSkill, "from-skill", false, "set by bundled agent skills; the command is not counted as an app open")
 	_ = rootCmd.PersistentFlags().MarkHidden("from-skill")
 

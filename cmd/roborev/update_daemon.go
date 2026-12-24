@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
-	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -48,7 +48,7 @@ func prepareUpdateDaemon(
 	policy runningReviewPolicy,
 	out io.Writer,
 ) (*updateDaemonSession, error) {
-	api, err := newUpdateAPI(endpoint)
+	api, err := lifecycle.NewUpdateAPI(endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +105,7 @@ func prepareLegacyUpdateDaemon(
 	case policyInterrupt:
 		return nil, errors.New("running daemon does not support safe review interruption; use --running=wait or restart it first")
 	case policyAbort:
-		status, err := fetchDaemonStatus(ctx, endpoint)
+		status, err := lifecycle.FetchDaemonStatus(ctx, endpoint)
 		if err != nil {
 			return nil, err
 		}
@@ -119,34 +119,11 @@ func prepareLegacyUpdateDaemon(
 	return session, nil
 }
 
-func newUpdateAPI(endpoint daemon.DaemonEndpoint) (*roborevclient.Client, error) {
-	return roborevclient.NewWithHTTPClient(
-		endpoint.BaseURL(), endpoint.HTTPClient(5*time.Second),
-	)
-}
-
-func fetchDaemonStatus(
-	ctx context.Context, endpoint daemon.DaemonEndpoint,
-) (*generated.DaemonStatus, error) {
-	api, err := newUpdateAPI(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := api.GetStatusWithResponse(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read daemon status: %w", err)
-	}
-	if resp == nil || resp.JSON200 == nil {
-		return nil, errors.New("read daemon status: empty response")
-	}
-	return resp.JSON200, nil
-}
-
 func (s *updateDaemonSession) renew(ctx context.Context) (generated.UpdateDrainStatus, error) {
 	if s.Legacy || !s.Prepared {
 		return s.status, nil
 	}
-	api, err := newUpdateAPI(s.Endpoint)
+	api, err := lifecycle.NewUpdateAPI(s.Endpoint)
 	if err != nil {
 		return generated.UpdateDrainStatus{}, err
 	}
@@ -166,7 +143,7 @@ func (s *updateDaemonSession) release(ctx context.Context) (bool, error) {
 	if s.Legacy || !s.Prepared {
 		return true, nil
 	}
-	api, err := newUpdateAPI(s.Endpoint)
+	api, err := lifecycle.NewUpdateAPI(s.Endpoint)
 	if err != nil {
 		return false, err
 	}
@@ -183,7 +160,7 @@ func (s *updateDaemonSession) release(ctx context.Context) (bool, error) {
 }
 
 func (s *updateDaemonSession) shutdown(ctx context.Context) error {
-	api, err := newUpdateAPI(s.Endpoint)
+	api, err := lifecycle.NewUpdateAPI(s.Endpoint)
 	if err != nil {
 		return err
 	}
@@ -246,7 +223,7 @@ func waitForPreparedDrain(
 		if session.Policy != policyAbort {
 			return nil
 		}
-		status, err := fetchDaemonStatus(ctx, session.Endpoint)
+		status, err := lifecycle.FetchDaemonStatus(ctx, session.Endpoint)
 		if err != nil {
 			return err
 		}
@@ -347,7 +324,7 @@ func requireUpdatedDaemonVersion(observed, expected string) error {
 
 func waitForLegacyDaemonExit(ctx context.Context, previousPID int) error {
 	for !previousPIDExited(previousPID) {
-		timer := time.NewTimer(updateRestartPollInterval)
+		timer := time.NewTimer(lifecycle.UpdateRestartPollInterval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -363,7 +340,7 @@ func restartAndVerifyUpdatedDaemon(
 	binDir string,
 	expectedVersion string,
 	previous *daemon.RuntimeInfo,
-	owner *daemonService,
+	owner *lifecycle.DaemonService,
 ) error {
 	if previous == nil {
 		return nil
@@ -374,14 +351,14 @@ func restartAndVerifyUpdatedDaemon(
 	}
 	var info *daemon.RuntimeInfo
 	if owner != nil {
-		info, err = startServiceReplacement(ctx, owner)
+		info, err = lifecycle.StartServiceReplacement(ctx, owner)
 	} else {
 		if replacementPID == 0 {
-			if err := startUpdatedDaemon(binDir); err != nil {
+			if err := lifecycle.StartUpdatedDaemon(binDir); err != nil {
 				return fmt.Errorf("start updated daemon: %w", err)
 			}
 		}
-		info, err = waitForResponsiveUpdatedDaemon(ctx, updateRestartWaitTimeout)
+		info, err = waitForResponsiveUpdatedDaemon(ctx, lifecycle.UpdateRestartWaitTimeout)
 	}
 	if err != nil {
 		return err
@@ -393,7 +370,7 @@ func waitForDaemonExitContext(
 	ctx context.Context, previousPID int,
 ) (replacementPID int, err error) {
 	for {
-		info, discoverErr := getAnyRunningDaemon()
+		info, discoverErr := lifecycle.GetAnyRunningDaemon()
 		if discoverErr != nil {
 			if previousPIDExited(previousPID) {
 				return replacementRuntimePID(previousPID), nil
@@ -401,7 +378,7 @@ func waitForDaemonExitContext(
 		} else if info.PID != previousPID && previousPIDExited(previousPID) {
 			return info.PID, nil
 		}
-		timer := time.NewTimer(updateRestartPollInterval)
+		timer := time.NewTimer(lifecycle.UpdateRestartPollInterval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -416,13 +393,13 @@ func waitForResponsiveUpdatedDaemon(
 ) (*daemon.RuntimeInfo, error) {
 	deadline := time.Now().Add(timeout)
 	for {
-		if info, err := getAnyRunningDaemon(); err == nil {
+		if info, err := lifecycle.GetAnyRunningDaemon(); err == nil {
 			return info, nil
 		}
 		if time.Now().After(deadline) {
 			return nil, errors.New("updated daemon did not become ready")
 		}
-		timer := time.NewTimer(updateRestartPollInterval)
+		timer := time.NewTimer(lifecycle.UpdateRestartPollInterval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -38,7 +39,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 			label := fmt.Sprintf("com.example.roborev-test-%d-%d", os.Getpid(), time.Now().UnixNano())
 			domain := "gui/" + strconv.Itoa(os.Getuid())
 			// Headless runners can bootstrap LaunchAgents in their user domain.
-			if _, err := runLaunchctl(t.Context(), "print", domain); err != nil {
+			if _, err := lifecycle.RunLaunchctl(t.Context(), "print", domain); err != nil {
 				domain = "user/" + strconv.Itoa(os.Getuid())
 			}
 			unit := domain + "/" + label
@@ -67,7 +68,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 				ctx := context.WithoutCancel(t.Context())
 				runtimes, err := daemon.ListAllRuntimes()
 				check.NoError(err)
-				_, err = runLaunchctl(ctx, "bootout", unit)
+				_, err = lifecycle.RunLaunchctl(ctx, "bootout", unit)
 				check.NoError(err)
 				// launchd stops the job's process group, including wrapper children.
 				// Wait for those subprocesses without probing their closing HTTP servers.
@@ -81,7 +82,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 					return true
 				}, 30*time.Second, 50*time.Millisecond, "launchd did not stop its test daemons")
 			})
-			_, err := runLaunchctl(t.Context(), "bootstrap", domain, plistPath)
+			_, err := lifecycle.RunLaunchctl(t.Context(), "bootstrap", domain, plistPath)
 			require.NoError(t, err)
 			var original *daemon.RuntimeInfo
 			// launchd starts a separate process that publishes its runtime record.
@@ -89,32 +90,32 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 				original, err = daemon.GetAnyRunningDaemonContext(t.Context())
 				return err == nil
 			}, 15*time.Second, 50*time.Millisecond)
-			raw, err := runLaunchctl(t.Context(), "print", unit)
+			raw, err := lifecycle.RunLaunchctl(t.Context(), "print", unit)
 			require.NoError(t, err)
-			owner, _, err := parseLaunchctlService(raw)
+			owner, _, err := lifecycle.ParseLaunchctlService(raw)
 			require.NoError(t, err, "launchctl print:\n%s", raw)
 			if wrapper {
-				check.NotEqual(original.PID, owner.mainPID)
+				check.NotEqual(original.PID, owner.MainPID)
 			} else {
-				check.Equal(original.PID, owner.mainPID)
+				check.Equal(original.PID, owner.MainPID)
 			}
 			installRoborev(t, newBinary, link)
 			// The test executable represents the new CLI installation at this seam.
-			findDaemonService = func(ctx context.Context, pid int) (*daemonService, error) {
-				owner, err := lookupDaemonService(ctx, pid)
+			lifecycle.FindDaemonService = func(ctx context.Context, pid int) (*lifecycle.DaemonService, error) {
+				owner, err := lifecycle.LookupDaemonService(ctx, pid)
 				if owner != nil {
 					path, pathErr := os.Executable()
 					require.NoError(t, pathErr)
-					owner.executable = path
+					owner.Executable = path
 				}
 				return owner, err
 			}
-			assertSuspendedManagedDaemon(t, original, unit, owner.mainPID)
+			assertSuspendedManagedDaemon(t, original, unit, owner.MainPID)
 			detached := 0
-			startDaemonForEnsure = func() error { detached++; return nil }
+			lifecycle.StartDaemonForEnsure = func() error { detached++; return nil }
 			var output bytes.Buffer
 			cli.LifecycleOut = &output
-			require.NoError(t, recoverDaemon(original, nil, false))
+			require.NoError(t, lifecycle.RecoverDaemon(original, nil, false))
 			check.Zero(detached)
 			replacement, err := daemon.GetAnyRunningDaemonContext(t.Context())
 			require.NoError(t, err)
@@ -124,7 +125,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 				assertDaemonUpdateVersion(t, replacement.Endpoint(), "v-old")
 			} else {
 				check.NotEqual(original.PID, replacement.PID)
-				pid, err := userServiceMainPID(t.Context(), unit)
+				pid, err := lifecycle.UserServiceMainPID(t.Context(), unit)
 				require.NoError(t, err)
 				check.Equal(replacement.PID, pid)
 				assertDaemonUpdateVersion(t, replacement.Endpoint(), "v-new")
@@ -151,7 +152,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 				check.Equal(previousPID, replacement.PID)
 			} else {
 				check.NotEqual(previousPID, replacement.PID)
-				pid, err := userServiceMainPID(t.Context(), unit)
+				pid, err := lifecycle.UserServiceMainPID(t.Context(), unit)
 				require.NoError(t, err)
 				check.Equal(replacement.PID, pid)
 				runtimes, err := daemon.ListJudgedRuntimes()

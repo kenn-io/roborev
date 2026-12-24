@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package lifecycle
 
 import (
 	"os"
@@ -27,7 +27,7 @@ func TestExtendDaemonPATHFindsAgentsInVersionManagerShims(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	require.False(t, agent.IsAvailable("codex"))
 
-	extendDaemonPATH()
+	ExtendDaemonPATH()
 
 	assert.True(t, agent.IsAvailable("codex"))
 	found, err := exec.LookPath("codex")

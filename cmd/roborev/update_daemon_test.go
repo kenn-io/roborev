@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -220,8 +221,8 @@ func TestRequireUpdatedDaemonVersion(t *testing.T) {
 
 func TestWaitForLegacyDaemonExitRespectsCancellation(t *testing.T) {
 	stubRestartVars(t)
-	isPIDAliveForUpdate = func(int) bool { return true }
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+	lifecycle.IsPIDAliveForUpdate = func(int) bool { return true }
+	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return []*daemon.RuntimeInfo{{PID: 42}}, nil
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -235,12 +236,12 @@ func TestWaitForLegacyDaemonExitRespectsCancellation(t *testing.T) {
 func TestRestartAndVerifyUpdatedDaemonStartsAndChecksVersion(t *testing.T) {
 	stubs := stubRestartVars(t)
 	started := false
-	startUpdatedDaemon = func(string) error {
+	lifecycle.StartUpdatedDaemon = func(string) error {
 		stubs.startCalls++
 		started = true
 		return nil
 	}
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		if !started {
 			return nil, errors.New("old daemon exited")
 		}
@@ -260,11 +261,11 @@ func TestRestartAndVerifyUpdatedDaemonWaitsBeyondReadinessTimeoutForShutdown(
 	t *testing.T,
 ) {
 	stubs := stubRestartVars(t)
-	updateRestartWaitTimeout = 5 * time.Millisecond
-	updateRestartPollInterval = time.Millisecond
+	lifecycle.UpdateRestartWaitTimeout = 5 * time.Millisecond
+	lifecycle.UpdateRestartPollInterval = time.Millisecond
 	var probes atomic.Int32
 	var started atomic.Bool
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		if started.Load() {
 			return &daemon.RuntimeInfo{PID: 200, Version: "v0.65.0"}, nil
 		}
@@ -273,16 +274,16 @@ func TestRestartAndVerifyUpdatedDaemonWaitsBeyondReadinessTimeoutForShutdown(
 		}
 		return nil, errors.New("old daemon exited")
 	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		if probes.Load() < 15 {
 			return []*daemon.RuntimeInfo{{PID: 100}}, nil
 		}
 		return nil, nil
 	}
-	isPIDAliveForUpdate = func(pid int) bool {
+	lifecycle.IsPIDAliveForUpdate = func(pid int) bool {
 		return pid == 100 && probes.Load() < 15
 	}
-	startUpdatedDaemon = func(string) error {
+	lifecycle.StartUpdatedDaemon = func(string) error {
 		stubs.startCalls++
 		started.Store(true)
 		return nil
@@ -300,7 +301,7 @@ func TestRestartAndVerifyUpdatedDaemonWaitsBeyondReadinessTimeoutForShutdown(
 
 func TestRestartAndVerifyUpdatedDaemonRejectsWrongVersion(t *testing.T) {
 	stubRestartVars(t)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: 200, Version: "v0.64.0"}, nil
 	}
 
@@ -348,29 +349,29 @@ func TestRestartAndVerifyUpdatedDaemonThroughLaunchdJob(t *testing.T) {
 			stubs := stubRestartVars(t)
 			started := respawned
 			ready := false
-			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 				assert.False(t, ready, "reuse the service readiness result for version verification")
 				if !started {
 					return nil, os.ErrNotExist
 				}
 				return &daemon.RuntimeInfo{PID: 200, Version: "v0.65.0"}, nil
 			}
-			getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
 				return &daemon.RuntimeInfo{PID: 200, Version: "v0.65.0"}, nil
 			}
 			calls := 0
-			startDaemonService = func(_ context.Context, unit string) error {
+			lifecycle.StartDaemonService = func(_ context.Context, unit string) error {
 				assert.Equal(t, "gui/501/com.example.roborev", unit)
 				calls++
 				started = true
 				return nil
 			}
-			serviceMainPID = func(_ context.Context, unit string) (int, error) {
+			lifecycle.ServiceMainPID = func(_ context.Context, unit string) (int, error) {
 				assert.Equal(t, "gui/501/com.example.roborev", unit)
 				ready = true
 				return 200, nil
 			}
-			err := restartAndVerifyUpdatedDaemon(t.Context(), "/tmp/bin", "0.65.0", &daemon.RuntimeInfo{PID: 100}, &daemonService{unit: "gui/501/com.example.roborev"})
+			err := restartAndVerifyUpdatedDaemon(t.Context(), "/tmp/bin", "0.65.0", &daemon.RuntimeInfo{PID: 100}, &lifecycle.DaemonService{Unit: "gui/501/com.example.roborev"})
 			require.NoError(t, err)
 			assert.Equal(t, 1, calls)
 			assert.Zero(t, stubs.startCalls)

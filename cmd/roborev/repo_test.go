@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -394,17 +395,17 @@ func TestRepoCommandExplicitServerDoesNotManageLocalDaemon(t *testing.T) {
 	http.DefaultTransport = server.Client().Transport
 	t.Cleanup(func() { http.DefaultTransport = origTransport })
 	patchServerAddr(t, "http://127.0.0.1:7373")
-	origGet, origStart, origCleanup := getAnyRunningDaemon, startDaemonForEnsure, cleanupZombieDaemons
-	origService := findDaemonService
+	origGet, origStart, origCleanup := lifecycle.GetAnyRunningDaemon, lifecycle.StartDaemonForEnsure, lifecycle.CleanupZombieDaemons
+	origService := lifecycle.FindDaemonService
 	t.Cleanup(func() {
-		getAnyRunningDaemon, startDaemonForEnsure, cleanupZombieDaemons = origGet, origStart, origCleanup
-		findDaemonService = origService
+		lifecycle.GetAnyRunningDaemon, lifecycle.StartDaemonForEnsure, lifecycle.CleanupZombieDaemons = origGet, origStart, origCleanup
+		lifecycle.FindDaemonService = origService
 	})
 	var localCalls int
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { localCalls++; return nil, ErrDaemonNotRunning }
-	startDaemonForEnsure = func() error { localCalls++; return nil }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { localCalls++; return 0 }
-	findDaemonService = func(context.Context, int) (*daemonService, error) { localCalls++; return nil, nil }
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { localCalls++; return nil, lifecycle.ErrDaemonNotRunning }
+	lifecycle.StartDaemonForEnsure = func() error { localCalls++; return nil }
+	lifecycle.CleanupZombieDaemons = func(daemon.DaemonEndpoint) int { localCalls++; return 0 }
+	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { localCalls++; return nil, nil }
 	command := repoCmd()
 	command.SetArgs([]string{"rename", "project-a", "friendly"})
 	command.SilenceUsage = true

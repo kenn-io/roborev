@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -31,17 +32,17 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 		t.Skip("skipping daemon integration test on Windows due to file locking differences")
 	}
 
-	// Mock setupSignalHandler to verify cleanup
+	// Mock SetupSignalHandler to verify cleanup
 	var cleanupCalled bool
-	origSetupSignalHandler := setupSignalHandler
-	setupSignalHandler = func() (chan os.Signal, func()) {
+	origSetupSignalHandler := lifecycle.SetupSignalHandler
+	lifecycle.SetupSignalHandler = func() (chan os.Signal, func()) {
 		// Return a dummy channel that will never fire signals
 		sigCh := make(chan os.Signal, 1)
 		return sigCh, func() {
 			cleanupCalled = true
 		}
 	}
-	defer func() { setupSignalHandler = origSetupSignalHandler }()
+	defer func() { lifecycle.SetupSignalHandler = origSetupSignalHandler }()
 
 	dbPath, configPath := setupTestDaemon(t)
 
@@ -242,14 +243,14 @@ func TestDaemonSignalCleanup(t *testing.T) {
 	// Verify that signal.Stop is called when shutdown
 	// is triggered by a signal.
 	var cleanupCalled bool
-	origSetupSignalHandler := setupSignalHandler
-	defer func() { setupSignalHandler = origSetupSignalHandler }()
+	origSetupSignalHandler := lifecycle.SetupSignalHandler
+	defer func() { lifecycle.SetupSignalHandler = origSetupSignalHandler }()
 
 	// Use a buffered channel so the mock can send sigCh
 	// back to the test goroutine without racing.
 	sigReady := make(chan chan os.Signal, 1)
 
-	setupSignalHandler = func() (chan os.Signal, func()) {
+	lifecycle.SetupSignalHandler = func() (chan os.Signal, func()) {
 		sigCh := make(chan os.Signal, 1)
 		sigReady <- sigCh
 		return sigCh, func() {

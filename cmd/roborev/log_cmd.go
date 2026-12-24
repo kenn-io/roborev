@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -52,10 +53,10 @@ Examples:
 			if jobID <= 0 {
 				return cli.ValidationError(cmd, fmt.Errorf("job ID must be a positive integer"))
 			}
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return err
 			}
-			api := getDaemonEndpoint().APIClient(0)
+			api := lifecycle.GetDaemonEndpoint().APIClient(0)
 			if !rawOutput && !showPath {
 				err := renderJobLog(cmd.Context(), jobID, cmd.OutOrStdout(), streamfmt.WriterIsTerminal(cmd.OutOrStdout()), api)
 				if isBrokenPipe(err) {
@@ -144,10 +145,10 @@ Examples:
 					"--days must be between 0 and 3650",
 				)
 			}
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return err
 			}
-			result, err := getDaemonEndpoint().APIClient(0).CleanJobLogs(cmd.Context(), &generated.CleanJobLogsRequestOptions{
+			result, err := lifecycle.GetDaemonEndpoint().APIClient(0).CleanJobLogs(cmd.Context(), &generated.CleanJobLogsRequestOptions{
 				Body: &generated.CleanJobLogsBody{Days: int64(maxDays)},
 			})
 			if err != nil {

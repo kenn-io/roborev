@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/requestsigning"
 )
@@ -30,9 +31,9 @@ type streamOutputFunc func([]byte) (int, error)
 func (f streamOutputFunc) Write(p []byte) (int, error) { return f(p) }
 
 func TestRemoteCLIStreamReconnectsWithFreshSignature(t *testing.T) {
-	oldStart, oldMax := pollStartInterval, pollMaxInterval
-	pollStartInterval, pollMaxInterval = time.Second, 5*time.Second
-	t.Cleanup(func() { pollStartInterval, pollMaxInterval = oldStart, oldMax })
+	oldStart, oldMax := lifecycle.PollStartInterval, lifecycle.PollMaxInterval
+	lifecycle.PollStartInterval, lifecycle.PollMaxInterval = time.Second, 5*time.Second
+	t.Cleanup(func() { lifecycle.PollStartInterval, lifecycle.PollMaxInterval = oldStart, oldMax })
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	secret := make([]byte, 64)
 	_, err := rand.Read(secret)
@@ -72,9 +73,9 @@ func TestRemoteCLIStreamReconnectsWithFreshSignature(t *testing.T) {
 	require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
 	t.Setenv("TEST_REMOTE_STREAM_SECRET", hex.EncodeToString(secret))
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), fmt.Appendf(nil, "[remote_client]\nexternal_url='%s'\nkey_id='reader'\nsecret_env='TEST_REMOTE_STREAM_SECRET'\nca_file='%s'\n", server.URL+"/history", caFile), 0o600))
-	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-	serverAddr, parsedServerEndpoint = server.URL+"/history", nil
-	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint })
+	oldAddr, oldEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = server.URL+"/history", nil
+	t.Cleanup(func() { lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldEndpoint })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var delays []time.Duration
@@ -120,9 +121,9 @@ func TestRemoteCLIStreamReconnectsWithFreshSignature(t *testing.T) {
 func TestRemoteCommandsRejectLocalOperations(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://reviews.example.com/history'\n"), 0o600))
-	old := serverAddr
-	serverAddr = "https://reviews.example.com/history"
-	t.Cleanup(func() { serverAddr = old; parsedServerEndpoint = nil })
+	old := lifecycle.ServerAddr
+	lifecycle.ServerAddr = "https://reviews.example.com/history"
+	t.Cleanup(func() { lifecycle.ServerAddr = old; lifecycle.ParsedServerEndpoint = nil })
 	for _, name := range []string{"fix", "refine", "review", "daemon", "doctor"} {
 		require.Error(t, validateRemoteCommand(name))
 	}
@@ -134,14 +135,14 @@ func TestRemoteCommandsRejectLocalOperations(t *testing.T) {
 func TestRemoteCLIPureCommandsDoNotNeedDaemonCredentials(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://reviews.example.com/history'\n"), 0o600))
-	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint })
+	oldAddr, oldEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	t.Cleanup(func() { lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldEndpoint })
 	for _, args := range [][]string{{"help", "version"}, {"version"}, {"completion", "bash"}, {"completion", "zsh"}, {"completion", "fish"}, {"completion", "powershell"}} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			root := &cobra.Command{Use: "roborev", PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 				return validateRemoteCommandFor(cmd)
 			}}
-			root.PersistentFlags().StringVar(&serverAddr, "server", "", "daemon endpoint")
+			root.PersistentFlags().StringVar(&lifecycle.ServerAddr, "server", "", "daemon endpoint")
 			root.AddCommand(versionCmd())
 			var output bytes.Buffer
 			root.SetOut(&output)
@@ -158,10 +159,10 @@ func TestRemoteStreamRejectsLocalPathBeforeConnecting(t *testing.T) {
 	t.Chdir(t.TempDir())
 	// No client credentials: path filters must fail before daemon probing.
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://reviews.example.com/history'\n"), 0o600))
-	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-	serverAddr = "https://reviews.example.com/history"
-	parsedServerEndpoint = nil
-	t.Cleanup(func() { serverAddr = oldAddr; parsedServerEndpoint = oldEndpoint })
+	oldAddr, oldEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	lifecycle.ServerAddr = "https://reviews.example.com/history"
+	lifecycle.ParsedServerEndpoint = nil
+	t.Cleanup(func() { lifecycle.ServerAddr = oldAddr; lifecycle.ParsedServerEndpoint = oldEndpoint })
 	cmd := streamCmd()
 	cmd.SetArgs([]string{"--repo", "."})
 	require.ErrorContains(t, cmd.Execute(), "remote stream uses server repository grants; local path filters are unavailable")
@@ -171,9 +172,9 @@ func TestRemoteListAndShowRejectUsageBeforeConnecting(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://reviews.example.com/history'\n"), 0o600))
-	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-	serverAddr, parsedServerEndpoint = "https://reviews.example.com/history", nil
-	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint })
+	oldAddr, oldEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = "https://reviews.example.com/history", nil
+	t.Cleanup(func() { lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldEndpoint })
 	for _, tc := range []struct {
 		name string
 		cmd  func() *cobra.Command
@@ -247,10 +248,10 @@ func TestRemoteCLIListOutsideGitUsesNativeSigning(t *testing.T) {
 	require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
 	t.Setenv("TEST_REMOTE_SIGNING_SECRET", hex.EncodeToString(secret))
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), fmt.Appendf(nil, "[remote_client]\nexternal_url='%s'\nkey_id='reader'\nsecret_env='TEST_REMOTE_SIGNING_SECRET'\nca_file='%s'\n", server.URL+"/history", caFile), 0o600))
-	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-	serverAddr = server.URL + "/history"
-	parsedServerEndpoint = nil
-	t.Cleanup(func() { serverAddr = oldAddr; parsedServerEndpoint = oldEndpoint })
+	oldAddr, oldEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	lifecycle.ServerAddr = server.URL + "/history"
+	lifecycle.ParsedServerEndpoint = nil
+	t.Cleanup(func() { lifecycle.ServerAddr = oldAddr; lifecycle.ParsedServerEndpoint = oldEndpoint })
 	cmd := listCmd()
 	cmd.SetArgs([]string{"--json"})
 	output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })

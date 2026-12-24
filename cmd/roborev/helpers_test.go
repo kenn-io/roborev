@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -194,13 +195,13 @@ func (r *TestGitRepo) WriteFiles(files map[string]string) {
 	writeFiles(r.t, r.Dir, files)
 }
 
-// patchServerAddr safely swaps the global serverAddr variable and restores it
+// patchServerAddr safely swaps the global ServerAddr variable and restores it
 // when the test completes.
 func patchServerAddr(t *testing.T, newURL string) {
 	t.Helper()
-	old := serverAddr
-	serverAddr = newURL
-	t.Cleanup(func() { serverAddr = old })
+	old := lifecycle.ServerAddr
+	lifecycle.ServerAddr = newURL
+	t.Cleanup(func() { lifecycle.ServerAddr = old })
 }
 
 // mustParseEndpoint parses a server URL into a DaemonEndpoint, failing the

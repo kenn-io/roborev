@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -60,7 +61,7 @@ reuse_review_session = true
 			cmd.SetErr(&stderr)
 			cli.RenderError(cmd, nil, err)
 			assert.NotContains(t, stderr.String(), "--help")
-			doctor := loadDoctorEnv(t.Context(), env.RepoDir, newDoctorDaemon(getDaemonEndpoint()))
+			doctor := loadDoctorEnv(t.Context(), env.RepoDir, newDoctorDaemon(lifecycle.GetDaemonEndpoint()))
 			checks := checkDoctorExperiments(doctor)
 			require.Len(t, checks, 1)
 			assert.Equal(t, doctorFail, checks[0].Status)

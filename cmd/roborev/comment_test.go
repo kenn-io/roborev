@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -234,9 +235,9 @@ func TestCommentResolvesInvalidUTF8Ref(t *testing.T) {
 
 func TestCommentUnresolvedInvalidUTF8Ref(t *testing.T) {
 	chdir(t, testutil.InitTestRepo(t).Root)
-	old := serverAddr
-	serverAddr = "http://["
-	t.Cleanup(func() { serverAddr = old })
+	old := lifecycle.ServerAddr
+	lifecycle.ServerAddr = "http://["
+	t.Cleanup(func() { lifecycle.ServerAddr = old })
 	cmd := commentCmd()
 	cmd.SetArgs([]string{"missing\xff", "ok"})
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true

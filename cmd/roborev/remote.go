@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/requestsigning"
 )
@@ -20,10 +21,10 @@ func validateRemoteCommandFor(cmd *cobra.Command) error {
 }
 
 func validateRemoteCommand(name string) error {
-	if serverAddr == "" {
+	if lifecycle.ServerAddr == "" {
 		return nil
 	}
-	ep, err := daemon.ParseEndpoint(serverAddr)
+	ep, err := daemon.ParseEndpoint(lifecycle.ServerAddr)
 	if err != nil {
 		return err
 	}

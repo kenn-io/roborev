@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	kitagenthook "go.kenn.io/kit/agenthook"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	roborevagent "go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/githook"
@@ -440,7 +441,7 @@ func (s *agentHookSecondsOrDuration) Type() string {
 // events and reminder types it does not know, which surfaced as hooks
 // returning empty output during ZCode integration testing.
 var printStaleDaemonNotice = func(stdout io.Writer) {
-	status, err := fetchDaemonStatus(context.Background(), getDaemonEndpoint())
+	status, err := lifecycle.FetchDaemonStatus(context.Background(), lifecycle.GetDaemonEndpoint())
 	if err != nil || status == nil {
 		return
 	}

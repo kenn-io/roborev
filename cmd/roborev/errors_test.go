@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testenv"
@@ -232,13 +233,15 @@ func TestCLIRefusedServerKey(t *testing.T) {
 func TestCLIDaemonRecoveryHints(t *testing.T) {
 	isolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
-	oldGet, oldStart, oldCleanup := getAnyRunningDaemon, startDaemonForEnsure, cleanupZombieDaemons
-	t.Cleanup(func() { getAnyRunningDaemon, startDaemonForEnsure, cleanupZombieDaemons = oldGet, oldStart, oldCleanup })
+	oldGet, oldStart, oldCleanup := lifecycle.GetAnyRunningDaemon, lifecycle.StartDaemonForEnsure, lifecycle.CleanupZombieDaemons
+	t.Cleanup(func() {
+		lifecycle.GetAnyRunningDaemon, lifecycle.StartDaemonForEnsure, lifecycle.CleanupZombieDaemons = oldGet, oldStart, oldCleanup
+	})
 	localFailure := errors.New("synthetic startup failure")
 	starts := 0
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	startDaemonForEnsure = func() error { starts++; return localFailure }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	lifecycle.StartDaemonForEnsure = func() error { starts++; return localFailure }
+	lifecycle.CleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
 	for _, explicit := range []bool{false, true} {
 		t.Run(fmt.Sprint(explicit), func(t *testing.T) {
 			args := []string{"list", "--json"}
@@ -439,13 +442,13 @@ func TestCLIRemoteShowDoesNotRequireLocalCheckout(t *testing.T) {
 // restore the globals also used by standalone command fixtures.
 func isolateCLIErrorGlobals(t *testing.T) {
 	t.Helper()
-	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-	oldVerbose, oldFromSkill := verbose, fromSkill
-	serverAddr, parsedServerEndpoint = "", nil
-	verbose, fromSkill = false, false
+	oldAddr, oldEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	oldVerbose, oldFromSkill := cli.Verbose, fromSkill
+	lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = "", nil
+	cli.Verbose, fromSkill = false, false
 	t.Cleanup(func() {
-		serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint
-		verbose, fromSkill = oldVerbose, oldFromSkill
+		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldEndpoint
+		cli.Verbose, fromSkill = oldVerbose, oldFromSkill
 	})
 }
 

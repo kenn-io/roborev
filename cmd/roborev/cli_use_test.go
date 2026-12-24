@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -55,7 +56,7 @@ func resetCLIUse(t *testing.T) {
 	origEnabled, origTimeout, origPost := cliTelemetryEnabled, cliUseTimeout, cliUsePost
 	origAgentPost := cliAgentPost
 	origTerminal := cliOutputIsTerminal
-	origServer, origParsed, origVerbose, origFromSkill := serverAddr, parsedServerEndpoint, verbose, fromSkill
+	origServer, origParsed, origVerbose, origFromSkill := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint, cli.Verbose, fromSkill
 	clearCLIUseState()
 	cliTelemetryEnabled = func() bool { return true }
 	t.Cleanup(func() {
@@ -64,7 +65,7 @@ func resetCLIUse(t *testing.T) {
 		cliTelemetryEnabled, cliUseTimeout, cliUsePost = origEnabled, origTimeout, origPost
 		cliAgentPost = origAgentPost
 		cliOutputIsTerminal = origTerminal
-		serverAddr, parsedServerEndpoint, verbose, fromSkill = origServer, origParsed, origVerbose, origFromSkill
+		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint, cli.Verbose, fromSkill = origServer, origParsed, origVerbose, origFromSkill
 	})
 }
 
@@ -304,28 +305,28 @@ func (c *startupSeamCounts) reset() {
 func stubStartupSeams(t *testing.T) *startupSeamCounts {
 	t.Helper()
 	counts := &startupSeamCounts{}
-	origGetAny, origProbe, origCleanup := getAnyRunningDaemon, probeDaemonForEnsure, cleanupZombieDaemons
-	origStart, origService := startDaemonForEnsure, findDaemonService
-	findDaemonService = func(context.Context, int) (*daemonService, error) { counts.service.Add(1); return nil, nil }
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	origGetAny, origProbe, origCleanup := lifecycle.GetAnyRunningDaemon, lifecycle.ProbeDaemonForEnsure, lifecycle.CleanupZombieDaemons
+	origStart, origService := lifecycle.StartDaemonForEnsure, lifecycle.FindDaemonService
+	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { counts.service.Add(1); return nil, nil }
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		counts.getAny.Add(1)
 		return nil, os.ErrNotExist
 	}
-	probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+	lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
 		counts.probe.Add(1)
 		return nil, errors.New("connection refused")
 	}
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int {
+	lifecycle.CleanupZombieDaemons = func(daemon.DaemonEndpoint) int {
 		counts.cleanup.Add(1)
 		return 0
 	}
-	startDaemonForEnsure = func() error {
+	lifecycle.StartDaemonForEnsure = func() error {
 		counts.start.Add(1)
 		return errors.New("start failed")
 	}
 	t.Cleanup(func() {
-		getAnyRunningDaemon, probeDaemonForEnsure, cleanupZombieDaemons = origGetAny, origProbe, origCleanup
-		startDaemonForEnsure, findDaemonService = origStart, origService
+		lifecycle.GetAnyRunningDaemon, lifecycle.ProbeDaemonForEnsure, lifecycle.CleanupZombieDaemons = origGetAny, origProbe, origCleanup
+		lifecycle.StartDaemonForEnsure, lifecycle.FindDaemonService = origStart, origService
 	})
 	return counts
 }
@@ -859,13 +860,13 @@ func TestCoreActionRemoteLocalFallback(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			resetCLIUse(t)
 			md, rec := newCLIUseDaemon(t, MockRefineHooks{}, nil)
-			parsedServerEndpoint = &daemon.DaemonEndpoint{Network: "https", Address: "remote.example.com"}
+			lifecycle.ParsedServerEndpoint = &daemon.DaemonEndpoint{Network: "https", Address: "remote.example.com"}
 			cliTelemetryEnabled = func() bool { return mode != "opt-out" }
 			fromSkill = mode == "skill"
-			original := getAnyRunningDaemonForStart
-			t.Cleanup(func() { getAnyRunningDaemonForStart = original })
+			original := lifecycle.GetAnyRunningDaemonForStart
+			t.Cleanup(func() { lifecycle.GetAnyRunningDaemonForStart = original })
 			calls := 0
-			getAnyRunningDaemonForStart = func(ctx context.Context) (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemonForStart = func(ctx context.Context) (*daemon.RuntimeInfo, error) {
 				calls++
 				if mode == "timeout" {
 					<-ctx.Done()

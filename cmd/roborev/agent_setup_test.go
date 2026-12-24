@@ -22,6 +22,7 @@ import (
 	kitagenthook "go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentsetup"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/mcpconfig"
@@ -34,8 +35,8 @@ func runSetup(args ...string) (string, error) {
 }
 
 func runSetupWithStderr(args ...string) (string, string, error) {
-	previousServer, previousEndpoint := serverAddr, parsedServerEndpoint
-	defer func() { serverAddr, parsedServerEndpoint = previousServer, previousEndpoint }()
+	previousServer, previousEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	defer func() { lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = previousServer, previousEndpoint }()
 	cmd := newRootCmd()
 	var out, stderr bytes.Buffer
 	cmd.SetOut(&out)

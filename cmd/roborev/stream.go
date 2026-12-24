@@ -13,6 +13,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -46,12 +47,12 @@ Examples:
   roborev stream --repo .     # Stream events for current repo only
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if repoFilter != "" && getDaemonEndpoint().IsRemote() {
+			if repoFilter != "" && lifecycle.GetDaemonEndpoint().IsRemote() {
 				return cli.UsageError(cmd, fmt.Errorf("remote stream uses server repository grants; local path filters are unavailable"))
 			}
 			ctx := cmd.Context()
 			// Ensure daemon is running
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
@@ -64,7 +65,7 @@ Examples:
 				repoFilter = root
 			}
 
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			options := &generated.StreamEventsRequestOptions{}
 			if repoFilter != "" {
 				options.Query = &generated.StreamEventsQuery{Repo: &repoFilter}
@@ -73,7 +74,7 @@ Examples:
 			defer cancel()
 			api := ep.APIClient(0)
 			// Empty remote streams back off from 1s to 5s. Receiving events resets the delay.
-			delay := pollStartInterval
+			delay := lifecycle.PollStartInterval
 			warnedReconnect := false
 			for {
 				resp, err := api.StreamEventsRaw(ctx, options)
@@ -112,7 +113,7 @@ Examples:
 					return &cli.ExitError{Code: 1, NoHelp: true, Cause: fmt.Errorf("the daemon closed the event stream; run the same command again (you will miss events sent before it reconnects)")}
 				}
 				if n > 0 {
-					delay = pollStartInterval
+					delay = lifecycle.PollStartInterval
 				}
 				if !warnedReconnect {
 					cmd.PrintErrln("Remote event streams reconnect periodically; events between connections may be missed.")
@@ -124,7 +125,7 @@ Examples:
 					}
 					return err
 				}
-				delay = min(delay*2, pollMaxInterval)
+				delay = min(delay*2, lifecycle.PollMaxInterval)
 			}
 		},
 	}

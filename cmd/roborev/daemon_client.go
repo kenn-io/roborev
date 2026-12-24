@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -20,7 +21,7 @@ import (
 )
 
 // waitForJob polls until a job completes and displays the review
-// Uses the provided serverAddr to ensure we poll the same daemon that received the job.
+// Uses the provided ServerAddr to ensure we poll the same daemon that received the job.
 func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
 	_, err := waitForJobResult(cmd, ep, jobID, quiet, all)
 	return err
@@ -38,7 +39,7 @@ func waitForJobResult(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64,
 	}
 
 	// Keep review waits responsive even after a long run.
-	job, err := pollJobStatus(ctx, cmd, quiet, pollStartInterval, pollStartInterval, func() (*storage.ReviewJob, error) {
+	job, err := pollJobStatus(ctx, cmd, quiet, lifecycle.PollStartInterval, lifecycle.PollStartInterval, func() (*storage.ReviewJob, error) {
 		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.getJob(ctx, jobID) })
 		if err != nil {
 			if _, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {
@@ -168,7 +169,7 @@ func findJobForCommit(ctx context.Context, repoPath, sha string) (*storage.Revie
 // findJobForCommitMatching finds the newest job for the given commit SHA in
 // the specified repo that satisfies match.
 func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 	addr := ep.BaseURL()
 	client := ep.HTTPClient(5 * time.Second)
 
@@ -249,7 +250,7 @@ func reviewsCommit(job storage.ReviewJob) bool {
 
 // getCommentsForJob fetches comments for a job
 func getCommentsForJob(jobID int64) ([]storage.Response, error) {
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 	addr := ep.BaseURL()
 	client := ep.HTTPClient(5 * time.Second)
 
@@ -282,7 +283,7 @@ func reviewText(review *storage.Review, all bool, ep daemon.DaemonEndpoint) stri
 // followupCommand is the roborev invocation for a suggested next command. It
 // keeps an explicit --server selection, including a remote URL's path.
 func followupCommand(ep daemon.DaemonEndpoint) string {
-	if serverAddr == "" {
+	if lifecycle.ServerAddr == "" {
 		return "roborev"
 	}
 	addr := ep.ConfigAddr()

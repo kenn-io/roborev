@@ -17,6 +17,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -167,7 +168,7 @@ func validateRunFlags(opts runOptions) error {
 	}{
 		{opts.quiet, "--quiet"},
 		{opts.wait, "--wait"},
-		{verbose, "--verbose"},
+		{cli.Verbose, "--verbose"},
 	}
 	for _, conflict := range conflicts {
 		if conflict.set {
@@ -222,7 +223,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	}
 
 	// Ensure daemon is running
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return err
 	}
 
@@ -243,7 +244,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 		return err
 	}
 
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(reqBody))
 	if err != nil {
 		return fmt.Errorf("failed to connect to daemon: %w", err)
@@ -353,7 +354,7 @@ func showPromptResult(cmd *cobra.Command, addr string, jobID int64, quiet bool, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	api := newDaemonReviewAPI(addr, getDaemonHTTPClientForURL(addr, 5*time.Second))
+	api := newDaemonReviewAPI(addr, lifecycle.GetDaemonHTTPClientForURL(addr, 5*time.Second))
 	review, err := api.getReview(ctx, jobID, "result")
 	if errors.Is(err, errReviewNotFound) {
 		return fmt.Errorf("no result found for job %d", jobID)

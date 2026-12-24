@@ -1,4 +1,4 @@
-package main
+package lifecycle
 
 import (
 	"bytes"
@@ -13,10 +13,10 @@ import (
 	"go.kenn.io/kit/atomicfile"
 )
 
-const maxDaemonLogBytes = 10 * 1024 * 1024
+const MaxDaemonLogBytes = 10 * 1024 * 1024
 
 // daemonLogFile is owned by the standard logger, which serializes writes.
-// setupDaemonLogging restores the logger before closing its file.
+// SetupDaemonLogging restores the logger before closing its file.
 type daemonLogFile struct {
 	file     *os.File
 	path     string
@@ -61,7 +61,7 @@ func daemonLogOwnerExists(dir string) (bool, error) {
 	return false, owner.Close()
 }
 
-func setupDaemonLogging(dir string, stderr io.Writer, maxBytes int64) (_ func() error, setupErr error) {
+func SetupDaemonLogging(dir string, stderr io.Writer, maxBytes int64) (_ func() error, setupErr error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create daemon log directory: %w", err)
 	}

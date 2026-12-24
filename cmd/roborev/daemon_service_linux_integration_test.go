@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -279,11 +280,11 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 					_, statErr := os.Stat(fmt.Sprintf("/proc/%d", original.PID))
 					return err == nil && strings.TrimSpace(string(state)) == "auto-restart" && os.IsNotExist(statErr)
 				}, time.Second, 10*time.Millisecond)
-				oldStart := startDaemonForEnsure
-				t.Cleanup(func() { startDaemonForEnsure = oldStart })
+				oldStart := lifecycle.StartDaemonForEnsure
+				t.Cleanup(func() { lifecycle.StartDaemonForEnsure = oldStart })
 				detached := 0
-				startDaemonForEnsure = func() error { detached++; return nil }
-				require.NoError(t, recoverDaemon(original, os.ErrNotExist, false))
+				lifecycle.StartDaemonForEnsure = func() error { detached++; return nil }
+				require.NoError(t, lifecycle.RecoverDaemon(original, os.ErrNotExist, false))
 				assert.Zero(t, detached)
 				replacement, err := daemon.GetAnyRunningDaemon()
 				require.NoError(t, err)
@@ -408,20 +409,20 @@ func assertUpdateThroughUnit(t *testing.T, original *daemon.RuntimeInfo, unit, l
 	t.Helper()
 	info := stubUpdateCommand(t)
 	info.LatestVersion = "v-new"
-	listAllRuntimes = daemon.ListJudgedRuntimes
+	lifecycle.ListAllRuntimes = daemon.ListJudgedRuntimes
 	performUpdateForCommand = func(context.Context, *update.UpdateInfo, update.Reporter) error {
 		installRoborev(t, newBinary, link)
 		return nil
 	}
-	oldFind := findDaemonService
-	t.Cleanup(func() { findDaemonService = oldFind })
+	oldFind := lifecycle.FindDaemonService
+	t.Cleanup(func() { lifecycle.FindDaemonService = oldFind })
 	// The test executable stands in for the installed CLI at this seam.
-	findDaemonService = func(ctx context.Context, pid int) (*daemonService, error) {
-		owner, err := lookupDaemonService(ctx, pid)
+	lifecycle.FindDaemonService = func(ctx context.Context, pid int) (*lifecycle.DaemonService, error) {
+		owner, err := lifecycle.LookupDaemonService(ctx, pid)
 		if owner != nil {
 			path, pathErr := os.Executable()
 			require.NoError(t, pathErr)
-			owner.executable = path
+			owner.Executable = path
 		}
 		return owner, err
 	}
@@ -436,19 +437,19 @@ func assertVanishedSocketPauseRefused(t *testing.T, original *daemon.RuntimeInfo
 	db, err := storage.OpenReadOnly(filepath.Join(dataDir, "reviews.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, db.Close()) })
-	oldFind, oldDiscovery, oldPause := findDaemonService, getAnyRunningDaemonForStart, pendingStartPause
+	oldFind, oldDiscovery, oldPause := lifecycle.FindDaemonService, lifecycle.GetAnyRunningDaemonForStart, lifecycle.PendingStartPause
 	t.Cleanup(func() {
-		findDaemonService, getAnyRunningDaemonForStart, pendingStartPause = oldFind, oldDiscovery, oldPause
+		lifecycle.FindDaemonService, lifecycle.GetAnyRunningDaemonForStart, lifecycle.PendingStartPause = oldFind, oldDiscovery, oldPause
 	})
-	findDaemonService = func(ctx context.Context, pid int) (*daemonService, error) {
-		owner, err := lookupDaemonService(ctx, pid)
+	lifecycle.FindDaemonService = func(ctx context.Context, pid int) (*lifecycle.DaemonService, error) {
+		owner, err := lifecycle.LookupDaemonService(ctx, pid)
 		if owner != nil {
-			owner.executable = "/proc/self/exe"
+			owner.Executable = "/proc/self/exe"
 		}
 		return owner, err
 	}
 	missed := false
-	getAnyRunningDaemonForStart = func(ctx context.Context) (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemonForStart = func(ctx context.Context) (*daemon.RuntimeInfo, error) {
 		if !missed {
 			// The real daemon exits after ownership is captured. Its socket
 			// remains active, and its queued review has not been claimed.
@@ -459,8 +460,8 @@ func assertVanishedSocketPauseRefused(t *testing.T, original *daemon.RuntimeInfo
 		return daemon.GetAnyRunningDaemonContext(ctx)
 	}
 	paused := true
-	pendingStartPause = &paused
-	err = recoverDaemon(original, nil, false)
+	lifecycle.PendingStartPause = &paused
+	err = lifecycle.RecoverDaemon(original, nil, false)
 	assert.ErrorContains(t, err, "run systemctl --user start "+unit+", then retry roborev pause")
 	assert.Zero(t, serviceMainPIDForTest(t, unit), "failed pause must leave the activation socket untouched")
 	job, err := db.GetJobByID(queued.ID)
@@ -499,17 +500,17 @@ func assertSocketReplacementKept(t *testing.T, original *daemon.RuntimeInfo, uni
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, db.Close()) })
 	// The test binary is not the service executable; accept its installation.
-	oldFind, oldDrain := findDaemonService, drainManagedDaemon
-	t.Cleanup(func() { findDaemonService, drainManagedDaemon = oldFind, oldDrain })
-	findDaemonService = func(ctx context.Context, pid int) (*daemonService, error) {
-		owner, err := lookupDaemonService(ctx, pid)
+	oldFind, oldDrain := lifecycle.FindDaemonService, lifecycle.DrainManagedDaemon
+	t.Cleanup(func() { lifecycle.FindDaemonService, lifecycle.DrainManagedDaemon = oldFind, oldDrain })
+	lifecycle.FindDaemonService = func(ctx context.Context, pid int) (*lifecycle.DaemonService, error) {
+		owner, err := lifecycle.LookupDaemonService(ctx, pid)
 		if owner != nil {
-			owner.executable = "/proc/self/exe"
+			owner.Executable = "/proc/self/exe"
 		}
 		return owner, err
 	}
 	var activated int
-	drainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+	lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
 		stopDuringHeldReview(t, db, info, releaseReview)
 		job, err := db.GetJobByID(queued.ID)
 		require.NoError(t, err)
@@ -528,7 +529,7 @@ func assertSocketReplacementKept(t *testing.T, original *daemon.RuntimeInfo, uni
 		}, 15*time.Second, 10*time.Millisecond)
 		return nil
 	}
-	require.NoError(t, recoverDaemon(original, nil, false))
+	require.NoError(t, lifecycle.RecoverDaemon(original, nil, false))
 	assert.Equal(t, activated, serviceMainPIDForTest(t, unit), "recovery must keep the activated replacement")
 	replacement, err := daemon.GetAnyRunningDaemon()
 	require.NoError(t, err)

@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/tui"
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -43,13 +44,13 @@ to the current branch. Use = syntax for explicit values:
 					return fmt.Errorf("remote TUI is unavailable; use list and show --job")
 				}
 			}
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("daemon error: %w", err)
 			}
 
 			var ep daemon.DaemonEndpoint
 			if addr == "" {
-				ep = getDaemonEndpoint()
+				ep = lifecycle.GetDaemonEndpoint()
 			} else {
 				var err error
 				ep, err = daemon.ParseEndpoint(addr)

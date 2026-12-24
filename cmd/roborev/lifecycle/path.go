@@ -1,4 +1,4 @@
-package main
+package lifecycle
 
 import (
 	"log"
@@ -8,11 +8,11 @@ import (
 	"go.kenn.io/roborev/internal/procutil"
 )
 
-// extendDaemonPATH lets the daemon find agents installed in the user's tool
+// ExtendDaemonPATH lets the daemon find agents installed in the user's tool
 // directories even when the process that started it had a minimal PATH, such
 // as a systemd or launchd service or another program's supervisor. Agents
 // inherit the extended PATH too.
-func extendDaemonPATH() {
+func ExtendDaemonPATH() {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return

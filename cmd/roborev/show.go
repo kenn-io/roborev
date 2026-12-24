@@ -21,6 +21,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -169,7 +170,7 @@ Examples:
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			if forceJobID {
 				if len(args) == 0 {
 					return cli.UsageError(cmd, fmt.Errorf("--job requires a job ID argument"))
@@ -198,10 +199,10 @@ Examples:
 				}
 			}
 			// Ensure daemon is running (and restart if version mismatch).
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
-			ep = getDaemonEndpoint()
+			ep = lifecycle.GetDaemonEndpoint()
 			addr := ep.BaseURL()
 			client := ep.HTTPClient(5 * time.Second)
 
@@ -324,7 +325,7 @@ Examples:
 				} else {
 					job, err := newDaemonReviewAPI(addr, client).getJob(ctx, jobIDForPromptFallback)
 					switch {
-					case errors.Is(err, ErrJobNotFound):
+					case errors.Is(err, lifecycle.ErrJobNotFound):
 						return fmt.Errorf("job %d not found", jobIDForPromptFallback)
 					case err != nil:
 						return fmt.Errorf("no review found for %s (job lookup failed: %w)", displayRef, err)
