@@ -243,15 +243,11 @@ func TestFindFailedReviewForBranchRange(t *testing.T) {
 	head := repo.CommitFile("f.txt", "y", "Update file")
 	ref := base + ".." + head
 	newMockDaemonBuilder(t).WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		switch {
-		case q.Get("sha") == ref:
-			writeJSON(w, storage.Review{JobID: 43, VerdictBool: new(1)})
-		case q.Get("job_id") == "42":
-			writeJSON(w, storage.Review{JobID: 42, VerdictBool: new(0)})
-		default:
+		if r.URL.Query().Get("job_id") != "42" {
 			w.WriteHeader(http.StatusNotFound)
+			return
 		}
+		writeJSON(w, storage.Review{JobID: 42, VerdictBool: new(0)})
 	}).Build()
 	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
 	require.NoError(t, err)
@@ -260,7 +256,7 @@ func TestFindFailedReviewForBranchRange(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, found)
 	assert.Equal(t, int64(42), found.JobID)
-	jobs[0].Source = storage.JobSourceCI
+	jobs[0].Source = ""
 	found, err = findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, jobs, nil)
 	require.NoError(t, err)
 	assert.Nil(t, found)

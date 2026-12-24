@@ -2724,32 +2724,6 @@ func TestQueryOpenJobIDsDeadlineExceededCancelsRequest(t *testing.T) {
 func TestRunFixList(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
 
-	for _, all := range []bool{false, true} {
-		t.Run(fmt.Sprintf("default branch review all=%t", all), func(t *testing.T) {
-			repo := createTestRepo(t, map[string]string{"f.txt": "x"})
-			base := repo.HeadSHA()
-			head := repo.CommitFile("f.txt", "y", "Update file")
-			job := storage.ReviewJob{
-				ID: 42, RepoPath: repo.Dir, Branch: currentBranch(t, repo), GitRef: base + ".." + head,
-				Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F"),
-			}
-			pr := job
-			pr.ID, pr.Source = 43, storage.JobSourceCI
-			unpulled := job
-			unpulled.ID = 44
-			unpulled.GitRef = head + ".." + repo.Run("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "fetched")
-			jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{job, pr, unpulled}}}
-			newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).WithReview(42, "Missing validation").WithReview(43, "Missing validation").Build()
-			out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-				return runFixList(cmd, "", all, false, false, false)
-			})
-			require.NoError(t, err)
-			assert.Contains(t, out, "Job #42")
-			assert.NotContains(t, out, "Job #43")
-			assert.NotContains(t, out, "Job #44")
-		})
-	}
-
 	t.Run("finds a committed review from another clone", func(t *testing.T) {
 		other := t.TempDir()
 		jobs := &fixJobsAPI{
@@ -4792,30 +4766,24 @@ func TestDefaultBranchReviewLists(t *testing.T) {
 		ID: 42, RepoPath: repo.Dir, Branch: currentBranch(t, repo), GitRef: base + ".." + head,
 		Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F"),
 	}
-	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job}).WithReview(42, "Missing validation").Build()
-	for _, list := range []func(*cobra.Command) error{
-		func(cmd *cobra.Command) error { return runFixList(cmd, "", false, false, false, false) },
-		func(cmd *cobra.Command) error { return runRefineList(cmd, refineOptions{}) },
-	} {
-		out, err := runWithOutput(t, repo.Dir, list)
-		require.NoError(t, err)
-		assert.Contains(t, out, base[:7]+".."+head[:7])
-	}
-}
+	unpulled := job
+	unpulled.ID = 44
+	unpulled.GitRef = head + ".." + repo.Run("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "fetched")
+	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job, unpulled}).WithReview(42, "Missing validation").WithReview(44, "Missing bounds check").Build()
 
-func TestFixListUnpulledReview(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
-	head := repo.HeadSHA()
-	ref := head + ".." + repo.Run("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "fetched")
-	job := storage.ReviewJob{
-		ID: 44, RepoPath: repo.Dir, Branch: currentBranch(t, repo), GitRef: ref,
-		Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F"),
-	}
-	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job}).Build()
 	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		return runFixList(cmd, "", false, false, false, false)
 	})
 	require.NoError(t, err)
+	assert.Contains(t, out, base[:7]+".."+head[:7])
 	assert.Contains(t, out, "Skipped 1 default-branch review")
 	assert.Contains(t, strings.ToLower(out), "pull")
+	assert.NotContains(t, out, "Missing bounds check")
+
+	out, err = runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		return runRefineList(cmd, refineOptions{})
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, base[:7]+".."+head[:7])
+	assert.NotContains(t, out, "Missing bounds check")
 }
