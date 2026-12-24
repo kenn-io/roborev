@@ -463,7 +463,7 @@ var hookTemplates = map[string]hookTemplate{
 		marker:         PostApplypatchVersionMarker,
 		comment:        "reviews patches applied by git am",
 		funcName:       "_roborev_applypatch",
-		standaloneBody: postApplypatchBody,
+		standaloneBody: postApplypatchBody + "\n" + roborevHookEndMarker,
 		embeddableBody: postApplypatchBody,
 		endMarker:      roborevHookEndMarker + "\n",
 	},
