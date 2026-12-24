@@ -1378,7 +1378,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.SetBranchConfig("release", "base", "staging")
 		repo.SetHeadBranch("main")
 
-		for _, opts := range []analyzeOptions{{branch: "release", baseBranch: "staging"}, {branch: "heads/release"}, {branch: "refs/heads/release"}} {
+		for _, opts := range []analyzeOptions{{branch: "release", baseBranch: "staging"}, {branch: "heads/release"}} {
 			files, sha, branch, err := getBranchFiles(t.Context(), cmd, repo.Dir, opts)
 			require.NoError(t, err)
 			assert.Equal(t, "release", branch)

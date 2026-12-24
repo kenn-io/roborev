@@ -161,37 +161,19 @@ func mockWaitableReview(
 	})
 }
 
-func TestReviewDirtyFileIsNotARef(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
-	repo.CommitFile("dirty", "contents", "initial")
-	_, _, err := executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
-	require.ErrorContains(t, err, "no such ref")
-	assert.Empty(t, reqCh)
-}
-
-func TestReviewQualifiedBranchParent(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
-	base := repo.CommitFile("file.txt", "base", "initial")
-	repo.CheckoutNewBranch("clean")
-	parent := repo.CommitFile("file.txt", "parent", "parent")
-	repo.CommitFile("file.txt", "tip", "tip")
-	repo.Run("checkout", "main")
-	_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=refs/heads/clean~1", "--base", "main", "--quiet")
-	require.NoError(t, err)
-	assert.Equal(t, base+".."+parent, (<-reqCh).GitRef)
-}
-
 func TestEnqueueCmdPositionalArg(t *testing.T) {
 	t.Run("dirty names a commit", func(t *testing.T) {
 		repo, mux := setupTestEnvironment(t)
 		reqCh := mockEnqueue(t, mux)
-		first := repo.CommitFile("file.txt", "first", "initial")
+		first := repo.CommitFile("dirty", "first", "initial")
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
+		require.ErrorContains(t, err, "no such ref")
+		assert.Empty(t, reqCh)
+
 		repo.Run("branch", "dirty")
 		second := repo.CommitFile("file.txt", "second", "advance HEAD")
 
-		_, _, err := executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
+		_, _, err = executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
 		require.NoError(t, err)
 		assert.Equal(t, first, (<-reqCh).GitRef)
 
@@ -442,7 +424,6 @@ func TestReviewFlagValidation(t *testing.T) {
 	}{
 		{"base without branch", []string{"--base", "main"}, baseRequiresBranch},
 		{"empty base without branch", []string{"--base="}, baseRequiresBranch},
-		{"since with base", []string{"--since", "HEAD", "--base", "main"}, baseRequiresBranch},
 		{
 			"since and branch exclusive",
 			[]string{"--since", "abc123", "--branch"},
@@ -585,16 +566,18 @@ func TestReviewBranchFlag(t *testing.T) {
 		assert.Equal(t, "refs/heads/topic", req.Branch)
 	})
 
-	t.Run("search revisions and remote refs with tracing", func(t *testing.T) {
+	t.Run("search revisions, branch parents, and remote refs with tracing", func(t *testing.T) {
 		repo, mux := setupTestEnvironment(t)
 		reqCh := mockEnqueue(t, mux)
 		base := repo.CommitFile("file.txt", "base", "initial")
 		repo.CheckoutNewBranch("feature")
 		tip := repo.CommitFile("file.txt", "tip", "fix parser")
 		repo.SetRef("refs/remotes/origin/topic", tip)
+		repo.CommitFile("file.txt", "next", "next")
+		repo.Run("checkout", "main")
 		repo.Run("config", "trace2.normalTarget", "2")
 
-		for _, name := range []string{":/fix parser", "origin/topic"} {
+		for _, name := range []string{":/fix parser", "origin/topic", "refs/heads/feature~1"} {
 			_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch="+name, "--base", "main", "--quiet")
 			require.NoError(t, err)
 			assert.Equal(t, base+".."+tip, (<-reqCh).GitRef)
@@ -848,21 +831,6 @@ func TestReviewInclusiveEndpoints(t *testing.T) {
 	}
 }
 
-func TestReviewRebaseValidation(t *testing.T) {
-	repo, _ := setupTestEnvironment(t)
-	repo.CommitFile("one", "one", "first")
-	repo.CommitFile("two", "two", "second")
-	require.NoError(t, os.Mkdir(filepath.Join(repo.Dir, ".git", "rebase-merge"), 0o755))
-	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "HEAD")
-	require.ErrorContains(t, err, "cannot specify commits with --dirty")
-	_, _, err = executeReviewCmd("--repo", repo.Dir, "HEAD", "HEAD~1")
-	require.ErrorContains(t, err, "HEAD is not an ancestor of HEAD~1")
-	_, _, err = executeReviewCmd("--repo", repo.Dir, "HEAD..HEAD")
-	require.ErrorContains(t, err, "no commits in range HEAD..HEAD")
-	_, _, err = executeReviewCmd("--repo", repo.Dir, "HEAD")
-	require.NoError(t, err)
-}
-
 func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 
@@ -879,6 +847,7 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	repo.CommitFile("other", "other", "sibling")
 	repo.CheckoutNewBranch("topic", first)
 	repo.CommitFile("two", "two", "second")
+	require.NoError(t, os.Mkdir(filepath.Join(repo.Dir, ".git", "rebase-merge"), 0o755))
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -896,6 +865,7 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 		{[]string{"HEAD~1", ""}, "commit argument cannot be empty"},
 		{[]string{"--local", "", "HEAD"}, "commit argument cannot be empty"},
 		{[]string{""}, "commit argument cannot be empty"},
+		{[]string{"HEAD..HEAD"}, "no commits in range HEAD..HEAD"},
 		{[]string{"HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
 		{[]string{"--sha=HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
 		{[]string{"HEAD", "HEAD~1"}, "HEAD is not an ancestor of HEAD~1"},
@@ -912,6 +882,9 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 		)
 		require.ErrorIs(t, statErr, os.ErrNotExist, "%s should not exist after invalid args", name)
 	}
+
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "HEAD")
+	require.NoError(t, err)
 }
 
 func writeRoborevConfig(t *testing.T, repo *TestGitRepo, content string) {

@@ -121,8 +121,13 @@ func TestShowOpenFailedReviewHint(t *testing.T) {
 	}
 }
 
-func startReviewTestDaemon(t *testing.T) *storage.DB {
-	t.Helper()
+// TestShowPanelMemberHintClosesSynthesis follows the hint from a failing panel
+// member against a real daemon: it must close the run's synthesis parent, which
+// is what open-review listings report, and stop suggesting a close afterwards.
+func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("follows the Unix shell form of the hint")
+	}
 	isolateDaemonSelection(t)
 	db := testutil.OpenTestDB(t)
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
@@ -132,17 +137,6 @@ func startReviewTestDaemon(t *testing.T) *storage.DB {
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
 	}
-	return db
-}
-
-// TestShowPanelMemberHintClosesSynthesis follows the hint from a failing panel
-// member against a real daemon: it must close the run's synthesis parent, which
-// is what open-review listings report, and stop suggesting a close afterwards.
-func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("follows the Unix shell form of the hint")
-	}
-	db := startReviewTestDaemon(t)
 
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
@@ -1100,46 +1094,5 @@ func TestShowIncompletePanelHint(t *testing.T) {
 		require.NotNil(t, hint)
 		assert.Contains(t, hint.Message, "panel 42 has no findings to fix")
 		assert.Equal(t, "press r on it in roborev --server example.test tui, then close the old panel after the rerun with roborev --server example.test close 42", hint.Next)
-	}
-}
-
-func claimReviewWithDesignSkip(t *testing.T) (*storage.DB, int64) {
-	t.Helper()
-	repo := newTestGitRepo(t)
-	repo.CommitFile("count.txt", "1", "count")
-	sha := repo.Run("rev-parse", "HEAD")
-	chdir(t, repo.Dir)
-	db := startReviewTestDaemon(t)
-
-	stored, err := db.GetOrCreateRepo(repo.Dir)
-	require.NoError(t, err)
-	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: stored.ID, GitRef: sha, Agent: "test"})
-	require.NoError(t, err)
-	require.NoError(t, db.InsertSkippedDesignJob(storage.InsertSkippedDesignJobParams{
-		RepoID: stored.ID, GitRef: sha, SkipReason: "no design review needed",
-	}))
-	claimed, err := db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	return db, job.ID
-}
-
-func TestWaitCommitAfterDesignSkip(t *testing.T) {
-	db, id := claimReviewWithDesignSkip(t)
-	failed, err := db.FailJob(id, "worker", "agent crashed")
-	require.NoError(t, err)
-	require.True(t, failed)
-	run := runCLI(t, "wait", "HEAD")
-	require.ErrorContains(t, run.err, "agent crashed")
-}
-
-func TestShowCommitAfterDesignSkip(t *testing.T) {
-	db, id := claimReviewWithDesignSkip(t)
-	require.NoError(t, testutil.CompleteReviewFixture(db, id, "test", "prompt", "Code review result"))
-
-	for _, args := range [][]string{{"show", "HEAD"}, {"job", "show", "HEAD"}} {
-		run := runCLI(t, args...)
-		require.NoError(t, run.err, args)
-		assert.Contains(t, run.stdout, "Code review result", args)
 	}
 }

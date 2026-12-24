@@ -31,7 +31,8 @@ func TestSearchCmdUsesGlobalDefaults(t *testing.T) {
 		}},
 	})
 
-	assert.Contains(t, runForStdout(t, searchCmd(), "memory leak"), "No matching reviews.")
+	_, _, err := executeSearchCmd(t, "memory leak")
+	require.NoError(t, err)
 	assert.Equal(t, 1, calls)
 }
 

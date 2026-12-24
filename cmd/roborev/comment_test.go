@@ -264,24 +264,6 @@ func TestCommentInvalidUTF8(t *testing.T) {
 	}
 }
 
-func TestCommentResolvesInvalidUTF8Ref(t *testing.T) {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		t.Skip("platform cannot create names with invalid UTF-8")
-	}
-	repo := testutil.InitTestRepo(t)
-	repo.Run("tag", "bad\xff")
-	chdir(t, repo.Root)
-	var got map[string]any
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
-		w.WriteHeader(http.StatusCreated)
-	}))
-	cmd := commentCmd()
-	cmd.SetArgs([]string{"bad\xff", "ok"})
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, repo.HeadSHA(), got["sha"])
-}
-
 func TestCommentUnresolvedInvalidUTF8Ref(t *testing.T) {
 	chdir(t, testutil.InitTestRepo(t).Root)
 	old := serverAddr
@@ -293,21 +275,39 @@ func TestCommentUnresolvedInvalidUTF8Ref(t *testing.T) {
 	require.ErrorContains(t, cmd.Execute(), "invalid UTF-8")
 }
 
-func TestCommentAnnotatedTag(t *testing.T) {
-	repo := newTestGitRepo(t)
-	sha := repo.CommitFile("file.txt", "content", "first")
-	repo.Run("tag", "-a", "v1", "-m", "release")
-	chdir(t, repo.Dir)
+func TestCommentResolvesTag(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ref       string
+		annotated bool
+	}{
+		{"annotated", "v1", true},
+		{"invalid UTF-8", "bad\xff", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			sha := repo.CommitFile("file.txt", "content", "first")
+			if tc.annotated {
+				repo.Run("tag", "-a", tc.ref, "-m", "release")
+			} else {
+				if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+					t.Skip("platform cannot create names with invalid UTF-8")
+				}
+				repo.Run("tag", tc.ref)
+			}
+			chdir(t, repo.Dir)
 
-	var body struct{ SHA string }
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/comment", r.URL.Path)
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		w.WriteHeader(http.StatusCreated)
-		assert.NoError(t, json.NewEncoder(w).Encode(storage.Response{ID: 1}))
-	}))
-	cmd := commentCmd()
-	cmd.SetArgs([]string{"v1", "msg"})
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, sha, body.SHA)
+			var body struct{ SHA string }
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/api/comment", r.URL.Path)
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				w.WriteHeader(http.StatusCreated)
+				assert.NoError(t, json.NewEncoder(w).Encode(storage.Response{ID: 1}))
+			}))
+			cmd := commentCmd()
+			cmd.SetArgs([]string{tc.ref, "msg"})
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, sha, body.SHA)
+		})
+	}
 }

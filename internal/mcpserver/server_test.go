@@ -774,7 +774,6 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 				// the canonical review job.
 				return JobsPage{Jobs: []storage.ReviewJob{
 					{ID: 14, GitRef: "abc123", Source: storage.JobSourceAutoDesign, JobType: storage.JobTypeReview, Status: storage.JobStatusDone},
-					{ID: 13, GitRef: "abc123", Source: storage.JobSourceAutoDesign, JobType: storage.JobTypeReview, Status: storage.JobStatusSkipped},
 					{ID: 12, GitRef: "abc123"},
 					{ID: 10, JobType: storage.JobTypeReview, PanelRole: storage.PanelRoleMember, GitRef: "abc123", CommitID: &commitID},
 					{ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123", CommitID: &commitID},

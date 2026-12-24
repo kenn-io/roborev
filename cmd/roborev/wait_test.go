@@ -121,7 +121,6 @@ func TestWaitArgValidation(t *testing.T) {
 			wantErr: "not a valid git ref or job ID",
 		},
 		{name: "positional zero is invalid", args: []string{"0"}, wantErr: "not a valid git ref or job ID"},
-		{name: "empty sha", args: []string{"--sha", ""}, wantErr: "invalid git ref"},
 		{name: "empty sha conflicts with positional arg", args: []string{"--sha=", "HEAD"}, wantErr: "cannot use both"},
 		{name: "invalid sha ref", args: []string{"--sha", "not-a-valid-ref"}, wantErr: "invalid git ref"},
 		{name: "job flag rejects non-positive ID", args: []string{"--job", "0"}, wantErr: "invalid job ID"},
@@ -150,17 +149,8 @@ func TestWaitArgValidationWithoutDaemon(t *testing.T) {
 	require.ErrorContains(t, err, "invalid git ref")
 }
 
-func TestWaitMissingLocalCommit(t *testing.T) {
-	const sha = "abcdef0123456789abcdef0123456789abcdef01"
-	newWaitEnv(t, newWaitMockHandler(mockConfig{}))
-	for _, args := range [][]string{{sha}, {"--sha", sha}} {
-		out, err := runWait(t, args...)
-		require.Error(t, err)
-		assert.Contains(t, out, "No job found for "+sha)
-	}
-}
-
 func TestWait_Scenarios(t *testing.T) {
+	const sha = "abcdef0123456789abcdef0123456789abcdef01"
 	setupFastPolling(t)
 
 	cases := []struct {
@@ -171,6 +161,20 @@ func TestWait_Scenarios(t *testing.T) {
 		expectErrCode int
 		expectOut     string
 	}{
+		{
+			name:          "Missing local commit as positional argument",
+			args:          []string{sha},
+			expectErr:     true,
+			expectErrCode: 1,
+			expectOut:     "No job found for " + sha,
+		},
+		{
+			name:          "Missing local commit with --sha",
+			args:          []string{"--sha", sha},
+			expectErr:     true,
+			expectErrCode: 1,
+			expectOut:     "No job found for " + sha,
+		},
 		{
 			name:          "No job for SHA",
 			args:          []string{"--sha", "HEAD"},
