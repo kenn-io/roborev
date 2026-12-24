@@ -1258,11 +1258,33 @@ unlikely to help.
 
 Deferred retries are rechecked before they run. roborev retries only if the PR
 is still open and still points at the same HEAD SHA. Closed PRs, stale heads,
-and repo identity mismatches are retired without posting comments. If a new push
-arrives while an older panel is active, the older active panel is canceled and
-superseded by the new HEAD. Retry runs preserve the PR's configured agents and
-review panel; daemon cooldown state can skip an agent during execution, but it
-does not rewrite the retry's configured review plan.
+and repo identity mismatches are retired without posting comments. To keep
+retrying after a merge, see [Reviews of merged PRs](#reviews-of-merged-prs). If
+a new push arrives while an older panel is active, the older active panel is
+canceled and superseded by the new HEAD. Retry runs preserve the PR's configured
+agents and review panel; daemon cooldown state can skip an agent during
+execution, but it does not rewrite the retry's configured review plan.
+
+## Reviews of merged PRs
+
+By default, merging a PR cancels its unfinished reviews and drops its scheduled
+retries, so no comment is posted. To let them finish and comment on the merged
+PR, set this in `~/.roborev/config.toml`:
+
+```toml
+[ci]
+complete_merged_reviews = true   # default: false
+```
+
+- **Only reviews queued before the merge finish.** A commit that was never
+    queued gets no review. For example, if you merge while a new push is still
+    waiting out `throttle_interval`, that push is not reviewed.
+- **Retries keep the original commit range.** They review the PR's own changes
+    after a merge commit, squash, or rebase. If roborev no longer has the
+    original range, it drops the retry.
+- **The PR's head must not have changed.** The usual stale-head rules still
+    apply to reviews of older commits.
+- **Closing a PR without merging still cancels its reviews and retries.**
 
 ## Per-Repo Overrides
 
@@ -1364,6 +1386,7 @@ set, it takes priority over the matrix fields for that repo.
 | `include_costs` | bool | `false` | Include token cost estimates in PR comment footers |
 | `discord_webhook_url` | string | | Discord webhook URL for best-effort CI job failure notifications |
 | `batch_timeout` | string | `"15m"` | Maximum time to wait for panel members before posting available results. Set `"0"` to disable. |
+| `complete_merged_reviews` | bool | `false` | Let queued and running reviews and scheduled retries finish and post after the PR merges. Global only. See [Reviews of merged PRs](#reviews-of-merged-prs). |
 
 Each run keeps its Codex home under `check_log_dir/<label>/.codex-run-v1-*/`. CI
 uses `job-<id>` as the default label. Session logs are in the `sessions/`
