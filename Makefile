@@ -21,7 +21,7 @@ CODEX_SKILL_EVAL_MODELS ?= gpt-5.6-sol
 # fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
 # faster engine. Each fastgcl release supports exactly one golangci-lint version,
 # so update both together.
-FASTGCL_VERSION := v0.0.3
+FASTGCL_VERSION := v0.0.4
 # CI reads the version through `make print-fastgcl-version` for its cache key.
 
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
