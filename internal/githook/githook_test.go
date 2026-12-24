@@ -879,6 +879,38 @@ func TestInstall(t *testing.T) {
 	})
 }
 
+func TestInstallSharedApplypatch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinks and a POSIX shell")
+	}
+	for _, name := range []string{hookPostCommit, hookPostRewrite} {
+		t.Run(name, func(t *testing.T) {
+			repo := setupHooksRepo(t)
+			path := filepath.Join(repo.HooksDir, name)
+			binary := filepath.Join(t.TempDir(), "roborev")
+			require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\necho \"$1\"\n"), 0o755))
+			opts := InstallOptions{BinaryPath: binary}
+			require.NoError(t, InstallWithOptions(repo.HooksDir, name, opts))
+			require.NoError(t, os.Symlink(name, filepath.Join(repo.HooksDir, "post-applypatch")))
+			for i := range 2 {
+				require.NoError(t, InstallAllWithOptions(repo.HooksDir, opts))
+				if i == 1 {
+					other := filepath.Join(t.TempDir(), "roborev")
+					require.NoError(t, os.WriteFile(other, []byte("#!/bin/sh\necho upgraded\n"), 0o755))
+					require.NoError(t, InstallWithOptions(repo.HooksDir, "post-applypatch", InstallOptions{BinaryPath: other}))
+				}
+				cmd := exec.CommandContext(t.Context(), "sh", path)
+				cmd.Dir = repo.Root
+				out, err := cmd.Output()
+				require.NoError(t, err)
+				assert.Equal(t, map[string]string{hookPostCommit: "post-commit\n", hookPostRewrite: "remap\n"}[name], string(out))
+			}
+			require.NoError(t, Uninstall(path))
+			assert.NoFileExists(t, path)
+		})
+	}
+}
+
 func TestInstallWithOptionsUpdatesCurrentHookBinary(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {

@@ -586,7 +586,6 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 			return fmt.Errorf("resolve %s hook: %w", hookName, err)
 		}
 		existingStr := string(existing)
-		mentionsRoborev := strings.Contains(strings.ToLower(existingStr), "roborev")
 		if !shellHookInDir(hooksDir, existingStr) {
 			if referencesRoborev(existingStr) {
 				return nil
@@ -598,28 +597,13 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 				hookName, ErrNonShellHook,
 			)
 		}
-		if !mentionsRoborev {
-			hookContent = embedSnippet(
-				existingStr,
-				generateEmbeddableWithBinary(hookName, resolution.Path),
-			)
-		} else if strings.Contains(existingStr, versionMarker) {
-			if !hookUsesBinary(existingStr, resolution.Path) {
-				hookContent, err = renderUpdatedHookContent(
-					hookPath,
-					hookName,
-					resolution.Path,
-				)
-				if err != nil {
-					return err
-				}
-			} else {
-				fmt.Printf(
-					"%s hook already installed (current)\n",
-					hookName,
-				)
-				return nil
-			}
+		lines := strings.Split(existingStr, "\n")
+		start, end := hookBlock(lines, hookName)
+		if start < 0 {
+			hookContent = embedSnippet(existingStr, generateEmbeddableWithBinary(hookName, resolution.Path))
+		} else if block := strings.Join(lines[start:end], "\n"); strings.Contains(block, versionMarker) && hookUsesBinary(block, resolution.Path) {
+			fmt.Printf("%s hook already installed (current)\n", hookName)
+			return nil
 		} else {
 			hookContent, err = renderUpdatedHookContent(
 				hookPath,
@@ -648,7 +632,7 @@ func hookUsesBinary(content, roborevPath string) bool {
 func renderUpdatedHookContent(
 	hookPath, hookName, roborevPath string,
 ) (string, error) {
-	if rmErr := Uninstall(hookPath); rmErr != nil {
+	if rmErr := removeHooks(hookPath, hookName); rmErr != nil {
 		return "", fmt.Errorf("upgrade %s: %w", hookName, rmErr)
 	}
 	updated, readErr := ReadFile(hookPath)
@@ -664,7 +648,7 @@ func renderUpdatedHookContent(
 			generateEmbeddableWithBinary(hookName, roborevPath),
 		), nil
 	}
-	// If the old roborev block was the whole file, Uninstall removes it.
+	// If the old roborev block was the whole file, removeHooks removes it.
 	return generateContentWithBinary(hookName, roborevPath), nil
 }
 
@@ -680,9 +664,12 @@ func InstallAllWithOptions(hooksDir string, opts InstallOptions) error {
 	return errors.Join(errs...)
 }
 
-// Uninstall removes the roborev block from a hook file, or
-// deletes it entirely if nothing else remains.
+// Uninstall removes all managed blocks, deleting an otherwise empty hook.
 func Uninstall(hookPath string) error {
+	return removeHooks(hookPath, "")
+}
+
+func removeHooks(hookPath, name string) error {
 	content, err := os.ReadFile(hookPath)
 	if os.IsNotExist(err) {
 		return nil
@@ -693,36 +680,46 @@ func Uninstall(hookPath string) error {
 		)
 	}
 
-	hookStr := string(content)
-	if !strings.Contains(strings.ToLower(hookStr), "roborev") {
+	lines := strings.Split(string(content), "\n")
+	originalLen := len(lines)
+	remaining := lines[:0]
+	for len(lines) > 0 {
+		start, end := hookBlock(lines, name)
+		if start < 0 {
+			break
+		}
+		remaining = append(remaining, lines[:start]...)
+		lines = lines[end:]
+	}
+	if len(lines) == originalLen {
 		return nil
 	}
+	return writeRemainingHook(hookPath, append(remaining, lines...))
+}
 
-	lines := strings.Split(hookStr, "\n")
-
+// hookBlock returns the half-open range of the first matching block.
+// An empty name matches any managed hook.
+func hookBlock(lines []string, name string) (int, int) {
 	blockStart := -1
 	for i, line := range lines {
-		if isRoborevMarker(line) {
+		if isRoborevMarker(line, name) {
 			blockStart = i
 			break
 		}
 	}
 	if blockStart < 0 {
-		return nil
+		return -1, -1
 	}
 
-	blockEnd := -1
 	for i := blockStart + 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == roborevHookEndMarker {
-			blockEnd = i
+		if isRoborevMarker(lines[i], "") {
 			break
 		}
+		if strings.TrimSpace(lines[i]) == roborevHookEndMarker {
+			return blockStart, i + 1
+		}
 	}
-	if blockEnd >= 0 {
-		return removeRoborevHookBlock(hookPath, lines, blockStart, blockEnd)
-	}
-
-	blockEnd = blockStart
+	blockEnd := blockStart
 	inIfBlock := false
 	inFuncBlock := false
 	for i := blockStart + 1; i < len(lines); i++ {
@@ -758,16 +755,10 @@ func Uninstall(hookPath string) error {
 		break
 	}
 
-	return removeRoborevHookBlock(hookPath, lines, blockStart, blockEnd)
+	return blockStart, blockEnd + 1
 }
 
-func removeRoborevHookBlock(
-	hookPath string, lines []string, blockStart, blockEnd int,
-) error {
-	remaining := make([]string, 0, len(lines))
-	remaining = append(remaining, lines[:blockStart]...)
-	remaining = append(remaining, lines[blockEnd+1:]...)
-
+func writeRemainingHook(hookPath string, remaining []string) error {
 	hasContent := false
 	for _, line := range remaining {
 		trimmed := strings.TrimSpace(line)
@@ -835,17 +826,14 @@ func isShellHook(content string) bool {
 
 // isRoborevMarker returns true if the line is a generated
 // roborev hook marker comment.
-func isRoborevMarker(line string) bool {
+func isRoborevMarker(line, name string) bool {
 	trimmed := strings.TrimSpace(strings.ToLower(line))
-	return strings.HasPrefix(
-		trimmed, "# roborev post-commit hook",
-	) || strings.HasPrefix(
-		trimmed, "# roborev post-rewrite hook",
-	) || strings.HasPrefix(
-		trimmed, "# roborev post-applypatch hook",
-	) || strings.HasPrefix(
-		trimmed, "# roborev pre-push hook",
-	)
+	for _, hook := range HookNames {
+		if (name == "" || name == hook) && strings.HasPrefix(trimmed, "# roborev "+hook+" hook") {
+			return true
+		}
+	}
+	return false
 }
 
 // hasCommandPrefix checks if line starts with prefix and the
