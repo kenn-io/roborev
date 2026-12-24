@@ -791,7 +791,7 @@ func resolvePanelMemberExecution(
 	if err != nil {
 		return "", "", "", "", err
 	}
-	if err := validateMemberFallbacks(m, resolution); err != nil {
+	if err := agent.ValidateMemberFallbacks(m, resolution); err != nil {
 		return "", "", "", "", err
 	}
 	strictWorkflowAgent := m.AgentExplicit ||
@@ -880,17 +880,4 @@ func panelSynthesisOpts(
 	o.PanelName, o.ClaimBlocked = panelName, true
 	o.PanelMemberConfigJSON = snapshot
 	return o, nil
-}
-
-func validateMemberFallbacks(m config.ResolvedMember, resolution agent.WorkflowConfig) error {
-	for _, target := range m.Fallbacks {
-		resolution.BackupAgent = target.Agent
-		if err := agent.ValidateStructuredReviewBackup(m.ReviewType, resolution, ""); err != nil {
-			return fmt.Errorf("fallback %q: %w", target.Agent, err)
-		}
-		if err := agent.ValidateReviewToolBackup(m.Tools, resolution, ""); err != nil {
-			return fmt.Errorf("fallback %q: %w", target.Agent, err)
-		}
-	}
-	return nil
 }

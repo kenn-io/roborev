@@ -164,6 +164,9 @@ func ValidateStructuredReviewConfig(
 			continue
 		}
 		for _, m := range members {
+			if err := ValidateMemberFallbacks(m, WorkflowConfig{RepoConfig: repoCfg, GlobalConfig: globalCfg}); err != nil {
+				errs = append(errs, fmt.Errorf("panel %q member %q: %w", panel, m.Name, err))
+			}
 			if err := validateStructuredReviewWorkflow(
 				m.Agent, m.ReviewType, m.Reasoning, repoCfg, globalCfg,
 			); err != nil {
@@ -338,4 +341,18 @@ func ValidateClassifyAgent(name string) error {
 
 func init() {
 	config.RegisterClassifyAgentValidator(ValidateClassifyAgent)
+}
+
+// ValidateMemberFallbacks checks schema and tool support for every listed target.
+func ValidateMemberFallbacks(m config.ResolvedMember, resolution WorkflowConfig) error {
+	for _, target := range m.Fallbacks {
+		resolution.BackupAgent = target.Agent
+		if err := ValidateStructuredReviewBackup(m.ReviewType, resolution, ""); err != nil {
+			return fmt.Errorf("fallback %q: %w", target.Agent, err)
+		}
+		if err := ValidateReviewToolBackup(m.Tools, resolution, ""); err != nil {
+			return fmt.Errorf("fallback %q: %w", target.Agent, err)
+		}
+	}
+	return nil
 }

@@ -73,7 +73,7 @@ func TestPanelFallbackValidation(t *testing.T) {
 	_, _, _, _, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, member)
 	require.ErrorContains(t, err, "opencode")
 	member.ReviewType = "default"
-	require.NoError(t, validateMemberFallbacks(member, agent.WorkflowConfig{}))
+	require.NoError(t, agent.ValidateMemberFallbacks(member, agent.WorkflowConfig{}))
 }
 
 func TestUnavailablePanelPrimaryKeepsFallbackOrder(t *testing.T) {
