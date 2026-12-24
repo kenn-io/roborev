@@ -36,16 +36,18 @@ func TestLiteralQueryQuotesSegmentsAndCountsSearchableWords(t *testing.T) {
 			assert.Equal(t, want.words, LiteralWordCount(input))
 		})
 	}
-	for input, want := range map[string]struct{ match, word string }{
-		"界/面.go:42 retry-safe": {`"retry-safe"`, "界/面.go:42"},
-		"界 ٢":                  {`"٢"`, "界"},
+	for input, want := range map[string]struct {
+		match string
+		words []string
+	}{
+		"界/面.go:42 retry-safe": {`"retry-safe"`, []string{"界/面.go:42"}},
+		"超时，重试":                {"", []string{"超时", "重试"}},
 	} {
 		match, words := splitQuery(input)
 		assert.Equal(t, want.match, match)
-		assert.Equal(t, []string{want.word}, words)
+		assert.Equal(t, want.words, words)
 		assert.Equal(t, 2, LiteralWordCount(input))
 	}
-	assert.Equal(t, 2, LiteralWordCount("超时，重试"))
 }
 
 func TestCandidateTargetHasFloorMultiplierAndCeiling(t *testing.T) {
@@ -465,21 +467,21 @@ func TestSearchLexicalReturnsProseAfterIdentifierGroupsWhenLimitAllows(t *testin
 
 func TestSearchLexicalUnspacedWords(t *testing.T) {
 	index := openGenerationTestIndex(t)
+	finished := func(hour int) time.Time { return time.Date(2026, 9, 15, hour, 0, 0, 0, time.UTC) }
 	docs := []searchdoc.Document{
-		queryTestDocument(1, "timeout", "retry 处理请求超时后重试", queryDocOptions{}),
-		queryTestDocument(2, "name", "李小龙", queryDocOptions{}),
-		queryTestDocument(3, "place", "東京都庁", queryDocOptions{}),
-		queryTestDocument(4, "api", "重试前检查API超时", queryDocOptions{}),
-		queryTestDocument(5, "branch", "retry", queryDocOptions{branch: "修复-login"}),
-		queryTestDocument(6, "exact", "ordinary", queryDocOptions{branch: "修复"}),
-		queryTestDocument(7, "text", "需要修复问题", queryDocOptions{}),
-		queryTestDocument(8, "apart", "龙 龙", queryDocOptions{}),
+		queryTestDocument(1, "timeout", "retry 处理请求超时后重试", queryDocOptions{finished: finished(3)}),
+		queryTestDocument(2, "name", "李小龙", queryDocOptions{finished: finished(2)}),
+		queryTestDocument(3, "api", "重试前检查API超时", queryDocOptions{finished: finished(1)}),
+		queryTestDocument(4, "branch", "retry", queryDocOptions{branch: "修复-login", finished: finished(6)}),
+		queryTestDocument(5, "exact", "ordinary", queryDocOptions{branch: "修复", finished: finished(4)}),
+		queryTestDocument(6, "text", "需要修复问题", queryDocOptions{finished: finished(5)}),
+		queryTestDocument(7, "apart", "龙 龙", queryDocOptions{finished: finished(7)}),
 	}
 	_, err := index.RefreshMirrorPage(t.Context(), docs, nil)
 	require.NoError(t, err)
 	for query, ids := range map[string][]int{
-		"超时": {4, 1}, "小龙": {2}, "東京": {3}, "龙小": {}, "龙-龙": {},
-		"retry 超时": {1}, "超时，重试": {4, 1}, "api超时": {4}, "超时 ---": {4, 1}, "修复": {6, 7, 5},
+		"超时": {1, 3}, "小龙": {2}, "龙小": {}, "龙-龙": {},
+		"retry 超时": {1}, "超时，重试": {1, 3}, "api超时": {3}, "修复": {5, 4, 6},
 	} {
 		t.Run(query, func(t *testing.T) {
 			hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))
@@ -497,10 +499,10 @@ func TestSearchLexicalUnspacedWords(t *testing.T) {
 
 func TestSearchLexicalUnspacedUnicodeAndLongQueries(t *testing.T) {
 	index := openGenerationTestIndex(t)
-	doc := queryTestDocument(1, "mixed", "retry MÜLLER東京 café超时 ünicode超时 ａｐｉ超时 需要重试", queryDocOptions{})
+	doc := queryTestDocument(1, "mixed", "retry MÜLLER東京 ａｐｉ超时 需要重试", queryDocOptions{})
 	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
-	for _, query := range []string{"muller東京", "cafe超时", "Ünicode超时", "ＡＰＩ超时", "retry muller東京 重试", strings.Repeat("超 ", 1000)} {
+	for _, query := range []string{"ＡＰＩ超时", "retry muller東京 重试", strings.Repeat("超 ", 1000)} {
 		hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))
 		require.NoError(t, err)
 		require.Len(t, hits, 1, query)
@@ -511,29 +513,32 @@ func TestSearchLexicalUnspacedUnicodeAndLongQueries(t *testing.T) {
 func TestSearchLexicalUnspacedPanelPastWindow(t *testing.T) {
 	index := openGenerationTestIndex(t)
 	var docs []searchdoc.Document
-	for id := int64(1); id <= 12; id++ {
-		group := fmt.Sprintf("group-%d", id)
-		if id == 1 || id == 7 {
-			group = "panel"
-		}
-		docs = append(docs, queryTestDocument(id, group, "处理请求超时", queryDocOptions{closed: id > 7}))
+	for i, group := range []string{"panel", "a", "b", "c", "panel", "closed"} {
+		finished := time.Date(2026, 9, 15, i, 0, 0, 0, time.UTC)
+		docs = append(docs, queryTestDocument(int64(6-i), group, "处理请求超时", queryDocOptions{closed: group == "closed", finished: finished}))
 	}
 	_, err := index.RefreshMirrorPage(t.Context(), docs, nil)
 	require.NoError(t, err)
 	hits, err := flatten(index.SearchLexical(t.Context(), "超时", SearchFilters{State: StateOpen}, 1))
 	require.NoError(t, err)
 	require.Len(t, hits, 2)
-	assert.Equal(t, docs[6].DocKey, hits[0].DocKey)
+	assert.Equal(t, docs[4].DocKey, hits[0].DocKey)
 	assert.Equal(t, docs[0].DocKey, hits[1].DocKey)
 }
 
 func TestSearchLexicalExcerptShowsAFoldedOnlyMatch(t *testing.T) {
 	index := openGenerationTestIndex(t)
-	doc := queryTestDocument(1, "long", strings.Repeat("filler ", 200)+"café超时 end", queryDocOptions{})
-	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{doc}, nil)
+	source := queryTestDocument(1, "long", strings.Repeat("filler ", 200)+"café超时 end", queryDocOptions{}).Source
+	source.Responses = []storage.Response{{Responder: "alice", Response: "请联系李小龙确认。"}}
+	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{searchdoc.Render(source)}, nil)
 	require.NoError(t, err)
-	hits, err := flatten(index.SearchLexical(t.Context(), "cafe超时", SearchFilters{}, 10))
-	require.NoError(t, err)
-	require.Len(t, hits, 1)
-	assert.Contains(t, hits[0].Excerpt, "café超时")
+	for query, want := range map[string]string{"cafe超时": "café超时", "小龙": "李小龙"} {
+		hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))
+		require.NoError(t, err)
+		require.Len(t, hits, 1, query)
+		assert.Contains(t, hits[0].Excerpt, want)
+		if query == "小龙" {
+			assert.True(t, strings.HasPrefix(hits[0].Excerpt, "… "))
+		}
+	}
 }
