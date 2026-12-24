@@ -123,7 +123,7 @@ func NeedsUpgradeInDir(hooksDir, hookName, versionMarker string) bool {
 	}
 	s := string(content)
 	return shellHookInDir(hooksDir, s) && strings.Contains(strings.ToLower(s), "roborev") &&
-		!strings.Contains(s, versionMarker)
+		!strings.Contains(s, versionMarker) && !sharedApplypatchHook(hookName, s)
 }
 
 // NotInstalled checks whether the named hook file is absent
@@ -591,20 +591,8 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 			return fmt.Errorf("resolve %s hook: %w", hookName, err)
 		}
 		existingStr := string(existing)
-		// A linked patch hook may belong to another hook. Upgrading it
-		// would remove that hook's roborev block.
-		if hookName == "post-applypatch" {
-			otherMarker := false
-			for line := range strings.Lines(existingStr) {
-				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "# roborev post-applypatch hook") {
-					otherMarker = false
-					break
-				}
-				otherMarker = otherMarker || isRoborevMarker(line)
-			}
-			if otherMarker {
-				return nil
-			}
+		if sharedApplypatchHook(hookName, existingStr) {
+			return nil
 		}
 		mentionsRoborev := strings.Contains(strings.ToLower(existingStr), "roborev")
 		if !shellHookInDir(hooksDir, existingStr) {
@@ -851,6 +839,22 @@ func isShellHook(content string) bool {
 		}
 	}
 	return false
+}
+
+// A linked post-applypatch hook can share another hook's roborev block.
+// Upgrading it would remove that block.
+func sharedApplypatchHook(hookName, content string) bool {
+	if hookName != "post-applypatch" {
+		return false
+	}
+	otherMarker := false
+	for line := range strings.Lines(content) {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "# roborev post-applypatch hook") {
+			return false
+		}
+		otherMarker = otherMarker || isRoborevMarker(line)
+	}
+	return otherMarker
 }
 
 // isRoborevMarker returns true if the line is a generated

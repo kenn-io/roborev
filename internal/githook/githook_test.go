@@ -894,6 +894,7 @@ func TestInstallSharedApplypatch(t *testing.T) {
 			require.NoError(t, err)
 			patch := filepath.Join(repo.HooksDir, "post-applypatch")
 			require.NoError(t, os.Symlink(name, patch))
+			assert.False(t, NeedsUpgradeInDir(repo.HooksDir, "post-applypatch", PostApplypatchVersionMarker))
 			for _, force := range []bool{false, true} {
 				require.NoError(t, Install(repo.HooksDir, "post-applypatch", force))
 				after, err := os.ReadFile(path)
