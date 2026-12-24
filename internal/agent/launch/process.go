@@ -1,4 +1,6 @@
-package agent
+// Package launch starts agent processes: it builds an environment that keeps
+// credentials from untrusted checkouts, streams output, and stops process trees.
+package launch
 
 import (
 	"context"
@@ -16,13 +18,13 @@ import (
 	"go.kenn.io/roborev/internal/procutil"
 )
 
-var subprocessWaitDelay = 5 * time.Second
+var SubprocessWaitDelay = 5 * time.Second
 
 type subprocessTracker struct {
 	// canceledByContext records that the context watcher's kill actually
 	// terminated the process (Cancel ran and the kill succeeded).
 	canceledByContext atomic.Bool
-	// closedPipeOnContext records that closeOnContextDone closed the
+	// closedPipeOnContext records that CloseOnContextDone closed the
 	// process's stdout pipe because the context fired. This is a separate
 	// signal from canceledByContext on purpose: the pipe close can
 	// SIGPIPE the process and Wait can reap it before the watcher's kill
@@ -32,12 +34,12 @@ type subprocessTracker struct {
 	closedPipeOnContext atomic.Bool
 }
 
-// subprocessConfig holds the options configureSubprocess accepts.
+// subprocessConfig holds the options ConfigureSubprocess accepts.
 type subprocessConfig struct {
 	keepGitHubCredentials bool
 }
 
-type subprocessOption func(*subprocessConfig)
+type SubprocessOption func(*subprocessConfig)
 
 // HookSuppressEnv is set on every agent roborev launches. The user's Agent
 // Hook is registered globally, so without it the hook fires inside review,
@@ -45,25 +47,25 @@ type subprocessOption func(*subprocessConfig)
 // `roborev agent-hook run` exits as a no-op when it sees this variable.
 const HookSuppressEnv = "ROBOREV_AGENT_HOOK_SUPPRESS"
 
-// hookSuppressEnvEntry is appended to agent environments.
-const hookSuppressEnvEntry = HookSuppressEnv + "=1"
+// HookSuppressEnvEntry is appended to agent environments.
+const HookSuppressEnvEntry = HookSuppressEnv + "=1"
 
-// withGitHubCredentials retains legacy GitHub authentication for local
+// WithGitHubCredentials retains legacy GitHub authentication for local
 // Copilot and Kiro launches. CI reviews always strip publishing tokens.
-func withGitHubCredentials() subprocessOption {
+func WithGitHubCredentials() SubprocessOption {
 	return func(cfg *subprocessConfig) {
 		cfg.keepGitHubCredentials = true
 	}
 }
 
-func configureSubprocess(ctx context.Context, cmd *exec.Cmd, opts ...subprocessOption) *subprocessTracker {
+func ConfigureSubprocess(ctx context.Context, cmd *exec.Cmd, opts ...SubprocessOption) *subprocessTracker {
 	var cfg subprocessConfig
 	for _, opt := range opts {
 		opt(&cfg)
 	}
 
 	procutil.HideConsole(cmd)
-	cmd.WaitDelay = subprocessWaitDelay
+	cmd.WaitDelay = SubprocessWaitDelay
 
 	// Prevent agents from taking .git/index.lock in the user's repo.
 	// Git 2.15+ honours GIT_OPTIONAL_LOCKS=0: read-only commands like
@@ -83,13 +85,13 @@ func configureSubprocess(ctx context.Context, cmd *exec.Cmd, opts ...subprocessO
 	// that error points at roborev having removed the token.
 	cmd.Env = logRemovedUntrustedEnv(
 		cmd.Env,
-		stripUntrustedEnv(cmd.Env, cfg.keepGitHubCredentials && !isCIReview(ctx)),
+		stripUntrustedEnv(cmd.Env, cfg.keepGitHubCredentials && !IsCIReview(ctx)),
 		"agent "+filepath.Base(cmd.Path))
-	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", hookSuppressEnvEntry)
-	if isCIReview(ctx) {
-		cmd.Env = ciReviewEnv(cmd.Env, ciReviewDir(ctx), cmd.Dir)
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", HookSuppressEnvEntry)
+	if IsCIReview(ctx) {
+		cmd.Env = CIReviewEnv(cmd.Env, CIReviewDir(ctx), cmd.Dir)
 	}
-	cmd.Env = untrustedCheckoutEnv(ctx, cmd.Env)
+	cmd.Env = UntrustedCheckoutEnv(ctx, cmd.Env)
 
 	tracker := &subprocessTracker{}
 	// Ensure Cancel is always set. Go's exec.CommandContext only provides a
@@ -112,7 +114,7 @@ func configureSubprocess(ctx context.Context, cmd *exec.Cmd, opts ...subprocessO
 	return tracker
 }
 
-func configureCapabilityProbe(ctx context.Context, cmd *exec.Cmd) {
+func ConfigureCapabilityProbe(ctx context.Context, cmd *exec.Cmd) {
 	procutil.HideConsole(cmd)
 	// A probe runs the agent binary (`claude --help` and friends) before any
 	// review starts, so it needs the same environment scrub as the review
@@ -132,17 +134,17 @@ func configureCapabilityProbe(ctx context.Context, cmd *exec.Cmd) {
 			cmd.Path = absPath
 		}
 	}
-	if isCIReview(ctx) {
-		cmd.Env = ciReviewEnv(cmd.Env, ciReviewDir(ctx), "")
+	if IsCIReview(ctx) {
+		cmd.Env = CIReviewEnv(cmd.Env, CIReviewDir(ctx), "")
 	}
 	cmd.Dir = os.TempDir()
 }
 
-// closeOnContextDone closes c when ctx fires (unless stopped first). When
+// CloseOnContextDone closes c when ctx fires (unless stopped first). When
 // tracker is non-nil, a context-driven close is recorded on it BEFORE the
 // close, so a SIGPIPE death it causes can never be observed by Wait ahead
 // of the marker -- see subprocessTracker.closedPipeOnContext.
-func closeOnContextDone(ctx context.Context, c io.Closer, tracker *subprocessTracker) func() {
+func CloseOnContextDone(ctx context.Context, c io.Closer, tracker *subprocessTracker) func() {
 	if c == nil || ctx.Done() == nil {
 		return func() {}
 	}

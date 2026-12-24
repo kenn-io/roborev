@@ -1,4 +1,4 @@
-package agent
+package launch
 
 import (
 	"log"
@@ -17,8 +17,8 @@ import (
 // cmd/roborev/ci/ci.go and internal/{github,gitlab}), so filtering the child
 // environment does not affect comment posting or any other API call.
 //
-// The strip happens at the choke points in process.go — configureSubprocess
-// for the run itself and configureCapabilityProbe for the `--help` probes that
+// The strip happens at the choke points in process.go — ConfigureSubprocess
+// for the run itself and ConfigureCapabilityProbe for the `--help` probes that
 // precede it — so a newly added agent cannot forget to do it. Both also drop
 // the runtime preload variables below, since a preloaded hook runs inside the
 // agent binary and would otherwise read whatever that process can.
@@ -68,7 +68,7 @@ var gitlabForgeCredentialEnvKeys = []string{
 // post pull request comments and commit statuses.
 //
 // These are stripped by default. Local Copilot and Kiro launches may opt out via
-// withGitHubCredentials(); CI always strips them and Copilot uses its separate
+// WithGitHubCredentials(); CI always strips them and Copilot uses its separate
 // COPILOT_GITHUB_TOKEN provider credential.
 var githubForgeCredentialEnvKeys = []string{
 	"GH_TOKEN",
@@ -84,7 +84,7 @@ var githubForgeCredentialEnvKeys = []string{
 //     anything at all. Provider credentials are the one class of secret an
 //     agent must be able to read.
 //   - ANTHROPIC_API_KEY and the other ANTHROPIC_*/CLAUDE_* routing vars.
-//     Already handled by claudeStripKeys in claude.go, which strips the
+//     Already handled by claudeStripKeys in agent/claude.go, which strips the
 //     inherited values and re-injects only the key roborev was configured
 //     with, so roborev owns the routing decision.
 //   - GITHUB_API_URL, GH_HOST, CI_SERVER_URL, GITLAB_HOST, GL_HOST. Endpoint
@@ -121,8 +121,8 @@ func StripUntrustedEnv(env []string) []string {
 }
 
 func stripUntrustedEnv(env []string, keepGitHub bool) []string {
-	env = filterEnv(stripForgeCredentials(env, keepGitHub), preloadEnvKeys...)
-	return filterEnv(env, daemonAuthEnvKeys...)
+	env = FilterEnv(stripForgeCredentials(env, keepGitHub), preloadEnvKeys...)
+	return FilterEnv(env, daemonAuthEnvKeys...)
 }
 
 // ForgeCredentialEnvKeys returns the forge credential environment variable
@@ -141,7 +141,7 @@ func ForgeCredentialEnvKeys() []string {
 // StripUntrustedEnvLogged behaves like StripUntrustedEnv and, when something
 // was actually present, logs which variables it removed.
 //
-// ACP-launched agents have no equivalent of the withGitHubCredentials() opt-out
+// ACP-launched agents have no equivalent of the WithGitHubCredentials() opt-out
 // that copilot and kiro-cli use: the ACP transport hands the agent an arbitrary
 // command line, so keeping a token readable there would be the most direct
 // exfiltration channel available. An ACP agent configured to authenticate with
@@ -160,7 +160,7 @@ func logRemovedUntrustedEnv(before, stripped []string, site string) []string {
 	if removed := removedEnvKeys(before, stripped); len(removed) > 0 {
 		log.Printf(
 			"%s: removed untrusted variables from agent environment: %s "+
-				"(see internal/agent/forge_env.go)",
+				"(see internal/agent/launch/forge_env.go)",
 			site, strings.Join(removed, ", "))
 	}
 	return stripped
@@ -192,5 +192,5 @@ func stripForgeCredentials(env []string, keepGitHub bool) []string {
 	if keepGitHub {
 		keys = gitlabForgeCredentialEnvKeys
 	}
-	return filterEnv(env, keys...)
+	return FilterEnv(env, keys...)
 }

@@ -1,4 +1,4 @@
-package agent
+package launch
 
 import (
 	"bytes"
@@ -17,7 +17,7 @@ import (
 
 // Give os/exec a short output-drain window, then close descriptors inherited
 // by descendants so they cannot keep an exited agent's stream open.
-const streamingCLIWaitDelay = 250 * time.Millisecond
+const StreamingCLIWaitDelay = 250 * time.Millisecond
 
 // streamingBuffer lets os/exec drain the process pipe without waiting for the
 // parser. That keeps WaitDelay focused on descriptors held by descendants.
@@ -30,7 +30,7 @@ type streamingBuffer struct {
 	closed bool
 }
 
-func newStreamingBuffer() *streamingBuffer {
+func NewStreamingBuffer() *streamingBuffer {
 	b := &streamingBuffer{}
 	b.ready = sync.NewCond(&b.mu)
 	return b
@@ -69,7 +69,7 @@ func (b *streamingBuffer) Close() error {
 	return nil
 }
 
-type streamingCLISpec struct {
+type StreamingCLISpec struct {
 	Name          string
 	Command       string
 	Args          []string
@@ -81,10 +81,10 @@ type streamingCLISpec struct {
 	StreamStderr  bool
 	CaptureStdout bool
 	DrainStdout   bool
-	Parse         func(io.Reader, *syncWriter) (string, error)
+	Parse         func(io.Reader, *SyncWriter) (string, error)
 }
 
-type streamingCLIResult struct {
+type StreamingCLIResult struct {
 	Result   string
 	ParseErr error
 	WaitErr  error
@@ -92,8 +92,8 @@ type streamingCLIResult struct {
 	Stdout   string
 }
 
-func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIResult, error) {
-	var result streamingCLIResult
+func RunStreamingCLI(ctx context.Context, spec StreamingCLISpec) (StreamingCLIResult, error) {
+	var result StreamingCLIResult
 
 	cmd := procutil.CommandContext(ctx, spec.Command, spec.Args...)
 	if spec.Cancel != nil {
@@ -104,10 +104,10 @@ func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIRe
 		cmd.Env = append([]string(nil), spec.Env...)
 	}
 	cmd.Stdin = spec.Stdin
-	tracker := configureSubprocess(ctx, cmd)
-	cmd.WaitDelay = streamingCLIWaitDelay
+	tracker := ConfigureSubprocess(ctx, cmd)
+	cmd.WaitDelay = StreamingCLIWaitDelay
 
-	sw := newSyncWriter(spec.Output)
+	sw := NewSyncWriter(spec.Output)
 
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
@@ -115,11 +115,11 @@ func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIRe
 		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
 	}
 
-	stdout := newStreamingBuffer()
+	stdout := NewStreamingBuffer()
 	defer stdout.Close()
 	cmd.Stdout = stdout
 
-	stopClosingPipe := closeOnContextDone(ctx, stdout, tracker)
+	stopClosingPipe := CloseOnContextDone(ctx, stdout, tracker)
 	defer stopClosingPipe()
 
 	var startOpts []proctrack.StartOption
@@ -181,7 +181,7 @@ func successfulExitWithHeldPipe(cmd *exec.Cmd, err error) bool {
 	return errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState.Success()
 }
 
-func parsePlainTextOutput(r io.Reader, sw *syncWriter) (string, error) {
+func ParsePlainTextOutput(r io.Reader, sw *SyncWriter) (string, error) {
 	var buf strings.Builder
 	if sw == nil {
 		_, err := io.Copy(&buf, r)
@@ -191,7 +191,7 @@ func parsePlainTextOutput(r io.Reader, sw *syncWriter) (string, error) {
 	return strings.TrimSpace(buf.String()), err
 }
 
-type bufferedCLISpec struct {
+type BufferedCLISpec struct {
 	Command        string
 	Args           []string
 	Dir            string
@@ -200,7 +200,7 @@ type bufferedCLISpec struct {
 	Output         io.Writer
 	StreamStdout   bool
 	StreamStderr   bool
-	SubprocessOpts []subprocessOption
+	SubprocessOpts []SubprocessOption
 }
 
 type bufferedCLIResult struct {
@@ -210,19 +210,19 @@ type bufferedCLIResult struct {
 	CtxErr error
 }
 
-func runBufferedCLI(ctx context.Context, spec bufferedCLISpec) bufferedCLIResult {
+func RunBufferedCLI(ctx context.Context, spec BufferedCLISpec) bufferedCLIResult {
 	cmd := procutil.CommandContext(ctx, spec.Command, spec.Args...)
 	cmd.Dir = spec.Dir
 	if spec.Env != nil {
 		cmd.Env = append([]string(nil), spec.Env...)
 	}
 	cmd.Stdin = spec.Stdin
-	tracker := configureSubprocess(ctx, cmd, spec.SubprocessOpts...)
+	tracker := ConfigureSubprocess(ctx, cmd, spec.SubprocessOpts...)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
-	if sw := newSyncWriter(spec.Output); sw != nil {
+	if sw := NewSyncWriter(spec.Output); sw != nil {
 		if spec.StreamStdout {
 			cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
 		}

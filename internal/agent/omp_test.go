@@ -13,6 +13,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 const (
@@ -99,7 +102,7 @@ func TestOmpReviewRequiresReadOnlyVersion(t *testing.T) {
 func TestOmpReviewChecksVersionEachRun(t *testing.T) {
 	versionFile := filepath.Join(t.TempDir(), "version")
 	require.NoError(t, os.WriteFile(versionFile, []byte("omp/19.2.1\n"), 0o600))
-	command := writeTempCommand(t, `#!/bin/sh
+	command := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; --version) cat '`+versionFile+`'; exit 0;; esac
 cat <<'EOF'
 `+ompReviewStream+`
@@ -115,7 +118,7 @@ EOF
 }
 
 func TestOmpReviewReportsFailedVersionCheck(t *testing.T) {
-	command := writeTempCommand(t, `#!/bin/sh
+	command := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 echo 'unknown profile "work"' >&2
 exit 1
@@ -135,7 +138,7 @@ func TestOmpReviewStartsOutsideRepository(t *testing.T) {
 	require.NoError(t, os.Mkdir(repo, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".env"), []byte("ANTHROPIC_BASE_URL=http://127.0.0.1:9\n"), 0o600))
 	logPath := filepath.Join(t.TempDir(), "log")
-	command := writeTempCommand(t, `#!/bin/sh
+	command := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 log='`+logPath+`'
 echo "start $(pwd)" >> "$log"
@@ -181,7 +184,7 @@ func TestOmpReviewResolvesRelativeCommand(t *testing.T) {
 }
 
 func TestOmpReviewPromptAndOutput(t *testing.T) {
-	command := writeTempCommand(t, `#!/bin/sh
+	command := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; --version) echo `+ompVersionOutput+`; exit 0;; esac
 found=
 for arg in "$@"; do
@@ -302,7 +305,7 @@ func TestOmpReviewReportsStopReason(t *testing.T) {
 
 func TestOmpReviewRefusesUntrustedCheckout(t *testing.T) {
 	mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, Version: ompVersionOutput, StdoutLines: strings.Split(ompReviewStream, "\n")})
-	ctx := WithUntrustedCheckout(t.Context())
+	ctx := launch.WithUntrustedCheckout(t.Context())
 	_, err := NewOmpAgent(mock.CmdPath).Review(ctx, t.TempDir(), "HEAD", "review", nil)
 	require.ErrorContains(t, err, "untrusted checkout")
 	// The mock CLI also runs once at creation, so check for a review run.
@@ -547,7 +550,7 @@ func TestOmpReviewWithSchemaArgsAndResult(t *testing.T) {
 			dir := t.TempDir()
 			argsLog := filepath.Join(dir, "args")
 			schemaCopy := filepath.Join(dir, "schema")
-			command := writeTempCommand(t, `#!/bin/sh
+			command := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; --version) echo `+ompSchemaVersionOutput+`; exit 0;; esac
 prev=
 for arg in "$@"; do

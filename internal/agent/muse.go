@@ -16,6 +16,8 @@ import (
 
 	"github.com/gofrs/flock"
 	"go.kenn.io/kit/atomicfile"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 var museDriver = &cliDriver{
@@ -55,17 +57,17 @@ func museReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, ou
 		return "", err
 	}
 	defer cleanup()
-	result, err := runStreamingCLI(ctx, streamingCLISpec{
+	result, err := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name: "muse", Command: a.Command,
 		Args: museBuildArgs(a, agentic, promptPath),
 		Dir:  repoPath, Env: env, Output: output, StreamStderr: true, DrainStdout: true,
-		Parse: parsePlainTextOutput,
+		Parse: launch.ParsePlainTextOutput,
 	})
 	if err != nil {
 		return "", err
 	}
 	if result.WaitErr != nil {
-		return "", formatStreamingCLIWaitError("muse", result, result.Stderr)
+		return "", launch.FormatStreamingCLIWaitError("muse", result, result.Stderr)
 	}
 	if result.ParseErr != nil {
 		return result.Result, result.ParseErr

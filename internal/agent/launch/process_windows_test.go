@@ -1,6 +1,6 @@
 //go:build windows
 
-package agent
+package launch
 
 import (
 	"os/exec"
@@ -14,7 +14,7 @@ const testCreateNoWindow = 0x08000000
 
 func TestConfigureSubprocessHidesConsole(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), "git", "status")
-	_ = configureSubprocess(t.Context(), cmd)
+	_ = ConfigureSubprocess(t.Context(), cmd)
 	require.NotNil(t, cmd.SysProcAttr)
 	assert.NotZero(t, cmd.SysProcAttr.CreationFlags&testCreateNoWindow)
 }
