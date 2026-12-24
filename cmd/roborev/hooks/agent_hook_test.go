@@ -24,7 +24,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/setup"
-	roborevagent "go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/skills"
@@ -420,7 +420,7 @@ func TestRunAgentHookFailsOpenWhenDaemonUnavailable(t *testing.T) {
 }
 
 func TestRunAgentHookStaysQuietInsideRoborevAgents(t *testing.T) {
-	t.Setenv(roborevagent.HookSuppressEnv, "1")
+	t.Setenv(launch.HookSuppressEnv, "1")
 	oldPost := postAgentHook
 	posted := false
 	postAgentHook = func(context.Context, string, agenthook.Request) (agenthook.Response, error) {
@@ -850,7 +850,7 @@ func TestLocalAgentHookSurfacesDiagnosisOnStderr(t *testing.T) {
 }
 
 func TestHookRunnersClearBuiltinInstructionsForOlderDaemons(t *testing.T) {
-	t.Setenv(roborevagent.HookSuppressEnv, "")
+	t.Setenv(launch.HookSuppressEnv, "")
 	var captured *agenthook.Request
 	oldPost := postAgentHook
 	postAgentHook = func(_ context.Context, _ string, req agenthook.Request) (agenthook.Response, error) {

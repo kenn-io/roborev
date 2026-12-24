@@ -1,4 +1,4 @@
-package agent
+package launch
 
 import (
 	"context"
@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
 )
 
 // waitForStreamClose holds the parser until the runner closes stdout, which
@@ -30,10 +32,10 @@ func waitForStreamClose(t *testing.T, r io.Reader) {
 
 func TestRunStreamingCLIPreservesOutputWhenParentExitsFirst(t *testing.T) {
 	cmdPath, finishedFile := commandWithHeldStdout(t)
-	result, err := runStreamingCLI(t.Context(), streamingCLISpec{
+	result, err := RunStreamingCLI(t.Context(), StreamingCLISpec{
 		Name:    "test",
 		Command: cmdPath,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+		Parse: func(r io.Reader, sw *SyncWriter) (string, error) {
 			waitForStreamClose(t, r)
 			data, readErr := io.ReadAll(r)
 			return string(data), readErr
@@ -48,10 +50,10 @@ func TestRunStreamingCLIPreservesOutputWhenParentExitsFirst(t *testing.T) {
 
 func TestRunBufferedCLIPreservesOutputWhenParentExitsFirst(t *testing.T) {
 	cmdPath, finishedFile := commandWithHeldStdout(t)
-	prev := subprocessWaitDelay
-	subprocessWaitDelay = streamingCLIWaitDelay
-	t.Cleanup(func() { subprocessWaitDelay = prev })
-	result := runBufferedCLI(t.Context(), bufferedCLISpec{Command: cmdPath})
+	prev := SubprocessWaitDelay
+	SubprocessWaitDelay = StreamingCLIWaitDelay
+	t.Cleanup(func() { SubprocessWaitDelay = prev })
+	result := RunBufferedCLI(t.Context(), BufferedCLISpec{Command: cmdPath})
 	require.NoError(t, result.RunErr)
 	assert.Equal(t, "complete\n", result.Stdout)
 	assert.NoFileExists(t, finishedFile)
@@ -59,7 +61,7 @@ func TestRunBufferedCLIPreservesOutputWhenParentExitsFirst(t *testing.T) {
 
 func commandWithHeldStdout(t *testing.T) (string, string) {
 	t.Helper()
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "descendant.pid")
@@ -76,7 +78,7 @@ func commandWithHeldStdout(t *testing.T) (string, string) {
 		}
 	})
 
-	cmdPath := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
+	cmdPath := agenttest.WriteTempCommand(t, fmt.Sprintf(`#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 (
 	sleep 30 &
@@ -96,18 +98,18 @@ exit 0
 // The parser reads only after the command has exited, so the runner must
 // hold output that fills one pipe buffer and output much larger than one.
 func TestRunStreamingCLIPreservesOutputWhenParserIsSlow(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	for _, size := range []int{65536, 2097152} {
 		t.Run(fmt.Sprintf("%d bytes", size), func(t *testing.T) {
-			cmdPath := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
+			cmdPath := agenttest.WriteTempCommand(t, fmt.Sprintf(`#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 dd if=/dev/zero bs=%d count=1 2>/dev/null
 `, size))
-			result, err := runStreamingCLI(t.Context(), streamingCLISpec{
+			result, err := RunStreamingCLI(t.Context(), StreamingCLISpec{
 				Name:    "test",
 				Command: cmdPath,
-				Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+				Parse: func(r io.Reader, sw *SyncWriter) (string, error) {
 					waitForStreamClose(t, r)
 					data, readErr := io.ReadAll(r)
 					return string(data), readErr
@@ -123,16 +125,16 @@ dd if=/dev/zero bs=%d count=1 2>/dev/null
 }
 
 func TestRunStreamingCLIPreservesWaitErrWhenContextCancelsAfterParse(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
-	cmdPath := writeTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\nprintf 'ok\\n'\nexit 1\n")
+	cmdPath := agenttest.WriteTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\nprintf 'ok\\n'\nexit 1\n")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	result, err := runStreamingCLI(ctx, streamingCLISpec{
+	result, err := RunStreamingCLI(ctx, StreamingCLISpec{
 		Name:    "test",
 		Command: cmdPath,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+		Parse: func(r io.Reader, sw *SyncWriter) (string, error) {
 			data, readErr := io.ReadAll(r)
 			require.NoError(t, readErr)
 			cancel()

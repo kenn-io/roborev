@@ -1,12 +1,14 @@
 package agent
 
 import (
-	"strings"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 // echoTerminalEnvScript prints the forge credentials and one caller-supplied
@@ -35,12 +37,12 @@ func newTerminalTestClient(t *testing.T, repoRoot string) *acpClient {
 }
 
 // TestACPCreateTerminalStripsForgeCredentials covers the ACP terminal launch
-// path, which forge_env.go singles out as the most direct exfiltration channel
-// and which has no withGitHubCredentials() opt-out. The subtests run with and
+// path, which launch/forge_env.go singles out as the most direct exfiltration channel
+// and which has no WithGitHubCredentials() opt-out. The subtests run with and
 // without params.Env: the empty case is the one a regression that skips the
 // cmd.Env assignment would slip through.
 func TestACPCreateTerminalStripsForgeCredentials(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	tests := []struct {
 		name  string
@@ -69,13 +71,13 @@ func TestACPCreateTerminalStripsForgeCredentials(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
 			forgeCredentialTestEnv(t)
-			cmdPath := writeTempCommand(t, echoTerminalEnvScript)
+			cmdPath := agenttest.WriteTempCommand(t, echoTerminalEnvScript)
 			client := newTerminalTestClient(t, t.TempDir())
 			if tt.ci {
-				ctx, cleanup, err := WithCIReview(t.Context())
+				ctx, cleanup, err := launch.WithCIReview(t.Context())
 				require.NoError(t, err)
 				t.Cleanup(cleanup)
-				client.ciReviewDir = ciReviewDir(ctx)
+				client.ciReviewDir = launch.CIReviewDir(ctx)
 			}
 
 			created, err := client.CreateTerminal(t.Context(),
@@ -116,39 +118,4 @@ func TestACPCreateTerminalStripsForgeCredentials(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRemovedEnvKeysReportsNamesOnly(t *testing.T) {
-	assert := assert.New(t)
-
-	before := []string{
-		"PATH=/bin",
-		"GITLAB_TOKEN=glpat-secret",
-		"GH_TOKEN=gh-secret",
-	}
-	removed := removedEnvKeys(before, StripUntrustedEnv(before))
-
-	assert.ElementsMatch([]string{"GITLAB_TOKEN", "GH_TOKEN"}, removed)
-	// Values must never appear in something destined for a log line.
-	for _, entry := range removed {
-		assert.NotContains(entry, "secret")
-		assert.NotContains(entry, "=")
-	}
-}
-
-func TestRemovedEnvKeysEmptyWhenNothingStripped(t *testing.T) {
-	before := []string{"PATH=/bin", "HOME=/root"}
-	assert.Empty(t, removedEnvKeys(before, StripUntrustedEnv(before)))
-}
-
-func TestStripUntrustedEnvLoggedStripsAndReturns(t *testing.T) {
-	assert := assert.New(t)
-
-	env := []string{"PATH=/bin", "GITLAB_TOKEN=glpat-secret"}
-	got := StripUntrustedEnvLogged(env, "test site")
-
-	assert.Equal([]string{"PATH=/bin"}, got)
-	// The input slice must not be mutated: callers pass cmd.Environ() and
-	// still hold it.
-	assert.Contains(strings.Join(env, " "), "GITLAB_TOKEN=glpat-secret")
 }

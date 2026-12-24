@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/procutil"
 )
@@ -21,7 +22,7 @@ func startCodexAppServerProbe(ctx context.Context, a *CodexAgent, extra []string
 		args = append(args, "-c", override)
 	}
 	cmd := procutil.CommandContext(ctx, a.Command, args...)
-	configureCapabilityProbe(ctx, cmd)
+	launch.ConfigureCapabilityProbe(ctx, cmd)
 	cmd.WaitDelay = identityProbeWaitDelay
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -37,7 +38,7 @@ func startCodexAppServerProbe(ctx context.Context, a *CodexAgent, extra []string
 		_ = out.Close()
 		return nil, nil, nil, err
 	}
-	stopClose := closeOnContextDone(ctx, out, nil)
+	stopClose := launch.CloseOnContextDone(ctx, out, nil)
 	stop := func() {
 		stopClose()
 		_ = in.Close()

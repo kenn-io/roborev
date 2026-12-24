@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
 	ghpkg "go.kenn.io/roborev/internal/github"
@@ -155,7 +156,7 @@ type ciReviewOpts struct {
 }
 
 func runCIReview(ctx context.Context, opts ciReviewOpts) error {
-	ctx, cleanup, err := agent.WithCIReview(ctx)
+	ctx, cleanup, err := launch.WithCIReview(ctx)
 	if err != nil {
 		return err
 	}

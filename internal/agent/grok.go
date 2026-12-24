@@ -11,6 +11,8 @@ import (
 	"log"
 	"slices"
 	"strings"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 const (
@@ -482,13 +484,13 @@ func (a *GrokAgent) run(ctx context.Context, repoPath, prompt string, output io.
 		args = a.buildArgs(effectiveAgentic(ctx, a.Agentic), promptPath)
 	}
 
-	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
+	runResult, runErr := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name:    "grok",
 		Command: a.Command,
 		Args:    args,
 		Dir:     repoPath,
 		Output:  output,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+		Parse: func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			if sw == nil {
 				return parseGrokStreamingJSON(r, nil)
 			}
@@ -501,7 +503,7 @@ func (a *GrokAgent) run(ctx context.Context, repoPath, prompt string, output io.
 
 	if runResult.WaitErr != nil {
 		return "", a.wrapSandboxRefusal(ctx,
-			formatStreamingCLIWaitError("grok", runResult, runResult.Stderr),
+			launch.FormatStreamingCLIWaitError("grok", runResult, runResult.Stderr),
 			runResult.Stderr,
 		)
 	}
@@ -679,7 +681,7 @@ func (a *GrokAgent) runSchemaOnce(
 		args = append(args, "--prompt-file", promptPath)
 	}
 
-	res := runBufferedCLI(ctx, bufferedCLISpec{
+	res := launch.RunBufferedCLI(ctx, launch.BufferedCLISpec{
 		Command:      a.Command,
 		Args:         args,
 		Dir:          repoPath,

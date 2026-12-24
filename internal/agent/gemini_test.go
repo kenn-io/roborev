@@ -17,6 +17,9 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 func writeGeminiTempCommand(t *testing.T, script string) string {
@@ -27,11 +30,11 @@ func writeGeminiTempCommand(t *testing.T, script string) string {
 	if !strings.Contains(body, `"$1" = "--version"`) {
 		body = mockCLIVersionBlock("0.34.0") + body
 	}
-	return writeTempCommand(t, parts[0]+"\ncase \"$1\" in *etxtbsy*) exit 0;; esac\n"+body)
+	return agenttest.WriteTempCommand(t, parts[0]+"\ncase \"$1\" in *etxtbsy*) exit 0;; esac\n"+body)
 }
 
 func TestVersionGatesFeatures(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	tests := []struct {
 		name         string
 		cli          string
@@ -194,7 +197,7 @@ func TestGeminiAntigravityBuildArgs(t *testing.T) {
 }
 
 func TestGeminiAntigravityReviewMergesSettings(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
 	writeSettings(t, settingsPath, map[string]any{
@@ -208,7 +211,7 @@ func TestGeminiAntigravityReviewMergesSettings(t *testing.T) {
 	antigravitySettingsPathForTest = func() string { return settingsPath }
 	t.Cleanup(func() { antigravitySettingsPathForTest = prev })
 
-	scriptPath := writeTempCommand(t, `#!/bin/sh
+	scriptPath := agenttest.WriteTempCommand(t, `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "1.1.1"; exit 0; fi
 echo "Review after settings merge"
 `)
@@ -228,7 +231,7 @@ echo "Review after settings merge"
 }
 
 func TestGeminiAntigravityReviewAddsRepositoryWorkspace(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	repoPath := filepath.Join(t.TempDir(), "ci-worktree")
 	require.NoError(t, os.Mkdir(repoPath, 0o755))
@@ -237,7 +240,7 @@ func TestGeminiAntigravityReviewAddsRepositoryWorkspace(t *testing.T) {
 	t.Setenv("ARGS_FILE", argsFile)
 	t.Setenv("PWD_FILE", pwdFile)
 
-	scriptPath := writeTempCommand(t, `#!/bin/sh
+	scriptPath := agenttest.WriteTempCommand(t, `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "1.1.1"; exit 0; fi
 pwd > "$PWD_FILE"
 printf '%s\n' "$@" > "$ARGS_FILE"
@@ -262,7 +265,7 @@ echo "Workspace review"
 }
 
 func TestGeminiAntigravityReviewStopsWhenSettingsLockCanceled(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
 	writeSettings(t, settingsPath, map[string]any{
@@ -442,10 +445,10 @@ No issues found in the code.
 			assert := assert.New(t)
 			require := require.New(t)
 
-			var sw *syncWriter
+			var sw *launch.SyncWriter
 			var output bytes.Buffer
 			if tc.wantOutput {
-				sw = newSyncWriter(&output)
+				sw = launch.NewSyncWriter(&output)
 			}
 
 			parsed, err := a.parseStreamJSON(strings.NewReader(tc.input), sw)
@@ -523,7 +526,7 @@ func TestParseAntigravityStreamJSON(t *testing.T) {
 }
 
 func TestResumeFailureStartsFresh(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	geminiSessionID := "d91bc4f1-01d9-4c9f-9b07-23ae0ecb39f2"
 	antigravitySessionID := "b5f7c102-6dc1-4d94-8296-8ba54ef1d0f4"
 	for _, tc := range []struct {
@@ -662,7 +665,7 @@ cat "$TESTDATA/$SUCCESS_FILE"
 }
 
 func TestGeminiAntigravityEmptyOutput(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	// agy >= 1.1.3 can exit 0 after soft-denying tools in headless print
 	// mode; empty review output must error so the worker retries and fails
@@ -713,7 +716,7 @@ exit 0
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			scriptPath := writeTempCommand(t, tt.script)
+			scriptPath := agenttest.WriteTempCommand(t, tt.script)
 			ga := NewGeminiAgent(scriptPath)
 			ga.Command = filepath.Join(filepath.Dir(scriptPath), "agy")
 			require.NoError(t, os.Rename(scriptPath, ga.Command))
@@ -750,12 +753,12 @@ func TestUTF16CodeUnits(t *testing.T) {
 }
 
 func TestGeminiAntigravityPromptTooLargeForArgv(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	// Overflowing the platform argv cap must not error. New agy (>= 1.1.1)
 	// still reads the prompt from non-TTY stdin when no --prompt/--print/-p
 	// flag is passed (google-antigravity/antigravity-cli#582).
-	scriptPath := writeTempCommand(t, `#!/bin/sh
+	scriptPath := agenttest.WriteTempCommand(t, `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "1.1.1"; exit 0; fi
 cat > "$STDIN_FILE"
 printf '%s\n' "$@" > "$ARGS_FILE"
@@ -817,7 +820,7 @@ func writeFakeAntigravity(t *testing.T, version, stream string) (string, string)
 	require.NoError(t, os.WriteFile(streamFile, []byte(stream), 0o600))
 	t.Setenv("ARGS_FILE", argsFile)
 	t.Setenv("STREAM_FILE", streamFile)
-	scriptPath := writeTempCommand(t, `#!/bin/sh
+	scriptPath := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 `+mockCLIVersionBlock(version)+`printf '%s\n' "$@" > "$ARGS_FILE"
 cat "$STREAM_FILE"
@@ -991,7 +994,7 @@ func TestGeminiStructuredReviewDependsOnCommand(t *testing.T) {
 }
 
 func TestGemini_Review_Integration(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	tests := []struct {
 		name       string
@@ -1064,7 +1067,7 @@ exit 1
 }
 
 func TestGeminiReview_ModelNotFoundFallback(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	fixture, err := filepath.Abs(filepath.Join("testdata", "gemini-stream.jsonl"))
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -1195,7 +1198,7 @@ cat "$SUCCESS_FILE"
 }
 
 func TestGeminiReview_ExplicitModelNoFallback(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	// Empty and explicit models must fail fast instead of retrying.
 	for _, tc := range []struct {
@@ -1252,10 +1255,10 @@ func TestIsModelNotFoundError(t *testing.T) {
 }
 
 func TestGeminiAntigravityReviewPrompt(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	argsFile := filepath.Join(t.TempDir(), "args")
 	t.Setenv("ARGS_FILE", argsFile)
-	script := writeTempCommand(t, `#!/bin/sh
+	script := agenttest.WriteTempCommand(t, `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "1.1.1"; exit 0; fi
 printf '%s\n' "$@" > "$ARGS_FILE"
 if [ "${0##*/}" = gemini ]; then

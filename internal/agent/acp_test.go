@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent/agenttest"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -998,7 +999,7 @@ func TestACPTerminalOnlyLimitsOutputWhenRequested(t *testing.T) {
 }
 
 func TestACPAgentErrorIncludesAgentStderr(t *testing.T) {
-	cmd := writeTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\necho 'acp boot failed: missing credentials' >&2\nexit 3\n")
+	cmd := agenttest.WriteTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\necho 'acp boot failed: missing credentials' >&2\nexit 3\n")
 
 	_, err := NewACPAgent(cmd).Review(t.Context(), t.TempDir(), "HEAD", "review", nil)
 

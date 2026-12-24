@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent/agenttest"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -233,7 +234,7 @@ func TestClaudeStrictReviewReportsPolicyErrorWhenStopped(t *testing.T) {
 	require.NoError(t, os.WriteFile(helpFile, []byte(claudeStrictHelp), 0o600))
 	// The CLI is still running when the review stops it, so the run also fails
 	// with a canceled context. The review must report the policy error instead.
-	cmd := writeTempCommand(t, `#!/bin/sh
+	cmd := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; --help) cat "`+helpFile+`"; exit 0;; esac
 echo '{"type":"system","subtype":"init","permissionMode":"dontAsk","tools":["Read","Glob","Grep","Bash"],"mcp_servers":[]}'
 exec sleep 60

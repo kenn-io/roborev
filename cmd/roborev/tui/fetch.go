@@ -1099,7 +1099,7 @@ func (m model) fetchReviewForPrompt(jobID int64, promptSeq uint64) tea.Cmd {
 
 // fetchPanelMembers loads a panel run's member rows via GET /api/jobs?panel_run.
 // The generated client has no panel_run param, so this issues a raw request like
-// fetchJobLog (and show.go's fetchPanelRun). The endpoint returns the full
+// fetchJobLog (and jobs/show.go's fetchPanelRun). The endpoint returns the full
 // run (members + synthesis); keep only members, sorted by member index. On error
 // the msg carries err and the handler leaves the panel uncached so a later
 // expand retries.

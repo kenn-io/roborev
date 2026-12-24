@@ -1,4 +1,4 @@
-package agent
+package launch
 
 import (
 	"context"
@@ -29,20 +29,20 @@ func WithCIReview(ctx context.Context) (context.Context, func(), error) {
 	return WithUntrustedCheckout(context.WithValue(ctx, ciReviewContextKey{}, dir)), cleanup, nil
 }
 
-func ciReviewDir(ctx context.Context) string {
+func CIReviewDir(ctx context.Context) string {
 	dir, _ := ctx.Value(ciReviewContextKey{}).(string)
 	return dir
 }
 
-func isCIReview(ctx context.Context) bool { return ciReviewDir(ctx) != "" }
+func IsCIReview(ctx context.Context) bool { return CIReviewDir(ctx) != "" }
 
-// ciReviewEnv removes inherited Git identity, configuration, transport helpers,
+// CIReviewEnv removes inherited Git identity, configuration, transport helpers,
 // and forge credentials. Provider authentication remains available, including
 // Copilot's separate COPILOT_GITHUB_TOKEN with only Copilot Requests permission.
 // These are subprocess defaults; tool permissions still govern agent actions.
-func ciReviewEnv(env []string, dir, repoPath string) []string {
+func CIReviewEnv(env []string, dir, repoPath string) []string {
 	clean := StripUntrustedEnv(env)
-	clean = filterEnv(clean, "EMAIL", "GPG_AGENT_INFO", "GNUPGHOME",
+	clean = FilterEnv(clean, "EMAIL", "GPG_AGENT_INFO", "GNUPGHOME",
 		"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
 		"GH_CONFIG_DIR", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 	filtered := make([]string, 0, len(clean))

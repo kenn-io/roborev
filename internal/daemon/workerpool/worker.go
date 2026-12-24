@@ -25,6 +25,7 @@ import (
 	gitworktree "go.kenn.io/kit/git/worktree"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/checkouts"
@@ -1226,7 +1227,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 	if job.IsCIReview() {
 		// CI jobs run in a checkout of the pull request head, so the agent
 		// must not load project configuration its author controls.
-		ctx = agent.WithUntrustedCheckout(ctx)
+		ctx = launch.WithUntrustedCheckout(ctx)
 	}
 	releaseAttempt, err := wp.db.StartJobAttempt(ctx, job, workerID, cancel)
 	if err != nil {

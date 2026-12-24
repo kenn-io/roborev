@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/agent/agenttest"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -115,7 +116,7 @@ func TestPlanningOverridesUnsafeMode(t *testing.T) {
 			if name == "omp" {
 				script = strings.Replace(script, "esac\n", "--version) echo "+ompVersionOutput+"; exit 0;;\nesac\n", 1)
 			}
-			command := writeTempCommand(t, script)
+			command := agenttest.WriteTempCommand(t, script)
 			var a Agent
 			switch name {
 			case "cursor":
@@ -195,7 +196,7 @@ func TestGrokPlanningOverridesWritableSandboxProfiles(t *testing.T) {
 			script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + filepath.ToSlash(argsPath) + "'\n" +
 				"printf '%s\\n' '{\"type\":\"text\",\"data\":\"plan\"}'\n" +
 				"printf '%s\\n' '{\"type\":\"end\",\"stopReason\":\"end_turn\"}'\n"
-			command := writeTempCommand(t, script)
+			command := agenttest.WriteTempCommand(t, script)
 			a := NewGrokAgent(command).WithAgentic(true).(*GrokAgent)
 			a.Sandbox = sandbox
 
@@ -228,7 +229,7 @@ func TestGrokPlanningSandboxRefusalFallsBackWhenUnsafeEnabled(t *testing.T) {
 		"fi\n" +
 		"printf '%s\\n' '{\"type\":\"text\",\"data\":\"plan\"}'\n" +
 		"printf '%s\\n' '{\"type\":\"end\",\"stopReason\":\"end_turn\"}'\n"
-	command := writeTempCommand(t, script)
+	command := agenttest.WriteTempCommand(t, script)
 	a := NewGrokAgent(command).WithAgentic(true)
 
 	result, err := RunPlan(t.Context(), a, repoPath, "HEAD", "plan", io.Discard, nil)
@@ -355,7 +356,7 @@ func TestReviewPlanningCodexConfigReloadKeepsReadOnly(t *testing.T) {
 	released := filepath.Join(dir, "released")
 	argsFile := filepath.Join(dir, "args")
 	script := "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\ncase \"$*\" in\n*--help*) touch '" + started + "'; while [ ! -f '" + released + "' ]; do sleep 0.01; done; echo '--sandbox --thread-source'; exit 0;;\nesac\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\nexit 1\n"
-	command := writeTempCommand(t, script)
+	command := agenttest.WriteTempCommand(t, script)
 	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), planningContextKey{}, true))
 	defer cancel()
 	done := make(chan error, 1)

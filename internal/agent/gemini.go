@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/mod/semver"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -314,7 +315,7 @@ func (a *GeminiAgent) runGemini(ctx context.Context, repoPath, prompt string, ar
 	}
 
 	var turnStarted bool
-	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
+	runResult, runErr := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name:         "gemini",
 		Command:      a.Command,
 		Args:         args,
@@ -322,7 +323,7 @@ func (a *GeminiAgent) runGemini(ctx context.Context, repoPath, prompt string, ar
 		Stdin:        strings.NewReader(prompt),
 		Output:       output,
 		StreamStderr: true,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+		Parse: func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			parsed, err := a.parseStreamJSON(r, sw)
 			turnStarted = parsed.turnStarted
 			return parsed.result, err
@@ -333,7 +334,7 @@ func (a *GeminiAgent) runGemini(ctx context.Context, repoPath, prompt string, ar
 	}
 
 	if runResult.WaitErr != nil {
-		return "", runResult.Stderr, turnStarted, formatStreamingCLIWaitError("gemini", runResult, runResult.Stderr)
+		return "", runResult.Stderr, turnStarted, launch.FormatStreamingCLIWaitError("gemini", runResult, runResult.Stderr)
 	}
 
 	if runResult.ParseErr != nil {
@@ -382,7 +383,7 @@ func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt strin
 	// process cwd, but the CLI resolves its tool workspace separately and can
 	// fall back to its scratch directory for ephemeral worktrees.
 	args = append(append([]string(nil), args...), "--add-dir", repoPath)
-	parse := parsePlainTextOutput
+	parse := launch.ParsePlainTextOutput
 	var turnStarted bool
 	if a.SessionID != "" {
 		args = append(args, "--conversation", a.SessionID)
@@ -396,7 +397,7 @@ func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt strin
 	}
 	if capabilities.streamJSON {
 		args = append(args, "--output-format", "stream-json")
-		parse = func(r io.Reader, sw *syncWriter) (string, error) {
+		parse = func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			result, started, err := parseAntigravityStreamJSON(r, sw, schema != nil)
 			turnStarted = started
 			return result, err
@@ -427,7 +428,7 @@ func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt strin
 		stdin = strings.NewReader(trimmedPrompt + "\n")
 	}
 
-	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
+	runResult, runErr := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name:         "antigravity",
 		Command:      a.Command,
 		Args:         finalArgs,
@@ -442,7 +443,7 @@ func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt strin
 	}
 
 	if runResult.WaitErr != nil {
-		return "", runResult.Stderr, turnStarted, formatStreamingCLIWaitError("antigravity", runResult, runResult.Stderr)
+		return "", runResult.Stderr, turnStarted, launch.FormatStreamingCLIWaitError("antigravity", runResult, runResult.Stderr)
 	}
 
 	if runResult.ParseErr != nil {
@@ -557,7 +558,7 @@ func cliVersion(ctx context.Context, command string) (string, error) {
 	// Run the probe from a stable cwd and without a console window, and avoid
 	// inheriting a deleted daemon working directory (a bad cwd otherwise makes
 	// the probe fail and mis-default a legacy agy to the --prompt contract).
-	configureCapabilityProbe(ctx, cmd)
+	launch.ConfigureCapabilityProbe(ctx, cmd)
 	out, err := cmd.Output()
 	switch {
 	case err != nil && ctx.Err() == nil && vctx.Err() != nil:
@@ -680,7 +681,7 @@ type parseResult struct {
 // parseStreamJSON parses Gemini's stream-json output and extracts its result
 // and whether the stream shows that a turn started.
 // The sw parameter is the shared sync writer for thread-safe output (may be nil).
-func (a *GeminiAgent) parseStreamJSON(r io.Reader, sw *syncWriter) (parseResult, error) {
+func (a *GeminiAgent) parseStreamJSON(r io.Reader, sw *launch.SyncWriter) (parseResult, error) {
 	var lastResult string
 	assistantMessages := newTrailingReviewText()
 	var validEventsParsed bool
@@ -753,7 +754,7 @@ type antigravityStreamEvent struct {
 // parseAntigravityStreamJSON reads the documented result event and reports
 // whether a non-init event shows that the turn started. With structured set,
 // the result is the event's structured_output.
-func parseAntigravityStreamJSON(r io.Reader, sw *syncWriter, structured bool) (string, bool, error) {
+func parseAntigravityStreamJSON(r io.Reader, sw *launch.SyncWriter, structured bool) (string, bool, error) {
 	var final *antigravityStreamEvent
 	var turnStarted bool
 	err := scanStreamJSONLines(r, sw, func(line string) error {

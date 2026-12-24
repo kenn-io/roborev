@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
 )
 
 func TestCursorBuildArgs_Table(t *testing.T) {
@@ -99,7 +101,7 @@ func TestCursorParseStreamJSON(t *testing.T) {
 }
 
 func TestCursorReview(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	tests := []struct {
 		name         string
