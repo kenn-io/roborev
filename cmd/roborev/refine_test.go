@@ -1436,12 +1436,8 @@ func TestRefineInterruptedAgent(t *testing.T) {
 	if phase == "plan-only" {
 		verdict := "F"
 		job := storage.ReviewJob{ID: 7, GitRef: head, Branch: "feature", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: &verdict}
-		review := &storage.Review{ID: 7, JobID: 7, Job: &job, Output: "High: missing cancellation check"}
-		review.VerdictBool = testutil.ReviewFixtureVerdict(review.Output)
 		_ = newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job}).
-			WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
-				writeJSON(w, review)
-			}).
+			WithReview(job.ID, "High: missing cancellation check").
 			WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
 				writeJSON(w, map[string]any{"responses": []storage.Response{}})
 			}).Build()
