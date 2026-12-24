@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -101,6 +102,6 @@ func runCommentRebuttal(cmd *cobra.Command, jobID int64, commenter, message stri
 		}
 		session.ReportActionOutput(cmd.OutOrStderr(), telemetry.EventReviewClosed)
 	}
-	cmd.Printf("%s: %s\n", assessment.Outcome, assessment.Explanation)
+	cmd.Printf("%s: %s\n", assessment.Outcome, streamfmt.SanitizeBlock(assessment.Explanation))
 	return nil
 }
