@@ -1221,7 +1221,7 @@ func queryRefineFailures(ctx context.Context, root, branch string) ([]storage.Re
 		return nil, err
 	}
 	return slices.DeleteFunc(jobs, func(j storage.ReviewJob) bool {
-		return j.Status != storage.JobStatusDone || j.Verdict == nil || *j.Verdict != "F" || j.IncompletePanel() || !isFixCandidateJob(j)
+		return j.Status != storage.JobStatusDone || j.Verdict == nil || *j.Verdict != "F" || j.IncompletePanel() || !daemon.IsRefineReview(j)
 	}), nil
 }
 
