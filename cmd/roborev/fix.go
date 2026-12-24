@@ -1819,16 +1819,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			open := batch[:0]
 			for _, entry := range batch {
 				review, err := fetchReview(ctx, batchAddr, entry.jobID)
-				if err != nil {
-					if daemon.IsDaemonAccessError(err) || opts.planOnly {
-						return fmt.Errorf("refresh review %d: %w", entry.jobID, err)
-					}
-					if !opts.quiet {
-						cmd.Printf("Warning: skipping job %d: %v\n", entry.jobID, err)
-					}
-					continue
-				}
-				if !opts.skipClosed(cmd, entry.jobID, review.Closed) {
+				if err != nil || !opts.skipClosed(cmd, entry.jobID, review.Closed) {
 					open = append(open, entry)
 				}
 			}
@@ -2400,12 +2391,10 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 	}
 	branchName := gitrepo.CurrentBranch(ctx, repoPath)
 
-	if config.RefineNeedsRangeReview(ctx, repoPath) {
-		client := daemon.NewHTTPClient(getDaemonEndpoint())
-		job, _ := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, sha)
-		if job != nil {
-			return nil
-		}
+	client := daemon.NewHTTPClient(getDaemonEndpoint())
+	job, _ := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, sha)
+	if job != nil {
+		return nil
 	}
 
 	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
