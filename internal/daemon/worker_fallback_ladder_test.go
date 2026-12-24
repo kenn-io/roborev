@@ -219,7 +219,9 @@ func TestPanelFallbackNestedName(t *testing.T) {
 	s.Progress = nil
 	got, err := s.encode()
 	require.NoError(t, err)
-	assert.Equal(t, raw, got)
+	if got != raw {
+		t.Errorf("fallback settings changed: got %q, want %q", got, raw)
+	}
 }
 
 func TestPanelFallbackNoneInstalled(t *testing.T) {

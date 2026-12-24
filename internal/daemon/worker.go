@@ -3178,8 +3178,8 @@ func fallbackSettings(raw string, progress *fallbackProgress) string {
 	if progress == nil {
 		return raw
 	}
-	if i := strings.LastIndex(raw, ","+progressKey); i >= 0 {
-		return raw[:i] + "}"
+	if settings, _, ok := strings.CutLast(raw, ","+progressKey); ok {
+		return settings + "}"
 	}
 	if strings.HasPrefix(raw, "{"+progressKey) {
 		return "{}"
