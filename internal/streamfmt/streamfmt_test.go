@@ -107,10 +107,10 @@ func TestFormatterTTYRendersPlainText(t *testing.T) {
 
 func TestFormatterFlushCleansTerminalOutput(t *testing.T) {
 	fix := newFixture(true, "plain")
-	_, err := io.WriteString(fix.f, "exe\u009b.\u202epng")
+	_, err := io.WriteString(fix.f, "header\n\n    exe\u009b.\u202epng")
 	require.NoError(t, err)
 	fix.f.Flush()
-	fix.assertContains(t, "exe.png")
+	fix.assertContains(t, "header\n\n    exe.png")
 }
 
 func TestRenderLogWithPreservesUnknownEventJSONForOtherAgents(t *testing.T) {

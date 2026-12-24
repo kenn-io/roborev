@@ -545,7 +545,7 @@ func TestShowIncludesComments(t *testing.T) {
 	responses := []storage.Response{
 		{
 			ID:        1,
-			Responder: "alice",
+			Responder: "al\u202eice",
 			Response:  "This is expected",
 			CreatedAt: time.Date(2025, 6, 1, 10, 30, 0, 0, time.UTC),
 		},

@@ -448,7 +448,7 @@ Examples:
 				fmt.Println("--- Comments ---")
 				for _, r := range allComments {
 					ts := r.CreatedAt.Format("Jan 02 15:04")
-					fmt.Printf("\n[%s] %s:\n", ts, r.Responder)
+					fmt.Printf("\n[%s] %s:\n", ts, streamfmt.SanitizeCell(r.Responder))
 					fmt.Println(streamfmt.SanitizeBlock(r.Response))
 				}
 			}

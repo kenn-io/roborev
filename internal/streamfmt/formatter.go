@@ -99,9 +99,11 @@ func (f *Formatter) flushInput() {
 }
 
 func (f *Formatter) processLine(line string) {
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return
+	if _, literal := f.decoder.(*literalDecoder); !literal {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			return
+		}
 	}
 	f.renderer.Render(f.decoder.Decode(line))
 }
