@@ -43,6 +43,30 @@ func runPostCommit(t *testing.T, args ...string) {
 	require.NoError(t, err)
 }
 
+func commitAndRunHook(t *testing.T, repo *TestGitRepo, path, content, message string) string {
+	t.Helper()
+	head := repo.CommitFile(path, content, message)
+	runPostCommit(t, "--repo", repo.Dir)
+	return head
+}
+
+func captureHookRequests(t *testing.T, mux *http.ServeMux, capacity int, replies ...func(http.ResponseWriter)) <-chan daemon.EnqueueRequest {
+	t.Helper()
+	requests := make(chan daemon.EnqueueRequest, capacity)
+	var calls atomic.Int32
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemon.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		requests <- req
+		if i := int(calls.Add(1)) - 1; i < len(replies) {
+			replies[i](w)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
+	return requests
+}
+
 // flushPush reports ref as pushed at sha, the way git feeds a pre-push hook.
 func flushPush(t *testing.T, repoDir, ref, sha string) {
 	t.Helper()
@@ -119,11 +143,9 @@ func TestPostCommitSubmitsHEAD(t *testing.T) {
 	assert.Equal(t, "HEAD", req.GitRef)
 	assert.Empty(t, stderr, "a queued commit prints nothing to git's output")
 
-	repo.CommitFile("file.txt", "updated", "second commit")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "file.txt", "updated", "second commit")
 	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
-	repo.CommitFile("file.txt", "updated again", "third commit")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "file.txt", "updated again", "third commit")
 	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
 }
 
@@ -134,8 +156,7 @@ func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
 		_, _ = w.Write([]byte(`{"skipped":true,"reason":"reviews are paused"}`))
 	})
 	logFile := patchHookLog(t)
-	repo.CommitFile("file.txt", "content", "initial")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "file.txt", "content", "initial")
 	data, err := os.ReadFile(logFile)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"outcome":"skip"`)
@@ -162,19 +183,10 @@ func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
 
 func TestPostCommitFailedImmediateEnqueueRetriesWithNextCommit(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 3)
-	var calls atomic.Int32
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		if calls.Add(1) == 1 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"daemon busy"}`))
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
+	requests := captureHookRequests(t, mux, 3, func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"daemon busy"}`))
 	})
 
 	base := repo.CommitFile("base.txt", "base", "base")
@@ -195,32 +207,21 @@ func TestPostCommitFailedImmediateEnqueueRetriesWithNextCommit(t *testing.T) {
 	assert.Equal(t, base+".."+head, (<-requests).GitRef,
 		"the retry reviews the missed commit together with the new one")
 
-	repo.CommitFile("three.txt", "three", "three")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "three.txt", "three", "three")
 	assert.Equal(t, "HEAD", (<-requests).GitRef, "a successful retry clears the pending range")
 }
 
 func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
-	var calls atomic.Int32
 	var later string
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		if calls.Add(1) == 1 {
-			// Another process commits on the branch while this hook waits.
-			later = repo.CommitFile("later.txt", "later", "later")
-			http.Error(w, "temporary failure", http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
+	requests := captureHookRequests(t, mux, 2, func(w http.ResponseWriter) {
+		// Another process commits on the branch while this hook waits.
+		later = repo.CommitFile("later.txt", "later", "later")
+		http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 	})
 
 	base := repo.CommitFile("base.txt", "base", "base")
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one.txt", "one", "one")
 	<-requests
 
 	runPostCommit(t, "--repo", repo.Dir)
@@ -230,26 +231,16 @@ func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testin
 
 func TestPostCommitRepeatedFailuresKeepLatestCommitFlushable(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 3)
-	var calls atomic.Int32
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		if calls.Add(1) <= 2 {
-			http.Error(w, "temporary failure", http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-	})
+	fail := func(w http.ResponseWriter) {
+		http.Error(w, "temporary failure", http.StatusServiceUnavailable)
+	}
+	requests := captureHookRequests(t, mux, 3, fail, fail)
 
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "work")
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one.txt", "one", "one")
 	<-requests
-	head := repo.CommitFile("two.txt", "two", "two")
-	runPostCommit(t, "--repo", repo.Dir)
+	head := commitAndRunHook(t, repo, "two.txt", "two", "two")
 	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 	repo.Run("branch", "-m", "work", "renamed")
 
@@ -263,17 +254,8 @@ func TestPostCommitRepeatedFailuresKeepLatestCommitFlushable(t *testing.T) {
 
 func TestPostCommitFailedBranchReviewFlushesOnPush(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
-	var calls atomic.Int32
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		if calls.Add(1) == 1 {
-			http.Error(w, "temporary failure", http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
+	requests := captureHookRequests(t, mux, 2, func(w http.ResponseWriter) {
+		http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 	})
 
 	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
@@ -293,22 +275,12 @@ func TestPostCommitFailedBranchReviewFlushesOnPush(t *testing.T) {
 
 func TestPostCommitFailedImmediateEnqueueFlushesOnPush(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
-	var calls atomic.Int32
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		if calls.Add(1) == 1 {
-			http.Error(w, "temporary failure", http.StatusInternalServerError)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
+	requests := captureHookRequests(t, mux, 2, func(w http.ResponseWriter) {
+		http.Error(w, "temporary failure", http.StatusInternalServerError)
 	})
 
 	base := repo.CommitFile("base.txt", "base", "base")
-	head := repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
+	head := commitAndRunHook(t, repo, "one.txt", "one", "one")
 	<-requests
 
 	branch := repo.Run("branch", "--show-current")
@@ -351,13 +323,7 @@ func TestPostCommitFallsBackOnBaseBranch(t *testing.T) {
 
 func TestPostCommitBatchSkipsUntilThreshold(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 10)
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		w.WriteHeader(http.StatusCreated)
-	})
+	requests := captureHookRequests(t, mux, 10)
 
 	repo.CommitFile("base.txt", "base", "base")
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
@@ -369,8 +335,7 @@ func TestPostCommitBatchSkipsUntilThreshold(t *testing.T) {
 	}
 	assert.Empty(t, requests, "below-threshold commits must not enqueue")
 
-	head := repo.CommitFile("change-5.txt", "change", "change")
-	runPostCommit(t, "--repo", repo.Dir)
+	head := commitAndRunHook(t, repo, "change-5.txt", "change", "change")
 	req := <-requests
 	base := repo.Run("rev-parse", head+"~5")
 	assert.Equal(t, base+".."+head, req.GitRef)
@@ -385,8 +350,7 @@ func TestPostCommitBatchEnqueuesPlannedBranchDespiteConcurrentSwitch(
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one.txt", "one", "one")
 	head := repo.CommitFile("two.txt", "two", "two")
 
 	oldHook := testHookAfterBatchPlan
@@ -421,10 +385,8 @@ post_commit_batch_size = 2
 post_commit_review = "branch"
 `)
 
-			repo.CommitFile("one.txt", "one", "one")
-			runPostCommit(t, "--repo", repo.Dir)
-			head := repo.CommitFile("two.txt", "two", "two")
-			runPostCommit(t, "--repo", repo.Dir)
+			commitAndRunHook(t, repo, "one.txt", "one", "one")
+			head := commitAndRunHook(t, repo, "two.txt", "two", "two")
 
 			req := <-reqCh
 			assert.Equal(t, base+".."+head, req.GitRef)
@@ -442,35 +404,23 @@ func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, mux := setupTestEnvironment(t)
-			requests := make(chan daemon.EnqueueRequest, 2)
-			var calls atomic.Int32
-			mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-				var req daemon.EnqueueRequest
-				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-				requests <- req
-				if calls.Add(1) == 1 {
-					if tc.paused {
-						_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
-					} else {
-						http.Error(w, "temporary failure", http.StatusInternalServerError)
-					}
-					return
+			requests := captureHookRequests(t, mux, 2, func(w http.ResponseWriter) {
+				if tc.paused {
+					_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
+				} else {
+					http.Error(w, "temporary failure", http.StatusInternalServerError)
 				}
-				w.WriteHeader(http.StatusCreated)
 			})
 
 			base := repo.CommitFile("base.txt", "base", "base")
 			repo.Run("checkout", "-b", "feature")
 			writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
-			repo.CommitFile("one.txt", "one", "one")
-			runPostCommit(t, "--repo", repo.Dir)
-			repo.CommitFile("two.txt", "two", "two")
-			runPostCommit(t, "--repo", repo.Dir)
+			commitAndRunHook(t, repo, "one.txt", "one", "one")
+			commitAndRunHook(t, repo, "two.txt", "two", "two")
 			require.Len(t, requests, 1)
 			failed := <-requests
 
-			head := repo.CommitFile("three.txt", "three", "three")
-			runPostCommit(t, "--repo", repo.Dir)
+			head := commitAndRunHook(t, repo, "three.txt", "three", "three")
 			require.Len(t, requests, 1)
 			retried := <-requests
 
@@ -495,8 +445,7 @@ func TestPostCommitBatchSerializesConcurrentHooks(t *testing.T) {
 	})
 
 	repo.CommitFile("base.txt", "base", "base")
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one.txt", "one", "one")
 	repo.CommitFile("two.txt", "two", "two")
 
 	errCh := make(chan error, 2)
@@ -554,19 +503,10 @@ func TestPostCommitLockTimeoutFailedEnqueueRetriesWithNextCommit(t *testing.T) {
 	var once sync.Once
 	release := func() { once.Do(func() { _ = unlock() }) }
 	t.Cleanup(release)
-	requests := make(chan daemon.EnqueueRequest, 2)
-	var calls atomic.Int32
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		if calls.Add(1) == 1 {
-			// The other worktree's hook finishes while this request fails.
-			release()
-			http.Error(w, "temporary failure", http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
+	requests := captureHookRequests(t, mux, 2, func(w http.ResponseWriter) {
+		// The other worktree's hook finishes while this request fails.
+		release()
+		http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 	})
 	old := postCommitBatchLockTimeout
 	postCommitBatchLockTimeout = 50 * time.Millisecond
@@ -582,8 +522,7 @@ func TestPostCommitLockTimeoutFailedEnqueueRetriesWithNextCommit(t *testing.T) {
 	assert.Equal(t, "HEAD", (<-requests).GitRef)
 	assert.Contains(t, stderr, "the next commit or push will retry it")
 
-	head := repo.CommitFile("two.txt", "two", "two")
-	runPostCommit(t, "--repo", repo.Dir)
+	head := commitAndRunHook(t, repo, "two.txt", "two", "two")
 	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 }
 
@@ -646,10 +585,8 @@ func TestPostCommitBatchFlushesPendingCommits(t *testing.T) {
 	reqCh := mockEnqueue(t, mux)
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
-	head := repo.CommitFile("two.txt", "two", "two")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one.txt", "one", "one")
+	head := commitAndRunHook(t, repo, "two.txt", "two", "two")
 
 	runPostCommit(t, "--repo", repo.Dir, "--flush")
 
@@ -687,8 +624,7 @@ func TestPostCommitBatchFlushPushFlushesBranchWithoutWorktree(t *testing.T) {
 	)
 	mainBranch := repo.Run("branch", "--show-current")
 	repo.Run("checkout", "-b", "feature")
-	head := repo.CommitFile("feature.txt", "feature", "feature")
-	runPostCommit(t, "--repo", repo.Dir)
+	head := commitAndRunHook(t, repo, "feature.txt", "feature", "feature")
 	repo.Run("checkout", mainBranch)
 
 	// Pushing a branch no worktree has checked out must still flush its
@@ -711,8 +647,7 @@ func TestPostCommitBatchFlushBranchIgnoresRebaseInProgress(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "feature")
-	head := repo.CommitFile("feature.txt", "feature", "feature")
-	runPostCommit(t, "--repo", repo.Dir)
+	head := commitAndRunHook(t, repo, "feature.txt", "feature", "feature")
 
 	// A rebase in the worktree handling the flush must not drop it: the
 	// flush carries an explicit branch and pushed SHA, and skipping it would
@@ -821,10 +756,8 @@ func TestPostCommitBatchFlushPushTagCarriesRenamedBranchRange(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "work")
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
-	head := repo.CommitFile("two.txt", "two", "two")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one.txt", "one", "one")
+	head := commitAndRunHook(t, repo, "two.txt", "two", "two")
 	repo.Run("branch", "-m", "work", "renamed")
 
 	// Pushing a tag at the old tip carries the renamed branch's pending
@@ -841,24 +774,15 @@ func TestPostCommitBatchFlushPushTagCarriesRenamedBranchRange(t *testing.T) {
 
 func TestPostCommitBatchPartialFlushKeepsRemainderFlushable(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 3)
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		w.WriteHeader(http.StatusCreated)
-	})
+	requests := captureHookRequests(t, mux, 3)
 	base := repo.CommitFile(
 		".roborev.toml", "post_commit_batch_size = 5\n", "config",
 	)
 	repo.Run("checkout", "-b", "parent")
-	pOne := repo.CommitFile("p1.txt", "p1", "p1")
-	runPostCommit(t, "--repo", repo.Dir)
-	pTwo := repo.CommitFile("p2.txt", "p2", "p2")
-	runPostCommit(t, "--repo", repo.Dir)
+	pOne := commitAndRunHook(t, repo, "p1.txt", "p1", "p1")
+	pTwo := commitAndRunHook(t, repo, "p2.txt", "p2", "p2")
 	repo.Run("checkout", "-b", "child", pOne)
-	childHead := repo.CommitFile("c1.txt", "c1", "c1")
-	runPostCommit(t, "--repo", repo.Dir)
+	childHead := commitAndRunHook(t, repo, "c1.txt", "c1", "c1")
 	repo.Run("branch", "-m", "parent", "moved")
 
 	// The child push flushes the orphaned range only through the fork point;
@@ -887,19 +811,12 @@ func TestPostCommitBatchPartialFlushKeepsRemainderFlushable(t *testing.T) {
 
 func TestPostCommitBatchFlushPushSideBranchDoesNotCorruptParent(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 3)
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		w.WriteHeader(http.StatusCreated)
-	})
+	requests := captureHookRequests(t, mux, 3)
 	base := repo.CommitFile(
 		".roborev.toml", "post_commit_batch_size = 5\n", "config",
 	)
 	repo.Run("checkout", "-b", "side")
-	sideHead := repo.CommitFile("s1.txt", "s1", "s1")
-	runPostCommit(t, "--repo", repo.Dir)
+	sideHead := commitAndRunHook(t, repo, "s1.txt", "s1", "s1")
 	repo.Run("checkout", "-b", "parent", base)
 	repo.Run("merge", "--no-ff", "-m", "merge side", "side")
 	mergeHead := repo.Run("rev-parse", "HEAD")
@@ -935,10 +852,8 @@ func TestPostCommitBatchFlushPushBranchAndTagOfDeletedBranch(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "work")
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
-	tip := repo.CommitFile("two.txt", "two", "two")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one.txt", "one", "one")
+	tip := commitAndRunHook(t, repo, "two.txt", "two", "two")
 	repo.Run("tag", "v1", tip)
 	repo.Run("checkout", "-b", "other", base)
 	other := repo.CommitFile("other.txt", "other", "other")
@@ -962,13 +877,11 @@ func TestPostCommitBatchFlushPushTagAfterUnrelatedCommit(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "work")
-	tip := repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
+	tip := commitAndRunHook(t, repo, "one.txt", "one", "one")
 	repo.Run("tag", "v1", tip)
 	repo.Run("checkout", "-b", "other", base)
 	repo.Run("branch", "-D", "work")
-	repo.CommitFile("other.txt", "other", "other")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "other.txt", "other", "other")
 
 	flushPush(t, repo.Dir, "refs/tags/v1", tip)
 
@@ -988,10 +901,8 @@ func TestPostCommitBatchFlushPushAfterRenameAndAmend(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "topic")
-	first := repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
-	repo.CommitFile("two.txt", "two", "two")
-	runPostCommit(t, "--repo", repo.Dir)
+	first := commitAndRunHook(t, repo, "one.txt", "one", "one")
+	commitAndRunHook(t, repo, "two.txt", "two", "two")
 	repo.Run("branch", "-m", "renamed")
 	repo.Run("commit", "--amend", "-m", "amended")
 	runPostCommit(t, "--repo", repo.Dir)
@@ -1022,10 +933,8 @@ func TestPostCommitBatchFlushPushTagCarriesAbandonedRange(t *testing.T) {
 			writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 			base := repo.CommitFile("base.txt", "base", "base")
 			repo.Run("checkout", "-b", "work")
-			repo.CommitFile("one.txt", "one", "one")
-			runPostCommit(t, "--repo", repo.Dir)
-			oldTip := repo.CommitFile("two.txt", "two", "two")
-			runPostCommit(t, "--repo", repo.Dir)
+			commitAndRunHook(t, repo, "one.txt", "one", "one")
+			oldTip := commitAndRunHook(t, repo, "two.txt", "two", "two")
 
 			repo.Run(tc.checkout...)
 			moved := repo.CommitFile("moved.txt", "moved", "moved")
@@ -1052,14 +961,11 @@ post_commit_batch_size = 2
 post_commit_review = "branch"
 `)
 
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
-	repo.CommitFile("two.txt", "two", "two")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one.txt", "one", "one")
+	commitAndRunHook(t, repo, "two.txt", "two", "two")
 	<-reqCh
 
-	head := repo.CommitFile("three.txt", "three", "three")
-	runPostCommit(t, "--repo", repo.Dir)
+	head := commitAndRunHook(t, repo, "three.txt", "three", "three")
 	flushPush(t, repo.Dir, "refs/heads/feature", head)
 
 	require.Len(t, reqCh, 1)
@@ -1077,8 +983,7 @@ func TestPostCommitBatchFlushPushNonBranchSource(t *testing.T) {
 			writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 			base := repo.CommitFile("base.txt", "base", "base")
 			repo.Run("checkout", "-b", "feature")
-			head := repo.CommitFile("one.txt", "one", "one")
-			runPostCommit(t, "--repo", repo.Dir)
+			head := commitAndRunHook(t, repo, "one.txt", "one", "one")
 
 			flushPushedPostCommitBatches(t.Context(), repo.Dir, strings.NewReader(
 				source+" "+head+" refs/heads/published "+strings.Repeat("0", 40)+"\n",
@@ -1106,8 +1011,7 @@ func TestPostCommitBatchFlushPushMigratesRenamedBranch(t *testing.T) {
 			writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 			base := repo.CommitFile("base.txt", "base", "base")
 			repo.Run("checkout", "-b", "old")
-			head := repo.CommitFile("one.txt", "one", "one")
-			runPostCommit(t, "--repo", repo.Dir)
+			head := commitAndRunHook(t, repo, "one.txt", "one", "one")
 			for _, name := range tc.renames {
 				repo.Run("branch", "-m", name)
 			}
@@ -1127,22 +1031,14 @@ func TestPostCommitBatchFlushPushMigratesRenamedBranch(t *testing.T) {
 
 func TestPostCommitBatchFlushPushFlushesAncestorBranchRanges(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		w.WriteHeader(http.StatusCreated)
-	})
+	requests := captureHookRequests(t, mux, 2)
 	base := repo.CommitFile(
 		".roborev.toml", "post_commit_batch_size = 5\n", "config",
 	)
 	repo.Run("checkout", "-b", "parent")
-	parentTip := repo.CommitFile("parent.txt", "parent", "parent")
-	runPostCommit(t, "--repo", repo.Dir)
+	parentTip := commitAndRunHook(t, repo, "parent.txt", "parent", "parent")
 	repo.Run("checkout", "-b", "child")
-	childHead := repo.CommitFile("child.txt", "child", "child")
-	runPostCommit(t, "--repo", repo.Dir)
+	childHead := commitAndRunHook(t, repo, "child.txt", "child", "child")
 	parentWorktree := t.TempDir()
 	repo.Run("worktree", "add", parentWorktree, "parent")
 
@@ -1164,27 +1060,18 @@ func TestPostCommitBatchFlushPushFlushesPartiallyCarriedParentRange(
 	t *testing.T,
 ) {
 	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 2)
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		w.WriteHeader(http.StatusCreated)
-	})
+	requests := captureHookRequests(t, mux, 2)
 	base := repo.CommitFile(
 		".roborev.toml", "post_commit_batch_size = 5\n", "config",
 	)
 	repo.Run("checkout", "-b", "parent")
-	pOne := repo.CommitFile("p1.txt", "p1", "p1")
-	runPostCommit(t, "--repo", repo.Dir)
-	repo.CommitFile("p2.txt", "p2", "p2")
-	runPostCommit(t, "--repo", repo.Dir)
+	pOne := commitAndRunHook(t, repo, "p1.txt", "p1", "p1")
+	commitAndRunHook(t, repo, "p2.txt", "p2", "p2")
 
 	// The child branches partway into the parent's pending range: pushing
 	// it carries p1 upstream while p2 stays local and pending.
 	repo.Run("checkout", "-b", "child", pOne)
-	childHead := repo.CommitFile("child.txt", "child", "child")
-	runPostCommit(t, "--repo", repo.Dir)
+	childHead := commitAndRunHook(t, repo, "child.txt", "child", "child")
 	parentWorktree := t.TempDir()
 	repo.Run("worktree", "add", parentWorktree, "parent")
 	flushPush(t, repo.Dir, "refs/heads/child", childHead)
@@ -1209,8 +1096,7 @@ func TestPostCommitBatchDisableDrainsRenamedBranchRange(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "old")
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one.txt", "one", "one")
 	repo.Run("branch", "-m", "old", "new")
 	head := repo.CommitFile("two.txt", "two", "two")
 
@@ -1230,8 +1116,7 @@ func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 	reqCh := mockEnqueue(t, mux)
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one.txt", "one", "one")
 	head := repo.CommitFile("two.txt", "two", "two")
 
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 1`)
@@ -1240,8 +1125,7 @@ func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 	req := <-reqCh
 	assert.Equal(t, base+".."+head, req.GitRef)
 
-	repo.CommitFile("three.txt", "three", "three")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "three.txt", "three", "three")
 	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
 }
 
@@ -1262,25 +1146,17 @@ func TestPostCommitConfigErrorRetriesWithNextCommit(t *testing.T) {
 	assert.Empty(t, requests)
 
 	require.NoError(t, os.Remove(path))
-	head := repo.CommitFile("b", "b", "b")
-	runPostCommit(t, "--repo", repo.Dir)
+	head := commitAndRunHook(t, repo, "b", "b", "b")
 	require.Len(t, requests, 1)
 	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 }
 
 func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 1)
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		w.WriteHeader(http.StatusCreated)
-	})
+	requests := captureHookRequests(t, mux, 1)
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	repo.CommitFile("base.txt", "base", "base")
-	repo.CommitFile("one.txt", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one.txt", "one", "one")
 	path, err := postCommitBatchStatePath(repo.Dir)
 	require.NoError(t, err)
 	before, _, err := loadPostCommitBatchState(path)
@@ -1752,12 +1628,10 @@ func TestPostCommitAmendPendingDuringPause(t *testing.T) {
 
 	base := repo.CommitFile("base", "base", "base")
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 0`)
-	repo.CommitFile("one", "one", "one")
-	runPostCommit(t, "--repo", repo.Dir)
+	commitAndRunHook(t, repo, "one", "one", "one")
 	repo.Run("commit", "--amend", "-m", "amended")
 	runPostCommit(t, "--repo", repo.Dir)
-	head := repo.CommitFile("two", "two", "two")
-	runPostCommit(t, "--repo", repo.Dir)
+	head := commitAndRunHook(t, repo, "two", "two", "two")
 
 	require.Len(t, reviews, 1)
 	assert.Equal(t, base+".."+head, <-reviews)
