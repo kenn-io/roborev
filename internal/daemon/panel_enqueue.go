@@ -839,14 +839,8 @@ func resolvePanelMemberExecution(
 	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(selectedName) {
 		model = override
 	}
-	backupSelection := selectedName
-	if len(m.Fallbacks) > 0 && resolution.AgentMatches(selectedName, resolution.BackupAgent) {
-		// Resolve the backup model even when its agent also runs the primary.
-		resolution.PreferredAgent = ""
-		backupSelection = ""
-	}
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
-		resolution, backupSelection, repoCfg, cfg,
+		resolution, selectedName, repoCfg, cfg,
 	)
 	return selectedName, model, backupAgent, backupModel, nil
 }

@@ -96,6 +96,11 @@ func TestUnavailablePanelPrimaryKeepsFallbackOrder(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "codex", got)
 			assert.Equal(t, "primary", model)
+			if backup == "codex" {
+				assert.Empty(t, last)
+				assert.Empty(t, lastModel)
+				continue
+			}
 			assert.Equal(t, backup, last)
 			assert.Equal(t, "last", lastModel)
 		}

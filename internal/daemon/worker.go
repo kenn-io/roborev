@@ -3202,7 +3202,7 @@ func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob,
 		s.Progress = &fallbackProgress{Primary: current}
 	}
 	current.Agent = agent.CanonicalName(current.Agent)
-	if s.Progress.Next < 0 || s.Progress.Next > len(s.Fallbacks) {
+	if s.Progress.Next > len(s.Fallbacks) {
 		return false
 	}
 	var target config.FallbackTarget
