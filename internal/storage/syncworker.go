@@ -61,7 +61,7 @@ type SyncWorker struct {
 	doneCh          chan struct{}
 	mu              sync.Mutex          // protects running, pgPool, health state, and callbacks
 	syncMu          *semaphore.Weighted // queues sync operations in arrival order
-	connectMu       sync.Mutex          // serializes connect operations
+	connectMu       *semaphore.Weighted // serializes connect operations
 	running         bool
 	skipInitialSync bool  // when true, skip the immediate doSync on connect
 	working         bool  // protected by syncMu; requires a completed push and pull
@@ -252,11 +252,12 @@ func (w *SyncWorker) PublishSearchVectors(
 // NewSyncWorker creates a new sync worker
 func NewSyncWorker(db *DB, cfg config.SyncConfig) *SyncWorker {
 	return &SyncWorker{
-		db:     db,
-		cfg:    cfg,
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
-		syncMu: semaphore.NewWeighted(1),
+		db:        db,
+		cfg:       cfg,
+		stopCh:    make(chan struct{}),
+		doneCh:    make(chan struct{}),
+		syncMu:    semaphore.NewWeighted(1),
+		connectMu: semaphore.NewWeighted(1),
 	}
 }
 
@@ -458,7 +459,10 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 	// If not connected, attempt to connect now
 	if pool == nil {
 		connectTimeout := 30 * time.Second
-		if _, err := w.connect(connectTimeout); err != nil {
+		if _, err := w.connect(parent, connectTimeout); err != nil {
+			if parent.Err() != nil {
+				return nil, parent.Err()
+			}
 			// Log full error server-side, return generic error to caller
 			// (connection errors may contain credentials or host details)
 			log.Printf("Sync: connection failed: %v", err)
@@ -658,7 +662,7 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 				return false, backoff.Permanent(context.Canceled)
 			default:
 			}
-			return w.connect(connectTimeout)
+			return w.connect(ctx, connectTimeout)
 		}, backoff.WithBackOff(policy), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0),
 			backoff.WithNotify(func(err error, delay time.Duration) {
 				log.Printf("Sync: connection failed: %v (retry in %v)", err, delay)
@@ -695,9 +699,11 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 // connect establishes the PostgreSQL connection.
 // Serialized by connectMu to prevent concurrent connection attempts.
 // Returns (true, nil) if a new connection was made, (false, nil) if already connected.
-func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
-	w.connectMu.Lock()
-	defer w.connectMu.Unlock()
+func (w *SyncWorker) connect(parent context.Context, timeout time.Duration) (_ bool, connectErr error) {
+	if err := w.connectMu.Acquire(parent, 1); err != nil {
+		return false, err
+	}
+	defer w.connectMu.Release(1)
 	defer func() {
 		if connectErr != nil {
 			w.mu.Lock()
@@ -722,7 +728,7 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 		return false, fmt.Errorf("postgres_url not configured")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	cfg := DefaultPgPoolConfig()
@@ -1484,7 +1490,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 		return stats, fmt.Errorf("pull experiment definitions: %w", &syncSourceError{err})
 	}
 	for _, definition := range definitions {
-		if err := w.db.UpsertPulledExperimentDefinition(definition); err != nil {
+		if err := w.db.UpsertPulledExperimentDefinition(ctx, definition); err != nil {
 			return stats, fmt.Errorf("store experiment definition %s: %w", definition.ExperimentID, err)
 		}
 	}
@@ -1536,7 +1542,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	}
 
 	// Pull reviews only for jobs we have locally, including those just pulled.
-	knownJobUUIDs, err := w.db.GetKnownJobUUIDs()
+	knownJobUUIDs, err := w.db.GetKnownJobUUIDs(ctx)
 	if err != nil {
 		return stats, fmt.Errorf("get known job UUIDs: %w", err)
 	}

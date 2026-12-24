@@ -400,7 +400,7 @@ func TestIntegration_SyncOutageFromSwallowedWrite(t *testing.T) { //nolint:paral
 			env := newIntegrationEnv(t)
 			db := env.openDB("outage.db")
 			worker := NewSyncWorker(db, config.SyncConfig{PostgresURL: env.pgURL, MachineName: "outage-test"})
-			_, err := worker.connect(5 * time.Second)
+			_, err := worker.connect(t.Context(), 5*time.Second)
 			require.NoError(t, err)
 			t.Cleanup(worker.pgPool.Close)
 			worker.running = true
@@ -458,7 +458,7 @@ func TestIntegration_SyncOutageIgnoresUnsyncableReview(t *testing.T) { //nolint:
 	env := newIntegrationEnv(t)
 	db := env.openDB("unsyncable.db")
 	worker := NewSyncWorker(db, config.SyncConfig{PostgresURL: env.pgURL, MachineName: "unsyncable-test"})
-	_, err := worker.connect(5 * time.Second)
+	_, err := worker.connect(t.Context(), 5*time.Second)
 	require.NoError(t, err)
 	t.Cleanup(worker.pgPool.Close)
 	var reasons []string
