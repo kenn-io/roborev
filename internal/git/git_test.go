@@ -754,6 +754,9 @@ func TestIsRebaseInProgress(t *testing.T) {
 		err := os.MkdirAll(rebaseApply, 0o755)
 		require.NoError(t, err)
 		assert.True(t, IsRebaseInProgress(repo.Dir), "should detect rebase-apply")
+		assert.False(t, IsApplyingPatches(repo.Dir))
+		require.NoError(t, os.WriteFile(filepath.Join(rebaseApply, "applying"), nil, 0o644))
+		assert.True(t, IsApplyingPatches(repo.Dir))
 	})
 
 	t.Run("non-repo returns false", func(t *testing.T) {

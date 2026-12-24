@@ -108,7 +108,7 @@ func TestAutoInstallHooks(t *testing.T) {
 					initial := map[string]string{"pre-push": "#!/bin/sh\nprintf '%s\\n' \"custom hook\"\n"}
 					switch state {
 					case "outdated":
-						for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+						for _, name := range githook.HookNames {
 							initial[name] = "#!/bin/sh\n# roborev " + name + " hook v0\necho custom\n"
 						}
 					case "companions":
@@ -132,7 +132,7 @@ func TestAutoInstallHooks(t *testing.T) {
 						autoInstallHooks(t.Context(), root)
 					}
 					assert := assert.New(t)
-					for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+					for _, name := range githook.HookNames {
 						content, err := os.ReadFile(filepath.Join(hooksDir, name))
 						if inside && state != "uninstalled" {
 							require.NoError(t, err)

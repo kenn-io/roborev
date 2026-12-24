@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 	"uuid"
@@ -13,9 +14,21 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
 )
+
+func TestStatusCmdWarnsAboutInactivePostApplypatch(t *testing.T) {
+	repo := initNoDaemonSetup(t)
+	require.NoError(t, githook.InstallAllWithOptions(repo.HooksDir, githook.InstallOptions{}))
+	require.NoError(t, os.Chmod(filepath.Join(repo.HooksDir, "post-applypatch"), 0o644))
+	md := statusDaemon(t, storage.DaemonStatus{Version: version.Version}, storage.HealthStatus{Healthy: true, Version: version.Version})
+	defer md.Close()
+
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, "Warning: post-applypatch hook")
+}
 
 func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
 	local, remote := uuid.New(), uuid.New()

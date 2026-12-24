@@ -332,15 +332,10 @@ func statusCmd() *cobra.Command {
 					fmt.Println()
 					fmt.Println("Warning: post-commit hook is outdated -- run 'roborev init' to upgrade")
 				}
-				if githook.NeedsUpgrade(cmd.Context(), root, "post-rewrite", githook.PostRewriteVersionMarker) ||
-					githook.Missing(cmd.Context(), root, "post-rewrite") {
-					fmt.Println()
-					fmt.Println("Warning: post-rewrite hook is missing or outdated -- run 'roborev init' to install")
-				}
-				if githook.NeedsUpgrade(cmd.Context(), root, "pre-push", githook.PrePushVersionMarker) ||
-					githook.Missing(cmd.Context(), root, "pre-push") {
-					fmt.Println()
-					fmt.Println("Warning: pre-push hook is missing or outdated -- run 'roborev init' to install")
+				for _, name := range githook.HookNames[1:] {
+					if githook.NeedsUpgrade(cmd.Context(), root, name, githook.VersionMarker(name)) || (!githook.NotInstalled(cmd.Context(), root, "post-commit") && !githook.HookActive(cmd.Context(), root, name)) {
+						fmt.Printf("\nWarning: %s hook is missing, inactive, or outdated -- run 'roborev init' to install\n", name)
+					}
 				}
 			}
 
