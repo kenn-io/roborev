@@ -2033,7 +2033,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				review.PromptTooLargeMessage(promptFileSize, unable), splitSource)
 			return
 		}
-		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
+		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, cfg, agentName, agent.Executable(a), err)
 		return
 	}
 	if wp.handleUpdateInterruption(ctx, workerID, job) {
@@ -2396,6 +2396,7 @@ func separateCodexProvider(agentName, provider string, cfg *config.Config) bool 
 
 // providerAuthError keeps Codex's error as details, without the profile's key.
 func providerAuthError(provider, details string, cfg *config.Config) string {
+	provider = strings.TrimSpace(provider)
 	if key := strings.TrimSpace(os.Getenv(cfg.Agent.Codex.Providers[provider].EnvKey)); key != "" {
 		details = strings.ReplaceAll(details, key, "[redacted]")
 	}
@@ -2487,6 +2488,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	ctx context.Context,
 	workerID string,
 	job *storage.ReviewJob,
+	cfg *config.Config,
 	agentName string,
 	executable string,
 	executionErr error,
@@ -2512,9 +2514,9 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	}
 	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
 		(classification.SignIn || agent.IsSignInError(errorMsg)) {
-		if separateCodexProvider(agentName, job.Provider, wp.cfgGetter.Config()) {
+		if separateCodexProvider(agentName, job.Provider, cfg) {
 			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName,
-				providerAuthError(job.Provider, errorMsg, wp.cfgGetter.Config()))
+				providerAuthError(job.Provider, errorMsg, cfg))
 			return
 		}
 		// Retrying cannot help until the person signs in.

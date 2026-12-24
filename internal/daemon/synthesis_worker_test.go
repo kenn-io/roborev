@@ -391,7 +391,7 @@ func TestConfigureSynthesisAgentUsesStoredBackupWhenPrimaryUnavailable(t *testin
 
 	synth := runningSynthesisJob(t, tc, "backup-panel", primaryAgent, "primary-model", backupAgent, "backup-model")
 
-	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, synth)
+	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, synth, tc.Pool.cfgGetter.Config())
 	require.NoError(t, err)
 
 	assert.Equal(backupAgent, agentName)
@@ -467,7 +467,7 @@ func TestConfigureSynthesisAgentClearsPiProviderForCodexBackup(t *testing.T) {
 	job := runningSynthesisJob(t, tc, "pi-provider-panel", "pi", "primary-model", "codex", "backup-model")
 	job.Provider = "pi-only"
 
-	_, name, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
+	_, name, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config())
 	require.NoError(t, err)
 	require.Equal(t, "codex", name)
 	require.Empty(t, job.Provider)
@@ -484,7 +484,7 @@ func TestConfigureSynthesisAgentKeepsPrimaryModelWhenBackupMatchesPrimary(t *tes
 
 	job := runningSynthesisJob(t, tc, "same-agent-backup-panel", synthAgent, "primary-model", synthAgent, "backup-model")
 
-	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
+	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config())
 	require.NoError(t, err)
 
 	assert.Equal(synthAgent, agentName)
@@ -523,7 +523,7 @@ func TestConfigureSynthesisAgentACPModel(t *testing.T) {
 
 			job := runningSynthesisJob(t, wc, tc.acpName+"-panel", tc.primary, "primary-model", tc.backup, "backup-model")
 
-			configured, agentName, err := wc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
+			configured, agentName, err := wc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job, wc.Pool.cfgGetter.Config())
 			require.NoError(t, err)
 
 			assert.Equal(tc.wantAgent, agentName)
@@ -566,7 +566,7 @@ func TestConfigureSynthesisAgentUsesCISnapshottedACPConfig(t *testing.T) {
 	job, err := tc.DB.GetJobByID(synthJob.ID)
 	require.NoError(t, err)
 
-	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
+	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config())
 	require.NoError(t, err)
 	assert.Equal(t, "acp.goose", agentName)
 	configuredACP, ok := configured.(*agent.ACPAgent)

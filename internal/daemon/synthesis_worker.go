@@ -546,7 +546,8 @@ func (wp *WorkerPool) runSynthesisAgent(
 		return reviewpkg.SynthesisDocument{}, "", sessionTokenUsage{}, errSynthesisCanceled
 	}
 
-	a, agentName, err := wp.configureSynthesisAgentContext(ctx, workerID, job)
+	cfg := wp.cfgGetter.Config()
+	a, agentName, err := wp.configureSynthesisAgentContext(ctx, workerID, job, cfg)
 	if err != nil {
 		return reviewpkg.SynthesisDocument{}, "", sessionTokenUsage{}, err
 	}
@@ -555,7 +556,6 @@ func (wp *WorkerPool) runSynthesisAgent(
 	started.Agent = agentName
 	wp.broadcaster.Broadcast(started)
 
-	cfg := wp.cfgGetter.Config()
 	var tools *config.ReviewToolPolicy
 	if hasSuppliedReviewSettings(job) {
 		snapshot, err := readSuppliedReviewSnapshot(job)
@@ -726,7 +726,7 @@ func (wp *WorkerPool) runSynthesisAgent(
 			)
 			return reviewpkg.SynthesisDocument{}, agentName, collected, err
 		}
-		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
+		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, cfg, agentName, agent.Executable(a), err)
 		return reviewpkg.SynthesisDocument{}, agentName, collected, err
 	}
 	if wp.handleUpdateInterruption(ctx, workerID, job) {
@@ -742,9 +742,8 @@ func (wp *WorkerPool) runSynthesisAgent(
 // synthesis agent, returning the agent and its resolved name. Failures route
 // through failOrRetryAgentContext before returning the error.
 func (wp *WorkerPool) configureSynthesisAgentContext(
-	ctx context.Context, workerID string, job *storage.ReviewJob,
+	ctx context.Context, workerID string, job *storage.ReviewJob, cfg *config.Config,
 ) (agent.Agent, string, error) {
-	cfg := wp.cfgGetter.Config()
 	baseAgent, err := resolveConfiguredJobAgent(job, cfg, job.BackupAgent)
 	if err != nil {
 		wp.failOrRetryAgentContext(ctx, workerID, job, job.Agent, fmt.Sprintf("get agent: %v", err))

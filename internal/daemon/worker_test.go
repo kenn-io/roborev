@@ -3394,7 +3394,7 @@ func TestNonRetryableAgentErrorsSkipRetries(t *testing.T) {
 			job.RepoPath = tc.TmpDir
 
 			tc.Pool.failOrRetryAgentExecutionContext(
-				t.Context(), testWorkerID, job, "codex", "", tt.executionErr,
+				t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "", tt.executionErr,
 			)
 
 			updated := tc.assertJobStatus(t, job.ID, tt.wantStatus)
@@ -3420,7 +3420,7 @@ func TestSignedOutAgentFailsWithSignInMessage(t *testing.T) {
 	stderr := "exit status 1 (parse error: no valid codex --json events parsed from output) stderr: Error: Not logged in"
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "codex",
+		t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "codex",
 		agent.MarkUnavailable(errors.New(stderr)),
 	)
 
@@ -3441,7 +3441,7 @@ func TestCodexMissingCredentialsFailsWithSignInMessage(t *testing.T) {
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "codex-nightly",
+		t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "codex-nightly",
 		errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication"),
 	)
 
@@ -3457,12 +3457,13 @@ func TestOpenRouterAuthenticationFailureDoesNotMarkOpenAISignedOut(t *testing.T)
 	tc := newWorkerTestContext(t, 1)
 	cfg := config.DefaultConfig()
 	cfg.Agent.Codex.Providers = map[string]config.CodexProviderProfile{"openrouter": {EnvKey: "OPENROUTER_API_KEY"}}
-	tc.reconfigurePool(cfg)
+	// The daemon has dropped the profile since the job launched.
+	tc.reconfigurePool(config.DefaultConfig())
 	job := tc.createAndClaimJobWithAgent(t, "openrouter-401", testWorkerID, "codex")
-	job.Provider = "openrouter"
+	job.Provider = " openrouter "
 	job.RequestedProvider = "openrouter"
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "codex",
+		t.Context(), testWorkerID, job, cfg, "codex", "codex",
 		errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication (key sk-or-secret)"),
 	)
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
@@ -3490,7 +3491,7 @@ func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
 	assert.Zero(t, classification.CooldownFor)
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "claude-code", "", executionErr,
+		t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "claude-code", "", executionErr,
 	)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
@@ -3517,7 +3518,7 @@ func TestUnavailableAgentErrorSkipsCoolingBackup(t *testing.T) {
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "",
+		t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "",
 		agent.MarkUnavailable(errors.New("native package missing")),
 	)
 
@@ -3643,7 +3644,7 @@ func TestUnavailableAgentErrorPreservesLimitClassification(t *testing.T) {
 			job.RepoPath = tc.TmpDir
 
 			tc.Pool.failOrRetryAgentExecutionContext(
-				t.Context(), testWorkerID, job, tt.agentName, "",
+				t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), tt.agentName, "",
 				agent.MarkUnavailable(errors.New(tt.errorText)),
 			)
 
@@ -3666,7 +3667,7 @@ func TestUnavailableAgentErrorUsesAttachedLimitClassification(t *testing.T) {
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "",
+		t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "",
 		agent.MarkUnavailable(agent.WithLimitClassification(
 			errors.New("bounded diagnostics"),
 			agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: "codex"},
@@ -4721,7 +4722,7 @@ func TestExplicitOpenAIHealth(t *testing.T) {
 			t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
 			job := tc.createAndClaimJobWithAgent(t, "openai-401", testWorkerID, "codex")
 			job.Provider, job.RequestedProvider = "openai", "openai"
-			tc.Pool.failOrRetryAgentExecutionContext(t.Context(), testWorkerID, job, "codex", "codex", errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication"))
+			tc.Pool.failOrRetryAgentExecutionContext(t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "codex", errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication"))
 			updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 			shared := provider != "azure"
 			assert.Equal(t, shared, agent.IsSignInFailure(updated.Error), updated.Error)
