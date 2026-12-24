@@ -81,7 +81,7 @@ func TestTryBranchReview(t *testing.T) {
 
 	t.Run("uses baseBranch override", func(t *testing.T) {
 		repo := testutil.NewGitRepo(t)
-		repo.SetHeadBranch("develop")
+		repo.Run("symbolic-ref", "HEAD", "refs/heads/develop")
 		developSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
 		repo.CommitFile("feature.txt", "feature", "feature commit")
@@ -131,7 +131,7 @@ func TestTryBranchReview(t *testing.T) {
 	t.Run("returns false on detached HEAD", func(t *testing.T) {
 		repo := testutil.NewGitRepo(t)
 		sha := repo.CommitFile("file.txt", "content", "initial")
-		repo.DetachHead(sha)
+		repo.Run("checkout", "--detach", sha)
 		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
 		_, ok := tryBranchReview(t.Context(), repo.Path(), "")
