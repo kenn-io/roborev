@@ -2035,7 +2035,7 @@ func refineSubmoduleHead(ctx context.Context, repoPath, path string) (string, er
 }
 
 func refineSubmoduleStatus(ctx context.Context, repoPath, path string) (string, error) {
-	cmd := refineGitCmd(ctx, "-C", filepath.Join(repoPath, filepath.FromSlash(path)), "status", "--porcelain", "--untracked-files=normal")
+	cmd := refineGitCmd(ctx, "-C", filepath.Join(repoPath, filepath.FromSlash(path)), "-c", "status.showUntrackedFiles=normal", "status", "--porcelain")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf(

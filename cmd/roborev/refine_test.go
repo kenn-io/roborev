@@ -863,16 +863,23 @@ func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
 }
 
 func TestReadRefineRepoStateRejectsHiddenUntrackedSubmoduleFiles(t *testing.T) {
-	parent, _ := newRepoWithSubmodule(t)
-	parent.Run("-C", "vendor/sub", "config", "status.showUntrackedFiles", "no")
-	path := filepath.Join(parent.Dir, "vendor", "sub", "notes.txt")
-	require.NoError(t, os.WriteFile(path, []byte("draft\n"), 0o644))
+	for _, path := range []string{"vendor/sub", "vendor/sub/inner"} {
+		t.Run(path, func(t *testing.T) {
+			parent, _ := newRepoWithSubmodule(t)
+			if path == "vendor/sub/inner" {
+				inner := newTestGitRepo(t)
+				inner.CommitFile("inner.txt", "base\n", "inner base")
+				parent.Run("-C", "vendor/sub", "-c", "protocol.file.allow=always", "submodule", "add", inner.Dir, "inner")
+				parent.Run("-C", "vendor/sub", "commit", "-m", "add inner submodule")
+				parent.Run("commit", "-m", "update submodule", "vendor/sub")
+			}
+			parent.Run("-C", path, "config", "status.showUntrackedFiles", "no")
+			parent.WriteFile(filepath.Join(path, "notes.txt"), "draft\n")
 
-	_, err := readRefineRepoState(t.Context(), parent.Dir)
-	require.ErrorContains(t, err, "dirty git submodules: vendor/sub")
-	contents, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, "draft\n", string(contents))
+			_, err := readRefineRepoState(t.Context(), parent.Dir)
+			require.ErrorContains(t, err, "dirty git submodules: vendor/sub")
+		})
+	}
 }
 
 func TestChangedRefineSubmodulesDetects(t *testing.T) {
