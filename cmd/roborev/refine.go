@@ -1573,8 +1573,11 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 		// Default-branch reviews cover the first-parent range. Other
 		// reviews can share that range, so fetch the matching job by ID.
 		for _, job := range failures {
+			if job.Source != storage.JobSourceCIBranch {
+				continue
+			}
 			endpoint, ok := refinePlanReviewEndpoint(job.GitRef)
-			if job.Source != storage.JobSourceCIBranch || !ok || endpoint != sha {
+			if !ok || endpoint != sha {
 				continue
 			}
 			review, err := client.GetReviewByJobID(ctx, job.ID)
