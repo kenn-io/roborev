@@ -777,6 +777,10 @@ correct reviews exported by older releases: `source_machine_id` on any review,
 panel reviews of a single commit. Reviews already stamped with the local machine
 remain indistinguishable from local reviews.
 
+That full export also adds goal reviews, which older releases left out. Resuming
+from a saved `next_cursor` skips any goal review that completed before the
+cursor's position, because the cursor moves forward by `completed_at`.
+
 !!! warning "Review content may be sensitive"
 
     The `content` profile exports the review text in `document` and `content`.
