@@ -353,6 +353,13 @@ Examples:
 				}
 
 				if diffContent == "" && !prompt.HasDependencyMetadataFiles(dirtyFiles) {
+					included, err := git.HasReviewableDirtyChanges(root, excludes...)
+					if err != nil {
+						return fmt.Errorf("list uncommitted files left after exclusions: %w", err)
+					}
+					if !included {
+						return &prompt.NoReviewableChangesError{Ref: "the working tree", Excluded: len(dirtyFiles)}
+					}
 					return fmt.Errorf("no changes to review (diff is empty)")
 				}
 
