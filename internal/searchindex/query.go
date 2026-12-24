@@ -210,7 +210,7 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	hits AS MATERIALIZED (
 		SELECT review_fts.rowid AS rid,
 		       CASE WHEN NOT mates.identifier THEN -bm25(review_fts) END AS score,
-		       CASE WHEN NOT mates.identifier THEN snippet(review_fts, 1, char(57344), char(57345), ' … ', 32) END AS excerpt
+		       CASE WHEN NOT mates.identifier THEN snippet(review_fts, 1, '', '', ' … ', 32) END AS excerpt
 		  FROM review_fts JOIN mates ON mates.rid = review_fts.rowid
 		 WHERE review_fts MATCH ?
 	),

@@ -323,6 +323,47 @@ func TestGoalReviewRerunRejectsUnsupportedStructuredAgent(t *testing.T) {
 	assert.Equal(t, "pi", updated.Agent)
 }
 
+func completedSyncedJob(t *testing.T, db *storage.DB) int64 {
+	t.Helper()
+	repoID, err := db.GetOrCreateRepoByIdentity("https://example.com/acme/widget.git", "remote")
+	require.NoError(t, err)
+	return testutil.CreateCompletedReview(t, db, repoID, "abc123", "test", "FAIL: issues found").ID
+}
+
+func TestRerunWithoutLocalCheckoutPreservesReview(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, *storage.DB) int64
+	}{
+		{"synced repository", completedSyncedJob},
+		{"deleted directory", func(t *testing.T, db *storage.DB) int64 {
+			path := t.TempDir()
+			repo, err := db.GetOrCreateRepo(path)
+			require.NoError(t, err)
+			job := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "test", "FAIL: issues found")
+			require.NoError(t, os.Remove(path))
+			return job.ID
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			id := tc.setup(t, db)
+			before, err := db.GetReviewByJobID(id)
+			require.NoError(t, err)
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: id}))
+			assertHandlerStatus(t, w, http.StatusBadRequest)
+			assert.Contains(t, w.Body.String(), noLocalCheckout)
+			job, err := db.GetJobByID(id)
+			require.NoError(t, err)
+			assert.Equal(t, storage.JobStatusDone, job.Status)
+			review, err := db.GetReviewByJobID(id)
+			require.NoError(t, err)
+			assert.Equal(t, before.Output, review.Output)
+		})
+	}
+}
+
 func TestHandleRerunJob(t *testing.T) {
 	t.Parallel()
 	server, db, tmpDir := newTestServer(t)
@@ -1056,6 +1097,44 @@ func TestHandleAddCommentBroadcastsEvent(t *testing.T) {
 			require.FailNow(t, "timed out waiting for review.commented event")
 		}
 	})
+}
+
+func TestHandleCloseReview_ReopenDuringAutoClose(t *testing.T) {
+	server, db, dir := newTestServer(t)
+	job := createTestJob(t, db, dir, "abc123", "test")
+	_, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
+	require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
+	_, events := server.broadcaster.Subscribe("")
+	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{JobID: job.ID})
+
+	// Pause completion between the auto-close write and its broadcasts.
+	pool := server.workerPool
+	mu := &pool.attemptTransitionsMu
+	mu.RLock()
+	done := make(chan int, 1)
+	go func() { done <- serve(server, req).Code }()
+	// Wait until the handler queues for the write lock or finishes early.
+	assert.Eventually(t, func() bool {
+		if !mu.TryRLock() {
+			return true
+		}
+		mu.RUnlock()
+		return len(done) != 0
+	}, time.Second, time.Millisecond)
+	pool.broadcastReviewCompletion(job, Event{Type: "review.completed", JobID: job.ID}, true)
+	mu.RUnlock()
+
+	require.Equal(t, http.StatusOK, <-done)
+	for _, want := range []string{"review.completed", "review.closed", "review.reopened"} {
+		select {
+		case event := <-events:
+			require.Equal(t, want, event.Type)
+		case <-time.After(time.Second):
+			t.Fatalf("missing %s", want)
+		}
+	}
 }
 
 func TestHandleCloseReview_BroadcastsEvent(t *testing.T) {

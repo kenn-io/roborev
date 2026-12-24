@@ -18,7 +18,9 @@ $roborev-fix [job_id...]
 
 For an explicit request to run Codex Goal mode in the CLI, use
 `roborev fix --from-skill --agent codex --goal [job_id...]`. The CLI waits for goal
-completion before closing the affected reviews.
+completion before closing the affected reviews. If the goal completes without
+changes, they stay open with a comment containing the agent's report, unless the
+agent reports that every finding is below the minimum severity.
 
 ## Explicit invocation only
 
@@ -97,7 +99,7 @@ version selected by the version manager.
 
 Keep upgrade work within the user's authorization. Hook reminders do not
 request installation or daemon restarts. Follow repository approval rules for
-restarting an existing daemon; `roborev daemon status` may restart it automatically.
+restarting an existing daemon.
 
 ## IMPORTANT
 
@@ -184,7 +186,10 @@ with `## <job.git_ref> Analysis`, for example `## refactor Analysis`. It never h
 `"done"`, treat it as actionable and read its findings from `output`.
 
 Skip any reviews where `job.verdict` is `"P"` (passing reviews have no findings to fix).
-Skip any other job where `job.verdict` is empty or missing (the review may have errored and is not actionable).
+Skip any other job with an empty or missing `job.verdict`.
+Skip panels with `job.verdict` set to `"F"` and an empty `structured_output.findings` list, even for explicit IDs.
+Leave them open without commenting and tell the user to press `r` on the panel in `roborev tui` to rerun it.
+For legacy reviews, read findings from `structured_output.legacy.markdown` instead of skipping them.
 Skip any reviews where `closed` is `true`, unless the user explicitly provided that job ID (in which case, warn them and ask to confirm).
 
 If all discovered reviews are passed, closed, or otherwise skipped, inform the user there is nothing to fix.
@@ -291,17 +296,19 @@ passes. Then close the review. Run these as **separate commands**, and only
 run `roborev job close --from-skill` after confirming the comment succeeded:
 
 ```bash
-roborev job comment --from-skill --commenter roborev-fix --job <job_id> -m "$(cat <<'ROBOREV_COMMENT'
+IFS= read -r -d '' comment <<'ROBOREV_COMMENT' || true
 - <severity> <file>: <Fix|Decline|Invalid|Ask>: <reason>
 ROBOREV_COMMENT
-)"
+roborev job comment --from-skill --commenter roborev-fix --job <job_id> -m "$comment"
 # Only if the comment above succeeded:
 roborev job close --from-skill <job_id>
 ```
 
 **Important:** Always pass the comment text via a heredoc as shown above, never
 by interpolating dynamic text directly into a shell string. Review-derived
-content, file paths, and summaries may contain shell metacharacters.
+content, file paths, and summaries may contain shell metacharacters. Do not put
+the heredoc inside `$(...)`: the bash 3.2 that macOS ships misparses quotes,
+backticks, and parentheses there.
 
 ### 6. Commit
 

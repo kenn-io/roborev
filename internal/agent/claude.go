@@ -578,6 +578,18 @@ var claudeStripKeys = []string{
 	"CLAUDE_CODE_SUBAGENT_MODEL",
 }
 
+// expandEnvStrict is os.ExpandEnv that reports false if any referenced
+// variable is unset or empty.
+func expandEnvStrict(s string) (string, bool) {
+	ok := true
+	expanded := os.Expand(s, func(name string) string {
+		value := os.Getenv(name)
+		ok = ok && value != ""
+		return value
+	})
+	return expanded, ok
+}
+
 // buildClaudeEnv returns the env Claude should run with, given the
 // process baseEnv (cmd.Environ()), the resolved model, and an optional
 // proxy baseURL. Strips inherited Anthropic routing vars so roborev owns
@@ -608,6 +620,11 @@ func buildClaudeEnv(baseEnv []string, model, baseURL string) ([]string, error) {
 			"CLAUDE_CODE_SUBAGENT_MODEL="+model,
 		)
 	} else if apiKey := AnthropicAPIKey(); apiKey != "" {
+		apiKey, ok := expandEnvStrict(apiKey)
+		apiKey = strings.TrimSpace(apiKey)
+		if !ok || apiKey == "" {
+			return nil, errors.New("anthropic_api_key names an environment variable that is unset or empty; set it in the environment that starts roborev")
+		}
 		env = append(env, "ANTHROPIC_API_KEY="+apiKey)
 	}
 	// Tag sessions with CLAUDE_CODE_ENTRYPOINT=roborev so transcript readers

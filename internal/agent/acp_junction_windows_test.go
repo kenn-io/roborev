@@ -59,6 +59,9 @@ func TestValidateAndResolvePathRejectsJunctionOutsideRepo(t *testing.T) {
 	_, err := client.validateAndResolvePath(filepath.Join("escape", "new.txt"), true)
 	require.ErrorIs(t, err, ErrPathTraversal)
 
+	_, err = client.validateAndResolvePath(filepath.Join("escape", "missing", "new.txt"), true)
+	require.ErrorIs(t, err, ErrPathTraversal)
+
 	_, err = client.validateAndResolvePath(filepath.Join("escape", "secret.txt"), false)
 	require.ErrorIs(t, err, ErrPathTraversal)
 }

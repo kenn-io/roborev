@@ -16,7 +16,7 @@ roborev fix                                                    # Fix all open fi
 
 ## Analysis Types
 
-Seven built-in analysis types target common refactoring concerns:
+Eight built-in analysis types cover refactoring and security:
 
 | Type | Description |
 |------|-------------|
@@ -27,6 +27,7 @@ Seven built-in analysis types target common refactoring concerns:
 | `api-design` | Reviews public API surface for naming consistency, parameter ordering, and error handling patterns. |
 | `dead-code` | Finds unused exports, unreachable code paths, and stale commented-out code. |
 | `architecture` | Evaluates package organization, dependency flow, separation of concerns, and layering violations. |
+| `security` | Finds concrete security risks such as missing permission checks, injection, path traversal, and exposed secrets. |
 
 List available types with `roborev analyze --list`, or preview a prompt template
 with `roborev analyze --show-prompt <type>`. If you have shell completions
@@ -57,6 +58,9 @@ roborev analyze api-design 'pkg/api/*.go'
 # Architecture review of a directory
 roborev analyze architecture internal/storage/
 ```
+
+In a Git repository, passing a directory, a quoted glob, or `./...` skips files
+that Git ignores, unless you also name the file itself.
 
 Results appear in the TUI as jobs labeled with their analysis type (e.g.
 `test-fixtures`, `duplication`). Use `roborev job show <job_id>` or the TUI to
@@ -89,6 +93,8 @@ roborev analyze refactor --branch=feature-xyz
 roborev analyze duplication --branch=feature-xyz --per-file
 ```
 
+To use `--fix`, check out the named branch first.
+
 Note: use `--branch=name` (with `=`), not `--branch name`. The space-separated
 form treats `name` as a positional file argument.
 
@@ -106,6 +112,11 @@ to create a separate job for each file:
 roborev analyze complexity --per-file 'internal/storage/*.go'
 roborev analyze refactor --per-file --wait '*.go'
 ```
+
+With `--wait`, and without `--fix` or `--json`, roborev waits for every job. It
+exits with status 1 if any job fails, is canceled, or can't have its status or
+result read, even with `--quiet`. Findings and skipped jobs don't cause a
+nonzero exit.
 
 Per-file mode is useful when:
 
@@ -131,18 +142,20 @@ roborev fix --batch 42 43 44       # Batch specific jobs into one prompt
 roborev fix --min-severity medium  # Skip low-severity findings
 ```
 
-The agent reads the review findings, applies changes, commits, and closes the
-review. This is a one-shot fix. For an iterative loop with re-review, see
+The agent reads the review findings, applies changes, commits them, and closes
+the review, unless a review of the fix commit can't be queued. This is a
+one-shot fix. For an iterative loop with re-review, see
 [`roborev refine`](/docs/guides/auto-fixing/).
 
 To require the fix agent to verify suggestions rather than apply them blindly,
 set global [`fix_guidelines`](/docs/configuration/#fix-guidelines). The policy
 reaches direct fixes, batch fixes, fix commit retries, and `refine`, including
-refine planning. It does not change the separate `analyze --fix` workflow. When
-the fix agent intentionally leaves a finding unchanged, the job records the
-no-change outcome and the agent's explanation before it closes. A policy-aware
-batch records a neutral batch outcome and preserves the agent's fixed or skipped
-disposition for every job ID.
+refine planning. It does not change the separate `analyze --fix` workflow. If
+`roborev fix` changes nothing because the agent declined the findings, the
+review stays open with the agent's explanation. If you agree, close it with
+`roborev job close <job_id>`. A policy-aware batch that makes changes records a
+neutral batch outcome and preserves the agent's fixed or skipped disposition for
+every job ID.
 
 Use `--batch` to concatenate multiple reviews into a single prompt so the agent
 sees all findings at once. This is faster and gives the agent more context to
@@ -171,11 +184,21 @@ roborev analyze refactor --fix ./...
 roborev analyze duplication --fix --fix-agent claude-code src/
 ```
 
+If the agent leaves changes uncommitted without making any commit, roborev exits
+nonzero and leaves the analysis job open. If the agent commits only part of a
+fix, the job still closes, so check `git status` for the rest.
+
+If roborev can't queue a review of the fix commit, it prints a warning, leaves
+the analysis job open, and still exits zero.
+
 When combined with `--per-file`, files are analyzed and fixed sequentially:
 
 ```bash
 roborev analyze complexity --per-file --fix 'internal/storage/*.go'
 ```
+
+If an analysis or fix fails, roborev continues with the remaining files and
+exits nonzero, even with `--quiet`.
 
 ### Separately with `roborev fix`
 
@@ -205,7 +228,10 @@ Or batch them into a single agent prompt for faster, more coordinated fixes:
 roborev fix --batch 42 43 44
 ```
 
-When complete, the agent commits its changes and the jobs are closed.
+If the agent makes any changes, roborev closes every job in the batch, including
+jobs whose findings it skipped, unless a review of the fix commit can't be
+queued. If it changes nothing, they all stay open, unless the agent reports that
+every finding is below the minimum severity.
 
 ### Batch Analyze, Then Fix
 
@@ -282,7 +308,8 @@ roborev fix 42 | tee fix-log.json
 
 ## JSON Output
 
-Use `--json` for programmatic output, useful for agent-driven workflows:
+Use `--json` to get job IDs without waiting for results. In both combined and
+per-file mode, omit `--wait` and `--fix`:
 
 ```bash
 roborev analyze refactor --json 'cmd/*.go'
@@ -313,10 +340,10 @@ In `--per-file` mode, each job includes a `file` field:
 
 ## Large File Handling
 
-When file content exceeds the configured prompt size limit (default 200KB),
-roborev switches to **agentic mode** automatically. Instead of embedding file
-contents in the prompt, it passes file paths and lets the agent read them
-directly.
+When the prompt exceeds the size limit (default 200 KB), roborev gives the agent
+paths to the files you named. With `--branch`, it saves the prompt to a file so
+the agent reads the selected commit's code even if you have another branch
+checked out.
 
 Configure the limit in `config.toml`:
 

@@ -170,11 +170,15 @@ func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIRe
 	}
 	// A descendant-held descriptor is not an agent failure when the direct
 	// process exited successfully and all available output was consumed.
-	if errors.Is(result.WaitErr, exec.ErrWaitDelay) && cmd.ProcessState.Success() {
+	if successfulExitWithHeldPipe(cmd, result.WaitErr) {
 		result.WaitErr = nil
 	}
 
 	return result, nil
+}
+
+func successfulExitWithHeldPipe(cmd *exec.Cmd, err error) bool {
+	return errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState.Success()
 }
 
 func parsePlainTextOutput(r io.Reader, sw *syncWriter) (string, error) {
@@ -231,6 +235,10 @@ func runBufferedCLI(ctx context.Context, spec bufferedCLISpec) bufferedCLIResult
 	var ctxErr error
 	if runErr != nil {
 		ctxErr = contextProcessError(ctx, tracker, runErr, nil)
+		// A descendant can keep the output pipes open after a successful exit.
+		if ctxErr == nil && successfulExitWithHeldPipe(cmd, runErr) {
+			runErr = nil
+		}
 	}
 	return bufferedCLIResult{
 		Stdout: stdoutBuf.String(),

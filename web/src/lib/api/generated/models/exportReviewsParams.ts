@@ -33,7 +33,7 @@ export type ExportReviewsParams = {
    */
   updated_since?: string;
   /**
-   * Exact exported repo identifier filter
+   * Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address
    */
   repo?: string;
   /**

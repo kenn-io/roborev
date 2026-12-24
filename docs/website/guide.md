@@ -145,10 +145,18 @@ test-fixture checks on demand or on a schedule, and `roborev job compact`
 re-checks open findings against the current code.
 
 ```toml
+[review.subagents.bug]
+agent = "codex"
+review_type = "default"
+
 [review.subagents.security]
 agent = "claude-code"
 review_type = "security"
 reasoning = "thorough"
+
+[review.subagents.design]
+agent = "codex"
+review_type = "design"
 
 [review.panels.branch_final]
 members = ["bug", "security", "design"]

@@ -60,6 +60,7 @@ func TestAgentReferences(t *testing.T) {
 	cfg := &Config{
 		DefaultAgent:      "codex",
 		ReviewBackupAgent: "gemini",
+		ReviewAgentFast:   "codex",
 		CI: CIConfig{
 			Agents:  []string{"claude"},
 			Reviews: map[string][]string{"acp.goose": {"security"}},
@@ -73,8 +74,14 @@ func TestAgentReferences(t *testing.T) {
 	assert.ElementsMatch(t, []AgentReference{
 		{Key: "default_agent", Name: "codex"},
 		{Key: "review_backup_agent", Name: "gemini"},
+		{Key: "review_agent_fast", Name: "codex"},
 		{Key: "ci.agents[0]", Name: "claude"},
 		{Key: "ci.reviews.acp.goose", Name: "acp.goose"},
 		{Key: "review.subagents.sec.agent", Name: "pi"},
 	}, refs)
+}
+
+func TestValidateReasoningAgentReferences(t *testing.T) {
+	require.ErrorContains(t, (&RepoConfig{FixAgentFast: "codx"}).Validate(), "fix_agent_fast")
+	require.ErrorContains(t, (&Config{ReviewAgentXHigh: "codx"}).Validate(), "review_agent_xhigh")
 }

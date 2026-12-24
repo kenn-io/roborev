@@ -36,7 +36,8 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 		cmd.Printf("Waiting for review to complete...")
 	}
 
-	job, err := pollJobStatus(ctx, cmd, quiet, pollStartInterval, pollMaxInterval, func() (*storage.ReviewJob, error) {
+	// Keep review waits responsive even after a long run.
+	job, err := pollJobStatus(ctx, cmd, quiet, pollStartInterval, pollStartInterval, func() (*storage.ReviewJob, error) {
 		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.getJob(ctx, jobID) })
 		if err != nil {
 			if _, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {
@@ -50,12 +51,13 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 		return err
 	}
 
-	switch job.Status {
-	case storage.JobStatusDone:
+	if job.HasViewableOutput() {
 		if !quiet {
 			cmd.Printf(" done!\n\n")
 		}
 		return showReview(cmd, ep, jobID, quiet, all)
+	}
+	switch job.Status {
 	case storage.JobStatusFailed:
 		if !quiet {
 			cmd.Printf(" failed!\n")
@@ -75,8 +77,8 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	}
 }
 
-// pollJobStatus calls getJob until the job is done, failed, canceled or
-// skipped and returns it, backing off 1.5x from interval up to maxInterval.
+// pollJobStatus calls getJob until the job reaches a terminal state,
+// backing off 1.5x from interval up to maxInterval.
 // Unknown statuses are polled through for forward compatibility (the daemon
 // may be newer than the CLI), up to 10 in a row.
 func pollJobStatus(
@@ -91,8 +93,11 @@ func pollJobStatus(
 		if err != nil {
 			return nil, err
 		}
+		if job.HasViewableOutput() {
+			return job, nil
+		}
 		switch job.Status {
-		case storage.JobStatusDone, storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
+		case storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
 			return job, nil
 		case storage.JobStatusQueued, storage.JobStatusRunning:
 			unknownStatusCount = 0

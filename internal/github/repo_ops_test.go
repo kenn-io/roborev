@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	googlegithub "github.com/google/go-github/v93/github"
@@ -24,48 +25,49 @@ func TestListOpenPullRequests_Pagination(t *testing.T) {
 		{name: "later page fails", pageStatus: http.StatusBadGateway},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			assert := assert.New(t)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(http.MethodGet, r.Method)
-				assert.Equal("/api/v3/repos/acme/api/pulls", r.URL.Path)
-				assert.Equal("open", r.URL.Query().Get("state"))
-				assert.Equal("100", r.URL.Query().Get("per_page"))
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Query().Get("page") {
-				case "":
-					w.Header().Set("Link", fmt.Sprintf("<http://%s%s?page=2>; rel=\"next\"", r.Host, r.URL.Path))
-					var prs []map[string]int
-					for number := 101; number > 1; number-- {
-						prs = append(prs, map[string]int{"number": number})
+			synctest.Test(t, func(t *testing.T) {
+				assert := assert.New(t)
+				httpClient := handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(http.MethodGet, r.Method)
+					assert.Equal("/api/v3/repos/acme/api/pulls", r.URL.Path)
+					assert.Equal("open", r.URL.Query().Get("state"))
+					assert.Equal("100", r.URL.Query().Get("per_page"))
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Query().Get("page") {
+					case "":
+						w.Header().Set("Link", fmt.Sprintf("<http://%s%s?page=2>; rel=\"next\"", r.Host, r.URL.Path))
+						var prs []map[string]int
+						for number := 101; number > 1; number-- {
+							prs = append(prs, map[string]int{"number": number})
+						}
+						assert.NoError(json.NewEncoder(w).Encode(prs))
+					case "2":
+						w.WriteHeader(tt.pageStatus)
+						if tt.pageStatus == http.StatusOK {
+							fmt.Fprint(w, `[{"number":1}]`)
+						} else {
+							fmt.Fprint(w, `{"message":"upstream unavailable"}`)
+						}
+					default:
+						http.NotFound(w, r)
 					}
-					assert.NoError(json.NewEncoder(w).Encode(prs))
-				case "2":
-					w.WriteHeader(tt.pageStatus)
-					if tt.pageStatus == http.StatusOK {
-						fmt.Fprint(w, `[{"number":1}]`)
-					} else {
-						fmt.Fprint(w, `{"message":"upstream unavailable"}`)
-					}
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			defer server.Close()
+				})
 
-			client, err := NewClient("", WithBaseURL(server.URL+"/"))
-			require.NoError(t, err)
-			prs, err := client.ListOpenPullRequests(t.Context(), "acme/api")
-			if tt.pageStatus != http.StatusOK {
-				var responseError *googlegithub.ErrorResponse
-				require.ErrorAs(t, err, &responseError)
-				assert.Equal(http.StatusBadGateway, responseError.Response.StatusCode)
-				assert.Nil(prs, "a failed page must not return an incomplete PR list")
-				return
-			}
-			require.NoError(t, err)
-			require.Len(t, prs, 101)
-			assert.Equal(101, prs[0].Number)
-			assert.Equal(1, prs[100].Number)
+				client, err := NewClient("", WithBaseURL("https://github.example.com/"), WithHTTPClient(httpClient))
+				require.NoError(t, err)
+				prs, err := client.ListOpenPullRequests(t.Context(), "acme/api")
+				if tt.pageStatus != http.StatusOK {
+					var responseError *googlegithub.ErrorResponse
+					require.ErrorAs(t, err, &responseError)
+					assert.Equal(http.StatusBadGateway, responseError.Response.StatusCode)
+					assert.Nil(prs, "a failed page must not return an incomplete PR list")
+					return
+				}
+				require.NoError(t, err)
+				require.Len(t, prs, 101)
+				assert.Equal(101, prs[0].Number)
+				assert.Equal(1, prs[100].Number)
+			})
 		})
 	}
 }
@@ -410,7 +412,7 @@ func TestGitAuthEnvForBase_PreservesExistingGitConfig(t *testing.T) {
 	assert.Contains(t, joined, "AUTHORIZATION: basic ")
 }
 
-func TestPullRequestAuthorAssociation(t *testing.T) {
+func TestPullRequestAuthorAssociationAndMergeState(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		pr := `{"number":7,"state":"open","user":{"login":"alice"},"author_association":"MEMBER"}`
@@ -418,7 +420,7 @@ func TestPullRequestAuthorAssociation(t *testing.T) {
 		case "/api/v3/repos/acme/api/pulls":
 			fmt.Fprint(w, "["+pr+"]")
 		case "/api/v3/repos/acme/api/pulls/7":
-			fmt.Fprint(w, pr)
+			fmt.Fprint(w, `{"number":7,"state":"closed","merged":true,"base":{"sha":"before"},"author_association":"MEMBER"}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -436,4 +438,6 @@ func TestPullRequestAuthorAssociation(t *testing.T) {
 	info, err := client.GetPullRequest(t.Context(), "acme/api", 7)
 	require.NoError(t, err)
 	assert.Equal(t, "MEMBER", info.AuthorAssociation)
+	assert.True(t, info.Merged)
+	assert.Equal(t, "before", info.BaseRefOID)
 }

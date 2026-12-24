@@ -71,6 +71,7 @@ type acpClient struct {
 	output              io.Writer
 	result              *bytes.Buffer
 	resultMutex         sync.Mutex
+	refusedTool         bool
 	resultNeedNL        bool   // true when a tool call followed the last agent text
 	resultMessageID     string // message ID of the last agent text, if the agent sent one
 	liveLogNeedNL       bool   // true when the last live-log write did not end a line
@@ -272,6 +273,7 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 	// Enforce authorization at point of operation.
 	if !c.agent.mutatingOperationsAllowed() {
 		if c.agent.effectivePermissionMode() == c.agent.ReadOnlyMode {
+			c.recordToolRefusal()
 			return acp.CreateTerminalResponse{}, fmt.Errorf("terminal creation not permitted in read-only mode")
 		}
 		return acp.CreateTerminalResponse{}, fmt.Errorf("terminal creation not permitted unless auto-approve mode is explicitly enabled")

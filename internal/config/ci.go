@@ -246,6 +246,11 @@ type CIConfig struct {
 	// timeout are canceled. Default: "15m". Set to "0" to disable.
 	BatchTimeout string `toml:"batch_timeout"`
 
+	// CompleteMergedReviews allows in-flight CI panel runs and due review
+	// attempts to finish and post their review comment even after the PR
+	// merges. Closed unmerged PRs are still canceled. Default: false.
+	CompleteMergedReviews bool `toml:"complete_merged_reviews"`
+
 	// GitHub App authentication (optional — comments appear as bot instead of personal account)
 	GitHubAppConfig
 }
@@ -333,7 +338,7 @@ func ResolveCIReviewMatrix(
 			matrix = matrixFromFlatOverrides(repoCfg, globalCfg)
 		}
 	}
-	return canonicalizeMatrix(matrix)
+	return CanonicalizeMatrix(matrix)
 }
 
 // ResolveCIMatrixMemberReasoning returns the reasoning level the CI poller
@@ -368,9 +373,9 @@ func matrixFromFlatOverrides(repoCfg *RepoConfig, globalCfg *Config) []AgentRevi
 	return matrix
 }
 
-// canonicalizeMatrix canonicalizes review types (e.g. "review" -> "default")
+// CanonicalizeMatrix canonicalizes review types (e.g. "review" -> "default")
 // and removes entries that collapse to the same (agent, type) pair.
-func canonicalizeMatrix(matrix []AgentReviewType) []AgentReviewType {
+func CanonicalizeMatrix(matrix []AgentReviewType) []AgentReviewType {
 	seen := make(map[string]bool, len(matrix))
 	canonical := matrix[:0]
 	for _, m := range matrix {
@@ -964,8 +969,8 @@ func ResolveCIWorkflowAgents(
 	repoCfg *RepoConfig,
 	globalCfg *Config,
 ) []string {
-	if explicit != "" {
-		return splitTrimmedCSV(explicit)
+	if agents := splitTrimmedCSV(explicit); len(agents) > 0 {
+		return agents
 	}
 	var repoCIAgents []string
 	var repoAgent []string

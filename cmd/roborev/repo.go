@@ -19,15 +19,77 @@ import (
 )
 
 type repoIdentifier struct {
-	arg, root string
+	arg, root, pathCand string
+}
+
+// bareLocalRepoPath returns a local path candidate for a bare argument when it
+// names an existing directory that is either a git repository root itself or
+// outside any git repository. Subdirectories inside an enclosing git repository
+// return false so they cannot silently resolve to the enclosing repository.
+func bareLocalRepoPath(ctx context.Context, identifier string) (string, bool) {
+	info, err := os.Stat(identifier)
+	if err != nil || !info.IsDir() {
+		return "", false
+	}
+
+	absPath, err := filepath.Abs(identifier)
+	if err != nil {
+		return "", false
+	}
+
+	repoRoot, err := gitrepo.Root(ctx, absPath)
+	if err != nil {
+		return absPath, true
+	}
+
+	rootInfo, err := os.Stat(repoRoot)
+	if err != nil || !os.SameFile(info, rootInfo) {
+		return "", false
+	}
+
+	return repoRoot, true
+}
+
+func lookupBareRepo(ctx context.Context, api *roborevclient.Client, ref repoIdentifier) (*generated.GetRepoResponse, error) {
+	byName, nameErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
+		Query: &generated.GetRepoQuery{Identifier: ref.arg, ByPath: new(false)},
+	})
+	if nameErr != nil && !daemonNotFound(nameErr) {
+		return nil, nameErr
+	}
+
+	byPath, pathErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
+		Query: &generated.GetRepoQuery{Identifier: ref.pathCand, ByPath: new(true)},
+	})
+	if pathErr != nil && !daemonNotFound(pathErr) {
+		return nil, pathErr
+	}
+
+	switch {
+	case nameErr == nil && pathErr == nil:
+		if byName.Repo.ID == byPath.Repo.ID {
+			return byName, nil
+		}
+		return nil, fmt.Errorf(
+			"repository %q is ambiguous; matches both a name and a local repository path; use a repository path:\n  %s (name: %s)\n  %s (name: %s)",
+			ref.arg,
+			byName.Repo.RootPath, byName.Repo.Name,
+			byPath.Repo.RootPath, byPath.Repo.Name,
+		)
+	case nameErr == nil:
+		return byName, nil
+	case pathErr == nil:
+		return byPath, nil
+	default:
+		return nil, nameErr
+	}
 }
 
 func resolveRepoIdentifier(ctx context.Context, arg string) (repoIdentifier, error) {
 	id := repoIdentifier{arg: arg, root: arg}
 	if !isExplicitRepoPath(arg) {
-		if _, err := os.Stat(arg); err != nil {
-			return id, nil
-		}
+		id.pathCand, _ = bareLocalRepoPath(ctx, arg)
+		return id, nil
 	}
 	path, err := filepath.Abs(arg)
 	if err != nil {
@@ -50,11 +112,10 @@ func resolveRepoIdentifier(ctx context.Context, arg string) (repoIdentifier, err
 }
 
 func getManagedRepo(ctx context.Context, api *roborevclient.Client, id repoIdentifier) (*generated.GetRepoResponse, error) {
-	arg, root := id.arg, id.root
-	if exact, err := lookupRepo(ctx, api, arg, root); err != nil || exact != nil {
+	if exact, err := lookupRepo(ctx, api, id); err != nil || exact != nil {
 		return exact, err
 	}
-	return fetchManagedRepo(ctx, api, root)
+	return fetchManagedRepo(ctx, api, id.root)
 }
 
 func fetchManagedRepo(ctx context.Context, api *roborevclient.Client, identifier string) (*generated.GetRepoResponse, error) {
@@ -76,7 +137,11 @@ func fetchEnclosingRepo(ctx context.Context, api *roborevclient.Client, root str
 
 // lookupRepo returns nil when the caller should use the resolved identifier.
 // A retired checkout can become an ordinary subdirectory of another repository.
-func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string) (*generated.GetRepoResponse, error) {
+func lookupRepo(ctx context.Context, api *roborevclient.Client, id repoIdentifier) (*generated.GetRepoResponse, error) {
+	if id.pathCand != "" {
+		return lookupBareRepo(ctx, api, id)
+	}
+	arg, root := id.arg, id.root
 	if !filepath.IsAbs(root) {
 		return nil, nil
 	}
@@ -322,13 +387,13 @@ When to use rename vs move vs merge:
     (e.g., after renaming a directory, you'll have both old and new entries)
 
 The first argument can be either:
-  - The repository path (absolute or relative, resolves to repo root).
+  - An explicit repository path, like "./sub" or "/path/to/repo".
     If a path is stored as one repository but is now inside another tracked one,
     the command stops.
   - The current database name
 "." means the current repository's main checkout, even from a linked worktree.
 If that worktree and the main checkout have separate entries, "." stops and asks for a full path.
-Any other path inside a checkout means that checkout's root.
+Any other explicit path inside a checkout means that checkout's root.
 
 Examples:
   # Give a friendlier name to the current directory's repo
@@ -358,7 +423,7 @@ Examples:
 			}
 
 			identifier := id.root
-			stats, err := lookupRepo(cmd.Context(), api, id.arg, identifier)
+			stats, err := lookupRepo(cmd.Context(), api, id)
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -518,7 +583,7 @@ delete all associated jobs, reviews, and responses.
 The argument can be either the repository path or its display name.
 "." means the current repository's main checkout, even from a linked worktree.
 If that worktree and the main checkout have separate entries, "." stops and asks for a full path.
-Any other path inside a checkout means that checkout's root.
+Any other explicit path inside a checkout means that checkout's root.
 If a path is stored as one repository but is now inside another tracked one,
 the command stops.
 
@@ -613,7 +678,7 @@ When to use merge vs rename:
 Arguments can be either repository paths or database names.
 "." means the current repository's main checkout, even from a linked worktree.
 If that worktree and the main checkout have separate entries, "." stops and asks for a full path.
-Any other path inside a checkout means that checkout's root.
+Any other explicit path inside a checkout means that checkout's root.
 If a path is stored as one repository but is now inside another tracked one,
 the command stops.
 Use 'roborev repo list' to see all tracked repositories.

@@ -17,7 +17,9 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestFixPlanFlags(t *testing.T) {
@@ -58,7 +60,13 @@ func newPlanTestRepo(t *testing.T, files map[string]string) *TestGitRepo {
 func TestFixPlanSingleJob(t *testing.T) {
 	for _, only := range []bool{false, true} {
 		t.Run(map[bool]string{false: "implement", true: "plan-only"}[only], func(t *testing.T) {
+			home := t.TempDir()
+			globalConfig := testutil.UseIsolatedGlobalGitConfig(t, home)
 			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			excludes := filepath.Join(home, "ignore")
+			require.NoError(t, os.WriteFile(excludes, []byte("ignored.txt\n"), 0o600))
+			repo.Run("config", "--file", globalConfig, "core.excludesFile", excludes)
+			repo.WriteFile("ignored.txt", "")
 			before := repo.Run("rev-parse", "HEAD")
 			ts, state := newMockServer(t, MockServerOpts{
 				ReviewOutput: "High: cancellation not checked",
@@ -86,12 +94,12 @@ func TestFixPlanSingleJob(t *testing.T) {
 			} else {
 				require.Len(t, prompts, 2)
 				assert.Contains(t, prompts[1], "## Plan\n\nCheck cancellation before claiming work")
-				assert.EqualValues(t, 1, state.Closes())
+				assert.Zero(t, state.Closes())
 				assert.EqualValues(t, 2, state.Comments())
 			}
 			assert.Zero(t, state.Enqueues())
 			assert.Equal(t, before, repo.Run("rev-parse", "HEAD"))
-			assert.Empty(t, repo.Run("status", "--porcelain"))
+			assert.True(t, git.IsWorkingTreeClean(repo.Dir))
 		})
 	}
 }
@@ -404,7 +412,7 @@ func TestFixPlanFailureStopsImplementation(t *testing.T) {
 			cfg.DefaultMaxPromptSize = 1000
 			planning, implementation := "Analyze cancellation", "## Review Findings\n\nMissing cancellation check"
 			cmd, _ := newTestCmd(t)
-			_, err := planFix(t.Context(), cmd, repo.Dir, a, planning, implementation, []int64{7}, fixOptions{plan: true}, cfg)
+			_, err := planFix(t.Context(), cmd, repo.Dir, &fixSessionTracker{base: a}, planning, implementation, []int64{7}, fixOptions{plan: true}, cfg)
 			require.Error(t, err)
 			assert.Equal(t, 1, calls)
 			assert.Zero(t, state.Closes())

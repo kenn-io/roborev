@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -208,8 +209,9 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// may need the checkout to resolve a merge base, so it runs
 	// after the repo root is known.
 	gitRef := opts.ref
+	var repoCfgRef string
 	if gitRef == "" {
-		detected, err := detectGitRefForForge(forge, root)
+		detected, configRef, err := detectGitRefForForge(forge, root)
 		switch {
 		case errors.Is(err, errNoChangesToReview):
 			// Not a failure: the push added nothing to review, so there is
@@ -221,7 +223,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 				"--ref not provided and auto-detection "+
 					"failed: %w", err)
 		}
-		gitRef = detected
+		gitRef, repoCfgRef = detected, configRef
 	}
 	if strings.HasPrefix(gitRef, "-") {
 		return fmt.Errorf("--ref must not start with '-' (got %q)", gitRef)
@@ -251,8 +253,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	globalCfg := loadCIGlobalConfig(root).ForRepo(root)
 	// Keep prompts, agents, synthesis, and finding locations on the same commits.
 	gitRef, refErr := freezeReviewRef(ctx, root, gitRef)
-	var repoCfgRef string
-	if refErr == nil {
+	if refErr == nil && repoCfgRef == "" {
 		repoCfgRef, refErr = trustedCIRepoConfigRef(ctx, root, gitRef)
 	}
 	if refErr != nil {
@@ -288,30 +289,13 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	agent.SetAnthropicAPIKey(
 		resolveCIAnthropicAPIKey(cfgAnthropicKey))
 
-	// Resolve agents
-	agents := config.ResolveCIAgents(
-		opts.agents, repoCfg, globalCfg)
-	if len(agents) == 0 {
-		return fmt.Errorf("no agents configured " +
-			"(check --agent flag or config)")
-	}
-	if slices.Contains(agents, "kiro") {
-		return fmt.Errorf(
-			"kiro cannot run in CI reviews because CI agents do not receive GitHub publishing credentials")
-	}
-
-	// Resolve review types
-	reviewTypes := config.ResolveCIReviewTypes(
-		opts.reviewTypes, repoCfg, globalCfg)
-	if len(reviewTypes) == 0 {
-		return fmt.Errorf("no review types configured " +
-			"(check --review-types flag or config)")
-	}
-	reviewTypes, err = config.ValidateReviewTypesFromConfig(
-		reviewTypes, repoCfg, globalCfg,
-	)
+	matrix, err := ciReviewMatrix(opts, repoCfg, repoConfig.Raw, globalCfg)
 	if err != nil {
 		return err
+	}
+	if len(matrix) == 0 {
+		fmt.Println("roborev: skipped: [ci.reviews] lists no reviews")
+		return nil
 	}
 
 	// Resolve reasoning
@@ -337,15 +321,22 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// Resolve synthesis agent
 	synthAgent := config.ResolveCISynthesisAgent(
 		opts.synthesisAgent, repoCfg, globalCfg)
+	var backupAgent string
+	if globalCfg != nil {
+		backupAgent = strings.TrimSpace(globalCfg.CI.SynthesisBackupAgent)
+		if backupAgent == "kiro" {
+			backupAgent = ""
+		}
+	}
 	if synthAgent == "kiro" {
 		return fmt.Errorf(
 			"kiro cannot run in CI reviews because CI agents do not receive GitHub publishing credentials")
 	}
 
 	log.Printf(
-		"ci review: ref=%s agents=%v types=%v "+
+		"ci review: ref=%s reviews=%v "+
 			"reasoning=%s ci_min_severity=%s review_min_severity=%s",
-		gitRef, agents, reviewTypes,
+		gitRef, matrix,
 		reasoningLevel, ciMinSev, reviewMinSev)
 
 	// Run batch with review-level severity for prompt injection.
@@ -361,8 +352,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	batchCfg := review.BatchConfig{
 		RepoPath:      root,
 		GitRef:        gitRef,
-		Agents:        agents,
-		ReviewTypes:   reviewTypes,
+		Matrix:        matrix,
 		Reasoning:     opts.reasoning,
 		GlobalConfig:  globalCfg,
 		RepoConfig:    repoCfg,
@@ -386,6 +376,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	synthesis, synthErr := review.Synthesize(
 		ctx, results, review.SynthesizeOpts{
 			Agent:        synthAgent,
+			BackupAgent:  backupAgent,
 			Model:        config.ResolveCISynthesisModel(opts.synthesisModel, globalCfg),
 			Reasoning:    globalCfg.ProjectSynthesisReasoning(),
 			MinSeverity:  ciMinSev,
@@ -424,9 +415,12 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 		}
 	}
 
-	// Exit non-zero when all review jobs failed
+	// Publish the review before failing the CI job.
 	if synthErr != nil {
 		return synthErr
+	}
+	if failed, _ := review.RequiredMemberFailures(results); failed > 0 {
+		return errors.New("a required reviewer failed")
 	}
 
 	return nil
@@ -561,6 +555,53 @@ func resolveCIAnthropicAPIKey(configKey string) string {
 	return strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
 }
 
+func ciReviewMatrix(opts ciReviewOpts, repo *config.RepoConfig, raw map[string]any, global *config.Config) ([]config.AgentReviewType, error) {
+	matrix := config.ResolveCIReviewMatrix(repo, raw, cmp.Or(global, &config.Config{}))
+	agents := config.ResolveCIAgents(opts.agents, repo, global)
+	if opts.agents != "" && len(agents) == 0 {
+		return nil, fmt.Errorf("no agents configured (check --agent flag or config)")
+	}
+	if opts.reviewTypes != "" {
+		types := splitTrimmed(opts.reviewTypes)
+		if len(types) == 0 {
+			return nil, fmt.Errorf("no review types configured (check --review-types flag or config)")
+		}
+		matrix = config.ResolveCIReviewMatrix(nil, nil, &config.Config{CI: config.CIConfig{Agents: agents, ReviewTypes: types}})
+	} else if opts.agents != "" {
+		var allTypes []string
+		byAgent := make(map[string][]string)
+		for _, pair := range matrix {
+			name := agent.CanonicalName(pair.Agent)
+			byAgent[name] = append(byAgent[name], pair.ReviewType)
+			if !slices.Contains(allTypes, pair.ReviewType) {
+				allTypes = append(allTypes, pair.ReviewType)
+			}
+		}
+		matrix = nil
+		for _, name := range agents {
+			selected := byAgent[agent.CanonicalName(name)]
+			if len(selected) == 0 {
+				selected = allTypes
+			}
+			for _, rt := range selected {
+				matrix = append(matrix, config.AgentReviewType{Agent: name, ReviewType: rt})
+			}
+		}
+		matrix = config.CanonicalizeMatrix(matrix)
+	}
+	selected := make([]string, 0, len(matrix))
+	for _, pair := range matrix {
+		if pair.Agent == "kiro" {
+			return nil, fmt.Errorf("kiro cannot run in CI reviews because CI agents do not receive GitHub publishing credentials")
+		}
+		selected = append(selected, pair.ReviewType)
+	}
+	if _, err := config.ValidateReviewTypesFromConfig(selected, repo, global); err != nil {
+		return nil, err
+	}
+	return matrix, nil
+}
+
 func splitTrimmed(s string) []string {
 	parts := strings.Split(s, ",")
 	out := make([]string, 0, len(parts))
@@ -635,11 +676,12 @@ func isTruthyEnv(key string) bool {
 // detectGitRefForForge auto-detects the ref range for the active forge.
 // repoPath is the repository checkout, used when detection has to resolve a
 // merge base locally.
-func detectGitRefForForge(forge ciForge, repoPath string) (string, error) {
+func detectGitRefForForge(forge ciForge, repoPath string) (reviewRef, configRef string, err error) {
 	if forge == ciForgeGitLab {
-		return detectGitLabGitRef(repoPath)
+		ref, err := detectGitLabGitRef(repoPath)
+		return ref, "", err
 	}
-	return detectGitRef()
+	return detectGitRef(repoPath)
 }
 
 // trustedCIRepoConfigRef returns the commit whose repository configuration is
@@ -650,14 +692,7 @@ func trustedCIRepoConfigRef(ctx context.Context, repoPath, gitRef string) (strin
 	if git.IsRange(gitRef) {
 		return git.GetRangeStartCtx(ctx, repoPath, gitRef)
 	}
-	parents, err := git.GetCommitParents(repoPath, gitRef)
-	if err != nil {
-		return "", err
-	}
-	if len(parents) == 0 {
-		return git.EmptyTreeSHA, nil
-	}
-	return parents[0], nil
+	return git.CommitBaseCtx(ctx, repoPath, gitRef)
 }
 
 // postForgeComment posts the synthesized review to the active forge.
@@ -971,22 +1006,27 @@ func readPREvent() (*ghPREvent, error) {
 
 // detectGitRef attempts to auto-detect the git ref range from
 // the GitHub Actions environment.
-func detectGitRef() (string, error) {
+func detectGitRef(repoPath string) (reviewRef, configRef string, err error) {
 	event, err := readPREvent()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	base := event.PullRequest.Base.SHA
 	head := event.PullRequest.Head.SHA
 	if base == "" || head == "" {
-		return "", fmt.Errorf(
+		return "", "", fmt.Errorf(
 			"event JSON missing " +
 				"pull_request.base.sha or " +
 				"pull_request.head.sha")
 	}
 
-	return base + ".." + head, nil
+	mergeBase, err := git.GetMergeBase(repoPath, base, head)
+	if err != nil {
+		return "", "", fmt.Errorf("find merge base of %s and %s (check out full history with fetch-depth: 0): %w", base, head, err)
+	}
+	// Apply the target branch’s current policy even when the PR branched earlier.
+	return mergeBase + ".." + head, base, nil
 }
 
 // detectCIPullRequest returns the title and description of the pull or merge
@@ -1023,8 +1063,9 @@ func detectCIPullRequest(forge ciForge, opts ciReviewOpts) prompt.PullRequest {
 
 func matchesCIRepository(repoFlag, ciRepo, host, serverURL string) bool {
 	server, err := url.Parse(serverURL)
+	repoMatches := repoFlag == "" || strings.EqualFold(repoFlag, ciRepo)
 	return err == nil && server.Host != "" && ciRepo != "" &&
-		(repoFlag == "" || repoFlag == ciRepo) && strings.EqualFold(host, server.Host)
+		repoMatches && strings.EqualFold(host, server.Host)
 }
 
 // detectPRNumber attempts to auto-detect the PR number from

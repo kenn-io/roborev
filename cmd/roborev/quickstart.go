@@ -3,12 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
+	kitagenthook "go.kenn.io/kit/agenthook"
+	gitrepo "go.kenn.io/kit/git/repo"
+
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/skills"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -49,13 +56,14 @@ var quickstartCheckIDs = []string{
 }
 
 func detectState(ctx context.Context, repoRoot string, inGitRepo bool) quickstartState {
-	daemonUp := daemonReachable()
+	_, probeErr := probeDaemonWithRetry(getDaemonEndpoint(), time.Second)
+	daemonUp := probeErr == nil
 	global, _ := loadClientConfig()
 	agent := resolveQuickstartReviewAgent(repoRoot, global)
 	grokPath := agenthook.DefaultGrokHooksPath()
 
 	checks := []quickstartCheck{
-		checkDaemon(daemonUp),
+		checkDaemon(probeErr),
 		checkPostCommitHook(ctx, repoRoot, inGitRepo),
 		checkRepoRegistered(repoRoot, inGitRepo, daemonUp),
 		checkRepoConfig(repoRoot, inGitRepo, agent),
@@ -86,19 +94,27 @@ func resolveQuickstartReviewAgent(repoRoot string, global *config.Config) string
 	return config.ResolveAgentForWorkflow("", repoRoot, global, "review", reasoning)
 }
 
-func daemonReachable() bool {
-	_, err := probeDaemonWithRetry(getDaemonEndpoint(), 1*time.Second)
-	return err == nil
-}
-
-func checkDaemon(up bool) quickstartCheck {
-	if up {
+func checkDaemon(err error) quickstartCheck {
+	if err == nil {
 		return quickstartCheck{ID: "daemon_running", Status: statusOK, Details: "daemon is running"}
 	}
-	return quickstartCheck{
-		ID: "daemon_running", Status: statusMissing,
-		Details: "daemon is not reachable", FixCommand: "roborev daemon start",
+	c := quickstartCheck{ID: "daemon_running", Status: statusMissing, Details: "daemon is not reachable"}
+	if errors.Is(err, daemon.ErrDaemonAccessDenied) {
+		c.Details = "the daemon refused the key because it is missing or wrong"
+		c.FixCommand = getDaemonEndpoint().AuthKeyHint()
+	} else if daemon.IsDaemonAccessError(err) {
+		c.Details = err.Error()
+		if errors.Is(err, daemon.ErrClientConfig) {
+			c.Details += "; " + clientConfigHint()
+		}
+	} else {
+		command, advice := daemonStartAdvice()
+		c.FixCommand = command
+		if command == "" {
+			c.Details += "; " + advice
+		}
 	}
+	return c
 }
 
 func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) quickstartCheck {
@@ -107,10 +123,30 @@ func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) q
 		c.Status = statusUnknown
 		return c
 	}
-	if githook.NotInstalled(ctx, repoRoot, "post-commit") {
+	warning := githook.IgnoredHooksWarning(ctx, repoRoot)
+	if !githook.HookActive(ctx, repoRoot, "post-commit") {
 		c.Status = statusMissing
 		c.Details = "commits are not auto-reviewed"
-		c.FixCommand = "roborev install-hook"
+		if githook.NotInstalled(ctx, repoRoot, "post-commit") {
+			if githook.NonShellHook(ctx, repoRoot, "post-commit") {
+				c.Details += "; make the post-commit hook run 'roborev post-commit'"
+			} else {
+				c.FixCommand = "roborev install-hook"
+			}
+		} else if runtime.GOOS == "windows" {
+			c.Details += "; make the post-commit hook readable"
+		} else if dir, err := gitrepo.HooksPath(ctx, repoRoot); err == nil {
+			command, _ := kitagenthook.BuildCommand("chmod", "+rx", filepath.Join(dir, "post-commit"))
+			c.FixCommand = command.POSIX
+		}
+		if warning != "" {
+			c.Details += "\n" + warning
+		}
+		return c
+	}
+	if warning != "" {
+		c.Status = statusUnknown
+		c.Details = warning
 		return c
 	}
 	c.Status = statusOK

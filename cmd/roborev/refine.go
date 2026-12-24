@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
@@ -269,6 +271,9 @@ func validateRefineContext(
 	}
 
 	currentBranch = gitrepo.CurrentBranch(ctx, repoPath)
+	if !utf8.ValidString(repoPath) || !utf8.ValidString(refineMainRoot(ctx, repoPath)) || !utf8.ValidString(currentBranch) {
+		return "", "", "", "", fmt.Errorf("invalid UTF-8 in repository path or branch")
+	}
 
 	// --branch: validate the user is on the expected branch
 	if branchFlag != "" && currentBranch != branchFlag {
@@ -432,6 +437,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 	if err != nil {
 		return fmt.Errorf("cannot connect to daemon: %w", err)
 	}
+	client.BindCheckout(ctx, repoPath)
 	if runCtx.PollInterval > 0 {
 		client.SetPollInterval(runCtx.PollInterval)
 	}
@@ -469,6 +475,13 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		opts.model, repoPath, cfg, "refine", resolvedReasoning,
 	)
 	fmt.Printf("Using agent: %s\n", addressAgent.Name())
+	failover := func() agent.Agent {
+		backup := foregroundBackup(ctx, os.Stderr, resolution, addressAgent.Name())
+		if backup != nil {
+			addressAgent = backup
+		}
+		return backup
+	}
 
 	// Resolve minimum severity filter
 	minSev, err := config.ResolveRefineMinSeverity(
@@ -558,11 +571,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			// A repo that acts on its first failed review reviews every commit
 			// at once, but the commit after the setting lands can drain an
 			// older checkpoint into a range job only this lookup finds.
-			quietPeriod, quietErr := config.ResolvePostCommitQuietPeriod(repoPath)
-			if config.ResolvePostCommitReview(repoPath) == "branch" ||
-				config.ResolvePostCommitBatchSize(repoPath) >= 2 ||
-				quietErr != nil || quietPeriod > 0 ||
-				config.AgentHookActsOnFirstFailedReview(repoPath) {
+			if config.RefineNeedsRangeReview(ctx, repoPath) {
 				hookJob, err := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, headSHA)
 				if err != nil {
 					return fmt.Errorf("fetch pending post-commit range review: %w", err)
@@ -688,9 +697,15 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				} else {
 					// Check the exact range after pending jobs so we also catch
 					// a review that finished between the two lookups.
-					review, err = client.GetReviewBySHA(ctx, repoPath, rangeRef)
+					latest, err := client.FindJobForCommit(ctx, repoPath, rangeRef)
+					if err == nil && latest != nil && latest.Status == storage.JobStatusDone {
+						review, err = client.GetReviewByJobID(ctx, latest.ID)
+					}
 					if err != nil {
 						return fmt.Errorf("fetch branch review: %w", err)
+					}
+					if review != nil && review.IncompletePanel() {
+						review = nil
 					}
 					if review != nil && stall.pendingFixSHA == "" {
 						// Only a pending fix can be confirmed by a previous pass.
@@ -734,6 +749,9 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 						}
 						return fmt.Errorf("branch review failed: %w", err)
 					}
+					if review.IncompletePanel() {
+						return fmt.Errorf("branch review failed: %s", incompletePanelMessage(review.JobID))
+					}
 				}
 
 				if err := observeStall(review); err != nil {
@@ -751,6 +769,13 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			}
 		}
 
+		if currentFailedReview.IncompletePanel() {
+			fmt.Println(incompletePanelMessage(currentFailedReview.JobID))
+			skippedReviews[currentFailedReview.ID] = true
+			currentFailedReview = nil
+			stall.reset()
+			continue
+		}
 		if err := observeStall(currentFailedReview); err != nil {
 			return err
 		}
@@ -800,19 +825,9 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			return fmt.Errorf("build address prompt: %w", err)
 		}
 
-		// Record pre-agent state for safety checks
-		wasCleanBefore := git.IsWorkingTreeClean(repoPath)
-		headBefore, err := gitrepo.Resolve(ctx, repoPath, "HEAD")
+		before, err := captureRefineRepoState(ctx, repoPath)
 		if err != nil {
-			return fmt.Errorf("cannot determine HEAD: %w", err)
-		}
-		branchBefore := gitrepo.CurrentBranch(ctx, repoPath)
-		submodulesBeforeMain, err := snapshotRefineSubmodules(ctx, repoPath)
-		if err != nil {
-			return fmt.Errorf("snapshot submodule state: %w", err)
-		}
-		if dirtySubmodules := dirtyRefineSubmodules(submodulesBeforeMain); len(dirtySubmodules) > 0 {
-			return dirtyRefineSubmodulesError(dirtySubmodules)
+			return err
 		}
 
 		if opts.plan {
@@ -823,7 +838,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			planCmd := &cobra.Command{}
 			planCmd.SetContext(ctx)
 			planCmd.SetOut(os.Stdout)
-			addressPrompt, planErr = planFixAtRevision(ctx, planCmd, repoPath, headBefore, addressAgent, planningPrompt, addressPrompt, []int64{currentFailedReview.JobID}, fixOptions{quiet: opts.quiet}, cfg)
+			addressPrompt, planErr = planFixAtRevision(ctx, planCmd, repoPath, before.head, addressAgent, planningPrompt, addressPrompt, []int64{currentFailedReview.JobID}, fixOptions{quiet: opts.quiet}, cfg, failover)
 			if planErr != nil {
 				fmt.Printf("Planning error: %v\n", planErr)
 				if _, stateChanged := errors.AsType[*planningStateError](planErr); stateChanged {
@@ -841,128 +856,27 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		}
 		addressPrompt = appendRefineFixGuidelines(addressPrompt, cfg.FixGuidelines)
 
-		// Create temp worktree to isolate agent from user's working tree
-		wt, err := createRefineWorktreeAtRef(ctx, repoPath, headBefore)
+		fix, err := runRefineFix(ctx, refineFixStep{
+			repoPath: repoPath, before: before, jobID: currentFailedReview.JobID, prompt: addressPrompt,
+			agent: addressAgent, failover: failover, builder: builder, commit: commitOpts,
+			quiet: opts.quiet, liveTimer: liveTimer,
+		})
 		if err != nil {
-			return fmt.Errorf("create worktree: %w", err)
+			return err
 		}
-		worktreePath := wt.Dir
-		// NOTE: not using defer here because we're inside a loop;
-		// defer wouldn't run until runRefine returns, leaking worktrees.
-		// Instead, wt.Close() is called explicitly before every exit point.
-
-		submodulesBeforeAgent, err := snapshotRefineSubmodules(ctx, worktreePath)
-		if err != nil {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("snapshot submodule state: %w", err)
-		}
-		if dirtySubmodules := dirtyRefineSubmodules(submodulesBeforeAgent); len(dirtySubmodules) > 0 {
-			_ = wt.Close(ctx)
-			return dirtyRefineSubmodulesError(dirtySubmodules)
-		}
-
-		prepared, prepareErr := builder.Prepare(addressPrompt, prompt.SnapshotTarget{RepoPath: worktreePath, ConfigRepoPath: repoPath})
-		if prepareErr != nil {
-			_ = wt.Close(ctx)
-			return prepareErr
-		}
-		addressPrompt = prepared.Prompt
-
-		// Determine output writer
-		var agentOutput io.Writer
-		var fmtr *streamfmt.Formatter
-		if opts.quiet {
-			agentOutput = io.Discard
-		} else {
-			fmtr = streamfmt.New(
-				os.Stdout,
-				isTerminal(os.Stdout.Fd()),
-				streamfmt.DecoderForAgent(addressAgent.Name()),
-			)
-			agentOutput = fmtr
-		}
-
-		// Run agent in isolated worktree (1 hour timeout)
-		timer := newStepTimer()
-		if liveTimer {
-			timer.startLive(fmt.Sprintf("Addressing review (job %d)...", currentFailedReview.JobID))
-		}
-		fixCtx, fixCancel := withAgentCallTimeout(ctx)
-		output, agentErr := addressAgent.Review(fixCtx, worktreePath, "HEAD", addressPrompt, agentOutput)
-		fixCancel()
-		if prepared.Cleanup != nil {
-			prepared.Cleanup()
-		}
-		if fmtr != nil {
-			fmtr.Flush()
-		}
-
-		// Show elapsed time
-		if liveTimer {
-			timer.stopLive()
-		} else if opts.quiet {
-			fmt.Printf("Addressing review (job %d)... %s\n", currentFailedReview.JobID, timer.elapsed())
-		} else {
-			fmt.Printf("Agent completed %s\n", timer.elapsed())
-		}
-
-		// Safety checks on main repo (before applying any changes)
-		if wasCleanBefore && !git.IsWorkingTreeClean(repoPath) {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("working tree changed during refine - aborting to prevent data loss")
-		}
-		headAfterAgent, resolveErr := gitrepo.Resolve(ctx, repoPath, "HEAD")
-		if resolveErr != nil {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("cannot determine HEAD after agent run: %w", resolveErr)
-		}
-		branchAfterAgent := gitrepo.CurrentBranch(ctx, repoPath)
-		if headAfterAgent != headBefore || branchAfterAgent != branchBefore {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("HEAD changed during refine (was %s on %s, now %s on %s) - aborting to prevent applying patch to wrong commit",
-				gitrepo.ShortSHA(headBefore), branchBefore, gitrepo.ShortSHA(headAfterAgent), branchAfterAgent)
-		}
-
-		changedMainSubmodules, err := changedRefineSubmodules(
-			ctx, repoPath, submodulesBeforeMain,
-		)
-		if err != nil {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("check submodule changes: %w", err)
-		}
-		if len(changedMainSubmodules) > 0 {
-			_ = wt.Close(ctx)
-			return refineSubmoduleChangesError(changedMainSubmodules)
-		}
-
-		if agentErr != nil {
-			_ = wt.Close(ctx)
+		output := fix.output
+		if fix.agentErr != nil {
 			if opts.plan {
-				if saveErr := client.AddComment(ctx, currentFailedReview.JobID, "roborev-refine", fmt.Sprintf("Implementation failed: %v\n\n%s", agentErr, output)); saveErr != nil {
+				if saveErr := client.AddComment(ctx, currentFailedReview.JobID, "roborev-refine", fmt.Sprintf("Implementation failed: %v\n\n%s", fix.agentErr, output)); saveErr != nil {
 					return saveErr
 				}
 			}
-			fmt.Printf("Agent error: %v\n", agentErr)
+			fmt.Printf("Agent error: %v\n", fix.agentErr)
 			fmt.Println("Will retry in next iteration")
 			continue
 		}
-
-		changedSubmodules, err := changedRefineSubmodules(
-			ctx, worktreePath, submodulesBeforeAgent,
-		)
-		if err != nil {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("check submodule changes: %w", err)
-		}
-		if len(changedSubmodules) > 0 {
-			_ = wt.Close(ctx)
-			return refineSubmoduleChangesError(changedSubmodules)
-		}
-
-		// Check if agent made changes in worktree
-		if git.IsWorkingTreeClean(worktreePath) {
+		if fix.newCommit == "" {
 			stall.reset()
-			_ = wt.Close(ctx)
 
 			// When severity filtering is active and the agent
 			// signals all findings are below threshold, treat as
@@ -996,23 +910,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			continue
 		}
 
-		// Capture patch from worktree and apply to main repo
-		patch, err := wt.CapturePatch(ctx)
-		if err != nil {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("capture worktree patch: %w", err)
-		}
-		if err := git.ApplyPatch(ctx, repoPath, patch); err != nil {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("apply worktree patch: %w", err)
-		}
-		_ = wt.Close(ctx)
-
-		commitMsg := fmt.Sprintf("Address review findings (job %d)\n\n%s", currentFailedReview.JobID, summarizeAgentOutput(output))
-		newCommit, err := commitWithHookRetry(ctx, repoPath, commitMsg, addressAgent, opts.quiet, commitOpts)
-		if err != nil {
-			return fmt.Errorf("failed to commit changes: %w", err)
-		}
+		newCommit := fix.newCommit
 		fmt.Printf("Created commit %s\n", gitrepo.ShortSHA(newCommit))
 		reportCLIActionOutput(os.Stdout, telemetry.EventFindingFixed)
 
@@ -1020,7 +918,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		responseText := fmt.Sprintf("Created commit %s to address findings\n\n%s", gitrepo.ShortSHA(newCommit), output)
 		var skippedCommits []string
 		if opts.skipTrivialRereview {
-			if commits, ok := refineTrivialFixCommits(ctx, repoPath, headBefore, newCommit); ok {
+			if commits, ok := refineTrivialFixCommits(ctx, repoPath, before.head, newCommit); ok {
 				skippedCommits = commits
 				responseText += "\n\n" + refineSkipNote
 			}
@@ -1091,19 +989,241 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 	return fmt.Errorf("max iterations (%d) reached without all reviews passing", opts.maxIterations)
 }
 
+// refineRepoState is the user's checkout before an agent runs. A fix must not
+// change it by any way other than refine's own commit.
+type refineRepoState struct {
+	clean        bool
+	head, branch string
+	submodules   refineSubmoduleSnapshot
+}
+
+type refineFixStep struct {
+	repoPath  string
+	before    refineRepoState
+	jobID     int64
+	prompt    string
+	agent     agent.Agent
+	failover  func() agent.Agent
+	builder   *prompt.Builder
+	commit    git.CommitOptions
+	quiet     bool
+	liveTimer bool
+}
+
+// refineFixResult holds the new commit, or none when the agent changed nothing.
+// agentErr reports a failed agent; refine tries again in its next iteration.
+type refineFixResult struct {
+	newCommit, output string
+	agentErr          error
+}
+
+// Tests of the loop around a fix replace these two with cheap versions.
+var (
+	captureRefineRepoState = readRefineRepoState
+	runRefineFix           = fixInWorktree
+)
+
+func readRefineRepoState(ctx context.Context, repoPath string) (refineRepoState, error) {
+	clean := git.IsWorkingTreeClean(repoPath)
+	head, err := gitrepo.Resolve(ctx, repoPath, "HEAD")
+	if err != nil {
+		return refineRepoState{}, fmt.Errorf("cannot determine HEAD: %w", err)
+	}
+	branch := gitrepo.CurrentBranch(ctx, repoPath)
+	submodules, err := snapshotRefineSubmodules(ctx, repoPath)
+	if err != nil {
+		return refineRepoState{}, fmt.Errorf("snapshot submodule state: %w", err)
+	}
+	if dirtySubmodules := dirtyRefineSubmodules(submodules); len(dirtySubmodules) > 0 {
+		return refineRepoState{}, dirtyRefineSubmodulesError(dirtySubmodules)
+	}
+	return refineRepoState{clean: clean, head: head, branch: branch, submodules: submodules}, nil
+}
+
+// fixInWorktree runs the agent in a temporary worktree and commits its changes
+// to the user's checkout.
+func fixInWorktree(ctx context.Context, step refineFixStep) (refineFixResult, error) {
+	before, fixer := step.before, step.agent
+retryImplementation:
+	// Create temp worktree to isolate agent from user's working tree
+	wt, err := createRefineWorktreeAtRef(ctx, step.repoPath, before.head)
+	if err != nil {
+		return refineFixResult{}, fmt.Errorf("create worktree: %w", err)
+	}
+	worktreePath := wt.Dir
+	// Not deferred: a retry with the backup agent creates another worktree, so
+	// wt.Close is called before every exit point.
+
+	submodulesBeforeAgent, err := snapshotRefineSubmodules(ctx, worktreePath)
+	if err != nil {
+		_ = wt.Close(ctx)
+		return refineFixResult{}, fmt.Errorf("snapshot submodule state: %w", err)
+	}
+	if dirtySubmodules := dirtyRefineSubmodules(submodulesBeforeAgent); len(dirtySubmodules) > 0 {
+		_ = wt.Close(ctx)
+		return refineFixResult{}, dirtyRefineSubmodulesError(dirtySubmodules)
+	}
+
+	// Save exclusions before the agent can create or move branches.
+	runner := git.UserConfigRunner()
+	exclusions, _, err := runner.Run(ctx, worktreePath, nil, "rev-parse", "--not", before.head, "--all")
+	if err != nil {
+		_ = wt.Close(ctx)
+		return refineFixResult{}, fmt.Errorf("snapshot worktree refs: %w", err)
+	}
+
+	prepared, prepareErr := step.builder.Prepare(step.prompt, prompt.SnapshotTarget{RepoPath: worktreePath, ConfigRepoPath: step.repoPath})
+	if prepareErr != nil {
+		_ = wt.Close(ctx)
+		return refineFixResult{}, prepareErr
+	}
+
+	// Determine output writer
+	var agentOutput io.Writer
+	var fmtr *streamfmt.Formatter
+	if step.quiet {
+		agentOutput = io.Discard
+	} else {
+		fmtr = streamfmt.New(
+			os.Stdout,
+			isTerminal(os.Stdout.Fd()),
+			streamfmt.DecoderForAgent(fixer.Name()),
+		)
+		agentOutput = fmtr
+	}
+
+	// Run agent in isolated worktree (1 hour timeout)
+	timer := newStepTimer()
+	if step.liveTimer {
+		timer.startLive(fmt.Sprintf("Addressing review (job %d)...", step.jobID))
+	}
+	fixCtx, fixCancel := withAgentCallTimeout(ctx)
+	output, agentErr := fixer.Review(fixCtx, worktreePath, "HEAD", prepared.Prompt, agentOutput)
+	fixCancel()
+	if prepared.Cleanup != nil {
+		prepared.Cleanup()
+	}
+	if fmtr != nil {
+		fmtr.Flush()
+	}
+
+	// Show elapsed time
+	if step.liveTimer {
+		timer.stopLive()
+	} else if step.quiet {
+		fmt.Printf("Addressing review (job %d)... %s\n", step.jobID, timer.elapsed())
+	} else {
+		fmt.Printf("Agent completed %s\n", timer.elapsed())
+	}
+
+	// Safety checks on main repo (before applying any changes)
+	if before.clean && !git.IsWorkingTreeClean(step.repoPath) {
+		_ = wt.Close(ctx)
+		return refineFixResult{}, fmt.Errorf("working tree changed during refine - aborting to prevent data loss")
+	}
+	headAfterAgent, resolveErr := gitrepo.Resolve(ctx, step.repoPath, "HEAD")
+	if resolveErr != nil {
+		_ = wt.Close(ctx)
+		return refineFixResult{}, fmt.Errorf("cannot determine HEAD after agent run: %w", resolveErr)
+	}
+	branchAfterAgent := gitrepo.CurrentBranch(ctx, step.repoPath)
+	if headAfterAgent != before.head || branchAfterAgent != before.branch {
+		_ = wt.Close(ctx)
+		return refineFixResult{}, fmt.Errorf("HEAD changed during refine (was %s on %s, now %s on %s) - aborting to prevent applying patch to wrong commit",
+			gitrepo.ShortSHA(before.head), before.branch, gitrepo.ShortSHA(headAfterAgent), branchAfterAgent)
+	}
+
+	changedMainSubmodules, err := changedRefineSubmodules(
+		ctx, step.repoPath, before.submodules,
+	)
+	if err != nil {
+		_ = wt.Close(ctx)
+		return refineFixResult{}, fmt.Errorf("check submodule changes: %w", err)
+	}
+	if len(changedMainSubmodules) > 0 {
+		_ = wt.Close(ctx)
+		return refineFixResult{}, refineSubmoduleChangesError(changedMainSubmodules)
+	}
+
+	if agentErr != nil {
+		_ = wt.Close(ctx)
+		failed := fixer.Name()
+		if backup := step.failover(); backup != nil {
+			reportAgentSwitch(os.Stdout, failed, agentErr, backup.Name())
+			fixer = backup
+			goto retryImplementation
+		}
+		return refineFixResult{output: output, agentErr: agentErr}, nil
+	}
+
+	changedSubmodules, err := changedRefineSubmodules(
+		ctx, worktreePath, submodulesBeforeAgent,
+	)
+	if err != nil {
+		_ = wt.Close(ctx)
+		return refineFixResult{}, fmt.Errorf("check submodule changes: %w", err)
+	}
+	if len(changedSubmodules) > 0 {
+		_ = wt.Close(ctx)
+		return refineFixResult{}, refineSubmoduleChangesError(changedSubmodules)
+	}
+
+	// A clean checkout only counts if HEAD includes a new commit.
+	capture := !git.IsWorkingTreeClean(worktreePath)
+	if !capture {
+		commits, _, err := runner.Run(ctx, worktreePath, bytes.NewReader(exclusions), "rev-list", "-1", "HEAD", "--stdin")
+		if err != nil {
+			_ = wt.Close(ctx)
+			return refineFixResult{}, fmt.Errorf("check for new worktree commits: %w", err)
+		}
+		capture = len(commits) > 0
+	}
+	var patch string
+	if capture {
+		patch, err = wt.CapturePatch(ctx)
+	}
+	_ = wt.Close(ctx)
+	if err != nil {
+		return refineFixResult{}, fmt.Errorf("capture worktree patch: %w", err)
+	}
+	if patch == "" {
+		return refineFixResult{output: output}, nil
+	}
+
+	// Stage the patch so new ignore rules can't hide files the agent committed.
+	if _, _, err := git.UserConfigRunner().Run(ctx, step.repoPath, strings.NewReader(patch), "apply", "--index", "--binary", "-"); err != nil {
+		return refineFixResult{}, fmt.Errorf("apply worktree patch: %w", err)
+	}
+
+	commitMsg := fmt.Sprintf("Address review findings (job %d)\n\n%s", step.jobID, summarizeAgentOutput(output))
+	newCommit, err := commitWithHookRetry(ctx, step.repoPath, commitMsg, fixer, step.quiet, step.commit, step.failover)
+	if err != nil {
+		return refineFixResult{}, fmt.Errorf("failed to commit changes: %w", err)
+	}
+	return refineFixResult{newCommit: newCommit, output: output}, nil
+}
+
+func refineMainRoot(ctx context.Context, root string) string {
+	if mainRoot, err := gitrepo.MainRoot(ctx, root); err == nil {
+		return mainRoot
+	}
+	return root
+}
+
 // Refine discovers failures in the same committed history as its per-SHA
 // lookup. The daemon keeps uncommitted reviews scoped to this checkout.
 func queryRefineFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
 	// The worktree supplies the branch, but the main checkout owns its jobs.
-	if mainRoot, err := gitrepo.MainRoot(ctx, root); err == nil {
-		root = mainRoot
+	mainRoot := refineMainRoot(ctx, root)
+	if !utf8.ValidString(root) || !utf8.ValidString(mainRoot) || !utf8.ValidString(branch) {
+		return nil, fmt.Errorf("invalid UTF-8 in repository path or branch")
 	}
-	jobs, err := queryOpenJobMetadata(ctx, root, branch, generated.ListJobsQuery{SharedHistory: new(true)})
+	jobs, err := queryOpenJobMetadata(ctx, mainRoot, branch, generated.ListJobsQuery{SharedHistory: new(true), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue)})
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(jobs, func(j storage.ReviewJob) bool {
-		return j.Status != storage.JobStatusDone || j.Verdict == nil || *j.Verdict != "F" || !isFixCandidateJob(j)
+		return j.Status != storage.JobStatusDone || j.Verdict == nil || *j.Verdict != "F" || j.IncompletePanel() || !isFixCandidateJob(j)
 	}), nil
 }
 
@@ -1425,35 +1545,32 @@ func resolveAllowUnsafeAgents(flag bool, flagChanged bool, cfg *config.Config) b
 // Passing reviews are closed automatically.
 // Reviews in the skip set are ignored (used for reviews we've given up on this run).
 func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string, skip map[int64]bool) (*storage.Review, error) {
-	// Iterate oldest to newest (commits are in chronological order)
+	jobs, err := queryOpenJobMetadata(ctx, refineMainRoot(ctx, repoPath), "", generated.ListJobsQuery{SharedHistory: new(true)})
+	if err != nil {
+		return nil, err
+	}
+	byCommit := make(map[string][]int64)
+	for _, job := range slices.Backward(jobs) {
+		if daemon.IsRefineReview(job) {
+			byCommit[job.GitRef] = append(byCommit[job.GitRef], job.ID)
+		}
+	}
 	for _, sha := range commits {
-		review, err := client.GetReviewBySHA(ctx, repoPath, sha)
-		if err != nil {
-			return nil, fmt.Errorf("fetching review for %s: %w", gitrepo.ShortSHA(sha), err)
-		}
-		if review == nil {
-			continue
-		}
-
-		// Skip already closed reviews
-		if review.Closed {
-			continue
-		}
-
-		// Skip reviews we've given up on this run
-		if skip[review.ID] {
-			continue
-		}
-
-		verdict := review.Verdict()
-		if verdict == "F" {
-			return review, nil
-		}
-
-		// Close passing reviews so they don't need to be checked again
-		if verdict == "P" {
-			if err := client.MarkReviewClosed(ctx, review.JobID); err != nil {
-				return nil, fmt.Errorf("closing review (job %d): %w", review.JobID, err)
+		for _, id := range byCommit[sha] {
+			review, err := client.GetReviewByJobID(ctx, id)
+			if err != nil {
+				return nil, fmt.Errorf("fetching review for %s (job %d): %w", gitrepo.ShortSHA(sha), id, err)
+			}
+			if review == nil || review.Closed || skip[review.ID] {
+				continue
+			}
+			switch review.Verdict() {
+			case "F":
+				return review, nil
+			case "P":
+				if err := client.MarkReviewClosed(ctx, review.JobID); err != nil {
+					return nil, fmt.Errorf("closing review (job %d): %w", review.JobID, err)
+				}
 			}
 		}
 	}
@@ -1481,25 +1598,14 @@ func findPendingJobForBranch(ctx context.Context, client daemon.Client, repoPath
 }
 
 // resolvePendingReviewRef recovers a review before another branch review can
-// replace the pending fix's stall chain. The SHA lookup catches completed
-// results; the job lookup covers queued, running, and completed reviews.
+// replace the pending fix's stall chain.
 func resolvePendingReviewRef(ctx context.Context, client daemon.Client, repoPath, gitRef string) (*storage.Review, *storage.ReviewJob, error) {
-	review, err := client.GetReviewBySHA(ctx, repoPath, gitRef)
-	if err != nil {
-		return nil, nil, err
-	}
-	if review != nil {
-		return review, nil, nil
-	}
-
 	job, err := client.FindJobForCommit(ctx, repoPath, gitRef)
-	if err != nil {
+	if err != nil || job == nil {
 		return nil, nil, err
 	}
-	if job == nil || !job.IsReadableReview() {
-		return nil, nil, nil
-	}
 
+	var review *storage.Review
 	switch job.Status {
 	case storage.JobStatusQueued, storage.JobStatusRunning, storage.JobStatusDone:
 		// The review may not be stored yet even when the job is done.
@@ -1561,6 +1667,7 @@ func commitWithHookRetry(
 	fixAgent agent.Agent,
 	quiet bool,
 	commitOpts git.CommitOptions,
+	failover func() agent.Agent,
 ) (string, error) {
 	const maxAttempts = 3
 
@@ -1674,13 +1781,23 @@ func commitWithHookRetry(
 			agentOutput = os.Stdout
 		}
 
-		fixCtx, cancel := context.WithTimeout(
-			ctx, 5*time.Minute,
-		)
-		_, agentErr := fixAgent.Review(
-			fixCtx, repoPath, "HEAD", fixPrompt, agentOutput,
-		)
-		cancel()
+		repair := func() error {
+			fixCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			defer cancel()
+			_, err := fixAgent.Review(fixCtx, repoPath, "HEAD", fixPrompt, agentOutput)
+			return err
+		}
+		agentErr := repair()
+		if agentErr != nil && failover != nil {
+			if backup := failover(); backup != nil {
+				if err := verifyRepoState(ctx, repoPath, expectedHead, expectedBranch); err != nil {
+					return "", fmt.Errorf("aborting hook retry: %w", err)
+				}
+				reportAgentSwitch(agentOutput, fixAgent.Name(), agentErr, backup.Name())
+				fixAgent = backup
+				agentErr = repair()
+			}
+		}
 
 		if agentErr != nil {
 			return "", fmt.Errorf(

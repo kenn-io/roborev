@@ -502,13 +502,75 @@ func installAgent(spec agentSpec, mcp *bool, opts ...Option) (InstallResult, err
 	return result, err
 }
 
+// skillsForDir uses one rendering when agents with different instructions
+// share a directory.
+func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
+	skills, err := embeddedSkillsForAgent(spec)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return skills, nil
+	}
+	first := make(map[string][]byte)
+	policies := make(map[string][]byte)
+	disable := make(map[string]bool)
+	different := false
+	add := func(set []embeddedSkill) {
+		for _, skill := range set {
+			name := skill.DirName
+			if text, ok := first[name]; ok && !bytes.Equal(text, skill.Content) {
+				different = true
+			}
+			first[name] = skill.Content
+			if skill.OpenAIYAML != nil {
+				policies[name] = skill.OpenAIYAML
+			}
+			disable[name] = disable[name] || bytes.Contains(skill.Content, []byte("\ndisable-model-invocation: true\n"))
+		}
+	}
+	add(skills)
+	for _, other := range supportedAgents {
+		if other.agent == spec.agent {
+			continue
+		}
+		config, err := ConfigDir(other.agent)
+		if err != nil {
+			continue
+		}
+		if peer, err := os.Stat(filepath.Join(config, "skills")); err != nil || !os.SameFile(info, peer) {
+			continue
+		}
+		set, err := embeddedSkillsForAgent(other)
+		if err != nil {
+			return nil, err
+		}
+		add(set)
+	}
+	if !different {
+		return skills, nil
+	}
+	codex, _ := lookupAgent(AgentCodex)
+	shared, err := embeddedSkillsForAgent(codex)
+	if err != nil {
+		return nil, err
+	}
+	for i := range shared {
+		skill := &shared[i]
+		skill.OpenAIYAML = policies[skill.DirName]
+		skill.Content = sharedSkill(skill.DirName, skill.Content, disable[skill.DirName])
+	}
+	return shared, nil
+}
+
 func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) (InstallResult, error) {
 	result := InstallResult{Agent: spec.agent, ConfigDir: skillsDir}
 	if err := os.MkdirAll(skillsDir, 0o755); err != nil {
 		return result, fmt.Errorf("create skills dir: %w", err)
 	}
 
-	skills, err := embeddedSkillsForAgent(spec)
+	skills, err := skillsForDir(spec, skillsDir)
 	if err != nil {
 		return result, err
 	}
@@ -691,12 +753,12 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 	}
 	status.Available = true
 
-	embedded, err := embeddedSkillsForAgent(spec)
+	skillsDir := filepath.Join(configDir, "skills")
+	embedded, err := skillsForDir(spec, skillsDir)
 	if err != nil {
+		status.Err = err
 		return status
 	}
-
-	skillsDir := filepath.Join(configDir, "skills")
 	status.MCP = installedMCPMode(skillsDir)
 	for _, skill := range embedded {
 		installedPath := skillInstallPath(skillsDir, skill.DirName)

@@ -9,6 +9,8 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+const InsightsGuidelinesTruncated = "... (guidelines truncated; the rest is not shown)"
+
 // InsightsSystemPrompt is the instruction for analyzing review patterns.
 const InsightsSystemPrompt = `You are a code review insights analyst. Analyze the supplied reviews and measured finding outcomes to identify actionable patterns. Keep these five numbered sections; only section 5 may suggest a guideline change.
 
@@ -141,22 +143,16 @@ func BuildInsightsPrompt(data InsightsData) string {
 		promptBudget = MaxPromptSize
 	}
 
-	sb.WriteString(InsightsSystemPrompt)
-	sb.WriteString("\n\n")
-
-	// Current guidelines section — cap at 10% of prompt budget so
-	// oversized guidelines don't crowd out review data.
-	sb.WriteString("## Current Review Guidelines\n\n")
-	if data.Guidelines != "" {
-		guidelines := data.Guidelines
-		guidelineCap := min(promptBudget/10, 1024)
-		if len(guidelines) > guidelineCap {
-			guidelines = guidelines[:guidelineCap] + "\n... (guidelines truncated)"
-		}
-		sb.WriteString(guidelines)
-	} else {
-		sb.WriteString("(No review guidelines configured for this project)")
+	// Keep the warning before the system prompt so quoted text can't trigger it.
+	guidelines := data.Guidelines
+	if guidelineCap := promptBudget / 10; len(guidelines) > guidelineCap {
+		sb.WriteString(InsightsGuidelinesTruncated + "\n\n")
+		guidelines = truncateUTF8(guidelines, guidelineCap)
+	} else if guidelines == "" {
+		guidelines = "(No review guidelines configured for this project)"
 	}
+	sb.WriteString(InsightsSystemPrompt + "\n\n## Current Review Guidelines\n\n")
+	sb.WriteString(guidelines)
 	sb.WriteString("\n\n")
 
 	// Separate into open (unaddressed) and closed (addressed) reviews
@@ -194,8 +190,14 @@ func BuildInsightsPrompt(data InsightsData) string {
 
 	reviewSectionStart := sb.Len()
 	sb.WriteString("## Failing Reviews\n\n")
-	fmt.Fprintf(&sb, "Showing %d failing review(s) since %s.\n\n",
-		len(selected), data.Since.Format("2006-01-02"))
+	// The heading states how many excerpts fit, so it is inserted after the loop.
+	// Its budget is reserved here using the selected count. Every form the heading
+	// takes must be no longer than this reservation.
+	const headingFormat = "Showing %d failing review(s) since %s.\n\n"
+	since := data.Since.Format("2006-01-02")
+	headingStart := sb.Len()
+	fmt.Fprintf(&sb, headingFormat, len(selected), since)
+	headingEnd := sb.Len()
 
 	included, truncated := 0, 0
 	for i, r := range selected {
@@ -264,11 +266,19 @@ func BuildInsightsPrompt(data InsightsData) string {
 	}
 
 	if len(data.Reviews) > len(selected) {
-		fmt.Fprintf(&sb, "\nNote: %d additional failing reviews were omitted (showing most recent %d, prioritizing unaddressed findings).\n",
-			len(data.Reviews)-len(selected), len(selected))
+		fmt.Fprintf(&sb, "\nNote: %d additional failing reviews were omitted", len(data.Reviews)-len(selected))
+		if included > 0 {
+			fmt.Fprintf(&sb, " (showing most recent %d, prioritizing unaddressed findings)", included)
+		}
+		sb.WriteString(".\n")
 	}
 
+	heading := fmt.Sprintf(headingFormat, included, since)
+	if included == 0 && len(selected) > 0 {
+		heading = fmt.Sprintf("No review excerpts included since %s.\n\n", since)
+	}
 	body := sb.String()
+	body = body[:headingStart] + heading + body[headingEnd:]
 	extra := formatInsightsContext(data, included, truncated)
 	if extra != "" {
 		body = body[:reviewSectionStart] + extra + body[reviewSectionStart:]

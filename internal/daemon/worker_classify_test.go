@@ -65,16 +65,12 @@ func TestWorkerPoolResolveDesignFollowUpGenericDefaultAgentCanAutoDetect(t *test
 func TestProcessClassifyJob_DesignPromotionUsesThoroughDesignAgentConfig(t *testing.T) {
 	tc := newWorkerTestContext(t, 0)
 
-	const primaryAgent = "classify-design-thorough-primary"
-	agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{
-		name:    primaryAgent,
-		command: "roborev-missing-classify-design-thorough-primary",
-	})
+	const primaryAgent = "codex"
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "classify-design-auto-detect"})
 	t.Setenv("PATH", "")
 
 	require.NoError(t, os.WriteFile(filepath.Join(tc.Repo.RootPath, ".roborev.toml"), []byte(`
-design_agent_thorough = "classify-design-thorough-primary"
+design_agent_thorough = "`+primaryAgent+`"
 design_model_thorough = "classify-thorough-model"
 `), 0o644))
 
@@ -498,4 +494,44 @@ func TestClassifySkipMarkFailureMarksJobFailed(t *testing.T) {
 			assert.Equal(t, storage.JobStatusFailed, got.Status)
 		})
 	}
+}
+
+func TestProcessClassifyJobLinkedWorktree(t *testing.T) {
+	setupTestEnv(t)
+	tc := newWorkerTestContext(t, 1)
+	classifier := &fakeSchemaAgent{name: "linked-classifier"}
+	agent.RegisterForTest(t, classifier)
+	linked := filepath.Join(t.TempDir(), "linked")
+	tc.GitRepo.RunGit("worktree", "add", "--detach", linked)
+	tc.GitRepo.WriteFile(".roborev.toml", `classify_model = "main-model"`)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`
+classify_model = "linked-model"
+design_agent = "test"
+design_model = "linked-design-model"
+`), 0o644))
+	cfg := config.DefaultConfig()
+	cfg.ClassifyAgent = classifier.Name()
+	tc.reconfigurePool(cfg)
+	srv := &Server{db: tc.DB}
+	require.NoError(t, srv.enqueueClassifyJob(&storage.ReviewJob{
+		RepoID: tc.Repo.ID, GitRef: tc.GitRepo.HeadSHA(), WorktreePath: linked,
+	}))
+	job, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	classifier.classifyFn = func(context.Context) (jsontext.Value, error) {
+		running, err := tc.DB.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "linked-model", running.Model)
+		return []byte(`{"design_review":true,"reason":"new package"}`), nil
+	}
+	tc.Pool.processClassifyJob(t.Context(), testWorkerID, job)
+	after, err := tc.DB.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert := assert.New(t)
+	require.Equal(t, storage.JobStatusQueued, after.Status, "%s: %s", after.SkipReason, after.Error)
+	assert.Equal(storage.JobTypeReview, after.JobType)
+	assert.Equal("test", after.Agent)
+	assert.Equal("linked-design-model", after.Model)
+	assert.Equal(linked, after.WorktreePath)
 }

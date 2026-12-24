@@ -12,7 +12,7 @@ func TestFormatCostLine(t *testing.T) {
 	assert := assert.New(t)
 
 	assert.Equal(
-		"Approx cost: ~$1.75  (3/4 jobs reported cost)",
+		"Approx cost: ~$1.75  (3/4 jobs fully priced)",
 		formatCostLine(storage.CostAggregate{TotalUSD: 1.75, JobsWithCost: 3, JobsTotal: 4}),
 	)
 	assert.Equal(

@@ -15,7 +15,6 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"go.kenn.io/kit/atomicfile"
-	gitcmd "go.kenn.io/kit/git/cmd"
 
 	"go.kenn.io/roborev/internal/proctrack"
 )
@@ -23,7 +22,7 @@ import (
 // Package installers see only committed metadata and private writable state.
 // Their populated environments are first executed by the sandbox.
 func prepareCICheckPackages(ctx context.Context, repo, root, toolPath string, gitEnv []string, out io.Writer) (pythonBin string) {
-	files, err := gitcmd.New().Command(ctx, repo, "ls-files", "-z").Output()
+	files, err := trustedGit().Command(ctx, repo, "ls-files", "-z").Output()
 	if err != nil {
 		fmt.Fprintf(out, "CI checker package discovery failed: %v\n", err)
 		return

@@ -239,10 +239,18 @@
           <div class="guide-media">
             <figure class="term">
               <figcaption class="term-title"><span>panels and analysis</span></figcaption>
-              <pre><code><span class="out">[review.subagents.security]</span>
+              <pre><code><span class="out">[review.subagents.bug]</span>
+<span class="out">agent = "codex"</span>
+<span class="out">review_type = "default"</span>
+
+<span class="out">[review.subagents.security]</span>
 <span class="out">agent = "claude-code"</span>
 <span class="out">review_type = "security"</span>
 <span class="out">reasoning = "thorough"</span>
+
+<span class="out">[review.subagents.design]</span>
+<span class="out">agent = "codex"</span>
+<span class="out">review_type = "design"</span>
 
 <span class="out">[review.panels.branch_final]</span>
 <span class="out">members = ["bug", "security", "design"]</span>

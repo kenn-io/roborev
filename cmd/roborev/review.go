@@ -102,9 +102,6 @@ Examples:
 				defer func() { err = quietExit(cmd, err) }()
 			}
 
-			// --fast is shorthand for --reasoning fast (explicit --reasoning takes precedence)
-			reasoning = resolveReasoningWithFast(reasoning, fast, cmd.Flags().Changed("reasoning"))
-
 			// Default to current directory
 			if repoPath == "" {
 				repoPath = "."
@@ -130,6 +127,12 @@ Examples:
 				return withHint(invalidValue(fmt.Errorf("not a git repository: %w", err)), "change into a git repository, or pass --repo <path>; then run 'roborev init' for setup")
 			}
 
+			// --fast is shorthand for --reasoning fast (explicit --reasoning takes precedence)
+			reasoning = resolveReasoningWithFast(reasoning, fast, cmd.Flags().Changed("reasoning"))
+			if _, err := config.NormalizeReasoning(reasoning); err != nil {
+				return validationErr(cmd, fmt.Errorf("--reasoning: %w", err))
+			}
+
 			if reviewType == config.ReviewTypeGoal {
 				if len(args) != 0 {
 					return usageErr(cmd, fmt.Errorf("goal review takes no commit arguments"))
@@ -150,6 +153,10 @@ Examples:
 			}
 			if cmd.Flags().Changed("spec") || cmd.Flags().Changed("plan") {
 				return usageErr(cmd, fmt.Errorf("--spec and --plan require --type goal"))
+			}
+
+			if _, err := config.NormalizeMinSeverity(minSeverity); err != nil {
+				return validationErr(cmd, fmt.Errorf("--min-severity: %w", err))
 			}
 
 			// Skip during rebase to avoid reviewing every replayed commit
@@ -503,6 +510,11 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 	return start + separator + end, nil
 }
 
+func applyCodexReviewSettings(a agent.Agent, repoPath string, cfg *config.Config) agent.Agent {
+	a = agent.WithCodexSkillsDisabled(a, config.ResolveDisableCodexReviewSkills(repoPath, cfg))
+	return agent.WithCodexUserConfigIgnored(a, config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg))
+}
+
 // runLocalReview runs a review directly without the daemon
 func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
 	ctx := cmd.Context()
@@ -522,6 +534,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	}
 
 	cfg = cfg.ForRepo(repoPath)
+	agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 	repoCfg, err := config.LoadRepoConfig(repoPath)
 	if err != nil {
 		return fmt.Errorf("load repository config: %w", err)
@@ -569,20 +582,12 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 
 	// Configure agent with model and reasoning. applyModelForAgent
 	// handles backup-vs-primary model resolution.
-	reasoningLevel := agent.ParseReasoningLevel(reasoning)
-	a = a.WithReasoning(reasoningLevel)
+	a = a.WithReasoning(agent.ParseReasoningLevel(reasoning))
 	a, model = applyModelForAgent(
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		model, repoPath, cfg, workflow, reasoning,
 	)
-	a = agent.WithCodexSkillsDisabled(
-		a,
-		config.ResolveDisableCodexReviewSkills(repoPath, cfg),
-	)
-	a = agent.WithCodexUserConfigIgnored(
-		a,
-		config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg),
-	)
+	a = applyCodexReviewSettings(a, repoPath, cfg)
 
 	// Configure provider for pi agent
 	if provider != "" {

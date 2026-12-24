@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -17,6 +19,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -278,6 +281,35 @@ func TestScheduledAnalysisTrackedFilesAndDirectories(t *testing.T) {
 	})
 }
 
+// memoryCommit is a commit of small text files, for tests about when the
+// scheduler runs. A file's name is its object ID.
+type memoryCommit struct {
+	sha   string
+	files map[string]string
+}
+
+func (c memoryCommit) SHA() string { return c.sha }
+
+func (c memoryCommit) List(context.Context) ([]git.TreeBlob, error) {
+	var tree []git.TreeBlob
+	for _, name := range slices.Sorted(maps.Keys(c.files)) {
+		tree = append(tree, git.TreeBlob{Path: name, OID: name})
+	}
+	return tree, nil
+}
+
+func (c memoryCommit) Check(context.Context, []string, int) (missing, large map[string]bool, err error) {
+	return nil, nil, nil
+}
+
+func (c memoryCommit) Binary(context.Context, []string) (map[string]bool, error) { return nil, nil }
+
+func (c memoryCommit) Contents(context.Context) (blobContents, error) { return c, nil }
+
+func (c memoryCommit) Read(oid string) ([]byte, error) { return []byte(c.files[oid]), nil }
+
+func (c memoryCommit) Close() error { return nil }
+
 func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 	setup := func(t *testing.T, files ...map[string]string) (*Server, *storage.DB, *testutil.TestRepo, *storage.Repo, *analysisScheduler) {
 		t.Helper()
@@ -287,10 +319,16 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 		if len(files) > 0 {
 			sources = files[0]
 		}
-		repo.CommitFiles(sources, "add sources")
+		commit := memoryCommit{files: sources}
+		commit.sha = repo.CommitFiles(sources, "add sources")
 		registered, err := db.GetOrCreateRepo(repo.Path())
 		require.NoError(t, err)
-		return server, db, repo, registered, &analysisScheduler{server: server, lastRun: map[int64]time.Time{}}
+		return server, db, repo, registered, &analysisScheduler{
+			server: server, lastRun: map[int64]time.Time{},
+			openCommit: func(context.Context, string) (scheduledCommit, error) {
+				return commit, nil
+			},
+		}
 	}
 	t.Run("failed job waits for interval", func(t *testing.T) {
 		server, db, _, registered, watcher := setup(t, map[string]string{"a.go": "package a\n"})
@@ -303,7 +341,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, jobs, 1)
 		setJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
-		watcher = &analysisScheduler{server: server, lastRun: map[int64]time.Time{}}
+		watcher = &analysisScheduler{server: server, lastRun: map[int64]time.Time{}, openCommit: watcher.openCommit}
 		for _, elapsed := range []time.Duration{30 * time.Second, time.Minute, 5 * time.Minute} {
 			watcher.poll(t.Context(), now.Add(elapsed))
 			jobs, err = db.ListJobs("", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
@@ -365,7 +403,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 				require.NoError(t, err)
 				switch change {
 				case "unchanged":
-					watcher = &analysisScheduler{server: server, lastRun: map[int64]time.Time{}}
+					watcher = &analysisScheduler{server: server, lastRun: map[int64]time.Time{}, openCommit: watcher.openCommit}
 				case "disabled":
 					yes = false
 				case "removed type":
@@ -499,7 +537,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 					_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: jobs[0].ID}})
 					require.NoError(t, err)
 					setJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
-					watcher = &analysisScheduler{server: server, lastRun: map[int64]time.Time{}}
+					watcher = &analysisScheduler{server: server, lastRun: map[int64]time.Time{}, openCommit: watcher.openCommit}
 				}
 				setJobStatus(t, db, manual.ID, storage.JobStatusFailed)
 				watcher.poll(t.Context(), now.Add(time.Hour+30*time.Second))
@@ -555,6 +593,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 					initial = "\x00binary"
 				}
 				server, db, repo, registered, watcher := setup(t, map[string]string{"a.go": initial})
+				watcher.openCommit = nil // Git decides what is oversized or binary
 				yes, interval, budget := true, "1h", 1
 				cfg := server.configWatcher.Config()
 				cfg.Schedule = config.ScheduleConfig{Enabled: &yes, Interval: &interval, MaxFiles: &budget, Types: []string{"refactor"}}
@@ -802,7 +841,8 @@ func TestScheduledAnalysisPromptBudget(t *testing.T) {
 		"a.go": strings.Repeat("a", 3500), "a.js": "const a = '\x01';\n", "latin.go": "// caf\xe9\npackage latin\n",
 		"large.go": strings.Repeat("x", 3501), "pdf.go": "%PDF-1.4\n", "invalid.go": "\xff", "mixed.go": "\x01\xffx", "nullbyte.go": "a\x00b", "z.go": "package z\n",
 	}
-	for i := range 500 {
+	// More binary files than the default file limit: none may use a place in it.
+	for i := range config.DefaultScheduleMaxFiles + 5 {
 		files[fmt.Sprintf("binary/%04d.go", i)] = "\x00binary"
 	}
 	repo.CommitFiles(files, "add files")

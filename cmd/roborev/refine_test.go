@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,9 +37,11 @@ type mockDaemonClient struct {
 	enqueuedReviews []enqueuedReview
 
 	nextReviewID int64
+	listedJobs   []storage.ReviewJob
+	byID         map[int64]*storage.Review
 
-	markClosedErr     error
-	getReviewBySHAErr error
+	markClosedErr error
+	getReviewErr  error
 }
 
 type addedComment struct {
@@ -55,6 +58,7 @@ type enqueuedReview struct {
 
 func newMockDaemonClient() *mockDaemonClient {
 	return &mockDaemonClient{
+		byID:      make(map[int64]*storage.Review),
 		reviews:   make(map[string]*storage.Review),
 		jobs:      make(map[int64]*storage.ReviewJob),
 		responses: make(map[int64][]storage.Response),
@@ -62,8 +66,8 @@ func newMockDaemonClient() *mockDaemonClient {
 }
 
 func (m *mockDaemonClient) GetReviewBySHA(_ context.Context, _ string, sha string) (*storage.Review, error) {
-	if m.getReviewBySHAErr != nil {
-		return nil, m.getReviewBySHAErr
+	if m.getReviewErr != nil {
+		return nil, m.getReviewErr
 	}
 	review, ok := m.reviews[sha]
 	if !ok {
@@ -73,6 +77,12 @@ func (m *mockDaemonClient) GetReviewBySHA(_ context.Context, _ string, sha strin
 }
 
 func (m *mockDaemonClient) GetReviewByJobID(_ context.Context, jobID int64) (*storage.Review, error) {
+	if m.getReviewErr != nil {
+		return nil, m.getReviewErr
+	}
+	if review := m.byID[jobID]; review != nil {
+		return review, nil
+	}
 	job, ok := m.jobs[jobID]
 	if !ok {
 		return nil, nil
@@ -147,6 +157,8 @@ func (m *mockDaemonClient) WithReview(sha string, jobID int64, output string, cl
 		Output:      output,
 		Closed:      closed,
 	}
+	m.byID[jobID] = m.reviews[sha]
+	m.listedJobs = append(m.listedJobs, storage.ReviewJob{ID: jobID, GitRef: sha, JobType: storage.JobTypeReview, Status: storage.JobStatusDone})
 	return m
 }
 
@@ -278,6 +290,17 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			wantJobID: 100,
 		},
 		{
+			name: "oldest unskipped failure on the same commit",
+			setup: func(c *mockDaemonClient) {
+				c.WithReview("commit1", 100, "High: first bug", false).
+					WithReview("commit1", 200, "High: second bug", false).
+					WithReview("commit1", 300, "High: third bug", false)
+			},
+			commits:   []string{"commit1"},
+			skip:      map[int64]bool{1: true},
+			wantJobID: 200,
+		},
+		{
 			name: "skips given up reviews",
 			setup: func(c *mockDaemonClient) {
 				c.WithReview("commit1", 100, "Verdict: FAIL\n\nBug found.", false).
@@ -356,9 +379,10 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			wantErrs: []string{"closing review (job 100)"},
 		},
 		{
-			name: "get review by sha error",
+			name: "get review by job ID error",
 			setup: func(c *mockDaemonClient) {
-				c.getReviewBySHAErr = fmt.Errorf("daemon connection failed")
+				c.WithReview("commit1", 100, "No issues found.", false)
+				c.getReviewErr = fmt.Errorf("daemon connection failed")
 			},
 			commits:  []string{"commit1", "commit2"},
 			wantErrs: []string{"fetching review", "commit1"},
@@ -369,6 +393,8 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			client := newMockDaemonClient()
 			tt.setup(client)
+			slices.Reverse(client.listedJobs)
+			newMockDaemonBuilder(t).WithJobs(client.listedJobs).Build()
 
 			found, err := findFailedReviewForBranch(t.Context(), client, t.TempDir(), tt.commits, tt.skip)
 
@@ -558,10 +584,12 @@ func TestValidateRefineContext_RefusesLocalMainTrackingNonOriginUpstream(t *test
 	assert.Contains(t, err.Error(), "refusing to refine on main")
 }
 
-func TestCommitWithHookRetrySucceeds(t *testing.T) {
-	repo := testutil.InitTestRepo(t)
+func TestCommitWithHookRetryFailover(t *testing.T) {
+	for _, mode := range []string{"same branch", "changed branch"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := testutil.InitTestRepo(t)
 
-	repo.WriteNamedHook("pre-commit", `#!/bin/sh
+			repo.WriteNamedHook("pre-commit", `#!/bin/sh
 COUNT_FILE=".git/hook-count"
 COUNT=0
 if [ -f "$COUNT_FILE" ]; then
@@ -576,16 +604,42 @@ fi
 exit 0
 `)
 
-	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
 
-	testAgent := agent.NewTestAgent()
-	sha, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{})
-	require.NoError(t, err, "commitWithHookRetry should succeed: %v")
+			var failedPrompt string
+			primary := &agent.FakeAgent{ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				failedPrompt = prompt
+				if mode == "changed branch" {
+					repo.CheckoutNewBranch("other")
+				}
+				return "", fmt.Errorf("quota exceeded")
+			}}
+			var prompts []string
+			backup := &agent.FakeAgent{ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				prompts = append(prompts, prompt)
+				return "fixed", nil
+			}}
+			switches := 0
+			sha, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", primary, true, git.CommitOptions{}, func() agent.Agent {
+				switches++
+				return backup
+			})
+			if mode == "changed branch" {
+				require.ErrorContains(t, err, "aborting hook retry: HEAD was")
+				assert.Empty(t, prompts)
+				return
+			}
+			assert.Equal(t, 1, switches)
+			require.Len(t, prompts, 2)
+			assert.Equal(t, failedPrompt, prompts[0])
+			require.NoError(t, err, "commitWithHookRetry should succeed: %v")
 
-	require.NotEmpty(t, sha, "expected non-empty SHA")
+			require.NotEmpty(t, sha, "expected non-empty SHA")
 
-	commitSHA := repo.RevParse("HEAD")
-	assert.Equal(t, commitSHA, sha)
+			commitSHA := repo.RevParse("HEAD")
+			assert.Equal(t, commitSHA, sha)
+		})
+	}
 }
 
 func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
@@ -604,6 +658,7 @@ func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
 			Author:    "Fix Author <fix@example.com>",
 			CoAuthors: []string{"Pair Reviewer <pair@example.com>"},
 		},
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -798,7 +853,7 @@ func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
 		return "Changes:\n- no-op", nil
 	}}
 
-	_, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", hookFixAgent, true, git.CommitOptions{})
+	_, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", hookFixAgent, true, git.CommitOptions{}, nil)
 
 	require.Error(t, err)
 	for _, want := range wantErr {
@@ -1008,7 +1063,7 @@ func TestCommitWithHookRetryExhausted(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
 
 	testAgent := agent.NewTestAgent()
-	_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{})
+	_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{}, nil)
 	require.Error(t, err, "expected error after exhausting retries")
 	assert.Contains(t, err.Error(), "after 3 attempts")
 }
@@ -1035,7 +1090,7 @@ func TestCommitWithHookRetrySkipsNonHookError(t *testing.T) {
 			repo := testutil.InitTestRepo(t)
 			tc.setup(t, repo)
 
-			_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", agent.NewTestAgent(), true, git.CommitOptions{})
+			_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", agent.NewTestAgent(), true, git.CommitOptions{}, nil)
 
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "pre-commit hook failed")
@@ -1260,5 +1315,70 @@ func TestCoreActionRefineCommit(t *testing.T) {
 			}
 			require.Len(t, fixes(), expected)
 		})
+	}
+}
+
+func TestValidateRefineContextInvalidUTF8Branch(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	repo.CheckoutNewBranch("bad\xff")
+	_, _, _, _, err := validateRefineContext(t.Context(), repo.Root, "HEAD", "")
+	require.ErrorContains(t, err, "invalid UTF-8")
+}
+
+func TestValidateRefineContextInvalidUTF8Since(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	base := repo.HeadSHA()
+	repo.Run("tag", "bad\xff")
+	repo.CommitFile("second.txt", "second", "second commit")
+	_, _, _, mergeBase, err := validateRefineContext(t.Context(), repo.Root, "bad\xff", "")
+	require.NoError(t, err)
+	assert.Equal(t, base, mergeBase)
+}
+
+func TestRefineInvalidUTF8MainRoot(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	root := filepath.Join(t.TempDir(), "bad\xff")
+	require.NoError(t, os.Rename(repo.Root, root))
+	repo.Root = root
+	worktree := chdirToLinkedWorktree(t, repo)
+	repo.Run("-C", worktree, "commit", "--allow-empty", "-m", "feature")
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	for _, args := range [][]string{{}, {"--plan-only", "--all-branches"}, {"--list"}} {
+		cmd := refineCmd()
+		cmd.SetArgs(args)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
+	}
+}
+
+func TestRefineInvalidUTF8WorktreeRoot(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	root := filepath.Join(t.TempDir(), "bad\xff")
+	repo.Run("worktree", "add", root, "-b", "wt")
+	chdir(t, root)
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	for _, args := range [][]string{{"--all-branches"}, {"--list"}} {
+		cmd := refineCmd()
+		cmd.SetArgs(args)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
 	}
 }

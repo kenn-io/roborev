@@ -323,46 +323,25 @@ type BranchListResult struct {
 
 // ListBranchesWithCounts returns all branches with their job counts
 // If repoPaths is non-empty, filters to jobs in those repos only
-func (db *DB) ListBranchesWithCounts(repoPaths []string) (*BranchListResult, error) {
-	var rows *sql.Rows
-	var err error
-
-	if len(repoPaths) == 0 {
-		// No repo filter - count branches across all repos
-		rows, err = db.Query(`
-			SELECT COALESCE(NULLIF(branch, ''), '(none)') as branch_name, COUNT(*) as job_count
-			FROM review_jobs
-			GROUP BY branch_name
-			ORDER BY job_count DESC, branch_name
-		`)
-	} else if len(repoPaths) == 1 {
-		// Single repo filter
-		rows, err = db.Query(`
-			SELECT COALESCE(NULLIF(rj.branch, ''), '(none)') as branch_name, COUNT(*) as job_count
-			FROM review_jobs rj
-			INNER JOIN repos r ON rj.repo_id = r.id
-			WHERE r.root_path = ?
-			GROUP BY branch_name
-			ORDER BY job_count DESC, branch_name
-		`, repoPaths[0])
-	} else {
-		// Multiple repo paths - build IN clause with placeholders
+func (db *DB) ListBranchesWithCounts(ctx context.Context, repoPaths []string, history *CheckoutHistory) (*BranchListResult, error) {
+	scope := ""
+	var args []any
+	if history != nil {
+		clause, values := history.filter()
+		scope, args = " WHERE "+clause, values
+	} else if len(repoPaths) > 0 {
 		placeholders := make([]string, len(repoPaths))
-		args := make([]any, len(repoPaths))
-		for i, p := range repoPaths {
+		for i, path := range repoPaths {
 			placeholders[i] = "?"
-			args[i] = p
+			args = append(args, path)
 		}
-		query := fmt.Sprintf(`
-			SELECT COALESCE(NULLIF(rj.branch, ''), '(none)') as branch_name, COUNT(*) as job_count
-			FROM review_jobs rj
-			INNER JOIN repos r ON rj.repo_id = r.id
-			WHERE r.root_path IN (%s)
-			GROUP BY branch_name
-			ORDER BY job_count DESC, branch_name
-		`, strings.Join(placeholders, ","))
-		rows, err = db.Query(query, args...)
+		scope = " JOIN repos r ON j.repo_id = r.id WHERE r.root_path IN (" + strings.Join(placeholders, ",") + ")"
 	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT COALESCE(NULLIF(j.branch, ''), '(none)') as branch_name, COUNT(*) as job_count
+		FROM review_jobs j`+scope+`
+		GROUP BY branch_name
+		ORDER BY job_count DESC, branch_name`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +361,7 @@ func (db *DB) ListBranchesWithCounts(repoPaths []string) (*BranchListResult, err
 	}
 
 	// Count actual NULL branches (not empty string or "(none)" sentinel)
-	if err := db.QueryRow("SELECT COUNT(*) FROM review_jobs WHERE branch IS NULL").Scan(&result.NullsRemaining); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM review_jobs WHERE branch IS NULL").Scan(&result.NullsRemaining); err != nil {
 		return nil, err
 	}
 

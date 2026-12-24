@@ -91,7 +91,7 @@ func postCommitCmd() *cobra.Command {
 			// replays commits. Pre-push flushes carry an explicit branch and
 			// pushed SHA that a rebase in this worktree cannot corrupt, and
 			// skipping them would push pending commits unreviewed.
-			if flushBranch == "" && git.IsRebaseInProgress(root) {
+			if flushBranch == "" && git.IsRebaseInProgress(root) && !git.IsApplyingPatches(root) {
 				hookLog(root, "skip", "rebase in progress")
 				return nil
 			}
@@ -281,12 +281,15 @@ func postCommitCmd() *cobra.Command {
 			// A retry of a failed branch review drains the recorded range
 			// through tryBranchReviewForRef, so it keeps the branch scope.
 			singleCommit := !batch.Enabled
-			reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+			reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 				RepoPath: root,
 				GitRef:   gitRef,
 				Branch:   branchName,
 				Source:   "post_commit",
 			})
+			if err != nil {
+				return failed(err.Error(), err.Error(), singleCommit)
+			}
 
 			// Resolve the hook timeout from config (per-repo > global >
 			// platform default). ResolveHookTimeout is strictly filesystem-only
@@ -489,9 +492,9 @@ func hookLog(repo, outcome, message string) {
 		Message string `json:"message"`
 	}{
 		TS:      time.Now().Format(time.RFC3339),
-		Repo:    repo,
+		Repo:    strings.ToValidUTF8(repo, "\uFFFD"),
 		Outcome: outcome,
-		Message: message,
+		Message: strings.ToValidUTF8(message, "\uFFFD"),
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
@@ -526,7 +529,7 @@ func schedulePostCommitBatch(ctx context.Context, root string, batch postCommitB
 	}
 	body, err := json.Marshal(daemon.PostCommitScheduleRequest{RepoPath: root, Branch: batch.Branch, Head: batch.Head})
 	if err != nil {
-		return err
+		return fmt.Errorf("encode schedule request: %w", err)
 	}
 	global, _ := config.LoadGlobal()
 	ep := getDaemonEndpoint()

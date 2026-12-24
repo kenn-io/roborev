@@ -200,6 +200,17 @@ func TestListCommand(t *testing.T) {
 			wantQuery: []string{"analysis_type=refactor", "analysis_file=pkg%2Fa.go"},
 		},
 		{
+			name: "absolute file with repo subdirectory",
+			repoSetup: func(t *testing.T) repoSetupResult {
+				repo := newTestGitRepo(t)
+				dir := filepath.Join(repo.Dir, "pkg")
+				require.NoError(t, os.Mkdir(dir, 0o755))
+				return repoSetupResult{workingDir: t.TempDir(), repo: repo, extraArgs: []string{"--repo", dir, "--file", filepath.Join(dir, "rule.go")}}
+			},
+			handler:   jobsHandler([]storage.ReviewJob{}, false),
+			wantQuery: []string{"analysis_file=pkg%2Frule.go"},
+		},
+		{
 			name: "files column appears for recorded metadata",
 			args: []string{"--all-branches"},
 			handler: jobsHandler([]storage.ReviewJob{
@@ -549,7 +560,7 @@ func TestOutsideRepoHintListsCompletedFixJobs(t *testing.T) {
 		out, err := runWithOutput(t, outside, func(cmd *cobra.Command) error {
 			cmd.SetErr(&stderr)
 			if mode == "fix" {
-				return runFixList(cmd, "", true, false, false)
+				return runFixList(cmd, "", true, false, false, false)
 			}
 			return runCompact(cmd, compactOptions{allBranches: true})
 		})

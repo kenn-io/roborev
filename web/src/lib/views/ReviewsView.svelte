@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import {
     EmptyState,
     IconButton,
@@ -54,6 +54,50 @@
     }
   });
 
+  // Keeps Enter on the highlighted row, not the row last clicked, and scrolls
+  // it into view.
+  async function focusHighlightedRow(): Promise<void> {
+    await tick();
+    document.querySelector<HTMLElement>(".job-row.highlighted")?.focus();
+  }
+
+  // A reload that moves the focused row, as after `r`, drops its focus, and so
+  // does collapsing the panel around a focused member. Focus follows the
+  // highlight only from a row that already has it, so neither takes focus. This
+  // watches the rows because the daemon's event can reload them after the rerun
+  // call returns.
+  $effect.pre(() => {
+    stores.roborevJobs?.getVisibleJobs();
+    if (document.activeElement?.matches(".job-row.highlighted"))
+      void focusHighlightedRow();
+  });
+
+  // Keys that move through or act on the queue. While a filter or repository
+  // dropdown is open they work only on a queue row: a click in the menu can
+  // leave focus anywhere else.
+  const queueKeys = [
+    "j",
+    "k",
+    "ArrowLeft",
+    "ArrowRight",
+    "Enter",
+    "h",
+    "x",
+    "r",
+  ];
+  const openMenu = ".kit-filter-dropdown__panel, .repo-picker .dropdown";
+
+  // The job `x` and `r` act on: the open review, else the highlighted row.
+  function actionTarget() {
+    const jobsStore = stores.roborevJobs;
+    const id =
+      jobsStore?.getSelectedJobId() ?? jobsStore?.getHighlightedJobId();
+    const job = getSelectedJob(stores, id);
+    return jobsStore && id !== undefined && job
+      ? { jobsStore, id, job }
+      : undefined;
+  }
+
   function handleKeydown(e: KeyboardEvent): void {
     if (!(e.target instanceof HTMLElement)) return;
     const tag = e.target.tagName;
@@ -74,16 +118,25 @@
     // Settings stays mounted under a hidden container after browser Back.
     if (document.querySelector('[aria-modal="true"]:not([hidden] *)')) return;
 
+    if (
+      queueKeys.includes(e.key) &&
+      !e.target.matches(".job-row") &&
+      document.querySelector(openMenu)
+    )
+      return;
+
     const drawerOpen = stores.roborevJobs?.getSelectedJobId() !== undefined;
 
     switch (e.key) {
       case "j":
         e.preventDefault();
         stores.roborevJobs?.highlightNextJob();
+        void focusHighlightedRow();
         break;
       case "k":
         e.preventDefault();
         stores.roborevJobs?.highlightPrevJob();
+        void focusHighlightedRow();
         break;
       case "ArrowRight":
       case "ArrowLeft": {
@@ -130,34 +183,23 @@
         }
         break;
       case "x": {
-        const jobsStore = stores.roborevJobs;
-        const xId = jobsStore?.getSelectedJobId();
-        const selected = getSelectedJob(stores, xId);
-        if (
-          jobsStore &&
-          xId !== undefined &&
-          selected &&
-          canCancelJob(selected, stores.getCapabilities())
-        ) {
+        const target = actionTarget();
+        if (target && canCancelJob(target.job, stores.getCapabilities())) {
           e.preventDefault();
-          jobsStore.cancelJob(xId);
+          target.jobsStore.cancelJob(target.id);
         }
         break;
       }
       case "r": {
-        const jobsStore = stores.roborevJobs;
-        const rId = jobsStore?.getSelectedJobId();
-        const selected = getSelectedJob(stores, rId);
+        const target = actionTarget();
         if (
-          jobsStore &&
-          rId !== undefined &&
-          selected &&
+          target &&
           stores.getCapabilities().rerunJob &&
-          canRerunJob(selected) &&
-          !jobsStore.isRerunning(rId)
+          canRerunJob(target.job) &&
+          !target.jobsStore.isRerunning(target.id)
         ) {
           e.preventDefault();
-          jobsStore.rerunJob(rId);
+          target.jobsStore.rerunJob(target.id);
         }
         break;
       }

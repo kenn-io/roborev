@@ -135,6 +135,13 @@ func TestReviewContextCountFromRepoFile(t *testing.T) {
 	}
 }
 
+func TestWriteGlobalFileValidationPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	err := writeGlobalFile(path, []byte("default_agent = ["), true)
+	require.ErrorContains(t, err, path)
+	assert.NotContains(t, err.Error(), ".roborev-config-")
+}
+
 func TestSaveAndLoadGlobal(t *testing.T) {
 	testenv.SetDataDir(t)
 
@@ -242,12 +249,13 @@ func TestLoadGlobalConfigWithFixGuidelines(t *testing.T) {
 // Both repository loaders reject settings that only apply globally.
 func TestRepoConfigLoadersRejectGlobalOnlyFixGuidelines(t *testing.T) {
 	for key, contents := range map[string]string{
-		"fix_guidelines":     `fix_guidelines = "Repo policy"`,
-		"ci.check_log_dir":   "[ci]\ncheck_log_dir = \"/logs\"\n",
-		"ci.check_model":     "[ci]\ncheck_model = \"high\"\n",
-		"ci.label_model":     "[ci]\nlabel_model = \"high\"\n",
-		"ci.check_reasoning": "[ci]\ncheck_reasoning = \"high\"\n",
-		"ci.label_reasoning": "[ci]\nlabel_reasoning = \"high\"\n",
+		"fix_guidelines":             `fix_guidelines = "Repo policy"`,
+		"ci.check_log_dir":           "[ci]\ncheck_log_dir = \"/logs\"\n",
+		"ci.check_model":             "[ci]\ncheck_model = \"high\"\n",
+		"ci.label_model":             "[ci]\nlabel_model = \"high\"\n",
+		"ci.check_reasoning":         "[ci]\ncheck_reasoning = \"high\"\n",
+		"ci.label_reasoning":         "[ci]\nlabel_reasoning = \"high\"\n",
+		"ci.complete_merged_reviews": "[ci]\ncomplete_merged_reviews = true\n",
 	} {
 		t.Run(key, func(t *testing.T) {
 			dir := newCommittedRepo(t, ".roborev.toml", contents)
@@ -406,7 +414,7 @@ func TestSaveRepoConfigWorktreePreservesInheritedExplicitFixCommitClears(t *test
 	require.NoError(t, err)
 	require.NotNil(t, repoCfg)
 	repoCfg.DisplayName = "worktree"
-	err = SaveRepoConfigToWithExplicitKeys(filepath.Join(wt, ".roborev.toml"), repoCfg, "display_name")
+	err = SaveRepoConfigTo(filepath.Join(wt, ".roborev.toml"), repoCfg)
 	require.NoError(t, err)
 
 	rawLocal, err := LoadRawTOML(filepath.Join(wt, ".roborev.toml"))
@@ -2630,9 +2638,9 @@ func TestLoadRepoConfigFromRef(t *testing.T) {
 		assert.True(t, IsConfigParseError(err))
 	})
 
-	t.Run("returns nil for nonexistent ref", func(t *testing.T) {
+	t.Run("returns an error for nonexistent ref", func(t *testing.T) {
 		cfg, err := LoadRepoConfigFromRef(dir, "0000000000000000000000000000000000000000")
-		require.NoError(t, err)
+		require.Error(t, err)
 		assert.Nil(t, cfg)
 	})
 
@@ -4032,4 +4040,15 @@ func TestLoadGlobalPreservesClientSettingsWithInvalidDaemonConfig(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestLoadRepoConfigAllowsUnknownReviewModeAndHook(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`post_commit_review = "brnach"
+[[hooks]]
+type = "webhok"`), 0o600))
+	cfg, err := LoadRepoConfig(dir)
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	assert.Equal(t, "brnach", cfg.PostCommitReview)
 }

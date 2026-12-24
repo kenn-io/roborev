@@ -187,6 +187,33 @@ func TestSynthesize_Formatting(t *testing.T) {
 			},
 		},
 		{
+			name: "OutageAndQuota",
+			results: []ReviewResult{
+				{Agent: "codex", Status: ResultFailed, Error: OutageErrorPrefix + "overloaded"},
+				{Agent: "gemini", Status: ResultFailed, Error: QuotaErrorPrefix + "exhausted"},
+			},
+			expectedTexts: []string{
+				"Review Skipped",
+			},
+		},
+		{
+			name: "SkippedAndOutage",
+			results: []ReviewResult{
+				{ReviewType: "review", Status: ResultSkipped, Skipped: true, SkipReason: "all files excluded"},
+				{ReviewType: "security", Status: ResultFailed, Error: OutageErrorPrefix + "overloaded"},
+			},
+			expectedTexts: []string{"Review Skipped", "skipped (provider unavailable)"},
+		},
+		{
+			name: "SkippedAndFailure",
+			results: []ReviewResult{
+				{ReviewType: "review", Status: ResultSkipped, Skipped: true},
+				{ReviewType: "security", Status: ResultFailed, Error: "agent crashed"},
+			},
+			expectedErr:   ErrAllFailed,
+			expectedTexts: []string{"Review Failed"},
+		},
+		{
 			name: "PlaceholderAndFailure",
 			results: []ReviewResult{
 				{
@@ -658,4 +685,70 @@ func TestSynthesizedCommentKeepsFoldClosedAtTransportLimit(t *testing.T) {
 	assert.LessOrEqual(t, len(CommentMarker)+1+len(result.GitHubComment), MaxCommentLen)
 	assert.NotContains(t, result.GitHubComment, "<details>")
 	assert.Contains(t, result.GitHubComment, "Synthesized from 2 reviews")
+}
+
+func TestSynthesizeFailedReviewerPreservesSummary(t *testing.T) {
+	doc := StructuredReview{Summary: "The parser now accepts quoted paths.", Verdict: "pass"}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	a := &structuredBatchAgent{name: "summary-synthesis", result: raw}
+	agent.RegisterForTest(t, a)
+	results := []ReviewResult{{Status: ResultDone, Structured: &doc}, {Status: ResultFailed}}
+	result, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: a.Name()})
+	require.NoError(t, err)
+	assert.Contains(t, result.Output, "## Summary\n\n"+doc.Summary)
+	assert.NotContains(t, result.Output, "No issues found.")
+}
+
+func TestSynthesizeIncompleteReviewers(t *testing.T) {
+	doc := StructuredReview{Summary: "No issues found.", Verdict: "pass"}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	a := &structuredBatchAgent{name: "partial-synthesis", result: raw}
+	agent.RegisterForTest(t, a)
+	for _, tc := range []struct {
+		name    string
+		member  ReviewResult
+		status  string
+		blocked bool
+	}{
+		{"required", ReviewResult{Status: ResultFailed}, "failed", true},
+		{"optional", ReviewResult{Status: ResultFailed, AllowFailure: true}, "failed, allowed to fail", false},
+		{"quota", ReviewResult{Status: ResultFailed, Error: QuotaErrorPrefix + "exhausted"}, "skipped (quota)", false},
+		{"skipped", ReviewResult{Status: ResultSkipped, Skipped: true}, "skipped", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.member.Agent = "codex"
+			tc.member.ReviewType = "security"
+			results := []ReviewResult{{Agent: "codex", Status: ResultDone, Structured: &doc}, tc.member}
+			result, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: a.Name()})
+			require.NoError(t, err)
+			for _, output := range []string{result.Output, result.GitHubComment} {
+				assert.Contains(t, output, "codex (security) "+tc.status)
+				assert.Contains(t, output, "*Synthesized from 1 review*")
+				assert.Equal(t, tc.blocked, strings.Contains(output, "this review does not pass"))
+				assert.Equal(t, tc.blocked, strings.Contains(output, failedReviewerVerdict))
+				if tc.blocked {
+					assert.NotContains(t, output, "No issues found")
+				}
+			}
+		})
+	}
+}
+
+func TestSynthesizeBackup(t *testing.T) {
+	primary := &mockAgent{name: "primary-synth", err: errors.New("offline")}
+	backup := &mockAgent{name: "backup-synth", output: validSynthesisJSON}
+	agent.RegisterForTest(t, primary)
+	agent.RegisterForTest(t, backup)
+	results := []ReviewResult{{Status: ResultDone, Output: "Finding A"}, {Status: ResultDone, Output: "Finding B"}}
+	opts := SynthesizeOpts{Agent: primary.name, Model: "primary-only", BackupAgent: backup.name}
+	got, err := Synthesize(t.Context(), results, opts)
+	require.NoError(t, err)
+	assert.Contains(t, got.Output, "synthesized output")
+	backup.err = errors.New("backup offline")
+	got, err = Synthesize(t.Context(), results, opts)
+	require.NoError(t, err)
+	assert.Contains(t, got.GitHubComment, "Synthesis unavailable")
+	assert.Contains(t, got.Output, "Finding A")
 }

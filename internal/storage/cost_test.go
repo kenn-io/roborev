@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"testing"
@@ -29,6 +30,7 @@ func TestCostAggregateReadsCostIndex(t *testing.T) {
 		opts CostOptions
 	}{
 		{"all", CostOptions{}},
+		{"shared history", CostOptions{History: &CheckoutHistory{CheckoutID: 1, RepoIDs: []int64{1, 2}}}},
 		{"repo", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}}},
 		{"repo branch", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}, Branch: "main"}},
 		{"repo empty branch", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}, BranchEmpty: true}},
@@ -339,6 +341,11 @@ func TestGetCostAggregateRerunClearsStaleCost(t *testing.T) {
 	assert.Equal(0, after.JobsWithCost, "stale cost cleared on rerun")
 	assert.InDelta(0.0, after.TotalUSD, 0.0001)
 	assert.False(after.Complete)
+
+	seedCost(t, db, job.ID, `{"cost_usd":0.25,"has_cost":true}`)
+	priced, err := db.GetCostAggregate(opts)
+	require.NoError(t, err)
+	assert.Equal(CostAggregate{JobsTotal: 1, TotalUSD: 0.25}, priced)
 }
 
 // TestSaveJobTokenUsageIgnoresStaleSession guards the late-write race: a
@@ -484,4 +491,91 @@ func TestGetCostAggregateCountsPulledUnpricedJob(t *testing.T) {
 	assert.Equal(0, got.JobsWithCost, "row ran an agent but reported no cost")
 	assert.InDelta(0.0, got.TotalUSD, 0.0001)
 	assert.False(got.Complete, "coverage is incomplete with an unpriced eligible row")
+}
+
+func TestCostAggregateDroppedAttempt(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	partial := CostAggregate{JobsTotal: 1, TotalUSD: 0.25}
+	full := CostAggregate{JobsTotal: 1, JobsWithCost: 1, TotalUSD: 0.25, Complete: true}
+	pending := CostAggregate{JobsTotal: 1}
+	for _, tc := range []struct {
+		name string
+		want CostAggregate
+	}{
+		{"repeated retry", partial},
+		{"usage only", partial},
+		{"failover", partial},
+		{"update", partial},
+		{"restart", partial},
+		{"classifier", partial},
+		{"before invocation", full},
+		{"failed before invocation", pending},
+		{"queued", pending},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := createRepo(t, db, "/tmp/dropped-attempt/"+tc.name)
+			// Claims and restart recovery span repositories, so leave no jobs behind.
+			t.Cleanup(func() {
+				_, err := db.ExecContext(context.WithoutCancel(t.Context()), "DELETE FROM review_jobs WHERE repo_id = ?", repo.ID)
+				require.NoError(t, err)
+			})
+			var id int64
+			var err error
+			if tc.name == "classifier" {
+				id = seedRunningClassify(t, db, repo.RootPath, "retry-sha", "worker")
+				require.NoError(t, db.MarkClassifyAgentInvoked(id, "worker", "test", "", "test"))
+			} else {
+				_, _, job := createJobChain(t, db, repo.RootPath, "retry-sha")
+				id = job.ID
+				_, err = db.ClaimJob("worker")
+				require.NoError(t, err)
+				if tc.name != "before invocation" {
+					seedCost(t, db, id, `{"cost_usd":1,"has_cost":true}`)
+				}
+			}
+			var changed bool
+			switch tc.name {
+			case "classifier":
+				err = db.PromoteClassifyToDesignReview(id, "worker", "test", "")
+			case "restart":
+				err = db.ResetStaleJobs()
+			case "update":
+				changed, err = db.RequeueUpdateInterruptedJob(id, "worker")
+				require.True(t, changed)
+			case "failover":
+				changed, err = db.FailoverJobToTarget(t.Context(), id, "worker", "backup", "", "", "")
+				require.True(t, changed)
+			case "usage only":
+				// Older jobs recorded usage without an invocation mark.
+				setJobStatus(t, db, id, JobStatusDone)
+				_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked = 0 WHERE id = ?", id)
+				require.NoError(t, err)
+				err = db.ReenqueueJob(id, ReenqueueOpts{})
+			default:
+				changed, err = db.RetryJob(id, "worker", 2, 0)
+				require.True(t, changed)
+			}
+			require.NoError(t, err)
+			if tc.name == "repeated retry" {
+				_, err = db.ClaimJob("worker")
+				require.NoError(t, err)
+				changed, err = db.RetryJob(id, "worker", 2, 0)
+				require.NoError(t, err)
+				require.True(t, changed)
+			}
+			switch tc.name {
+			default:
+				setJobStatus(t, db, id, JobStatusDone)
+				seedCost(t, db, id, `{"cost_usd":0.25,"has_cost":true}`)
+			case "queued":
+				// Leave the retry pending.
+			case "failed before invocation":
+				setJobStatus(t, db, id, JobStatusFailed)
+			}
+			got, err := db.GetCostAggregate(CostOptions{RepoPaths: []string{repo.RootPath}})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }

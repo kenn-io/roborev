@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -451,6 +452,67 @@ func LocalBranchSet(
 		branches[name] = struct{}{}
 	}
 	return branches, nil
+}
+
+// OldestFirstParentCommit returns the first pending commit, or the tip if the range is empty or unreadable.
+func OldestFirstParentCommit(ctx context.Context, repoPath, checkpoint, tip string) string {
+	if !isFullObjectID(checkpoint) || !isFullObjectID(tip) || checkpoint == tip {
+		return tip
+	}
+	cmd := newGitCmdContext(ctx, "rev-list", "--first-parent", "--reverse", checkpoint+".."+tip)
+	cmd.Dir = repoPath
+	out, err := gitOutput(cmd)
+	if err != nil || len(out) == 0 {
+		return tip
+	}
+	first, _, _ := strings.Cut(string(out), "\n")
+	return first
+}
+
+// UnheldCommits reports missing commits and commits unreachable from worktree HEADs and local refs other than remote-tracking refs.
+func UnheldCommits(ctx context.Context, repoPath string, commits []string) (map[string]bool, error) {
+	// Identify garbage-collected commits before walking the remaining commits.
+	refs := make([]string, 0, len(commits))
+	for _, commit := range commits {
+		if !isFullObjectID(commit) {
+			return nil, fmt.Errorf("invalid commit %q", commit)
+		}
+		refs = append(refs, commit+"^{commit}")
+	}
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	ids, err := resolveObjectIDsCtx(ctx, repoPath, refs)
+	if err != nil {
+		return nil, err
+	}
+	unheld := make(map[string]bool, len(refs))
+	var existing []string
+	for i, id := range ids {
+		unheld[commits[i]] = id == ""
+		if id != "" {
+			existing = append(existing, id)
+		}
+	}
+	if len(existing) == 0 {
+		return unheld, nil
+	}
+	matcher, err := unheldCommitMatcher(ctx, repoPath, existing)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range ids {
+		if id != "" {
+			unheld[commits[i]] = matcher.Matches(id)
+		}
+	}
+	return unheld, nil
+}
+
+func unheldCommitMatcher(ctx context.Context, repoPath string, existing []string) (*BranchLineageMatcher, error) {
+	cmd := newGitCmdContext(ctx, "rev-list", "--stdin", "--not", "--exclude=refs/remotes/*", "--all")
+	cmd.Stdin = strings.NewReader(strings.Join(existing, "\n") + "\n")
+	return runRevListMatcher(cmd, repoPath, "unheld commits")
 }
 
 // BranchesContaining returns the names of local branches whose history
@@ -909,7 +971,7 @@ func GetDiff(
 func GetDiffCtx(
 	ctx context.Context, repoPath, sha string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"show", sha, "--format=", "--"}
+	args := []string{"show", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)
@@ -1110,7 +1172,10 @@ func NewHeadAncestryMatcherCtx(ctx context.Context, repoPath, head string) (*Bra
 }
 
 func newRevListMatcher(ctx context.Context, repoPath, what string, args []string) (*BranchLineageMatcher, error) {
-	cmd := newGitCmdContext(ctx, args...)
+	return runRevListMatcher(newGitCmdContext(ctx, args...), repoPath, what)
+}
+
+func runRevListMatcher(cmd *exec.Cmd, repoPath, what string) (*BranchLineageMatcher, error) {
 	cmd.Dir = repoPath
 	out, err := gitOutput(cmd)
 	if err != nil {
@@ -1482,6 +1547,47 @@ func ReadFile(ctx context.Context, repoPath, sha, filePath string) ([]byte, erro
 	return stdout.Bytes(), nil
 }
 
+// ErrUnresolvedLink means a policy path does not resolve to a blob in its tree.
+var ErrUnresolvedLink = errors.New("must be a file, or a symlink to a file in the same commit")
+
+// ReadPolicyFile follows links inside the commit only. Git distinguishes an
+// absent optional file from a dangling, looping, or out-of-tree link.
+func ReadPolicyFile(ctx context.Context, repoPath, ref, name string) ([]byte, error) {
+	spec := ref + ":" + name
+	if strings.ContainsAny(spec, "\r\n") {
+		return nil, fmt.Errorf("ref or file path contains a line break: %q", spec)
+	}
+	cmd := newGitCmdContext(ctx, "cat-file", "--batch", "--follow-symlinks")
+	cmd.Dir = repoPath
+	cmd.Stdin = strings.NewReader(spec + "\n")
+	out, err := gitOutput(cmd)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("git could not read %s: %w", spec, err)
+	}
+	header, data, ok := bytes.Cut(out, []byte{'\n'})
+	if string(header) == spec+" missing" {
+		// Batch mode also reports unknown refs and missing objects as missing.
+		if _, err := readRefFile(ctx, repoPath, ref, name); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("git could not read %s", spec)
+	}
+	fields := strings.Fields(string(header))
+	if len(fields) == 2 && slices.Contains([]string{"symlink", "dangling", "loop", "notdir"}, fields[0]) {
+		return nil, fmt.Errorf("%s: %w (git reports: %s)", spec, ErrUnresolvedLink, fields[0])
+	}
+	if len(fields) == 3 && fields[1] != "blob" {
+		return nil, fmt.Errorf("%s: %w (git object type: %s)", spec, ErrUnresolvedLink, fields[1])
+	}
+	if !ok || len(fields) != 3 || len(data) == 0 {
+		return nil, fmt.Errorf("reading %s: unexpected response from git: %q", spec, header)
+	}
+	return data[:len(data)-1], nil // --batch appends a newline to each blob.
+}
+
 // ErrNotFile reports that a path names no file at a commit: it is missing,
 // or it is a directory or submodule.
 var ErrNotFile = errors.New("not a file")
@@ -1495,17 +1601,20 @@ type RefFile struct {
 
 // ReadRefFile reads a file and its tree mode at a specific commit.
 func ReadRefFile(repoPath, sha, filePath string) (RefFile, error) {
-	cmd := newGitCmd("ls-tree", "-z", sha, "--", filePath)
+	return readRefFile(context.Background(), repoPath, sha, filePath)
+}
+
+func readRefFile(ctx context.Context, repoPath, sha, filePath string) (RefFile, error) {
+	cmd := newGitCmdContext(ctx, "ls-tree", "-z", sha, "--", filePath)
 	cmd.Dir = repoPath
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return RefFile{}, fmt.Errorf(
-			"git ls-tree %s:%s: %s", sha, filePath, stderr.String(),
-		)
+	out, err := gitOutput(cmd)
+	if err != nil {
+		if ctx.Err() != nil {
+			return RefFile{}, ctx.Err()
+		}
+		return RefFile{}, fmt.Errorf("git ls-tree %s:%s: %w", sha, filePath, err)
 	}
-	entry := bytes.TrimSuffix(stdout.Bytes(), []byte{0})
+	entry := bytes.TrimSuffix(out, []byte{0})
 	metadata, entryPath, ok := bytes.Cut(entry, []byte{'\t'})
 	fields := bytes.Fields(metadata)
 	if !ok || len(fields) != 3 || string(entryPath) != filePath ||
@@ -1516,43 +1625,21 @@ func ReadRefFile(repoPath, sha, filePath string) (RefFile, error) {
 	}
 	symlink := string(fields[0]) == "120000"
 
-	cmd = newGitCmd("cat-file", "blob", string(fields[2]))
+	cmd = newGitCmdContext(ctx, "cat-file", "blob", string(fields[2]))
 	cmd.Dir = repoPath
-	stdout.Reset()
-	stderr.Reset()
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return RefFile{}, fmt.Errorf(
-			"git cat-file %s:%s: %s", sha, filePath, stderr.String(),
-		)
+	data, err := gitOutput(cmd)
+	if err != nil {
+		if ctx.Err() != nil {
+			return RefFile{}, ctx.Err()
+		}
+		return RefFile{}, fmt.Errorf("git cat-file %s:%s: %w", sha, filePath, err)
 	}
-	return RefFile{
-		Data:    append([]byte(nil), stdout.Bytes()...),
-		Symlink: symlink,
-	}, nil
+	return RefFile{Data: data, Symlink: symlink}, nil
 }
 
-// IsMissingPathError reports whether a ReadFile error means the path is
-// absent at that ref rather than a git failure. git show emits these two
-// messages for a missing path:
-//
-//	"path '...' does not exist in '...'"
-//	"path '...' exists on disk, but not in '...'"
-func IsMissingPathError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "does not exist in") ||
-		strings.Contains(msg, "exists on disk, but not in")
-}
-
-// GetParentCommitsCtx returns the count commits before sha (not including
-// it), most recent parent first.
-func GetParentCommitsCtx(ctx context.Context, repoPath, sha string, count int) ([]string, error) {
-	// Use git log to get parent commits, skipping the commit itself
-	cmd := newGitCmdContext(ctx, "log", "--format=%H", "-n", fmt.Sprintf("%d", count), "--skip=1", sha)
+// GetParentCommitsCtx returns up to count commits from sha, newest first, after skipping skip commits.
+func GetParentCommitsCtx(ctx context.Context, repoPath, sha string, count, skip int) ([]string, error) {
+	cmd := newGitCmdContext(ctx, "log", "--format=%H", "-n", fmt.Sprintf("%d", count), fmt.Sprintf("--skip=%d", skip), sha)
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1573,7 +1660,12 @@ func GetParentCommitsCtx(ctx context.Context, repoPath, sha string, count int) (
 
 // GetCommitParents returns the direct parent commits for sha.
 func GetCommitParents(repoPath, sha string) ([]string, error) {
-	cmd := newGitCmd("show", "-s", "--format=%P", sha)
+	return GetCommitParentsCtx(context.Background(), repoPath, sha)
+}
+
+// GetCommitParentsCtx is GetCommitParents with a cancellable context.
+func GetCommitParentsCtx(ctx context.Context, repoPath, sha string) ([]string, error) {
+	cmd := newGitCmdContext(ctx, "show", "-s", "--format=%P", sha)
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1582,6 +1674,19 @@ func GetCommitParents(repoPath, sha string) ([]string, error) {
 	}
 
 	return strings.Fields(string(out)), nil
+}
+
+// CommitBaseCtx returns what a review of the single commit sha compares it
+// with: its first parent, or the empty tree for a root commit.
+func CommitBaseCtx(ctx context.Context, repoPath, sha string) (string, error) {
+	parents, err := GetCommitParentsCtx(ctx, repoPath, sha)
+	if err != nil {
+		return "", err
+	}
+	if len(parents) == 0 {
+		return EmptyTreeSHA, nil
+	}
+	return parents[0], nil
 }
 
 // IsRange returns true if the ref is a range (contains "..")
@@ -1630,7 +1735,7 @@ func GetRangeCommitsCtx(ctx context.Context, repoPath, rangeRef string) ([]strin
 func GetRangeDiffCtx(
 	ctx context.Context, repoPath, rangeRef string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"diff", rangeRef, "--"}
+	args := []string{"diff", "--src-prefix=a/", "--dst-prefix=b/", rangeRef, "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)
@@ -1644,7 +1749,12 @@ func GetRangeDiffCtx(
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
 // untracked working-tree changes before review diff exclusions are applied.
 func GetDirtyFilesChanged(repoPath string) ([]string, error) {
-	cmd := newGitCmd("status", "--porcelain=v1", "-z", "-uall")
+	return GetDirtyFilesChangedCtx(context.Background(), repoPath)
+}
+
+// GetDirtyFilesChangedCtx lists uncommitted paths, including untracked files.
+func GetDirtyFilesChangedCtx(ctx context.Context, repoPath string) ([]string, error) {
+	cmd := newGitCmdContext(ctx, "status", "--porcelain=v1", "-z", "-uall")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1675,6 +1785,101 @@ func GetDirtyFilesChanged(repoPath string) ([]string, error) {
 	}
 	slices.Sort(files)
 	return files, nil
+}
+
+// SnapshotDirtyFiles records uncommitted paths without modifying the index.
+func SnapshotDirtyFiles(ctx context.Context, repoPath string) (map[string]string, error) {
+	root, err := GetRepoRootCtx(ctx, repoPath)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := GetDirtyFilesChangedCtx(ctx, root)
+	if err != nil || len(paths) == 0 {
+		return nil, err
+	}
+	files := make(map[string]string, len(paths))
+	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		disk, err := diskFingerprint(ctx, filepath.Join(root, path))
+		if err != nil {
+			return nil, fmt.Errorf("snapshot %q: %w", path, err)
+		}
+		files[strings.TrimSuffix(path, "/")] = disk
+	}
+	return files, nil
+}
+
+// DirtyFilesUnchanged compares working copies, including paths that became
+// clean when the agent staged content that already matched HEAD.
+func DirtyFilesUnchanged(ctx context.Context, root string, before, after map[string]string) (bool, error) {
+	for path, disk := range after {
+		if before[path] != disk {
+			return false, nil
+		}
+	}
+	for path, old := range before {
+		if _, dirty := after[path]; dirty {
+			continue
+		}
+		disk, err := diskFingerprint(ctx, filepath.Join(root, path))
+		if err != nil {
+			return false, fmt.Errorf("snapshot %q: %w", path, err)
+		}
+		if disk != old {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func diskFingerprint(ctx context.Context, path string) (string, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return "missing", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case info.Mode().IsRegular():
+		mode := info.Mode() & 0o100
+		f, err := os.Open(path)
+		if errors.Is(err, fs.ErrPermission) {
+			return fmt.Sprintf("unreadable:%o", mode), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		hash := sha256.New()
+		if _, err := io.Copy(hash, f); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%o:%x", mode, hash.Sum(nil)), nil
+	case info.Mode()&os.ModeSymlink != 0:
+		target, err := os.Readlink(path)
+		return "link:" + target, err
+	case info.IsDir():
+		if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+			head, err := ResolveSHACtx(ctx, path, "HEAD")
+			if err != nil {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				break
+			}
+			dirty, err := SnapshotDirtyFiles(ctx, path)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s:%q", head, dirty), nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return info.Mode().Type().String(), nil
 }
 
 // EmptyTreeSHA is the SHA of an empty tree in git, used for diffing against
@@ -2050,12 +2255,11 @@ func isBinaryContent(content []byte) bool {
 	return false
 }
 
-// GetRangeFilesChangedCtx returns the files changed in a range (e.g.
-// "mergeBase..HEAD").
+// GetRangeFilesChangedCtx returns changed paths present at the end of the range.
 func GetRangeFilesChangedCtx(
 	ctx context.Context, repoPath, rangeRef string,
 ) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff", "--name-only", rangeRef)
+	cmd := newGitCmdContext(ctx, "diff", "--name-only", "-z", "--diff-filter=d", rangeRef, "--")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -2063,20 +2267,10 @@ func GetRangeFilesChangedCtx(
 		return nil, fmt.Errorf("git diff --name-only: %w", err)
 	}
 
-	text := strings.TrimSpace(string(out))
-	if text == "" {
+	if len(out) == 0 {
 		return nil, nil
 	}
-
-	lines := strings.Split(text, "\n")
-	var files []string
-	for _, line := range lines {
-		if line != "" {
-			files = append(files, line)
-		}
-	}
-
-	return files, nil
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
 }
 
 // GetRangeStartCtx returns the start commit (first parent before range) for
@@ -2089,6 +2283,16 @@ func GetRangeStartCtx(ctx context.Context, repoPath, rangeRef string) (string, e
 
 	// Resolve the start ref
 	return ResolveSHACtx(ctx, repoPath, start)
+}
+
+// IsApplyingPatches distinguishes git am from git rebase --apply.
+func IsApplyingPatches(repoPath string) bool {
+	dir, err := ResolveGitDir(repoPath)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(dir, "rebase-apply", "applying"))
+	return err == nil
 }
 
 // IsRebaseInProgress returns true if a rebase operation is in progress
@@ -2217,12 +2421,21 @@ func WorktreePathForBranch(repoPath, branch string) (string, bool, error) {
 	return repoPath, false, nil
 }
 
-// GetHooksPath returns the path to the hooks directory,
-// respecting core.hooksPath. Relative paths are resolved
-// against the main repository root (not the worktree root)
-// so that linked worktrees share the same hooks directory.
-func GetHooksPath(repoPath string) (string, error) {
-	cmd := newGitCmd("rev-parse", "--git-path", "hooks")
+// EffectiveHooksPath returns where Git runs hooks in this checkout,
+// including global and system configuration.
+func EffectiveHooksPath(ctx context.Context, root string) (string, error) {
+	path, err := queryHooksPath(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	return path, nil
+}
+
+func queryHooksPath(ctx context.Context, repoPath string) (string, error) {
+	cmd := newGitCmdContext(ctx, "rev-parse", "--git-path", "hooks")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -2232,8 +2445,18 @@ func GetHooksPath(repoPath string) (string, error) {
 		)
 	}
 
-	hooksPath := normalizeMSYSPath(string(out))
+	return normalizeMSYSPath(string(out)), nil
+}
 
+// GetHooksPath returns the path to the hooks directory,
+// respecting core.hooksPath. Relative paths are resolved
+// against the main repository root (not the worktree root)
+// so that linked worktrees share the same hooks directory.
+func GetHooksPath(repoPath string) (string, error) {
+	hooksPath, err := queryHooksPath(context.Background(), repoPath)
+	if err != nil {
+		return "", err
+	}
 	if !filepath.IsAbs(hooksPath) {
 		// Resolve against the main repo root so linked
 		// worktrees get the same hooks directory.

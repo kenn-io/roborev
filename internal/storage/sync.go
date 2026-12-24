@@ -534,6 +534,7 @@ type SyncableJob struct {
 	Status                string
 	Agentic               bool
 	AgentInvoked          bool
+	AttemptDropped        bool
 	EnqueuedAt            time.Time
 	EnqueuedAtRaw         string
 	StartedAt             *time.Time
@@ -567,7 +568,7 @@ var jobsToSyncQuery = `
 		SELECT
 			j.id, j.uuid, j.repo_id, COALESCE(r.identity, ''), COALESCE(r.identity_source, ''),
 			j.commit_id, COALESCE(c.sha, ''), COALESCE(c.author, ''), COALESCE(c.subject, ''), COALESCE(c.timestamp, ''),
-			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, ''), j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), j.rubric_sha256, COALESCE(j.patch_id, ''), j.status, j.agentic, j.agent_invoked,
+			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, ''), j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), j.rubric_sha256, COALESCE(j.patch_id, ''), j.status, j.agentic, j.agent_invoked, j.attempt_dropped,
 			j.enqueued_at, COALESCE(j.started_at, ''), COALESCE(j.finished_at, ''),
 			COALESCE(zstd_decompress(jc.prompt), ''), zstd_decompress(jc.diff_content), j.dirty_files, COALESCE(j.error, ''), COALESCE(j.token_usage, ''),
 			COALESCE(j.worktree_path, ''), COALESCE(j.source, ''), COALESCE(j.min_severity, ''), COALESCE(j.backup_agent, ''), COALESCE(j.backup_model, ''),
@@ -611,7 +612,7 @@ func (db *DB) jobsToSync(machineID uuid.UUID, afterID int64, limit int) ([]Synca
 		err := rows.Scan(
 			&j.ID, &j.UUID, &j.RepoID, &j.RepoIdentity, &j.RepoIdentitySource,
 			&commitID, &j.CommitSHA, &j.CommitAuthor, &j.CommitSubject, &commitTimestamp,
-			&j.GitRef, &j.Branch, &j.SessionID, &j.SessionCLI, &j.ResumeSourceJobUUID, &j.Agent, &j.Model, &j.Provider, &j.RequestedModel, &j.RequestedProvider, &j.Reasoning, &j.JobType, &j.ReviewType, &j.RubricSHA256, &j.PatchID, &j.Status, &j.Agentic, &j.AgentInvoked,
+			&j.GitRef, &j.Branch, &j.SessionID, &j.SessionCLI, &j.ResumeSourceJobUUID, &j.Agent, &j.Model, &j.Provider, &j.RequestedModel, &j.RequestedProvider, &j.Reasoning, &j.JobType, &j.ReviewType, &j.RubricSHA256, &j.PatchID, &j.Status, &j.Agentic, &j.AgentInvoked, &j.AttemptDropped,
 			&enqueuedAt, &startedAt, &finishedAt,
 			&j.Prompt, &diffContent, &dirtyFiles, &j.Error, &j.TokenUsage,
 			&j.WorktreePath, &j.Source, &j.MinSeverity, &j.BackupAgent, &j.BackupModel,
@@ -678,6 +679,7 @@ type JobSyncMark struct {
 	Status          string // status from the pushed snapshot (always terminal)
 	SessionID       string // session_id from the pushed snapshot ("" when NULL)
 	AgentInvoked    bool   // agent_invoked from the pushed snapshot
+	AttemptDropped  bool
 	Agent           string // agent from the pushed snapshot
 	Model           string // model from the pushed snapshot ("" when NULL)
 	Provider        string // provider from the pushed snapshot ("" when NULL)
@@ -700,6 +702,7 @@ func NewJobSyncMark(j SyncableJob) JobSyncMark {
 		Status:          j.Status,
 		SessionID:       j.SessionID,
 		AgentInvoked:    j.AgentInvoked,
+		AttemptDropped:  j.AttemptDropped,
 		Agent:           j.Agent,
 		Model:           j.Model,
 		Provider:        j.Provider,
@@ -751,7 +754,7 @@ func (db *DB) MarkJobsSynced(marks []JobSyncMark) error {
 	stmt, err := tx.Prepare(
 		`UPDATE review_jobs SET synced_at = ?
 		 WHERE id = ? AND updated_at = ? AND COALESCE(token_usage, '') = ?
-		   AND status = ? AND COALESCE(session_id, '') = ? AND agent_invoked = ?
+		   AND status = ? AND COALESCE(session_id, '') = ? AND agent_invoked = ? AND attempt_dropped = ?
 		   AND agent = ? AND COALESCE(model, '') = ? AND COALESCE(provider, '') = ?
 		   AND COALESCE(error, '') = ? AND COALESCE(started_at, '') = ?
 		   AND COALESCE(finished_at, '') = ? AND enqueued_at = ? AND source_machine_id = ?
@@ -767,7 +770,7 @@ func (db *DB) MarkJobsSynced(marks []JobSyncMark) error {
 			invoked = 1
 		}
 		if _, err := stmt.Exec(
-			now, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, invoked,
+			now, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, invoked, m.AttemptDropped,
 			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID, m.RubricSHA256,
 		); err != nil {
 			return fmt.Errorf("mark job %d synced: %w", m.ID, err)
@@ -1034,6 +1037,7 @@ var pulledJobUpdates = []struct{ col, expr string }{
 	{"patch_id", "excluded.patch_id"},
 	{"dirty_files", "COALESCE(excluded.dirty_files, review_jobs.dirty_files)"},
 	{"token_usage", "CASE WHEN " + pulledJobFinal + " THEN excluded.token_usage ELSE COALESCE(excluded.token_usage, review_jobs.token_usage) END"},
+	{"attempt_dropped", "(review_jobs.attempt_dropped OR excluded.attempt_dropped)"},
 	{"agent_invoked", "CASE WHEN " + pulledJobFinal + " THEN excluded.agent_invoked ELSE (review_jobs.agent_invoked OR excluded.agent_invoked) END"},
 	{"worktree_path", "COALESCE(excluded.worktree_path, review_jobs.worktree_path)"},
 	{"source", "COALESCE(excluded.source, review_jobs.source)"},
@@ -1059,12 +1063,12 @@ var upsertPulledJobSQL = func() string {
 		unchanged = append(unchanged, "review_jobs."+u.col+" IS "+u.expr)
 	}
 	return `INSERT INTO review_jobs (
-			uuid, repo_id, commit_id, git_ref, branch, session_id, session_cli, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning, job_type, review_type, patch_id, status, agentic, agent_invoked,
+			uuid, repo_id, commit_id, git_ref, branch, session_id, session_cli, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning, job_type, review_type, patch_id, status, agentic, agent_invoked, attempt_dropped,
 			enqueued_at, started_at, finished_at, dirty_files, error, token_usage,
 			worktree_path, source, min_severity, backup_agent, backup_model,
 			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting, rubric_sha256,
 			source_machine_id, updated_at, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(uuid) DO UPDATE SET
 			` + strings.Join(set, ",\n\t\t\t") + `,
 			worker_id = CASE WHEN ? THEN review_jobs.worker_id ELSE NULL END,
@@ -1107,7 +1111,7 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 		keepReview = localReviewUUID.Valid && j.CurrentReviewUUID != nil && strings.EqualFold(localReviewUUID.String, j.CurrentReviewUUID.String())
 	}
 	result, err := s.exec(ctx, upsertPulledJobSQL, j.UUID, repoID, commitID, j.GitRef, nullString(j.Branch), nullString(j.SessionID), nullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullString(j.Model), nullString(j.Provider), nullString(j.RequestedModel), nullString(j.RequestedProvider), j.Reasoning, j.JobType,
-		j.ReviewType, nullString(j.PatchID), j.Status, j.Agentic, j.AgentInvoked, j.EnqueuedAt.Format(time.RFC3339Nano),
+		j.ReviewType, nullString(j.PatchID), j.Status, j.Agentic, j.AgentInvoked, j.AttemptDropped, j.EnqueuedAt.Format(time.RFC3339Nano),
 		nullTimeStr(j.StartedAt), nullTimeStr(j.FinishedAt),
 		nullString(dirtyFilesJSON), nullString(j.Error), nullString(j.TokenUsage),
 		nullString(j.WorktreePath), nullString(j.Source), normalizeMinSeverityForWrite(j.MinSeverity), j.BackupAgent, j.BackupModel,

@@ -139,6 +139,12 @@ func TestCommandGitDir(t *testing.T) {
 	base := t.TempDir()
 	sub := filepath.Join(base, "sub")
 	require.NoError(t, os.Mkdir(sub, 0o755))
+	t.Setenv("HOME", base)
+	t.Setenv("USERPROFILE", base)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, sub, commandGitDir(base, "cd \\\n sub && git commit"))
+	}
+	assert.Equal(t, base, commandGitDir(sub, "cd ~ && git commit"))
 
 	for _, tc := range []struct {
 		name    string
@@ -146,6 +152,23 @@ func TestCommandGitDir(t *testing.T) {
 		want    string
 	}{
 		{name: "no chdir option keeps cwd", command: "git commit -m x", want: base},
+		{name: "home relative path", command: "cd ~/sub && git commit", want: sub},
+		{name: "nonleading cd", command: "false && cd sub; git commit", want: base},
+		{name: "unknown base", command: `cd "$X" && cd sub && git commit`, want: base},
+		{name: "absolute path restores base", command: `cd "$X" && git -C "` + sub + `" commit`, want: sub},
+		{name: "cd before commit", command: "cd sub && git commit", want: sub},
+		{name: "quoted cd before semicolon", command: `cd "sub";git commit`, want: sub},
+		{name: "pushd before commit", command: "pushd sub && git status && git commit", want: sub},
+		{name: "pop after build", command: "pushd sub && make && popd && git commit", want: base},
+		{name: "return after build", command: "cd sub && make && cd - && git commit", want: base},
+		{name: "background list", command: "cd sub && true & wait; git commit", want: base},
+		{name: "foreground before background", command: "cd sub; true & wait; git commit", want: sub},
+		{name: "redirect in list", command: "cd sub && make 2>&1 && git commit", want: sub},
+		{name: "cd on prior line", command: "cd sub\ngit commit", want: sub},
+		{name: "relative git option after cd", command: "cd sub && git -C .. commit", want: base},
+		{name: "cd as argument", command: "echo cd sub; git commit", want: base},
+		{name: "quoted separator", command: `echo "x; cd sub"; git commit`, want: base},
+		{name: "pipeline cd", command: "cd sub | git commit", want: base},
 		{name: "absolute -C to existing dir", command: "git -C " + sub + " commit -m x", want: sub},
 		{name: "relative -C to existing dir", command: "git -C sub commit -m x", want: sub},
 		{name: "missing dir falls back to cwd", command: "git -C " + filepath.Join(base, "nope") + " commit", want: base},
@@ -157,6 +180,44 @@ func TestCommandGitDir(t *testing.T) {
 		{name: "chained -C add before -C commit", command: "git -C sub add -A && git -C sub commit -m x", want: sub},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, commandGitDir(base, tc.command))
+		})
+	}
+}
+
+func TestCommandGitDirShellLists(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "base")
+	topic := filepath.Join(root, "topic")
+	tilde := filepath.Join(base, "~")
+	for _, dir := range []string{base, topic, filepath.Join(root, "other"), tilde} {
+		require.NoError(t, os.Mkdir(dir, 0o755))
+	}
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	for _, tc := range []struct{ command, want string }{
+		{"git status && cd ../topic && git commit", topic},
+		{"cd ../topic && git commit || true", topic},
+		{"set -e\ncd ../topic\ngit commit", topic},
+		{"# comment\ncd ../topic && git commit", topic},
+		{"cd ../topic && pushd ../other && make && popd && git commit", topic},
+		{"git -C '~' commit", tilde},
+		{"cd '~' && git commit", tilde},
+		{"pushd ~/topic && git commit", topic},
+		{"(cd ../topic); git commit", base},
+		{"cd ../topic | cat; git commit", base},
+		{"if check; then cd ../topic; fi; git commit", base},
+		{"cd ../topic; git commit '", base},
+		{"cd " + topic + " && git commit", topic},
+		{"cd ../topic && git commit -m feature | tee log", topic},
+		{"cd ../topic; git commit -m feature 2>&1 | tee log | cat", topic},
+		{"cd ../topic || exit 1; git commit -m feature", topic},
+		{"cd ../topic || { echo missing; exit 1; }\ngit commit", topic},
+		{"cd ../topic || echo missing; git commit", base},
+		{"pushd ../topic; pushd missing; popd; git commit", base},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			assert.True(t, IsCommitProducingCommand(tc.command))
 			assert.Equal(t, tc.want, commandGitDir(base, tc.command))
 		})
 	}
@@ -1880,6 +1941,30 @@ func newLateReviewFixture(t *testing.T, commitThreshold int, jobBranch string) l
 	}
 }
 
+func TestRecordStopAfterCommitFromParentDirectory(t *testing.T) {
+	f := newLateReviewFixture(t, 1, "main")
+	cmd := `cd "` + filepath.Base(f.repo.Root) + `"; git commit -m feature`
+	req := Request{
+		Event:           bashInput("session-1", filepath.Dir(f.repo.Root), "PreToolUse", cmd),
+		CommitThreshold: 1,
+	}
+	_, err := f.store.Record(req)
+	require.NoError(t, err)
+	f.repo.CommitFile("feature.go", "package main\n", "feature")
+	req.Event.HookEventName = "PostToolUse"
+	_, err = f.store.Record(req)
+	require.NoError(t, err)
+	assert.Equal(t, f.repo.Root, f.store.sessions["session-1"].LastCommitRepo)
+
+	f.failHead()
+	resp, err := f.store.Record(Request{
+		Event:                 Input{SessionID: "session-1", CWD: f.repo.Root, HookEventName: "Stop"},
+		FailedReviewThreshold: 1,
+	})
+	require.NoError(t, err)
+	assert.True(t, resp.Triggered)
+}
+
 func TestRecordPostToolUseCommitTriggersWhenReviewLagsBehindCommit(t *testing.T) {
 	assert := assert.New(t)
 	f := newLateReviewFixture(t, 1, "main")
@@ -3587,4 +3672,11 @@ func TestPromptAndPostToolUseUseRepoFirstFailedReviewThreshold(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 1, resp.FailedReviewThreshold)
+}
+
+func TestIncompletePanelDoesNotTriggerReminder(t *testing.T) {
+	job := storage.ReviewJob{JobType: storage.JobTypeSynthesis, Verdict: new("F"), FindingCounts: &storage.FindingCounts{}}
+	assert.False(t, countsAsFailedReview(job))
+	job.FindingCounts.Low++
+	assert.True(t, countsAsFailedReview(job))
 }

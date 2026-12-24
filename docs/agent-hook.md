@@ -49,7 +49,12 @@ Agent Hook tracks three signals per session:
 - **Commits:** normalized shell `PreToolUse` and `PostToolUse` events. Kit maps
     each harness's native shell tool to the common `Bash` vocabulary. Claude
     also records commit commands through `PostToolUseFailure` when a later
-    command in the same call fails.
+    command in the same call fails. Agent Hook follows literal paths in `cd` and
+    `pushd`, restores the previous directory on `popd`, and applies Git's `-C`
+    options from there. For example, `git status && cd ../topic && git commit`
+    counts the commit in `topic`. If the path depends on a variable, a branch,
+    or a loop, Agent Hook uses the session directory as the starting point for
+    `git -C`.
 - **Failed reviews:** open, non-closed roborev reviews of commits this session
     gained during `git commit`, `git cherry-pick`, or `git revert`, including
     amends and batched reviews whose range contains one of those commits.
@@ -355,10 +360,8 @@ repeat without `--dry-run` to refresh the registration and bundled skills.
 uses a shim does not change the version selected by that shim.
 
 A daemon restart is a separate operation. Agents must follow local approval
-rules before restarting an existing daemon. `roborev daemon status` can
-automatically replace an outdated daemon in a supported systemd user service.
-Responsive daemons in unsupported service modes stay in use with a manual
-restart command; follow local approval rules before running it.
+rules before restarting an existing daemon. `roborev daemon status` never
+starts, restarts, or upgrades the daemon.
 
 ### ZCode
 

@@ -86,6 +86,9 @@ roborev job comment <review-id>
 # Opens your $EDITOR for multi-line input
 ```
 
+A comment on a commit also shows with that commit's panel review, and
+`roborev fix` gives it to the agent.
+
 ## How Comments Are Used
 
 When the AI reviews the same commit again (or related commits), your comments
@@ -95,6 +98,10 @@ are included in the prompt:
     caller"
 - **Clarifications**: "This is test code, different standards apply"
 - **Acknowledgments**: "Good catch, will fix in next commit"
+
+If `review_context_count` is `0`, reviewing the same commit or range again
+leaves out earlier attempts and their comments. A range review still includes
+reviews of the commits inside it, along with their comments.
 
 !!! tip
 

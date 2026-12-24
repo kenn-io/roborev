@@ -9,6 +9,16 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 )
 
+func checkDoctorExperiments(env *doctorEnv) []doctorCheck {
+	if !env.daemonUp() || env.globalErr != nil || env.repoErr != nil {
+		return nil
+	}
+	if err := checkStoredExperiments(env.ctx, env.global, env.repoCfg, env.repoRaw); err != nil {
+		return []doctorCheck{{ID: "config.experiments", Category: "config", Status: doctorFail, Summary: err.Error()}}
+	}
+	return nil
+}
+
 func checkDoctorGlobalConfig(env *doctorEnv) []doctorCheck {
 	c := doctorCheck{ID: "config.global", Category: "config"}
 	_, statErr := os.Stat(env.globalPath)

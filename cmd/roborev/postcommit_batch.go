@@ -233,7 +233,7 @@ func planPostCommitBatch(
 			branch, head, statePath, "load batch state: "+err.Error(),
 		)
 	}
-	checkpoint, hasCheckpoint, stateChanged := resolvePostCommitCheckpoint(
+	checkpoint, hasCheckpoint, stateChanged := planCommitCheckpoint(
 		ctx, root, branch, head, &state,
 	)
 	if !hasCheckpoint || checkpoint == "" {
@@ -295,6 +295,54 @@ func planPostCommitBatch(
 	return decision
 }
 
+func orphanedBatchEntries(ctx context.Context, root, branch string, state postCommitBatchState) map[string]postCommitBatchEntry {
+	if _, own := state.Branches[branch]; len(state.Branches) == 0 || (len(state.Branches) == 1 && own) {
+		return nil
+	}
+	live, err := git.LocalBranchSet(ctx, root)
+	if err != nil {
+		return nil
+	}
+	orphans := make(map[string]postCommitBatchEntry)
+	for name, entry := range state.Branches {
+		if _, exists := live[name]; !exists && name != branch && entry.Checkpoint != "" {
+			orphans[name] = entry
+		}
+	}
+	return orphans
+}
+
+// Prune only at commit time. During a push, a later tag may still need
+// a pending range that no local branch holds.
+func planCommitCheckpoint(ctx context.Context, root, branch, head string, state *postCommitBatchState) (string, bool, bool) {
+	orphans := orphanedBatchEntries(ctx, root, branch, *state)
+	pruned := pruneOrphanedBatches(ctx, root, state, orphans)
+	checkpoint, found, changed := resolvePostCommitCheckpoint(ctx, root, branch, head, state, orphans)
+	return checkpoint, found, changed || pruned
+}
+
+func pruneOrphanedBatches(ctx context.Context, root string, state *postCommitBatchState, orphans map[string]postCommitBatchEntry) bool {
+	oldest := make(map[string]string, len(orphans))
+	var commits []string
+	for name, entry := range orphans {
+		if entry.Tip != "" {
+			oldest[name] = git.OldestFirstParentCommit(ctx, root, entry.Checkpoint, entry.Tip)
+			commits = append(commits, oldest[name])
+		}
+	}
+	pruned := false
+	if unheld, err := git.UnheldCommits(ctx, root, commits); err == nil {
+		for name, commit := range oldest {
+			if unheld[commit] {
+				delete(state.Branches, name)
+				delete(orphans, name)
+				pruned = true
+			}
+		}
+	}
+	return pruned
+}
+
 // resolvePostCommitCheckpoint returns the branch's checkpoint, adopting
 // orphaned state entries when that widens the pending range. An orphaned
 // entry — a stored branch name that no longer resolves, typically left by a
@@ -302,36 +350,25 @@ func planPostCommitBatch(
 // first-parent chain marks commits that were counted as pending but never
 // reviewed. Adoption is deliberately evidence-free: a wrong adoption costs at
 // most a redundant review, while discarding a checkpoint can silently skip
-// commits. Adopted-or-covered orphans are dropped; entries whose range
-// belongs to another history are left for a branch on that history.
+// commits. Drop adopted or covered entries.
 func resolvePostCommitCheckpoint(
 	ctx context.Context,
 	root, branch, head string,
 	state *postCommitBatchState,
+	orphans map[string]postCommitBatchEntry,
 ) (checkpoint string, hasCheckpoint, stateChanged bool) {
 	changed := propagateEscapedPostCommitRange(ctx, root, branch, head, state)
 	own, hasOwn := state.Branches[branch]
-	if len(state.Branches) == 0 ||
-		(len(state.Branches) == 1 && hasOwn) {
+	if len(orphans) == 0 {
 		return own.Checkpoint, hasOwn, changed
 	}
 	baseline, ok := postCommitCheckpointBaseline(ctx, root, own.Checkpoint, head)
 	if !ok {
 		return own.Checkpoint, hasOwn, changed
 	}
-	live, err := git.LocalBranchSet(ctx, root)
-	if err != nil {
-		return own.Checkpoint, hasOwn, changed
-	}
 	adopted := ""
 	adoptedPending := baseline
-	for name, entry := range state.Branches {
-		if name == branch || entry.Checkpoint == "" {
-			continue
-		}
-		if _, exists := live[name]; exists {
-			continue
-		}
+	for name, entry := range orphans {
 		pending, onChain, err := git.FirstParentDistance(
 			ctx, root, entry.Checkpoint, head,
 		)
@@ -522,7 +559,7 @@ func planDisabledPostCommitBatch(
 	}
 	// A rename before batching was disabled leaves the pending range under
 	// the old branch name; adoption moves it here so the drain covers it.
-	checkpoint, hasCheckpoint, stateChanged := resolvePostCommitCheckpoint(
+	checkpoint, hasCheckpoint, stateChanged := planCommitCheckpoint(
 		ctx, root, branch, head, &state,
 	)
 	if stateChanged {
@@ -609,7 +646,7 @@ func planStoredPostCommitBatch(
 	}
 	decision.state = state
 	checkpoint, hasCheckpoint, stateChanged := resolvePostCommitCheckpoint(
-		ctx, root, branch, head, &state,
+		ctx, root, branch, head, &state, orphanedBatchEntries(ctx, root, branch, state),
 	)
 	if stateChanged {
 		if err := savePostCommitBatchState(statePath, state); err != nil {

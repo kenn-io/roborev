@@ -158,7 +158,7 @@ describe("Roborev mutation ownership", () => {
 
     await vi.waitFor(() => expect(posts).toContain("/api/job/cancel"));
     expect(posts).toContain("/api/job/rerun");
-    expect(errors).toContain("Failed to rerun job");
+    expect(errors).toContain("Failed to rerun job: not rerunnable");
   });
 
   it("revalidates the stable rerun result returned by the daemon", async () => {

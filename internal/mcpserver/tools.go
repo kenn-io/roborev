@@ -519,7 +519,7 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		out.FindingCounts = row.FindingCounts
 	}
 	if out.FindingCounts == nil {
-		out.FindingCounts = findingCountsFromStructured(review.StructuredOutput)
+		out.FindingCounts = storage.FindingCountsFromStructured(review.StructuredOutput)
 	}
 	if out.Verdict == "" && review.VerdictBool != nil {
 		if *review.VerdictBool == 1 {
@@ -812,20 +812,6 @@ func isSHAReviewJob(job *storage.ReviewJob) bool {
 	default:
 		return false
 	}
-}
-
-// findingCountsFromStructured derives severity counts from the stored
-// structured review document when the job projection did not carry them.
-func findingCountsFromStructured(structured storage.StructuredOutput) *storage.FindingCounts {
-	if len(structured) == 0 {
-		return nil
-	}
-	raw, err := json.Marshal(structured)
-	if err != nil {
-		return nil
-	}
-	text := string(raw)
-	return storage.ReviewFindingCounts(&text)
 }
 
 func (in reviewRefInput) ref() (ReviewRef, error) {

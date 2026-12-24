@@ -86,9 +86,11 @@ func NewACPAgentFromConfig(name string, config *config.ACPAgentConfig) *ACPAgent
 	}
 	if config.DisableModeNegotiation {
 		agent.Mode = ""
-	} else if mode := strings.TrimSpace(config.Mode); mode != "" {
-		agent.Mode = mode
 	} else {
+		// A review mode must never select the mode that permits edits.
+		if mode := strings.TrimSpace(config.Mode); mode != "" && mode != agent.AutoApproveMode {
+			agent.ReadOnlyMode = mode
+		}
 		agent.Mode = agent.ReadOnlyMode
 	}
 
@@ -185,11 +187,38 @@ func (a *ACPAgent) WithModel(model string) Agent {
 }
 
 // Review implements the main review functionality using ACP SDK
-func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
+func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, task string, output io.Writer) (string, error) {
 	if planningReadOnly(ctx) {
 		a = a.withPlanningMode()
 	}
-	return a.runPrompt(ctx, repoPath, commitSHA, prompt, output)
+	review, err := a.runPrompt(ctx, repoPath, commitSHA, task, output)
+	var cancelled *acpCancelledError
+	if !errors.As(err, &cancelled) || !cancelled.refusedTool {
+		return review, err
+	}
+
+	if output != nil {
+		fmt.Fprintln(output, "\nThe agent stopped after roborev refused a command or edit. Asking it to try again without them.")
+	}
+	review, err = a.runPrompt(ctx, repoPath, commitSHA, task+"\n\n"+retryReviewNotice, output)
+	if err == nil {
+		return review, nil
+	}
+	err = fmt.Errorf("%s stopped because roborev refused a command or edit, and a second attempt also failed. This job is read-only. The job log may show what was refused.\n\nTo use another reviewer, pass --agent <other>. To switch automatically next time, set default_backup_agent in your config.\n\nDetails: %w", a.Name(), err)
+	if errors.As(err, &cancelled) {
+		err = WithLimitClassification(err, LimitClassification{Kind: LimitKindPermanent, Agent: a.Name(), Message: err.Error()})
+	}
+	return "", err
+}
+
+const retryReviewNotice = "Your previous attempt ended when roborev refused a command or edit. This job is read-only. Do not run commands or edit files. If you can't read something the task needs, say so."
+
+type acpCancelledError struct {
+	refusedTool bool
+}
+
+func (*acpCancelledError) Error() string {
+	return "agent did not complete processing: cancelled"
 }
 
 const readOnlyReviewNotice = "This review is read-only: read files directly. Shell commands such as git and edits may be refused."
@@ -408,6 +437,11 @@ func (a *ACPAgent) runPrompt(
 	}
 
 	// Wait for the agent to finish processing
+	if promptResponse.StopReason == acp.StopReasonCancelled {
+		client.resultMutex.Lock()
+		defer client.resultMutex.Unlock()
+		return "", &acpCancelledError{refusedTool: client.refusedTool}
+	}
 	if promptResponse.StopReason != acp.StopReasonEndTurn {
 		return "", fmt.Errorf("agent did not complete processing: %s", promptResponse.StopReason)
 	}

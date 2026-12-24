@@ -54,6 +54,7 @@ Examples:
 				return fmt.Errorf("load repo config: %w", err)
 			}
 
+			agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 			names := agent.AvailableNamesFromConfig(repoCfg, cfg)
 			names = slices.DeleteFunc(names, func(name string) bool { return name == "test" })
 			if cmd.Flags().Changed("agent") {
@@ -82,6 +83,8 @@ Examples:
 					skipped++
 					continue
 				}
+
+				a = applyCodexReviewSettings(a, repoPath, cfg)
 
 				cmdName := ""
 				if ca, ok := a.(agent.CommandAgent); ok {

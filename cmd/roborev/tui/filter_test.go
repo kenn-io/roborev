@@ -346,3 +346,17 @@ func TestTUIBKeyExpandsPreselectedRepo(t *testing.T) {
 		})
 	}
 }
+
+func TestTUIFilterViewMarksSelectedRow(t *testing.T) {
+	t.Parallel()
+	node := makeNode("repo-a", 2)
+	node.expanded = true
+	node.children = []branchFilterItem{{name: "main", count: 2}}
+	m := initFilterModel([]treeFilterNode{node})
+	m.height = 15
+
+	for idx, want := range []string{"> All (2)", "> v repo-a (2)", ">     main (2)"} {
+		m.filterSelectedIdx = idx
+		assert.Contains(t, stripANSI(m.renderFilterView()), want)
+	}
+}

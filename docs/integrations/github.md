@@ -491,6 +491,11 @@ When every failing member failed this way, the commit status says so instead of
 reporting a generic job failure. If no member produced a review, the poller does
 not retry the run, because the same change would fail the same way.
 
+Above the verdict, the PR comment names each file that was too large for a
+reviewer to read. If roborev cannot determine the file names, the comment says
+that part of the change was too large to read. roborev posts this comment even
+when `comment_when_clean = false`.
+
 !!! note
 
     Status checks are posted per commit, not per member job. The status reflects
@@ -887,6 +892,11 @@ panels use their own `synthesis_agent`, `synthesis_model`,
 `synthesis_instructions` fields under `[review.panels.<name>]`. The implicit
 matrix has no synthesis instructions setting; use a named panel for that.
 
+`roborev ci review` tries the global `synthesis_backup_agent` after any
+synthesis failure and posts the raw reviews only if the backup fails too. The
+backup runs with its own default model, not `synthesis_model`. A `kiro` backup
+is ignored because Kiro can't run in `ci review`.
+
 ## Comment display policy
 
 The GitHub daemon poller can cap synthesized comments and stay silent when
@@ -1246,13 +1256,39 @@ degraded raw-member fallback. Genuine synthesis failures still fall back to the
 available member output because retrying the same broken synthesis setup is
 unlikely to help.
 
-Deferred retries are rechecked before they run. roborev retries only if the PR
-is still open and still points at the same HEAD SHA. Closed PRs, stale heads,
-and repo identity mismatches are retired without posting comments. If a new push
-arrives while an older panel is active, the older active panel is canceled and
-superseded by the new HEAD. Retry runs preserve the PR's configured agents and
-review panel; daemon cooldown state can skip an agent during execution, but it
-does not rewrite the retry's configured review plan.
+Deferred retries are rechecked before they run. By default, roborev retries only
+if the PR is still open and still points at the same HEAD SHA. Closed PRs, stale
+heads, and repo identity mismatches are retired without posting comments. To
+keep retrying after a merge, see
+[Reviews of merged PRs](#reviews-of-merged-prs). If a new push arrives while an
+older panel is active, the older active panel is canceled and superseded by the
+new HEAD. Retry runs preserve the PR's configured agents and review panel;
+daemon cooldown state can skip an agent during execution, but it does not
+rewrite the retry's configured review plan.
+
+## Reviews of merged PRs
+
+By default, merging a PR cancels its unfinished reviews and drops its scheduled
+retries, so no comment is posted. To let them finish and comment on the merged
+PR, set this in `~/.roborev/config.toml`:
+
+```toml
+[ci]
+complete_merged_reviews = true   # default: false
+```
+
+With this set:
+
+- Reviews and retries left unfinished at the merge stay on the commit they
+    started with, even if a later push was merged too. While the PR is open, new
+    pushes supersede older reviews as usual.
+- If the PR changed target branch, newly queued reviews and retries leave out
+    changes already on the new target.
+
+Closing a PR without merging still cancels its reviews and retries. A push that
+roborev had not picked up when the PR merged, or that was waiting out
+`throttle_interval`, is not reviewed. A push that the poller saw while the PR
+was open can still be reviewed if the PR merges before queueing finishes.
 
 ## Per-Repo Overrides
 
@@ -1354,6 +1390,7 @@ set, it takes priority over the matrix fields for that repo.
 | `include_costs` | bool | `false` | Include token cost estimates in PR comment footers |
 | `discord_webhook_url` | string | | Discord webhook URL for best-effort CI job failure notifications |
 | `batch_timeout` | string | `"15m"` | Maximum time to wait for panel members before posting available results. Set `"0"` to disable. |
+| `complete_merged_reviews` | bool | `false` | Let queued and running reviews and scheduled retries finish and post after the PR merges. Global only. See [Reviews of merged PRs](#reviews-of-merged-prs). |
 
 Each run keeps its Codex home under `check_log_dir/<label>/.codex-run-v1-*/`. CI
 uses `job-<id>` as the default label. Session logs are in the `sessions/`
@@ -1426,8 +1463,8 @@ singular `github_app_installation_id`, make sure it's set. Owner names are
 matched case-insensitively, so `wesm` and `Wesm` are equivalent.
 
 **No log output at all for CI** Check that `[ci] enabled = true` is in
-`~/.roborev/config.toml`. CI config is hot-reloaded; starting or stopping the
-poller may still require normal daemon lifecycle if CI was never running.
+`~/.roborev/config.toml`. The daemon starts or stops polling when this setting
+changes, without a restart. See [Hot-Reload](/docs/configuration/#hot-reload).
 
 **Reviews enqueue but never complete** Check `roborev daemon status` to see if
 jobs are queued/running. The agent may be failing -- check the daemon logs for
@@ -1691,7 +1728,10 @@ monitor agent availability.
 
 The CI poller described above runs inside the roborev daemon as a background
 service. For teams that prefer a stateless, daemon-free approach,
-`roborev ci review` runs reviews directly inside a GitHub Actions workflow.
+`roborev ci review` runs reviews directly inside a GitHub Actions workflow. If a
+required reviewer fails, `ci review` exits with a nonzero status. It still posts
+a comment if another reviewer produced a review; otherwise the failure appears
+only in the CI log.
 
 ### When to Use Each Approach
 
@@ -1750,6 +1790,20 @@ Each eligible run:
 1. Downloads the pinned roborev binary and verifies its SHA256 checksum
 1. Runs `roborev ci review --comment` with the configured agents
 1. Posts a PR comment only when an agent produced substantive review output
+
+The review covers the commits from the point where the PR branched off its base
+branch (the merge base) to the PR head. Commits that land on the base branch
+later do not appear in the review. Finding the merge base needs full history, so
+keep `fetch-depth: 0` on the checkout step. Without enough history, `ci review`
+exits with an error.
+
+Workflows generated by older releases pass a `--ref` that starts at the tip of
+the base branch, so a PR that is behind can appear to delete newer base branch
+changes. To fix this, upgrade roborev to a release newer than 0.80.0, then
+regenerate them with `roborev init gh-action --force` and the flags you
+originally used, except an older `--roborev-version` pin. Omit that flag to
+install the latest release, or set it to one newer than 0.80.0. Keeping the old
+pin installs a version that still starts at the base branch tip.
 
 In GitHub Actions, `ci review` reads `GITHUB_REPOSITORY`, `GITHUB_REF`, and
 `GITHUB_EVENT_PATH` automatically, so no flags are needed beyond `--comment`. An
@@ -1837,6 +1891,11 @@ min_severity = "medium"
 | `review_types` | array | `["security"]` | Review types to run |
 | `reasoning` | string | `"thorough"` | Reasoning level |
 | `min_severity` | string | `"low"` | Lowest severity that fails the review; lower findings remain in stored reviews but are hidden in PR comments |
+
+Generated workflows pass `--agent`, so only the agents they name run. Each runs
+its types from `[ci.reviews]`, or every type in the table if it has none there.
+See [`roborev ci review`](/docs/commands/#ci-review) for how the flags combine
+with the config.
 
 ### Manual Workflow Setup
 
