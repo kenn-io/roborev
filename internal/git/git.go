@@ -452,6 +452,67 @@ func LocalBranchSet(
 	return branches, nil
 }
 
+// OldestFirstParentCommit returns the first pending commit, or the tip if the range is empty or unreadable.
+func OldestFirstParentCommit(ctx context.Context, repoPath, checkpoint, tip string) string {
+	if !isFullObjectID(checkpoint) || !isFullObjectID(tip) || checkpoint == tip {
+		return tip
+	}
+	cmd := newGitCmdContext(ctx, "rev-list", "--first-parent", "--reverse", checkpoint+".."+tip)
+	cmd.Dir = repoPath
+	out, err := gitOutput(cmd)
+	if err != nil || len(out) == 0 {
+		return tip
+	}
+	first, _, _ := strings.Cut(string(out), "\n")
+	return first
+}
+
+// UnheldCommits reports missing commits and commits unreachable from worktree HEADs and local refs other than remote-tracking refs.
+func UnheldCommits(ctx context.Context, repoPath string, commits []string) (map[string]bool, error) {
+	// Identify garbage-collected commits before walking the remaining commits.
+	refs := make([]string, 0, len(commits))
+	for _, commit := range commits {
+		if !isFullObjectID(commit) {
+			return nil, fmt.Errorf("invalid commit %q", commit)
+		}
+		refs = append(refs, commit+"^{commit}")
+	}
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	ids, err := resolveObjectIDsCtx(ctx, repoPath, refs)
+	if err != nil {
+		return nil, err
+	}
+	unheld := make(map[string]bool, len(refs))
+	var existing []string
+	for i, id := range ids {
+		unheld[commits[i]] = id == ""
+		if id != "" {
+			existing = append(existing, id)
+		}
+	}
+	if len(existing) == 0 {
+		return unheld, nil
+	}
+	matcher, err := unheldCommitMatcher(ctx, repoPath, existing)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range ids {
+		if id != "" {
+			unheld[commits[i]] = matcher.Matches(id)
+		}
+	}
+	return unheld, nil
+}
+
+func unheldCommitMatcher(ctx context.Context, repoPath string, existing []string) (*BranchLineageMatcher, error) {
+	cmd := newGitCmdContext(ctx, "rev-list", "--stdin", "--not", "--exclude=refs/remotes/*", "--all")
+	cmd.Stdin = strings.NewReader(strings.Join(existing, "\n") + "\n")
+	return runRevListMatcher(cmd, repoPath, "unheld commits")
+}
+
 // BranchesContaining returns the names of local branches whose history
 // contains sha, sorted by name.
 func BranchesContaining(
@@ -1109,7 +1170,10 @@ func NewHeadAncestryMatcherCtx(ctx context.Context, repoPath, head string) (*Bra
 }
 
 func newRevListMatcher(ctx context.Context, repoPath, what string, args []string) (*BranchLineageMatcher, error) {
-	cmd := newGitCmdContext(ctx, args...)
+	return runRevListMatcher(newGitCmdContext(ctx, args...), repoPath, what)
+}
+
+func runRevListMatcher(cmd *exec.Cmd, repoPath, what string) (*BranchLineageMatcher, error) {
 	cmd.Dir = repoPath
 	out, err := gitOutput(cmd)
 	if err != nil {

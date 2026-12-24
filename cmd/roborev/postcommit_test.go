@@ -912,6 +912,80 @@ func TestPostCommitBatchFlushPushSideBranchDoesNotCorruptParent(t *testing.T) {
 		"the renamed branch must still flush the merge commit")
 }
 
+func TestPostCommitBatchFlushPushBranchAndTagOfDeletedBranch(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueueCapture(t, mux)
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.Run("checkout", "-b", "work")
+	repo.CommitFile("one.txt", "one", "one")
+	runPostCommit(t, "--repo", repo.Dir)
+	tip := repo.CommitFile("two.txt", "two", "two")
+	runPostCommit(t, "--repo", repo.Dir)
+	repo.Run("tag", "v1", tip)
+	repo.Run("checkout", "-b", "other", base)
+	other := repo.CommitFile("other.txt", "other", "other")
+	repo.Run("branch", "-D", "work")
+
+	zero := strings.Repeat("0", 40)
+	flushPushedPostCommitBatches(t.Context(), repo.Dir, strings.NewReader(
+		"refs/heads/other "+other+" refs/heads/other "+zero+"\n"+
+			"refs/tags/v1 "+tip+" refs/tags/v1 "+zero+"\n",
+	))
+
+	require.Len(t, reqCh, 1)
+	req := <-reqCh
+	assert.Equal(t, "work", req.Branch)
+	assert.Equal(t, base+".."+tip, req.GitRef)
+}
+
+func TestPostCommitBatchFlushPushTagAfterUnrelatedCommit(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueueCapture(t, mux)
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.Run("checkout", "-b", "work")
+	tip := repo.CommitFile("one.txt", "one", "one")
+	runPostCommit(t, "--repo", repo.Dir)
+	repo.Run("tag", "v1", tip)
+	repo.Run("checkout", "-b", "other", base)
+	repo.Run("branch", "-D", "work")
+	repo.CommitFile("other.txt", "other", "other")
+	runPostCommit(t, "--repo", repo.Dir)
+
+	flushPush(t, repo.Dir, "refs/tags/v1", tip)
+
+	require.Len(t, reqCh, 1)
+	assert.Equal(t, base+".."+tip, (<-reqCh).GitRef)
+}
+
+func TestPostCommitBatchFlushPushAfterRenameAndAmend(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := make(chan daemon.EnqueueRequest, 2)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemon.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		reqCh <- req
+		w.WriteHeader(http.StatusCreated)
+	})
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.Run("checkout", "-b", "topic")
+	first := repo.CommitFile("one.txt", "one", "one")
+	runPostCommit(t, "--repo", repo.Dir)
+	repo.CommitFile("two.txt", "two", "two")
+	runPostCommit(t, "--repo", repo.Dir)
+	repo.Run("branch", "-m", "renamed")
+	repo.Run("commit", "--amend", "-m", "amended")
+	runPostCommit(t, "--repo", repo.Dir)
+
+	flushPush(t, repo.Dir, "refs/heads/renamed", repo.Run("rev-parse", "HEAD"))
+
+	require.Len(t, reqCh, 2)
+	refs := []string{(<-reqCh).GitRef, (<-reqCh).GitRef}
+	assert.Contains(t, refs, base+".."+first)
+}
+
 // A branch is force-moved while its recorded range is still pending. Pushing a
 // tag at the old tip carries those commits; the flush must consult the recorded
 // range, not just the live ref, or they leave the machine unreviewed.
