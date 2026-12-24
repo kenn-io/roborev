@@ -126,31 +126,10 @@ func logGlobalConfigDiagnostics(path string, cfg *config.Config) {
 	for _, w := range cfg.DeprecationWarnings() {
 		log.Printf("Warning: %s", w)
 	}
-	filtered := ignoredGlobalKeys(path, cfg)
+	filtered := cli.IgnoredGlobalKeys(path, cfg)
 	if len(filtered) > 0 {
 		log.Printf("Warning: unknown key(s) in %s are ignored: %s", path, strings.Join(filtered, ", "))
 	}
-}
-
-func ignoredGlobalKeys(path string, cfg *config.Config) []string {
-	hasDeprecatedAPIKeyEnv := false
-	for _, w := range cfg.DeprecationWarnings() {
-		if strings.Contains(w, "search.embeddings.api_key_env") {
-			hasDeprecatedAPIKeyEnv = true
-		}
-	}
-	unknown, err := config.UnknownGlobalKeys(path)
-	if err != nil || len(unknown) == 0 {
-		return nil
-	}
-	filtered := make([]string, 0, len(unknown))
-	for _, key := range unknown {
-		if hasDeprecatedAPIKeyEnv && key == "search.embeddings.api_key_env" {
-			continue
-		}
-		filtered = append(filtered, key)
-	}
-	return filtered
 }
 
 func (s *daemonSearch) Close() error {

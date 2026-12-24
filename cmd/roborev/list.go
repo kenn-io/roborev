@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -205,11 +206,11 @@ Examples:
 				}
 				if showFiles {
 					fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
+						j.ID, git.ShortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
 						pointerText(j.Verdict, "-"), elapsed, strings.Join(j.AnalysisFiles, ", "))
 				} else {
 					fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
+						j.ID, git.ShortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
 						pointerText(j.Verdict, "-"), elapsed)
 				}
 			}
@@ -263,7 +264,7 @@ func normalizeListFile(repoRoot, file string) string {
 			path = filepath.Join(repoRoot, path)
 		}
 		if abs, err := filepath.Abs(path); err == nil {
-			if rel, err := analysisFileRel(repoRoot, abs); err == nil && rel != "." && filepath.IsLocal(rel) {
+			if rel, err := cli.RepoRelativePath(repoRoot, abs); err == nil && rel != "." && filepath.IsLocal(rel) {
 				clean = rel
 			}
 		}
@@ -277,26 +278,14 @@ func listEmptyHint(ctx context.Context, cmd *cobra.Command, params generated.Lis
 		prefix := *params.RepoPrefix
 		params.RepoPrefix, params.OmitStats = nil, nil
 		params.IncludeTotals = new(generated.ListJobsQueryIncludeTotalsTrue)
-		if _, stats := queryHintJobs(ctx, params); stats.Total != nil && stats.RepoCount != nil && *stats.Total > 0 {
-			fmt.Fprintf(cmd.ErrOrStderr(), "hint: no matching jobs for repos under %s; the daemon has %d matching jobs in %s; see roborev repo list, then roborev job list --repo <path> --all-branches\n", prefix, *stats.Total, plural(int(*stats.RepoCount), "repo"))
+		if _, stats := session.QueryHintJobs(ctx, params); stats.Total != nil && stats.RepoCount != nil && *stats.Total > 0 {
+			fmt.Fprintf(cmd.ErrOrStderr(), "hint: no matching jobs for repos under %s; the daemon has %d matching jobs in %s; see roborev repo list, then roborev job list --repo <path> --all-branches\n", prefix, *stats.Total, cli.Plural(int(*stats.RepoCount), "repo"))
 		}
 	case params.Branch != nil && !cmd.Flags().Changed("branch"):
 		branch := *params.Branch
 		params.Branch, params.BranchIncludeEmpty = nil, nil
-		if jobs, _ := queryHintJobs(ctx, params); jobs > 0 {
+		if jobs, _ := session.QueryHintJobs(ctx, params); jobs > 0 {
 			fmt.Fprintf(cmd.ErrOrStderr(), "hint: no matching jobs on branch %s; other branches have matching jobs; run again with --all-branches\n", branch)
 		}
 	}
-}
-
-// queryHintJobs returns the row count of a one-row page and its stats,
-// preferring the closed-filtered stats; a failed request returns zeros.
-func queryHintJobs(ctx context.Context, params generated.ListJobsQuery) (int, generated.JobStats) {
-	params.Limit = new(int64(1))
-	params.OmitPrompt = new(generated.ListJobsQueryOmitPromptTrue)
-	resp, err := lifecycle.GetDaemonEndpoint().APIClient(5*time.Second).ListJobs(ctx, &generated.ListJobsRequestOptions{Query: &params})
-	if err != nil {
-		return 0, generated.JobStats{}
-	}
-	return len(resp.Jobs), *cmp.Or(resp.FilteredStats, resp.Stats, &generated.JobStats{})
 }

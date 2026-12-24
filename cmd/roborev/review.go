@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -23,6 +22,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/prompt"
@@ -42,12 +42,12 @@ func describeEnqueue(job storage.ReviewJob, memberCount int, dirty bool) string 
 			name = "panel"
 		}
 		return fmt.Sprintf("Enqueued job %d (panel: %s, %d reviewers) for %s",
-			job.ID, name, memberCount, shortRef(job.GitRef))
+			job.ID, name, memberCount, git.ShortRef(job.GitRef))
 	}
 	if dirty {
 		return fmt.Sprintf("Enqueued dirty review job %d (agent: %s)", job.ID, job.Agent)
 	}
-	return fmt.Sprintf("Enqueued job %d for %s (agent: %s)", job.ID, shortRef(job.GitRef), job.Agent)
+	return fmt.Sprintf("Enqueued job %d for %s (agent: %s)", job.ID, git.ShortRef(job.GitRef), job.Agent)
 }
 
 func reviewCmd() *cobra.Command {
@@ -131,7 +131,7 @@ Examples:
 			}
 
 			// --fast is shorthand for --reasoning fast (explicit --reasoning takes precedence)
-			reasoning = resolveReasoningWithFast(reasoning, fast, cmd.Flags().Changed("reasoning"))
+			reasoning = cli.ResolveReasoning(reasoning, fast, cmd.Flags().Changed("reasoning"))
 			if _, err := config.NormalizeReasoning(reasoning); err != nil {
 				return cli.ValidationError(cmd, fmt.Errorf("--reasoning: %w", err))
 			}
@@ -213,7 +213,7 @@ Examples:
 			// Runs after validation so invalid args don't
 			// cause side effects.
 			if !quiet {
-				autoInstallHooks(ctx, root)
+				githook.AutoInstall(ctx, root)
 			}
 
 			// Ensure daemon is running (skip for --local mode)
@@ -486,44 +486,12 @@ Examples:
 	return cmd
 }
 
-// freezeReviewRef resolves each end of a review ref, such as HEAD or
-// X..HEAD, to a commit SHA. The prompt, the agent, and the check of finding
-// locations then all see the same commits, even if HEAD moves during the
-// review. An empty end of a range means HEAD, as it does for git.
-func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, error) {
-	resolve := func(ref string) (string, error) {
-		return git.ResolveCommitCtx(ctx, repoPath, cmp.Or(ref, "HEAD"))
-	}
-	start, end, isRange := strings.Cut(gitRef, "..")
-	if !isRange {
-		return resolve(gitRef)
-	}
-	separator := ".."
-	if rest, ok := strings.CutPrefix(end, "."); ok {
-		separator, end = "...", rest
-	}
-	start, err := resolve(start)
-	if err != nil {
-		return "", err
-	}
-	end, err = resolve(end)
-	if err != nil {
-		return "", err
-	}
-	return start + separator + end, nil
-}
-
-func applyCodexReviewSettings(a agent.Agent, repoPath string, cfg *config.Config) agent.Agent {
-	a = agent.WithCodexSkillsDisabled(a, config.ResolveDisableCodexReviewSkills(repoPath, cfg))
-	return agent.WithCodexUserConfigIgnored(a, config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg))
-}
-
 // runLocalReview runs a review directly without the daemon
 func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
 	ctx := cmd.Context()
 	dirty := diffContent != "" || len(dirtyFiles) > 0
 	if !dirty {
-		frozen, err := freezeReviewRef(ctx, repoPath, gitRef)
+		frozen, err := git.FreezeRef(ctx, repoPath, gitRef)
 		if err != nil {
 			return fmt.Errorf("resolve %s: %w", gitRef, err)
 		}
@@ -583,14 +551,14 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 		return fmt.Errorf("get agent: %w", err)
 	}
 
-	// Configure agent with model and reasoning. applyModelForAgent
+	// Configure agent with model and reasoning. ApplyModelForAgent
 	// handles backup-vs-primary model resolution.
 	a = a.WithReasoning(agent.ParseReasoningLevel(reasoning))
-	a, model = applyModelForAgent(
+	a, model = cli.ApplyModelForAgent(
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		model, repoPath, cfg, workflow, reasoning,
 	)
-	a = applyCodexReviewSettings(a, repoPath, cfg)
+	a = cli.ApplyCodexReviewSettings(a, repoPath, cfg)
 
 	// Configure provider for pi agent
 	if provider != "" {
@@ -691,62 +659,4 @@ func findChildGitRepos(dir string) []string {
 		}
 	}
 	return repos
-}
-
-// tryBranchReviewForRef checks the repo config for
-// post_commit_review = "branch". When set, it returns a merge-base..head
-// range ref for the named branch. Returns ("", false) silently on any
-// error — hooks must never block commits.
-func tryBranchReviewForRef(
-	ctx context.Context,
-	root, baseBranchOverride, headRef, branchName string,
-) (string, bool) {
-	mode := config.ResolvePostCommitReview(root)
-	if mode != "branch" {
-		return "", false
-	}
-
-	base := baseBranchOverride
-	configRef := "refs/heads/" + branchName
-	if base == "" {
-		base = git.GetBranchBase(root, configRef)
-	}
-	if base == "" {
-		// Prefer the branch's upstream tracking ref only when it resolves to
-		// trunk. Hooks must never block commits, but any GetUpstream failure
-		// (missing ref, corrupt config, subprocess error) means we cannot
-		// confidently pick a base — skip instead of falling back.
-		upstream, err := git.GetUpstream(root, configRef)
-		if err != nil {
-			return "", false
-		}
-		if upstream != "" && git.UpstreamIsTrunk(root, configRef) {
-			base = upstream
-		}
-	}
-	if base == "" {
-		var err error
-		base, err = gitrepo.DefaultBranch(ctx, root)
-		if err != nil {
-			return "", false
-		}
-	}
-
-	// Don't branch-review in detached HEAD or on the base branch
-	if branchName == "" || git.IsOnBaseBranch(root, branchName, base) {
-		return "", false
-	}
-
-	mergeBase, err := git.GetMergeBase(root, base, headRef)
-	if err != nil {
-		return "", false
-	}
-
-	rangeRef := mergeBase + ".." + headRef
-	commits, err := git.GetRangeCommitsCtx(ctx, root, rangeRef)
-	if err != nil || len(commits) == 0 {
-		return "", false
-	}
-
-	return rangeRef, true
 }

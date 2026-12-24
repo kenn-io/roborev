@@ -101,7 +101,7 @@ Use --branch to validate the current branch before refining.
 Use --all-branches to discover and refine all branches with failed reviews.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// --fast is shorthand for --reasoning fast
-			opts.reasoning = resolveReasoningWithFast(
+			opts.reasoning = cli.ResolveReasoning(
 				opts.reasoning, fast,
 				cmd.Flags().Changed("reasoning"),
 			)
@@ -473,7 +473,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 	if err != nil {
 		return fmt.Errorf("no agent available: %w", err)
 	}
-	addressAgent, _ = applyModelForAgent(
+	addressAgent, _ = cli.ApplyModelForAgent(
 		addressAgent, resolution.PreferredAgent, resolution.BackupAgent,
 		opts.model, repoPath, cfg, "refine", resolvedReasoning,
 	)
@@ -1314,7 +1314,7 @@ func runRefineList(
 		if job.CommitSubject != "" {
 			cmd.Printf(
 				"  Subject:  %s\n",
-				truncateString(job.CommitSubject, 60),
+				cli.Truncate(job.CommitSubject, 60),
 			)
 		}
 		cmd.Printf("  Agent:    %s\n", job.Agent)
@@ -2277,35 +2277,4 @@ func selectRefineAgent(repoPath string, cfg *config.Config, resolvedAgent string
 		return nil, err
 	}
 	return baseAgent.WithReasoning(reasoningLevel), nil
-}
-
-// applyModelForAgent resolves the correct model for the selected agent
-// and applies it. When the selected agent is the configured backup (not
-// the preferred primary), the backup model is used instead of the
-// primary model. Returns the agent with the model applied (if any) and
-// the resolved model string.
-func applyModelForAgent(
-	a agent.Agent,
-	preferredAgent string,
-	backupAgentName string,
-	cliModel string,
-	repoPath string,
-	cfg *config.Config,
-	workflow string,
-	reasoning string,
-) (agent.Agent, string) {
-	resolution := agent.WorkflowConfig{
-		RepoPath:       repoPath,
-		GlobalConfig:   cfg,
-		Workflow:       workflow,
-		Reasoning:      reasoning,
-		PreferredAgent: preferredAgent,
-		BackupAgent:    backupAgentName,
-	}
-	model := resolution.ModelForSelectedAgent(a.Name(), cliModel)
-
-	if model != "" {
-		a = a.WithModel(model)
-	}
-	return a, model
 }

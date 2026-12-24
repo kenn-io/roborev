@@ -214,7 +214,7 @@ func planRefineReviewAtTarget(
 	if err != nil {
 		return err
 	}
-	a, _ = applyModelForAgent(
+	a, _ = cli.ApplyModelForAgent(
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		opts.model, planningRepoPath, cfg, "refine", reasoning,
 	)

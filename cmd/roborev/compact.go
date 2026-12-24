@@ -594,17 +594,3 @@ func isNonCompactSourceJob(job storage.ReviewJob) bool {
 	}
 	return job.IsCIReview() || (job.FindingCounts != nil && *job.FindingCounts == storage.FindingCounts{})
 }
-
-// cancelJob cancels a job by ID via the daemon API
-func cancelJob(serverAddr string, jobID int64) error {
-	reqBody, err := json.Marshal(map[string]any{"job_id": jobID})
-	if err != nil {
-		return fmt.Errorf("marshal cancel request: %w", err)
-	}
-	resp, err := session.NewDaemonAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 10*time.Second)).CancelJobRaw(context.Background(), nil, roborevclient.WithBody(reqBody))
-	if err != nil {
-		return fmt.Errorf("connect to daemon: %w", err)
-	}
-	defer resp.Body.Close()
-	return session.CheckDaemonResponse(resp, "cancel failed")
-}

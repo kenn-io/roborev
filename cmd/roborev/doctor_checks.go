@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/postcommit"
 )
 
 // doctorRecentWindow is how far back the failure and CI burst checks look.
@@ -56,7 +57,7 @@ func loadDoctorEnv(ctx context.Context, repoPath string, d doctorDaemon) *doctor
 		globalPath:    config.GlobalConfigPath(),
 		repoPath:      repoPath,
 		daemon:        d,
-		postCommitLog: postCommitLogPath(),
+		postCommitLog: postcommit.LogPath(),
 	}
 	env.global, env.globalErr = config.LoadGlobalFrom(env.globalPath)
 	if env.globalErr != nil {

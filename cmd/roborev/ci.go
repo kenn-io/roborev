@@ -253,7 +253,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// reviewed range, never from the checkout under review.
 	globalCfg := loadCIGlobalConfig(root).ForRepo(root)
 	// Keep prompts, agents, synthesis, and finding locations on the same commits.
-	gitRef, refErr := freezeReviewRef(ctx, root, gitRef)
+	gitRef, refErr := git.FreezeRef(ctx, root, gitRef)
 	if refErr == nil && repoCfgRef == "" {
 		repoCfgRef, refErr = trustedCIRepoConfigRef(ctx, root, gitRef)
 	}

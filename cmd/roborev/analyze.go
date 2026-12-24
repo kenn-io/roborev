@@ -415,7 +415,7 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 
 	// If --wait, poll until job completes and show result
 	if opts.wait {
-		return waitForPromptJob(cmd, ep, job.ID, opts.quiet, promptPollInterval)
+		return session.WaitForPromptJob(cmd, ep, job.ID, opts.quiet, session.PromptPollInterval)
 	}
 
 	return nil
@@ -533,7 +533,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 			if !opts.quiet {
 				cmd.Printf("\n=== Job %d (%d/%d) ===\n", info.ID, i+1, len(jobInfos))
 			}
-			if err := waitForPromptJob(cmd, ep, info.ID, opts.quiet, promptPollInterval); err != nil {
+			if err := session.WaitForPromptJob(cmd, ep, info.ID, opts.quiet, session.PromptPollInterval); err != nil {
 				errs = append(errs, fmt.Errorf("job %d: %w", info.ID, err))
 				if !opts.quiet {
 					cmd.Printf("Warning: job %d failed: %v\n", info.ID, err)
@@ -901,41 +901,6 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 	return err
 }
 
-// Resolve checkout aliases only when the spelling falls outside the root.
-// Stop at the first prefix inside the checkout. Later links belong to
-// the repository, and later directories may no longer exist for old jobs.
-func analysisFileRel(root, path string) (string, error) {
-	rel, err := filepath.Rel(root, path)
-	if err == nil && filepath.IsLocal(rel) {
-		return rel, nil
-	}
-	rootInfo, _ := os.Stat(root)
-	prefix := filepath.VolumeName(path)
-	rest := path[len(prefix):]
-	for i := 1; i <= len(rest); i++ {
-		if i < len(rest) && !os.IsPathSeparator(rest[i]) {
-			continue
-		}
-		dir := prefix + rest[:i]
-		info, statErr := os.Lstat(dir)
-		if statErr != nil {
-			break
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			target, err := pathresolve.EvalSymlinks(dir)
-			if err != nil {
-				break
-			}
-			if base, err := filepath.Rel(root, target); err == nil && filepath.IsLocal(base) {
-				return analysisFileRel(root, filepath.Join(target, rest[min(i+1, len(rest)):]))
-			}
-		} else if os.SameFile(rootInfo, info) {
-			return filepath.Clean(rest[min(i+1, len(rest)):]), nil
-		}
-	}
-	return rel, err
-}
-
 // Shell-expanded paths can still contain glob characters like [id].
 func matchPattern(ctx context.Context, workDir, pattern string, cache map[string]map[string]bool) ([]string, error) {
 	path := pattern
@@ -1021,7 +986,7 @@ func escapeGlob(path string) string {
 func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns []string) (map[string]string, error) {
 	files := make(map[string]string)
 	read := func(path string) error {
-		name, err := analysisFileRel(repoRoot, path)
+		name, err := cli.RepoRelativePath(repoRoot, path)
 		if err != nil {
 			name = path
 		}

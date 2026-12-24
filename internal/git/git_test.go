@@ -2757,6 +2757,9 @@ func TestShortRef(t *testing.T) {
 		{"branch name passthrough", "feature/very-long-name", "feature/very-long-name"},
 		{"range with revision suffixes", "abc1234def5678^2..99887766aabbcc~3", "abc1234^2..9988776~3"},
 		{"analysis label passthrough", "duplication", "duplication"},
+		{"range ending at a symbolic ref", "abc1234def5678..HEAD", "abc1234..HEAD"},
+		{"range ending at a branch", "abc1234def5678..feature/long-name", "abc1234..feature/long-name"},
+		{"parent revision to a branch", "abc1234def5678^..feature/long-name", "abc1234^..feature/long-name"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

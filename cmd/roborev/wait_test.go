@@ -152,7 +152,7 @@ func TestWaitArgValidationWithoutDaemon(t *testing.T) {
 }
 
 func TestWait_Scenarios(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 
 	cases := []struct {
 		name          string
@@ -241,7 +241,7 @@ func TestWait_Scenarios(t *testing.T) {
 }
 
 func TestWaitFinishedFix(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 	for _, status := range []storage.JobStatus{storage.JobStatusApplied, storage.JobStatusRebased} {
 		t.Run(string(status), func(t *testing.T) {
 			polls := 0
@@ -260,7 +260,7 @@ func TestWaitFinishedFix(t *testing.T) {
 }
 
 func TestWaitJobIDPollingNon200Response(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 	newWaitEnv(t, newWaitMockHandler(mockConfig{
 		JobsErr: http.StatusBadRequest,
 	}))
@@ -270,7 +270,7 @@ func TestWaitJobIDPollingNon200Response(t *testing.T) {
 }
 
 func TestWaitNumericFallbackToJobID(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 
 	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
@@ -299,7 +299,7 @@ func TestWaitNumericFallbackToJobID(t *testing.T) {
 }
 
 func TestWaitMultipleJobIDs(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 
 	// Mock that serves two jobs, both passing
 	mock := mockConfig{
@@ -318,7 +318,7 @@ func TestWaitMultipleJobIDs(t *testing.T) {
 }
 
 func TestWaitMultipleJobIDsOneFailsReportsOutput(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 
 	// One job passes, one has issues. The failure message should
 	// appear in stdout (not suppressed).
@@ -344,7 +344,7 @@ func TestWaitMultipleJobIDsOneFailsReportsOutput(t *testing.T) {
 }
 
 func TestWaitMultipleJobIDsNotFoundReportsOutput(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 
 	// Job 10 passes, job 99 does not exist. The "no job found"
 	// message should appear in stdout.
@@ -365,7 +365,7 @@ func TestWaitMultipleJobIDsNotFoundReportsOutput(t *testing.T) {
 }
 
 func TestWaitMultipleGenericErrors(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 
 	cases := []struct {
 		name    string
@@ -498,7 +498,7 @@ func newMultiJobMockHandler(jobs map[int64]mockJobResult) http.HandlerFunc {
 }
 
 func TestWaitReviewFetchErrorExposesCauseInQuietMode(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 
 	// Job completes but /api/review returns 404. In --quiet mode the
 	// command exits with code 1, the usage block is suppressed, and
@@ -516,7 +516,7 @@ func TestWaitReviewFetchErrorExposesCauseInQuietMode(t *testing.T) {
 }
 
 func TestWaitLookupNon200Response(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 	newWaitEnv(t, newWaitMockHandler(mockConfig{
 		JobsErr: http.StatusInternalServerError,
 	}))
@@ -547,7 +547,7 @@ func setupRepoWithWorktree(t *testing.T) (repoDir, wtDir, mainSHA, wtSHA string)
 }
 
 func TestWaitWorktreeResolvesRefFromWorktreeAndRepoFromMain(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 
 	repoDir, worktreeDir, mainSHA, wtSHA := setupRepoWithWorktree(t)
 
@@ -588,7 +588,7 @@ func TestWaitFoldedFindings(t *testing.T) {
 	previousFromSkill := session.FromSkill
 	session.FromSkill = false
 	t.Cleanup(func() { session.FromSkill = previousFromSkill })
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 	doc := structuredreview.Document{SchemaVersion: 4, Summary: "Summary", Findings: []structuredreview.Finding{
 		{Severity: "low", Problem: "nit problem", Fix: "fix"},
 		{Severity: "medium", Unlikely: true, Problem: "rare problem", Fix: "fix"},

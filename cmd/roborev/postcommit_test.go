@@ -57,10 +57,10 @@ func flushPush(t *testing.T, repoDir, ref, sha string) {
 // directory: the hook must create it.
 func patchHookLog(t *testing.T) string {
 	t.Helper()
-	old := hookLogPath
-	hookLogPath = filepath.Join(t.TempDir(), "subdir", "post-commit.log")
-	t.Cleanup(func() { hookLogPath = old })
-	return hookLogPath
+	old := postcommit.LogPathOverride
+	postcommit.LogPathOverride = filepath.Join(t.TempDir(), "subdir", "post-commit.log")
+	t.Cleanup(func() { postcommit.LogPathOverride = old })
+	return postcommit.LogPathOverride
 }
 
 // loadBatchState reads the batch state file, which must exist.

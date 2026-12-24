@@ -186,3 +186,26 @@ func StubStartupSeams(t *testing.T) *startupSeamCounts {
 	})
 	return counts
 }
+
+// SetupFastPolling reduces job polling and daemon probe intervals to 1ms and
+// restores them during cleanup.
+func SetupFastPolling(t *testing.T) {
+	t.Helper()
+
+	origPollStart := lifecycle.PollStartInterval
+	origPollMax := lifecycle.PollMaxInterval
+	origDaemonPoll := daemon.DefaultPollInterval
+	origProbeRetry := lifecycle.EnsureProbeRetryDelay
+
+	lifecycle.PollStartInterval = 1 * time.Millisecond
+	lifecycle.PollMaxInterval = 1 * time.Millisecond
+	daemon.DefaultPollInterval = 1 * time.Millisecond
+	lifecycle.EnsureProbeRetryDelay = 1 * time.Millisecond
+
+	t.Cleanup(func() {
+		lifecycle.PollStartInterval = origPollStart
+		lifecycle.PollMaxInterval = origPollMax
+		daemon.DefaultPollInterval = origDaemonPoll
+		lifecycle.EnsureProbeRetryDelay = origProbeRetry
+	})
+}

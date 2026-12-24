@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"go.kenn.io/roborev/cmd/roborev/cli"
 )
 
 func checkDoctorFailedJobs(env *doctorEnv) []doctorCheck {
@@ -47,7 +49,7 @@ func checkDoctorFailedJobs(env *doctorEnv) []doctorCheck {
 			groups[name] = g
 		}
 		g.count++
-		g.errors[truncateString(doctorFirstLine(deref(j.ErrorData)), 200)]++
+		g.errors[cli.Truncate(doctorFirstLine(deref(j.ErrorData)), 200)]++
 	}
 	if total == 0 {
 		return []doctorCheck{{
@@ -73,11 +75,11 @@ func checkDoctorFailedJobs(env *doctorEnv) []doctorCheck {
 			status = doctorWarn
 		}
 		msg, n := mostCommon(g.errors)
-		details = append(details, fmt.Sprintf("%s: %s; most common (%dx): %s", name, plural(g.count, "failure"), n, msg))
+		details = append(details, fmt.Sprintf("%s: %s; most common (%dx): %s", name, cli.Plural(g.count, "failure"), n, msg))
 	}
 	return []doctorCheck{{
 		ID: "jobs.failed", Category: "jobs", Status: status,
-		Summary: fmt.Sprintf("%s queued in the last 7 days", plural(total, "failed job")),
+		Summary: fmt.Sprintf("%s queued in the last 7 days", cli.Plural(total, "failed job")),
 		Details: details,
 		Fix:     "inspect one with 'roborev show <job-id>'; repeated agent errors usually mean a missing agent, expired auth, or quota limits",
 	}}
@@ -144,11 +146,11 @@ func checkDoctorEnqueueFailures(env *doctorEnv) []doctorCheck {
 					}
 					if e.Outcome == "fail" {
 						total++
-						counts[truncateString(doctorFirstLine(e.Message), 200)]++
+						counts[cli.Truncate(doctorFirstLine(e.Message), 200)]++
 					}
 					if !ts.After(time.Now()) {
 						if e.Outcome == "skip" && !ts.Before(lastSkipTime) {
-							lastSkip = truncateString(doctorFirstLine(e.Message), 200)
+							lastSkip = cli.Truncate(doctorFirstLine(e.Message), 200)
 							lastSkipTime = ts
 						}
 						if e.Outcome == "ok" && strings.HasPrefix(e.Message, "enqueued ") {
@@ -199,7 +201,7 @@ func checkDoctorEnqueueFailures(env *doctorEnv) []doctorCheck {
 	}
 	return []doctorCheck{{
 		ID: "jobs.enqueue_failures", Category: "jobs", Status: status,
-		Summary: fmt.Sprintf("post-commit hook failed to queue %s in the last 7 days", plural(total, "review")),
+		Summary: fmt.Sprintf("post-commit hook failed to queue %s in the last 7 days", cli.Plural(total, "review")),
 		Details: details,
 		Fix:     "see " + env.postCommitLog + "; failures usually mean the daemon was down or could not start",
 	}}

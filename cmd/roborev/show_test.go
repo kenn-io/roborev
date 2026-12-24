@@ -1070,3 +1070,14 @@ func TestShowIncompletePanelHint(t *testing.T) {
 		assert.Equal(t, "press r on it in roborev --server example.test tui, then close the old panel after the rerun with roborev --server example.test close 42", hint.Next)
 	}
 }
+
+// runShowCmd executes showCmd() with the given args and returns captured stdout.
+func runShowCmd(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := showCmd()
+	cmd.SetArgs(args)
+	return clitest.CaptureStdout(t, func() {
+		err := cmd.Execute()
+		require.NoError(t, err)
+	})
+}

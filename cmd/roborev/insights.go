@@ -216,7 +216,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 
 	// Wait for completion
 	if opts.wait {
-		return waitForPromptJob(cmd, ep, job.ID, false, promptPollInterval)
+		return session.WaitForPromptJob(cmd, ep, job.ID, false, session.PromptPollInterval)
 	}
 
 	return nil

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
@@ -1075,28 +1076,6 @@ func TestCommitWithHookRetrySkipsNonHookError(t *testing.T) {
 	}
 }
 
-func TestResolveReasoningWithFast(t *testing.T) {
-	tests := []struct {
-		name                   string
-		reasoning              string
-		fast                   bool
-		reasoningExplicitlySet bool
-		want                   string
-	}{
-		{"fast flag sets reasoning to fast", "", true, false, "fast"},
-		{"explicit reasoning takes precedence over fast", "thorough", true, true, "thorough"},
-		{"no fast flag preserves reasoning", "standard", false, true, "standard"},
-		{"no flags returns empty", "", false, false, ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := resolveReasoningWithFast(tt.reasoning, tt.fast, tt.reasoningExplicitlySet)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestApplyModelForAgent_BackupKeepsOwnModel(t *testing.T) {
 	t.Cleanup(testutil.MockExecutableIsolated(t, "codex", 0))
 
@@ -1107,65 +1086,12 @@ func TestApplyModelForAgent_BackupKeepsOwnModel(t *testing.T) {
 
 	assert.Equal(t, "codex", selected.Name())
 
-	result, model := applyModelForAgent(selected, "gemini", "codex", "", "", nil, "refine", "standard")
+	result, model := cli.ApplyModelForAgent(selected, "gemini", "codex", "", "", nil, "refine", "standard")
 
 	codexAgent, ok := result.(*agent.CodexAgent)
 	assert.True(t, ok)
 	assert.Empty(t, codexAgent.Model, "backup agent should keep its default model")
 	assert.Empty(t, model)
-}
-
-func TestApplyModelForAgent_EmptyModelPreservesAgentDefault(t *testing.T) {
-	t.Cleanup(testutil.MockExecutable(t, "codex", 0))
-
-	a, err := agent.Get("codex")
-	require.NoError(t, err, "agent.Get: %v")
-
-	a = a.WithModel("o3")
-
-	result, _ := applyModelForAgent(a, "codex", "", "", "", nil, "review", "standard")
-
-	codexAgent, ok := result.(*agent.CodexAgent)
-	assert.True(t, ok)
-	assert.Equal(t, "o3", codexAgent.Model, "agent model should remain %q, got %q", "o3", codexAgent.Model)
-}
-
-func TestApplyModelForAgent_SameAgentPrimaryAndBackup(t *testing.T) {
-	t.Cleanup(testutil.MockExecutable(t, "codex", 0))
-
-	a, err := agent.Get("codex")
-	require.NoError(t, err, "agent.Get: %v")
-
-	cfg := &config.Config{
-		ReviewModel:       "primary-model",
-		ReviewBackupModel: "backup-model",
-	}
-
-	result, model := applyModelForAgent(a, "codex", "codex", "", "", cfg, "review", "standard")
-
-	codexAgent, ok := result.(*agent.CodexAgent)
-	assert.True(t, ok)
-
-	assert.Equal(t, "primary-model", model)
-	assert.Equal(t, "primary-model", codexAgent.Model, "expected agent model %q, got %q", "primary-model", codexAgent.Model)
-}
-
-func TestApplyModelForAgentFallbackUsesDefaultModelForActualAgent(t *testing.T) {
-	a, err := agent.Get("codex")
-	require.NoError(t, err, "agent.Get: %v")
-
-	cfg := &config.Config{
-		DefaultAgent: "codex",
-		DefaultModel: "gpt-5.4",
-		ReviewAgent:  "claude",
-	}
-
-	result, model := applyModelForAgent(a, "claude", "", "", "", cfg, "review", "standard")
-
-	codexAgent, ok := result.(*agent.CodexAgent)
-	assert.True(t, ok)
-	assert.Equal(t, "gpt-5.4", model)
-	assert.Equal(t, "gpt-5.4", codexAgent.Model)
 }
 
 func TestRefineFlagValidation(t *testing.T) {
