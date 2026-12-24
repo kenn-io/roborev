@@ -6,17 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	gogit "github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,39 +47,9 @@ func chdir(t *testing.T, dir string) {
 	t.Cleanup(func() { os.Chdir(orig) })
 }
 
-// Run executes a git command in the repo directory and returns trimmed output.
-// It isolates git from the user's global config to prevent flaky tests.
 func (r *TestGitRepo) Run(args ...string) string {
 	r.t.Helper()
-	cmd := exec.CommandContext(r.t.Context(), "git", args...)
-	cmd.Dir = r.Dir
-	// Build a clean environment with only the variables git needs,
-	// avoiding conflicts from inherited duplicates.
-	gitEnv := []string{
-		"HOME=" + r.Dir,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_AUTHOR_NAME=Test",
-		"GIT_AUTHOR_EMAIL=test@test.com",
-		"GIT_COMMITTER_NAME=Test",
-		"GIT_COMMITTER_EMAIL=test@test.com",
-	}
-	overridden := map[string]bool{
-		"HOME":                true,
-		"GIT_CONFIG_NOSYSTEM": true,
-		"GIT_AUTHOR_NAME":     true,
-		"GIT_AUTHOR_EMAIL":    true,
-		"GIT_COMMITTER_NAME":  true,
-		"GIT_COMMITTER_EMAIL": true,
-	}
-	for _, env := range os.Environ() {
-		if key, _, ok := strings.Cut(env, "="); ok && !overridden[key] {
-			gitEnv = append(gitEnv, env)
-		}
-	}
-	cmd.Env = gitEnv
-	out, err := cmd.CombinedOutput()
-	require.NoError(r.t, err, "git %v failed:\n%s", args, out)
-	return strings.TrimSpace(string(out))
+	return testutil.RunIsolatedGit(r.t, r.Dir, args...)
 }
 
 // CommitFile creates or overwrites a file, stages it, and commits with the
@@ -96,7 +61,7 @@ func (r *TestGitRepo) CommitFile(name, content, msg string) string {
 	require.NoError(r.t, err)
 	err = os.WriteFile(fullPath, []byte(content), 0o644)
 	require.NoError(r.t, err)
-	return commitPaths(r.t, r.Dir, msg, name)
+	return testutil.CommitPaths(r.t, r.Dir, msg, name)
 }
 
 func (r *TestGitRepo) CommitFiles(files map[string]string, msg string) string {
@@ -107,91 +72,30 @@ func (r *TestGitRepo) CommitFiles(files map[string]string, msg string) string {
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
-	return commitPaths(r.t, r.Dir, msg, paths...)
+	return testutil.CommitPaths(r.t, r.Dir, msg, paths...)
 }
 
 func (r *TestGitRepo) SetHeadBranch(branch string) {
 	r.t.Helper()
-	writeGitFile(r.t, r.Dir, "HEAD", "ref: refs/heads/"+branch+"\n")
+	testutil.WriteGitFile(r.t, r.Dir, "HEAD", "ref: refs/heads/"+branch+"\n")
 }
 
 func (r *TestGitRepo) DetachHead(sha string) {
 	r.t.Helper()
-	writeGitFile(r.t, r.Dir, "HEAD", sha+"\n")
+	testutil.WriteGitFile(r.t, r.Dir, "HEAD", sha+"\n")
 }
 
 // SetRef writes the ref file directly. testutil's SetRef opens the repo
 // with go-git, which rejects branch config such as a refs/pull merge.
 func (r *TestGitRepo) SetRef(ref, sha string) {
 	r.t.Helper()
-	writeGitFile(r.t, r.Dir, ref, sha+"\n")
-}
-
-func writeGitFile(t *testing.T, repoDir, relPath, content string) {
-	t.Helper()
-	path := filepath.Join(repoDir, ".git", filepath.FromSlash(relPath))
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
-}
-
-func commitPaths(t *testing.T, dir, msg string, paths ...string) string {
-	t.Helper()
-	if !canCommitInProcess(dir) {
-		runGitForCommit(t, dir, append([]string{"add"}, paths...)...)
-		runGitForCommit(t, dir, "commit", "-m", msg)
-		return runGitForCommit(t, dir, "rev-parse", "HEAD")
-	}
-
-	repo, err := gogit.PlainOpen(dir)
-	require.NoError(t, err, "open repo %q", dir)
-	wt, err := repo.Worktree()
-	require.NoError(t, err, "open worktree")
-	for _, path := range paths {
-		_, err = wt.Add(filepath.ToSlash(path))
-		require.NoError(t, err, "git add %s", path)
-	}
-	hash, err := wt.Commit(msg, &gogit.CommitOptions{
-		Author: &object.Signature{
-			Name:  testutil.GitUserName,
-			Email: testutil.GitUserEmail,
-			When:  time.Now(),
-		},
-	})
-	require.NoError(t, err, "commit %q", msg)
-	return hash.String()
-}
-
-func canCommitInProcess(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, ".git"))
-	if err != nil || !info.IsDir() {
-		return false
-	}
-	entries, err := os.ReadDir(filepath.Join(dir, ".git", "hooks"))
-	if err != nil {
-		return true
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || strings.HasSuffix(entry.Name(), ".sample") {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-func runGitForCommit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "git %v failed:\n%s", args, out)
-	return strings.TrimSpace(string(out))
+	testutil.WriteGitFile(r.t, r.Dir, ref, sha+"\n")
 }
 
 // WriteFiles writes the given files to the repository directory.
 func (r *TestGitRepo) WriteFiles(files map[string]string) {
 	r.t.Helper()
-	writeFiles(r.t, r.Dir, files)
+	testutil.WriteFiles(r.t, r.Dir, files)
 }
 
 // patchServerAddr safely swaps the global serverAddr variable and restores it
@@ -226,20 +130,8 @@ func createTestRepo(t *testing.T, files map[string]string) *TestGitRepo {
 func writeTestFiles(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
-	writeFiles(t, dir, files)
+	testutil.WriteFiles(t, dir, files)
 	return dir
-}
-
-// writeFiles is a helper to write files to a directory.
-func writeFiles(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
-	for path, content := range files {
-		fullPath := filepath.Join(dir, path)
-		err := os.MkdirAll(filepath.Dir(fullPath), 0o755)
-		require.NoError(t, err, "mkdir: %v")
-		err = os.WriteFile(fullPath, []byte(content), 0o644)
-		require.NoError(t, err, "write %s: %v", path, err)
-	}
 }
 
 // mockReviewDaemon sets up a mock daemon that returns the given review on
