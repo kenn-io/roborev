@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-24
 title: Review History Search
 description: Search completed reviews by keyword, meaning, repository, branch, time, verdict, and state
 ---
@@ -81,6 +81,11 @@ review UUID, review type, agent, and full commit SHA. Identifier matches rank
 ahead of ordinary text matches. A hexadecimal query from 7 through 40 characters
 also matches commit SHA prefixes case-insensitively. An ambiguous prefix can
 return more than one result within the requested limit.
+
+Lexical search finds words in scripts written without spaces, such as Chinese
+and Japanese, inside longer text. For example, `検索` finds a review containing
+`全文検索機能`. When a query contains only such words, lexical results after exact
+identifier matches are listed newest first.
 
 ### Panel results
 
