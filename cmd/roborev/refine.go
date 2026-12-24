@@ -552,8 +552,8 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			reviewCommits = slices.DeleteFunc(slices.Clone(commits), func(sha string) bool { return skippedFixes[sha] })
 		}
 
-		afterRangePass := func(rangeRef string) error {
-			refs := append(slices.Clone(reviewCommits), rangeRef)
+		afterRangePass := func(rangeRefs ...string) error {
+			refs := append(slices.Clone(reviewCommits), rangeRefs...)
 			stall.reset()
 			var err error
 			currentFailedReview, err = findFailedReviewForBranch(ctx, client, repoPath, refs, skippedReviews)
@@ -619,7 +619,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 					if pendingReview.Verdict() == "P" && reviewRangeCoversRefineRange(
 						ctx, repoPath, pendingRef, mergeBase, headSHA,
 					) {
-						if err := afterRangePass(rangeRef); err != nil || currentFailedReview == nil {
+						if err := afterRangePass(rangeRef, pendingRef); err != nil || currentFailedReview == nil {
 							return err
 						}
 						break

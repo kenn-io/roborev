@@ -221,9 +221,8 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 					}
 				}
 				for k, job := range jobs {
-					if job.GitRef == sha && job.Status == storage.JobStatusDone {
+					if job.GitRef == sha && job.Status == storage.JobStatusDone && k > id {
 						id = k
-						break
 					}
 				}
 			}

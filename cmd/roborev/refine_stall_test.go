@@ -54,6 +54,7 @@ func TestRefineStallLoop(t *testing.T) {
 		realFix                   bool // run the real worktree, patch, and commit steps
 		severityOnly, bothSignals bool
 		otherFailed               bool
+		olderHookFailure          bool
 		keepOtherFailed           bool
 		pendingFixMode            string
 		hookMode                  string
@@ -95,6 +96,7 @@ func TestRefineStallLoop(t *testing.T) {
 		{name: "final recovered passing branch review resets", rounds: 3, stop: true, recovery: "completed branch", recoveredReset: "pass", resetJob: 10, wantCalls: 3},
 		{name: "recovered closed branch review resets before fallback", rounds: 4, stop: true, recovery: "completed branch", recoveredReset: "closed", wantEnqueues: 1, wantCalls: 4, wantError: "max iterations"},
 		{name: "final branch hook range passes with distinct since base", hookMode: "branch", rounds: 3, stop: true, recovery: "branch", recoveredReset: "pass", resetJob: 10, wantCalls: 3},
+		{name: "branch hook pass keeps older failure on same range", hookMode: "branch", olderHookFailure: true, rounds: 3, stop: true, recovery: "completed branch", recoveredReset: "pass", resetJob: 10, wantCalls: 3, wantError: "max iterations"},
 		{name: "final branch hook range stalls with distinct since base", hookMode: "branch", severityOnly: true, rounds: 3, stop: true, recovery: "branch", wantCalls: 3, wantSignals: 1, wantError: "stalled"},
 		{name: "final batch hook range passes with distinct since base", hookMode: "batch", rounds: 3, stop: true, recovery: "branch", recoveredReset: "pass", resetJob: 10, wantCalls: 3},
 		{name: "final batch hook range stalls with distinct since base", hookMode: "batch", severityOnly: true, rounds: 3, stop: true, recovery: "branch", wantCalls: 3, wantSignals: 1, wantError: "stalled"},
@@ -156,6 +158,9 @@ func TestRefineStallLoop(t *testing.T) {
 				if r.JobID == resetJob {
 					switch tc.recoveredReset {
 					case "pass":
+						if tc.olderHookFailure {
+							d.addReview(6, d.rangeBase+".."+r.Job.GitRef, "High: unresolved hook finding")
+						}
 						r.VerdictBool = new(1)
 						r.StructuredOutput = stallDocument()
 						r.StructuredOutput["verdict"] = "pass"
