@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -153,7 +154,11 @@ func validateMaterializedExperimentConfigs(
 			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
 		}
 		effectiveCfg.experimentOverlay = cloneExperimentMap(definitions[id].Config)
-		if err := ValidateEffectiveReviewConfig(global, effectiveCfg); err != nil {
+		settings, err := decodeExperimentRepoConfig(definitions[id].Config)
+		if err != nil {
+			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
+		}
+		if err := errors.Join(ValidateEffectiveReviewConfig(global, effectiveCfg), CheckReasoningAgents(settings)); err != nil {
 			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
 		}
 		if check == nil {

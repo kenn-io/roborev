@@ -137,12 +137,17 @@ func checkDoctorDefaultBranchConfig(env *doctorEnv) (doctorCheck, bool) {
 	if env.repoBranch == "" {
 		return doctorCheck{}, false
 	}
-	_, err := config.LoadRepoConfigFromRef(env.repoPath, env.repoBranch)
+	cfg, err := config.LoadRepoConfigFromRef(env.repoPath, env.repoBranch)
+	invalid := config.IsConfigParseError(err) || config.IsExperimentConfigError(err)
+	if err == nil {
+		err = config.CheckReasoningAgents(cfg)
+		invalid = err != nil
+	}
 	if err == nil {
 		return doctorCheck{}, false
 	}
 	c := doctorCheck{ID: "config.repo_default_branch", Category: "config", Details: []string{err.Error()}}
-	if config.IsConfigParseError(err) || config.IsExperimentConfigError(err) {
+	if invalid {
 		c.Status = doctorFail
 		c.Summary = fmt.Sprintf(".roborev.toml on %s is invalid", env.repoBranch)
 		c.Details = append(c.Details, "reviews read repository config from this branch")

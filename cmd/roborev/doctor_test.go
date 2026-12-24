@@ -667,6 +667,20 @@ func TestDoctorDefaultBranchConfig(t *testing.T) {
 	assert.Equal(t, doctorWarn, got.Status)
 }
 
+func TestDoctorDefaultBranchReasoningAgent(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.CommitFile(".roborev.toml", "review_agent_fast = 'codx'\n", "mistyped agent")
+	branch := strings.TrimSpace(repo.Run("branch", "--show-current"))
+	repo.WriteFile(".roborev.toml", "review_agent_fast = 'codex'\n")
+
+	got, ok := checkDoctorDefaultBranchConfig(&doctorEnv{repoPath: repo.Root, repoBranch: branch})
+	require.True(t, ok)
+	assert.Equal(t, doctorFail, got.Status)
+	assert.Equal(t, ".roborev.toml on "+branch+" is invalid", got.Summary)
+	require.NotEmpty(t, got.Details)
+	assert.Contains(t, got.Details[0], "review_agent_fast")
+}
+
 func TestDoctorReviewPanels(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	okPanel := daemon.DoctorPanel{

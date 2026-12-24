@@ -1335,10 +1335,10 @@ Grok-only `agent` alias cannot be selected as Cursor.
 
 ### Agent Name Validation
 
-Unknown agent names in configuration files and CLI flags are now validated and
-rejected early. If you specify an agent name that roborev doesn't recognize,
-you'll get a clear error message at startup or command invocation instead of a
-confusing failure later.
+roborev rejects unknown agent names at startup or when you run a command. A typo
+in a reasoning override such as `fix_agent_fast` doesn't stop the daemon from
+starting, but any run that uses the override fails. Run `roborev doctor` or
+`roborev config validate` to find the setting, then correct it.
 
 ### Excluded Branches
 

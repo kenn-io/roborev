@@ -82,6 +82,6 @@ func TestAgentReferences(t *testing.T) {
 }
 
 func TestValidateReasoningAgentReferences(t *testing.T) {
-	require.ErrorContains(t, (&RepoConfig{FixAgentFast: "codx"}).Validate(), "fix_agent_fast")
-	require.ErrorContains(t, (&Config{ReviewAgentXHigh: "codx"}).Validate(), "review_agent_xhigh")
+	require.ErrorContains(t, CheckRepoSettings(&RepoConfig{FixAgentFast: "codx"}), "fix_agent_fast")
+	require.ErrorContains(t, CheckGlobalSettings(&Config{ReviewAgentXHigh: "codx"}), "review_agent_xhigh")
 }
