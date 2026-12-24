@@ -447,7 +447,7 @@ func TestFindPendingJobForRef(t *testing.T) {
 				writeTestJSON(t, w, map[string]any{"jobs": jobs})
 			})
 
-			job, err := client.FindPendingJobForRef(t.Context(), "/test/repo", "abc123..def456")
+			job, err := client.FindPendingJobForRef(t.Context(), "/test/repo", "abc123..def456", nil)
 			require.NoError(err, "FindPendingJobForRef failed")
 
 			if tc.expectNotFound {

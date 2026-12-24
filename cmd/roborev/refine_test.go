@@ -125,9 +125,9 @@ func (m *mockDaemonClient) FindJobForCommit(ctx context.Context, repoPath, sha s
 	return nil, nil
 }
 
-func (m *mockDaemonClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef string) (*storage.ReviewJob, error) {
+func (m *mockDaemonClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef string, eligible func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
 	for _, job := range m.jobs {
-		if job.GitRef == gitRef {
+		if job.GitRef == gitRef && (eligible == nil || eligible(*job)) {
 			if job.Status == storage.JobStatusQueued || job.Status == storage.JobStatusRunning {
 				return job, nil
 			}
@@ -428,6 +428,22 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 	}
 }
 
+func TestFindPendingJobForBranchBehindCI(t *testing.T) {
+	newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("status") == "queued" {
+			writeJobs(w, []storage.ReviewJob{{ID: 2, GitRef: "commit1", JobType: storage.JobTypeReview, Source: storage.JobSourceCIBranch, Status: storage.JobStatusQueued}})
+			return
+		}
+		writeJobs(w, []storage.ReviewJob{{ID: 1, GitRef: "commit1", JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}})
+	}).Build()
+	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
+	require.NoError(t, err)
+	job, err := findPendingJobForBranch(t.Context(), client, t.TempDir(), []string{"commit1"})
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	assert.Equal(t, int64(1), job.ID)
+}
+
 func TestFindPendingJobForBranch(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -436,16 +452,12 @@ func TestFindPendingJobForBranch(t *testing.T) {
 		wantJobID int64
 	}{
 		{
-			name: "skips background fixes, goal reviews, and CI reviews",
+			name: "skips CI reviews",
 			setup: func(c *mockDaemonClient) {
-				c.WithJob(1, "fix", storage.JobStatusQueued).
-					WithJob(2, "goal", storage.JobStatusRunning).
-					WithJob(3, "ci", storage.JobStatusQueued)
-				c.jobs[1].JobType = storage.JobTypeFix
-				c.jobs[2].JobType = storage.JobTypeGoalReview
+				c.WithJob(3, "ci", storage.JobStatusQueued)
 				c.jobs[3].Source = storage.JobSourceCIBranch
 			},
-			commits: []string{"fix", "goal", "ci"},
+			commits: []string{"ci"},
 		},
 		{
 			name: "finds running job",

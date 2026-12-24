@@ -697,7 +697,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				var review *storage.Review
 				// Check for a pending branch review first. If it completed since
 				// its status was checked, recover the result before the limit or enqueue.
-				existingJob, err := client.FindPendingJobForRef(ctx, repoPath, rangeRef)
+				existingJob, err := client.FindPendingJobForRef(ctx, repoPath, rangeRef, nil)
 				if err != nil {
 					return fmt.Errorf("error checking for existing branch review: %w", err)
 				}
@@ -1597,8 +1597,8 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 // Returns the first pending job found (oldest commit first), or nil if all jobs are complete.
 func findPendingJobForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string) (*storage.ReviewJob, error) {
 	for _, sha := range commits {
-		job, err := client.FindPendingJobForRef(ctx, repoPath, sha)
-		if err != nil || (job != nil && isRefineReview(*job)) {
+		job, err := client.FindPendingJobForRef(ctx, repoPath, sha, isRefineReview)
+		if err != nil || job != nil {
 			return job, err
 		}
 	}
