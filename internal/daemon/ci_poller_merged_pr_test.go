@@ -120,6 +120,9 @@ func TestMergedPanelRetry(t *testing.T) {
 			var open []ghPR
 			if tc.listed {
 				open = []ghPR{{Number: 7, HeadRefOid: head, BaseRefOid: baseSHA, BaseRefName: "target"}}
+				if tc.retargeted && tc.merged {
+					open[0].BaseRefName, open[0].BaseRefOid = "main", base
+				}
 			} else if tc.wantRetry {
 				require.NoError(t, h.Poller.cleanupClosedPRPanels(t.Context(), repo, nil))
 			}
@@ -137,6 +140,7 @@ func TestMergedPanelRetry(t *testing.T) {
 			assert.Equal(t, 2, attempt.Attempt)
 			members := h.panelMembers(t, repo, 7, head)
 			assert.Equal(t, wantBase+".."+head, members[0].GitRef)
+			assert.Equal(t, "target", members[0].CIBaseBranch)
 		})
 	}
 }

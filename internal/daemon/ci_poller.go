@@ -841,7 +841,7 @@ func (p *CIPoller) panelMergeBase(ctx context.Context, ghRepo, repoPath string, 
 		}
 		pr.Merged = target.Merged
 		if target.Merged && target.BaseSHA != "" {
-			pr.BaseRefOid = target.BaseSHA
+			pr.BaseRefOid, pr.BaseRefName = target.BaseSHA, target.BaseRefName
 		}
 	}
 	return p.resolvePanelMergeBase(ctx, ghRepo, repoPath, *pr, completeMerged)
