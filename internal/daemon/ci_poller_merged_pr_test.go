@@ -60,6 +60,7 @@ func TestMergedPanelRetry(t *testing.T) {
 	}{
 		{name: "merged", enabled: true, merged: true, wantRetry: true},
 		{name: "squash followed by shared commit", enabled: true, merged: true, squash: true, wantRetry: true},
+		{name: "listed then squash and shared", enabled: true, listed: true, merged: true, squash: true, wantRetry: true},
 		{name: "deleted base branch", enabled: true, merged: true, deletedBase: true, wantRetry: true},
 		{name: "retargeted open PR", enabled: true, listed: true, retargeted: true, wantRetry: true},
 		{name: "merged after listing", enabled: true, listed: true, retargeted: true, merged: true, wantRetry: true},

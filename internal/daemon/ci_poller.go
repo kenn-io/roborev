@@ -833,6 +833,21 @@ func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *c
 }
 
 func (p *CIPoller) panelMergeBase(ctx context.Context, ghRepo, repoPath string, pr ghPR, completeMerged bool) (string, error) {
+	// A squash merge can land between listing open PRs and fetching refs.
+	if completeMerged && !pr.Merged && pr.BaseRefOid != "" {
+		target, err := p.callPanelPostTarget(ctx, ghRepo, pr.Number)
+		if err != nil {
+			return "", fmt.Errorf("check PR #%d merge state: %w", pr.Number, err)
+		}
+		pr.Merged = target.Merged
+		if target.Merged && target.BaseSHA != "" {
+			pr.BaseRefOid = target.BaseSHA
+		}
+	}
+	return p.resolvePanelMergeBase(ctx, ghRepo, repoPath, pr, completeMerged)
+}
+
+func (p *CIPoller) resolvePanelMergeBase(ctx context.Context, ghRepo, repoPath string, pr ghPR, completeMerged bool) (string, error) {
 	baseRef := "origin/" + pr.BaseRefName
 	hasBaseSHA := completeMerged && pr.BaseRefOid != ""
 	var mergeBase string
