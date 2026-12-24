@@ -328,14 +328,12 @@ func (m model) handleWorktreeConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.currentView = viewTasks
 		m.worktreeConfirmJobID = 0
 		m.worktreeConfirmBranch = ""
-		m.worktreeConfirmDir = ""
 		return m, nil
 	case "enter", "y":
 		jobID, dir := m.worktreeConfirmJobID, m.worktreeConfirmDir
 		m.currentView = viewTasks
 		m.worktreeConfirmJobID = 0
 		m.worktreeConfirmBranch = ""
-		m.worktreeConfirmDir = ""
 		if m.worktreeConfirmTemp {
 			return m, m.applyFixPatchInWorktree(jobID, dir)
 		}
