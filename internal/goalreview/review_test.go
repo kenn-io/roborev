@@ -28,6 +28,18 @@ func TestResolveAgentRejectsClaudeProvider(t *testing.T) {
 	require.ErrorContains(t, err, "does not support provider selection")
 }
 
+func TestResolveAgentRejectsCodexProviderBeforeBackup(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = "missing-codex"
+	cfg.PiCmd = "go"
+	cfg.ReviewBackupAgent = "pi"
+	_, _, err := ResolveAgent(t.TempDir(), cfg, AgentOptions{Agent: "codex", Provider: "openrouter"})
+	require.ErrorContains(t, err, "goal review requires")
+	a, _, err := ResolveAgent(t.TempDir(), cfg, AgentOptions{Agent: "codex"})
+	require.NoError(t, err)
+	require.Equal(t, "pi", a.Name())
+}
+
 func TestCheckSuperpowersPlan(t *testing.T) {
 	for _, tc := range []struct {
 		name, plan string
