@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/cliflags"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -177,22 +178,8 @@ Examples:
 			if dirty && len(args) > 0 {
 				return usageErr(cmd, fmt.Errorf("cannot specify commits with --dirty"))
 			}
-			if cmd.Flags().Changed("since") && since == "" {
-				return usageErr(cmd, fmt.Errorf("--since requires a commit"))
-			}
-			if cmd.Flags().Changed("branch") && branch == "" {
-				return usageErr(cmd, fmt.Errorf("--branch= requires a branch name (to review the current branch, use --branch)"))
-			}
-
-			// Validate mutually exclusive options
-			if branch != "" && dirty {
-				return usageErr(cmd, fmt.Errorf("cannot use --branch with --dirty"))
-			}
-			if branch != "" && since != "" {
-				return usageErr(cmd, fmt.Errorf("cannot use --branch with --since"))
-			}
-			if since != "" && dirty {
-				return usageErr(cmd, fmt.Errorf("cannot use --since with --dirty"))
+			if err := cliflags.CheckReviewSelection(cmd.Flags()); err != nil {
+				return usageErr(cmd, err)
 			}
 			if branch != "" && len(args) > 0 {
 				return usageErr(cmd, fmt.Errorf("cannot specify commits with --branch (to review a specific branch, use --branch=<name>)"))

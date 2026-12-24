@@ -1259,3 +1259,10 @@ func TestReviewDirtyStagedTrackedKataFile(t *testing.T) {
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
 	require.ErrorContains(t, err, "no changes to review (diff is empty)")
 }
+
+func TestReviewEmptyBase(t *testing.T) {
+	repo, _ := setupTestEnvironment(t)
+	repo.CommitFile("one", "one", "first")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--base=")
+	require.ErrorContains(t, err, "--base requires a branch name")
+}
