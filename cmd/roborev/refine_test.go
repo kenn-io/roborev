@@ -238,26 +238,16 @@ func TestSelectRefineAgentBackupUsesRequestedReasoning(t *testing.T) {
 }
 
 func TestFindFailedReviewForBranchRange(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
-	base := repo.HeadSHA()
-	head := repo.CommitFile("f.txt", "y", "Update file")
-	ref := base + ".." + head
-	newMockDaemonBuilder(t).WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("job_id") != "42" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		writeJSON(w, storage.Review{JobID: 42, VerdictBool: new(0)})
-	}).Build()
-	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
-	require.NoError(t, err)
+	const ref = "base..head"
+	client := newMockDaemonClient().WithJob(42, ref, storage.JobStatusDone).
+		WithReview(ref, 42, "Verdict: FAIL\n\nFound a bug.", false)
 	jobs := []storage.ReviewJob{{ID: 42, GitRef: ref, Source: storage.JobSourceCIBranch}}
-	found, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, jobs, nil)
+	found, err := findFailedReviewForBranch(t.Context(), client, "/repo", []string{"head"}, jobs, nil)
 	require.NoError(t, err)
 	require.NotNil(t, found)
 	assert.Equal(t, int64(42), found.JobID)
 	jobs[0].Source = ""
-	found, err = findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, jobs, nil)
+	found, err = findFailedReviewForBranch(t.Context(), client, "/repo", []string{"head"}, jobs, nil)
 	require.NoError(t, err)
 	assert.Nil(t, found)
 }
