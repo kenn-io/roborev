@@ -1256,14 +1256,15 @@ degraded raw-member fallback. Genuine synthesis failures still fall back to the
 available member output because retrying the same broken synthesis setup is
 unlikely to help.
 
-Deferred retries are rechecked before they run. roborev retries only if the PR
-is still open and still points at the same HEAD SHA. Closed PRs, stale heads,
-and repo identity mismatches are retired without posting comments. To keep
-retrying after a merge, see [Reviews of merged PRs](#reviews-of-merged-prs). If
-a new push arrives while an older panel is active, the older active panel is
-canceled and superseded by the new HEAD. Retry runs preserve the PR's configured
-agents and review panel; daemon cooldown state can skip an agent during
-execution, but it does not rewrite the retry's configured review plan.
+Deferred retries are rechecked before they run. By default, roborev retries only
+if the PR is still open and still points at the same HEAD SHA. Closed PRs, stale
+heads, and repo identity mismatches are retired without posting comments. To
+keep retrying after a merge, see
+[Reviews of merged PRs](#reviews-of-merged-prs). If a new push arrives while an
+older panel is active, the older active panel is canceled and superseded by the
+new HEAD. Retry runs preserve the PR's configured agents and review panel;
+daemon cooldown state can skip an agent during execution, but it does not
+rewrite the retry's configured review plan.
 
 ## Reviews of merged PRs
 
@@ -1276,9 +1277,23 @@ PR, set this in `~/.roborev/config.toml`:
 complete_merged_reviews = true   # default: false
 ```
 
+With this set:
+
+- Reviews and retries left unfinished at the merge stay on the commit they
+    started with, even if a later push was merged too. While the PR is open, new
+    pushes supersede older reviews as usual.
+- If the PR changed target branch, newly queued reviews and retries leave out
+    changes already on the new target.
+- With `allow_codeowners`, retries after the merge read `CODEOWNERS` from the
+    base commit GitHub records for the PR, so they work after the target branch
+    is deleted.
+- If a retry after the merge still can't start 72 hours after the first attempt,
+    roborev stops retrying and sets an `error` status.
+
 Closing a PR without merging still cancels its reviews and retries. A push that
-was not yet queued when the PR merged, for example one waiting out
-`throttle_interval`, is normally not reviewed.
+roborev had not picked up when the PR merged, or that was waiting out
+`throttle_interval`, is not reviewed. A push that the poller saw while the PR
+was open can still be reviewed if the PR merges before queueing finishes.
 
 ## Per-Repo Overrides
 
