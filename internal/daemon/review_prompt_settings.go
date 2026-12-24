@@ -126,7 +126,7 @@ func resolveSuppliedReviewExecution(in singleAgentInputs) (resolvedSingleAgent, 
 	if err := agent.ValidateReviewToolSelection(settings.Tools, selected, false); err != nil {
 		return resolvedSingleAgent{}, err
 	}
-	result := resolvedSingleAgent{Agent: agent.StorageNameFromConfig(selected.Name(), nil, in.cfg)}
+	result := resolvedSingleAgent{selected: selected, Agent: agent.StorageNameFromConfig(selected.Name(), nil, in.cfg)}
 	result.Model = resolution.ModelForSelectedAgent(result.Agent, in.requestedModel)
 	if settings.BackupAgent != "" && !resolution.AgentMatches(result.Agent, settings.BackupAgent) {
 		backup, err := agent.GetAvailableExactWithConfigFromConfig(nil, settings.BackupAgent, in.cfg)
@@ -150,7 +150,7 @@ func resolveSuppliedReviewExecution(in singleAgentInputs) (resolvedSingleAgent, 
 }
 
 func suppliedReviewRerunOpts(job *storage.ReviewJob, cfg *config.Config, selectedAgent string) (storage.ReenqueueOpts, error) {
-	if strings.TrimSpace(selectedAgent) != "" && agent.CanonicalName(selectedAgent) != agent.CanonicalName(job.Agent) {
+	if strings.TrimSpace(selectedAgent) != "" && (job.Provider == "" || agent.CanonicalName(selectedAgent) != agent.CanonicalName(job.Agent)) {
 		return storage.ReenqueueOpts{}, fmt.Errorf("supplied review settings cannot change agents on rerun; enqueue a new review")
 	}
 	snapshot, err := readSuppliedReviewSnapshot(job)
@@ -167,27 +167,27 @@ func suppliedReviewRerunOpts(job *storage.ReviewJob, cfg *config.Config, selecte
 	}, nil
 }
 
-func validateExecutionProvider(repoCfg *config.RepoConfig, cfg *config.Config, agentName, provider, model string) error {
+func validateExecutionProvider(selected agent.Agent, cfg *config.Config, agentName, provider, model string) error {
 	provider = strings.TrimSpace(provider)
-	if provider == "" {
-		return nil
+	var err error
+	if selected == nil && provider != "" {
+		selected, err = agent.GetAvailableExactWithConfigFromConfig(nil, agentName, cfg)
 	}
-	selected, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, agentName, cfg)
-	if err == nil {
-		switch selected.(type) {
-		case *agent.CodexAgent, *agent.PiAgent:
-			_, err = applyJobProvider(selected, provider, cfg)
-		default:
-			return fmt.Errorf("agent %q does not support provider selection", selected.Name())
-		}
-	}
-	if err != nil {
+	if err != nil || provider == "" {
 		return err
 	}
-	if agent.CanonicalName(agentName) == "codex" && provider != "openai" && strings.TrimSpace(model) == "" {
-		return fmt.Errorf("a model is required for the selected provider")
+	switch selected.(type) {
+	case *agent.PiAgent:
+		return nil
+	case *agent.CodexAgent:
+		_, err = applyJobProvider(selected, provider, cfg)
+		if err == nil && provider != "openai" && strings.TrimSpace(model) == "" {
+			return fmt.Errorf("a model is required for the selected provider")
+		}
+		return err
+	default:
+		return fmt.Errorf("agent %q does not support provider selection", selected.Name())
 	}
-	return nil
 }
 
 // Retain unused provider labels on older agents that never supported selection.

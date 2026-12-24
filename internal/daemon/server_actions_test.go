@@ -681,6 +681,7 @@ func TestHandleRerunJob(t *testing.T) {
 
 func TestRerunRetainsCodexProvider(t *testing.T) {
 	server, db, repoPath := newTestServer(t)
+	server.configWatcher.Config().Agent.Codex = openRouterConfig().Agent.Codex
 	server.configWatcher.Config().CodexCmd = "go"
 	repo, err := db.GetOrCreateRepo(repoPath)
 	require.NoError(t, err)

@@ -182,7 +182,7 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | Files reviewers should skip | `exclude_patterns` |
 | Reviewers that skip the setup itself, for non-code material | `exclude_patterns = [".roborev.toml", "review-rubrics/"]` |
 | A particular agent or model | `agent`, `model`, and `reasoning` in the repository, type, or subagent |
-| A Codex reviewer on another provider, such as OpenRouter | `agent = "codex"`, `provider = "openrouter"`, and `model` on the subagent, with `OPENROUTER_API_KEY` in the daemon's environment. For another endpoint, define `[agent.codex.providers.<name>]` in global config with `model_provider`, `base_url`, `wire_api`, and `env_key`, the name of the credential's environment variable. The reviewer has no backup agent. See <https://roborev.io/docs/configuration/#custom-codex-config-model-providers> |
+| A Codex reviewer on another provider, such as OpenRouter | `agent = "codex"`, `provider = "openrouter"`, and `model` on the subagent, with `OPENROUTER_API_KEY` in the daemon's environment. Define `[agent.codex.providers.openrouter]` in global config with `model_provider`, `base_url`, `wire_api`, and `env_key`, the name of the credential's environment variable. The reviewer has no backup agent. See <https://roborev.io/docs/configuration/#custom-codex-config-model-providers> |
 | A reviewer on trial | `non_voting = true` on the subagent |
 | A reviewer that may flake | `allow_failure = true` and `timeout` on the subagent |
 | A combined review that checks each finding against the material, or labels findings for whoever fixes them | `synthesis_instructions` on the panel; see <https://roborev.io/docs/advanced/subagent-review-panels/#synthesis-instructions> |

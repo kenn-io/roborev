@@ -69,7 +69,7 @@ func rebuttalAgent(job *storage.ReviewJob, cfg *config.Config) (agent.Agent, err
 			return nil, fmt.Errorf("agent %s cannot resume the review session here (%w); cannot re-evaluate in the original session", job.Agent, err)
 		}
 	}
-	return a, nil
+	return applyJobProvider(a, job.Provider, cfg)
 }
 
 func containsFindingExcerpt(output, finding string) bool {

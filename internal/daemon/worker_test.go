@@ -44,7 +44,7 @@ const testWorkerID = "test-worker"
 
 func TestApplyJobProvider(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
-	cfg := config.DefaultConfig()
+	cfg := openRouterConfig()
 	base := agent.NewCodexAgent("codex").WithModel("openai/gpt-5-nano")
 	selected, err := applyJobProvider(base, "openrouter", cfg)
 	require.NoError(t, err)
@@ -63,7 +63,7 @@ func TestValidateExecutionProviderRequiresExplicitModelOnlyForCodex(t *testing.T
 	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	cfg := config.DefaultConfig()
+	cfg := openRouterConfig()
 	cfg.PiCmd = executable
 	cfg.CodexCmd = executable
 
@@ -4675,4 +4675,58 @@ func TestCodexQuotaCooldownIsScopedToProvider(t *testing.T) {
 	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, router, "codex", "resource exhausted: reset after 1h")
 	assert.True(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter")))
 	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
+}
+
+func TestRebuttalRejectsUnavailableProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = "go"
+	_, err := rebuttalAgent(&storage.ReviewJob{Agent: "codex", Provider: "unknown", RepoPath: t.TempDir(), SessionID: "fixture"}, cfg)
+	require.ErrorContains(t, err, "unknown Codex provider")
+}
+
+func TestSuppliedRerunRejectsNamedAgentWithoutProvider(t *testing.T) {
+	_, err := suppliedReviewRerunOpts(&storage.ReviewJob{Agent: "test"}, config.DefaultConfig(), "test")
+	require.ErrorContains(t, err, "cannot change agents")
+}
+
+func TestValidateAlreadySelectedProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = "go"
+	selected, err := agent.GetAvailableExactWithConfigFromConfig(nil, "codex", cfg)
+	require.NoError(t, err)
+	cfg.CodexCmd = filepath.Join(t.TempDir(), "missing")
+	require.NoError(t, validateExecutionProvider(selected, cfg, selected.Name(), "openai", ""))
+}
+
+func openRouterConfig() *config.Config {
+	cfg := config.DefaultConfig()
+	cfg.Agent.Codex.Providers = map[string]config.CodexProviderProfile{"openrouter": {ModelProvider: "openrouter", BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "OPENROUTER_API_KEY"}}
+	return cfg
+}
+
+func TestWorkerPassesClaimedProviderToCodex(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires shell fixture")
+	}
+	c := newWorkerTestContext(t, 1)
+	cfg := openRouterConfig()
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	t.Setenv("ARGS_FILE", filepath.Join(t.TempDir(), "args"))
+	cfg.CodexCmd = filepath.Join(t.TempDir(), "codex")
+	require.NoError(t, os.WriteFile(cfg.CodexCmd, []byte(`#!/bin/sh
+case "$*" in *--help*) echo "usage --sandbox"; exit 0;; esac
+printf '%s\n' "$@" > "$ARGS_FILE"
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"Done."}}'
+`), 0700))
+	c.reconfigurePool(cfg)
+	_, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, Agent: "codex", Provider: "openrouter", RequestedProvider: "openrouter", Model: "vendor/model", JobType: storage.JobTypeTask, GitRef: "task", Prompt: "Explain the project.", PromptPrebuilt: true})
+	require.NoError(t, err)
+	job, err := c.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	c.Pool.processJob(testWorkerID, job)
+	args, err := os.ReadFile(os.Getenv("ARGS_FILE"))
+	require.NoError(t, err)
+	assert.Contains(t, string(args), `model_provider="openrouter"`)
+	assert.Contains(t, string(args), "vendor/model")
 }

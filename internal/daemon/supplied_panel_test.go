@@ -440,6 +440,7 @@ func TestSuppliedPanelRecordsUnavailablePrimarySynthesisModel(t *testing.T) {
 
 func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 	server, db, _ := newTestServer(t)
+	server.configWatcher.Config().Agent.Codex = openRouterConfig().Agent.Codex
 	server.configWatcher.Config().CodexCmd = "true"
 	t.Setenv("OPENROUTER_API_KEY", "")
 	repo := testutil.NewGitRepo(t)
@@ -578,7 +579,7 @@ func TestSuppliedPanelRecordsStrictClaudeSynthesisUsage(t *testing.T) {
 
 func TestSuppliedPanelProviderRequiresModel(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "fixture")
-	cfg := config.DefaultConfig()
+	cfg := openRouterConfig()
 	cfg.CodexCmd = "true"
 	_, err := suppliedPanelJobOpts(targetDescriptor{}, EnqueueRequest{Agent: "codex", Provider: "openrouter", ReviewPrompt: "Review.", ReviewSettings: &SuppliedReviewSettings{}}, cfg)
 	require.ErrorContains(t, err, "model is required")

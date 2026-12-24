@@ -201,7 +201,12 @@ func TestLocalReviewCodexProvider(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture is a POSIX shell script")
 	}
-	setupConfigEnv(t, "", "")
+	setupConfigEnv(t, `[agent.codex.providers.openrouter]
+model_provider = "openrouter"
+base_url = "https://example.invalid"
+wire_api = "responses"
+env_key = "OPENROUTER_API_KEY"
+`, "")
 	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
 	log := mockCodexArgs(t, `printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"schema_version\":4,\"summary\":\"OK\",\"verdict\":\"pass\",\"findings\":[]}"}}'
 `)

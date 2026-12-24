@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -37,30 +36,30 @@ func (c CodexConfig) ConfigOverrideArgs() []string {
 
 // ProviderProfile resolves a job's provider through daemon-owned profiles.
 func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, error) {
-	profiles := map[string]CodexProviderProfile{
-		"openai": {ModelProvider: "openai"},
-		"openrouter": {
-			ModelProvider: "openrouter", BaseURL: "https://openrouter.ai/api/v1",
-			WireAPI: "responses", EnvKey: "OPENROUTER_API_KEY",
-		},
-	}
-	maps.Copy(profiles, c.Providers)
-	profile, ok := profiles[provider]
-	if !ok || strings.TrimSpace(profile.ModelProvider) == "" {
+	profile, ok := c.Providers[provider]
+	switch {
+	case !ok && provider == "openai":
+		return CodexProviderProfile{ModelProvider: provider}, nil
+	case strings.TrimSpace(profile.ModelProvider) == "":
 		return CodexProviderProfile{}, fmt.Errorf("unknown Codex provider profile %q", provider)
+	case profile.ModelCatalog != "":
+		if info, err := os.Stat(profile.ModelCatalog); !filepath.IsAbs(profile.ModelCatalog) || err != nil || !info.Mode().IsRegular() {
+			return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires an absolute path to an existing file for model_catalog_json", provider)
+		}
 	}
-	if profile.ModelProvider != "openai" || profile.BaseURL != "" || profile.WireAPI != "" || profile.EnvKey != "" {
-		if profile.BaseURL == "" || profile.WireAPI == "" || profile.EnvKey == "" {
-			return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires base_url, wire_api, and env_key", provider)
-		}
-		if profile.WireAPI != "responses" {
-			return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires wire_api responses", provider)
-		}
-		endpoint, err := url.Parse(profile.BaseURL)
-		if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Host == "" ||
-			endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-			return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q has an invalid base_url", provider)
-		}
+	switch {
+	case profile.ModelProvider == "openai" && profile.BaseURL == "" && profile.WireAPI == "" && profile.EnvKey == "":
+		return profile, nil
+	case profile.ModelProvider == "openai" || profile.ModelProvider == "ollama" || profile.ModelProvider == "lmstudio":
+		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q uses a reserved model_provider", provider)
+	case profile.BaseURL == "" || profile.WireAPI == "" || profile.EnvKey == "":
+		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires base_url, wire_api, and env_key", provider)
+	case profile.WireAPI != "responses":
+		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires wire_api responses", provider)
+	}
+	endpoint, err := url.Parse(profile.BaseURL)
+	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q has an invalid base_url", provider)
 	}
 	return profile, nil
 }

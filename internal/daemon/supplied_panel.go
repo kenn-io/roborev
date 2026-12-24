@@ -272,7 +272,7 @@ func suppliedPanelJobOpts(descriptor targetDescriptor, req EnqueueRequest, cfg *
 	if err != nil {
 		return storage.EnqueueOpts{}, err
 	}
-	if err := validateExecutionProvider(nil, cfg, execution.Agent, req.Provider, req.Model); err != nil {
+	if err := validateExecutionProvider(execution.selected, cfg, execution.Agent, req.Provider, req.Model); err != nil {
 		return storage.EnqueueOpts{}, err
 	}
 	opts := descriptor.baseOpts()

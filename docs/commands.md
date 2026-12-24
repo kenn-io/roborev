@@ -345,7 +345,7 @@ roborev review --agent codex --provider openrouter --model <model>
 roborev run --agent codex --provider openrouter --model <model> "Explain the architecture"
 ```
 
-- **Codex** accepts `openai`, `openrouter`, or a profile you define in
+- **Codex** accepts `openai` or a profile you define in
     `~/.roborev/config.toml`. Every provider except `openai` needs `--model`,
     and the job doesn't fall back to another agent. See
     [Custom Codex Config](/docs/configuration/#custom-codex-config-model-providers)

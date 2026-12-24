@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,16 +63,18 @@ func TestCodexConfigOverrideArgsEmpty(t *testing.T) {
 }
 
 func TestCodexProviderProfiles(t *testing.T) {
+	catalog := filepath.Join(t.TempDir(), "catalog.json")
+	require.NoError(t, os.WriteFile(catalog, []byte("{}"), 0600))
 	cfg := CodexConfig{Providers: map[string]CodexProviderProfile{
 		"openrouter": {
 			ModelProvider: "openrouter", BaseURL: "https://openrouter.ai/api/v1",
-			WireAPI: "responses", EnvKey: "OPENROUTER_API_KEY", ModelCatalog: "/catalog.json",
+			WireAPI: "responses", EnvKey: "OPENROUTER_API_KEY", ModelCatalog: catalog,
 		},
 	}}
 	profile, err := cfg.ProviderProfile("openrouter")
 	require.NoError(t, err)
 	assert.Equal(t, []string{
-		`model_catalog_json="/catalog.json"`, `model_provider="openrouter"`,
+		fmt.Sprintf("model_catalog_json=%q", catalog), `model_provider="openrouter"`,
 		`model_providers.openrouter.base_url="https://openrouter.ai/api/v1"`,
 		`model_providers.openrouter.env_key="OPENROUTER_API_KEY"`,
 		`model_providers.openrouter.name="openrouter"`,
@@ -224,4 +227,26 @@ func TestCodexHomeDir(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(home, ".codex"), dir)
 	})
+}
+
+func TestProviderProfileRejectsUnusableSettings(t *testing.T) {
+	cfg := CodexConfig{Providers: map[string]CodexProviderProfile{}}
+	_, err := cfg.ProviderProfile("openrouter")
+	assert.ErrorContains(t, err, "unknown Codex provider")
+	for _, id := range []string{"openai", "ollama", "lmstudio"} {
+		cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: id, BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "KEY"}
+		_, err = cfg.ProviderProfile("custom")
+		assert.ErrorContains(t, err, "reserved", id)
+	}
+	for _, path := range []string{"codex_test.go", t.TempDir(), filepath.Join(t.TempDir(), "missing.json")} {
+		cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: "openai", ModelCatalog: path}
+		_, err = cfg.ProviderProfile("custom")
+		assert.ErrorContains(t, err, "model_catalog_json", path)
+	}
+}
+
+func TestPanelMemberTrimsProvider(t *testing.T) {
+	m, err := resolveMemberFromConfig("reviewer", 0, SubagentSpec{Agent: "codex", Provider: " openai "}, nil, DefaultConfig())
+	require.NoError(t, err)
+	assert.Equal(t, "openai", m.Provider)
 }

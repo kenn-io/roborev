@@ -1018,7 +1018,8 @@ func TestFailoverJob(t *testing.T) {
 			RepoID:   repo.ID,
 			CommitID: commit.ID,
 			GitRef:   "fo-abc123",
-			Agent:    "primary",
+			Provider: "anthropic", RequestedProvider: "anthropic",
+			Agent: "primary",
 		})
 		require.NoError(t, err, "EnqueueJob: %v")
 
@@ -1042,6 +1043,8 @@ func TestFailoverJob(t *testing.T) {
 		require.NoError(t, err, "GetJobByID: %v")
 
 		assert.Equal(t, "backup", updated.Agent)
+		assert.Empty(t, updated.Provider)
+		assert.Equal(t, "anthropic", updated.RequestedProvider)
 		assert.Equal(t, JobStatusQueued, updated.Status)
 		assert.Empty(t, updated.SessionID)
 		assert.Empty(t, updated.ResumeSourceJobUUID)

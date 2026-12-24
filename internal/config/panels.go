@@ -377,7 +377,7 @@ func resolveMemberFromConfig(
 		AgentExplicit:  strings.TrimSpace(spec.Agent) != "",
 		Model:          model,
 		ModelExplicit:  modelExplicit,
-		Provider:       spec.Provider,
+		Provider:       strings.TrimSpace(spec.Provider),
 		Reasoning:      reasoning,
 		ReviewType:     reviewType,
 		Instructions:   spec.Instructions,

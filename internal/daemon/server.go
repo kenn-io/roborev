@@ -3594,6 +3594,7 @@ type singleAgentInputs struct {
 }
 
 type resolvedSingleAgent struct {
+	selected    agent.Agent
 	Agent       string
 	Model       string
 	BackupAgent string
@@ -3667,8 +3668,7 @@ func (s *Server) resolveSingleAgent(
 		model = override
 	}
 	return resolvedSingleAgent{
-		Agent:       agentName,
-		Model:       model,
+		selected: resolved, Agent: agentName, Model: model,
 		BackupAgent: backupAgent,
 		BackupModel: backupModel,
 		Settings:    settings,
@@ -3686,7 +3686,7 @@ func (s *Server) enqueueSingleAgent(
 	if early != nil {
 		return early, nil
 	}
-	if err := validateExecutionProvider(in.repoCfg, in.cfg, execution.Agent, in.req.Provider, in.requestedModel); err != nil {
+	if err := validateExecutionProvider(execution.selected, in.cfg, execution.Agent, in.req.Provider, in.requestedModel); err != nil {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
 

@@ -1488,6 +1488,7 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 			repoCfg, cfg, workflow, member.Reasoning,
 		) ||
 		strings.TrimSpace(resolution.BackupAgent) != ""
+	var selected agent.Agent
 	if p.agentResolverFn != nil {
 		name, err := p.agentResolverFn(resolvedAgent)
 		if err != nil {
@@ -1495,7 +1496,6 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 		}
 		resolvedAgent = name
 	} else {
-		var selected agent.Agent
 		if member.Provider != "" && agent.CanonicalName(resolvedAgent) == "codex" {
 			selected, err = agent.GetAvailableExactWithConfigFromConfig(repoCfg, resolvedAgent, cfg)
 		} else if !strictWorkflowAgent {
@@ -1535,7 +1535,7 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
 		resolution, resolvedAgent, repoCfg, cfg,
 	)
-	if err := validateExecutionProvider(repoCfg, cfg, resolvedAgent, member.Provider, model); err != nil {
+	if err := validateExecutionProvider(selected, cfg, resolvedAgent, member.Provider, model); err != nil {
 		return "", "", "", "", err
 	}
 	return resolvedAgent, model, backupAgent, backupModel, nil

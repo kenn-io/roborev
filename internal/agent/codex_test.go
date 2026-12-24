@@ -320,7 +320,7 @@ func TestCodexProviderProfileSurvivesCloningAndPrecedesSafetyFlags(t *testing.T)
 	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
 	base := WithCodexUserConfigIgnored(NewCodexAgent("codex"), true).(*CodexAgent)
 	base.ConfigOverrides = []string{`model_provider="openai"`, `model_catalog_json="old-catalog.json"`, `skills.include_instructions=true`}
-	selected, err := base.WithProvider("openrouter", config.CodexConfig{})
+	selected, err := base.WithProvider("openrouter", openRouterConfig())
 	require.NoError(t, err)
 	selected = WithCodexSkillsDisabled(selected.WithModel("openai/gpt-5-nano"), true).(*CodexAgent)
 	args := selected.buildArgsWithSchema("/repo", false, true, false, "")
@@ -335,10 +335,10 @@ func TestCodexProviderProfileSurvivesCloningAndPrecedesSafetyFlags(t *testing.T)
 	assert.NotContains(t, strings.Join(args, " "), "fixture-secret")
 	_, err = base.WithProvider("unknown", config.CodexConfig{})
 	require.Error(t, err)
-	_, err = base.WithSandbox(&CodexSandbox{}).WithProvider("openrouter", config.CodexConfig{})
+	_, err = base.WithSandbox(&CodexSandbox{}).WithProvider("openrouter", openRouterConfig())
 	require.ErrorContains(t, err, "isolated credential route")
 	t.Setenv("OPENROUTER_API_KEY", "")
-	_, err = base.WithProvider("openrouter", config.CodexConfig{})
+	_, err = base.WithProvider("openrouter", openRouterConfig())
 	require.ErrorContains(t, err, "OPENROUTER_API_KEY")
 }
 
@@ -352,7 +352,7 @@ func TestCodexProviderProfileRunsWithFakeCodex(t *testing.T) {
 		StderrLines: []string{"diagnostic fixture-secret"},
 	})
 	base = WithCodexUserConfigIgnored(base, true).(*CodexAgent)
-	selected, err := base.WithProvider("openrouter", config.CodexConfig{})
+	selected, err := base.WithProvider("openrouter", openRouterConfig())
 	require.NoError(t, err)
 	selected = selected.WithModel("openai/gpt-5-nano").(*CodexAgent)
 	var output bytes.Buffer
@@ -1496,4 +1496,8 @@ wait
 	case <-time.After(10 * time.Second):
 		t.Fatal("probe did not return after cancellation")
 	}
+}
+
+func openRouterConfig() config.CodexConfig {
+	return config.CodexConfig{Providers: map[string]config.CodexProviderProfile{"openrouter": {ModelProvider: "openrouter", BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "OPENROUTER_API_KEY"}}}
 }
