@@ -86,6 +86,7 @@ func TestTaskCellsBranchColumn(t *testing.T) {
 }
 
 func TestTaskCellsCleanLabels(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	cells := m.taskCells(storage.ReviewJob{Branch: "ma\u202ein", RepoName: "pro\u202eject"})
 	assert.Equal(t, "main", cells[tcolBranch-1])
