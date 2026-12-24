@@ -44,7 +44,7 @@ go() {
         install\ *)
             local dir=` + shellQuote(want) + `
             local program="$dir/` + binary + `"
-            mkdir -p "$dir" && touch "$program" && chmod +x "$program" ;;
+            mkdir -p "$dir" && printf '#!/bin/sh\n' > "$program" && chmod +x "$program" ;;
         "env GOBIN") echo ` + shellQuote(gobin) + ` ;;
         "env GOPATH") echo ` + shellQuote(gopath) + ` ;;
         *) return 1 ;;
