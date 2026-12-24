@@ -55,6 +55,7 @@ var (
 const jobSelectPrefix = `
 		       j.id, j.uuid, j.repo_id, j.commit_id, j.git_ref, j.branch, j.ci_base_branch, COALESCE(j.check_log_label, ''), j.session_id, COALESCE(j.session_cli, ''), j.resume_source_job_uuid,
 		       `
+
 const jobSelectSuffix = `, j.provider, j.requested_model, j.requested_provider, j.reasoning, j.status,
 		       j.enqueued_at, j.started_at, j.finished_at, j.worker_id, j.error, j.retry_count,
 		       COALESCE(j.agentic, 0), COALESCE(j.prompt_prebuilt, 0), j.job_type, j.review_type, j.rubric_sha256, j.patch_id,

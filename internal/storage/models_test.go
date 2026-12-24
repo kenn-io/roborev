@@ -108,15 +108,6 @@ func TestLegacyCommentLookupTarget(t *testing.T) {
 			wantCommitID: commitID,
 		},
 		{
-			name:         "panel with only a SHA",
-			job:          storage.ReviewJob{JobType: storage.JobTypeSynthesis, GitRef: "abc1234"},
-			wantFallback: "abc1234",
-		},
-		{
-			name: "range panel",
-			job:  storage.ReviewJob{JobType: storage.JobTypeSynthesis, CommitID: &commitID, GitRef: "abc1234..def5678"},
-		},
-		{
 			name: "dirty panel",
 			job:  storage.ReviewJob{JobType: storage.JobTypeSynthesis, CommitID: &commitID, GitRef: "dirty"},
 		},

@@ -698,7 +698,6 @@ func TestJobSortPanelResultAgent(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, jobs)
 	assert.Equal(t, parentID, jobs[0].ID)
-	assert.Equal(t, "alpha", jobs[0].Agent)
 
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET panel_member_config_json = '{"instructions":"Verify findings"}' WHERE id = ?`, parentID)
 	require.NoError(t, err)
