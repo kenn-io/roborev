@@ -3226,7 +3226,7 @@ type PanelSummary struct {
 }
 
 // memberHasCost is the priced-row predicate for panel members: the unaliased
-// counterpart of HasCost in jobcost/cost.go, and subject to the same rule that a
+// counterpart of HasCost in job_columns.go, and subject to the same rule that a
 // has_cost flag with no cost_usd carries no dollars and is not priced.
 const memberHasCost = "json_valid(token_usage) AND json_extract(token_usage, '$.has_cost') " +
 	"AND json_extract(token_usage, '$.cost_usd') IS NOT NULL"

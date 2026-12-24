@@ -84,7 +84,7 @@ var githubForgeCredentialEnvKeys = []string{
 //     anything at all. Provider credentials are the one class of secret an
 //     agent must be able to read.
 //   - ANTHROPIC_API_KEY and the other ANTHROPIC_*/CLAUDE_* routing vars.
-//     Already handled by claudeStripKeys in env.go, which strips the
+//     Already handled by claudeStripKeys in agent/claude.go, which strips the
 //     inherited values and re-injects only the key roborev was configured
 //     with, so roborev owns the routing decision.
 //   - GITHUB_API_URL, GH_HOST, CI_SERVER_URL, GITLAB_HOST, GL_HOST. Endpoint
