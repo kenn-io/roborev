@@ -1,4 +1,4 @@
-package storage
+package cistore
 
 import (
 	"context"
@@ -8,11 +8,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 func TestFailedReviewAttemptStatesDuringDelivery(t *testing.T) {
 	t.Parallel()
-	db := openReviewAttemptsTestDB(t)
+	db := storagetest.OpenReviewAttemptsTestDB(t)
 	for pr := 1; pr <= 8; pr++ {
 		head := fmt.Sprintf("head-%d", pr)
 		seedPanelRow(t, db, "acme/api", pr, head)
@@ -40,7 +43,7 @@ func TestFailedReviewAttemptStatesDuringDelivery(t *testing.T) {
 	}
 }
 
-func toggleReviewDelivery(ctx context.Context, db *DB, stop <-chan struct{}) error {
+func toggleReviewDelivery(ctx context.Context, db *storage.DB, stop <-chan struct{}) error {
 	for {
 		select {
 		case <-stop:

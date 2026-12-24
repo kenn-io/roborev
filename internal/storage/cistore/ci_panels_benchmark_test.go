@@ -1,4 +1,4 @@
-package storage
+package cistore
 
 import (
 	"database/sql"
@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/storage"
 )
 
 // BenchmarkCIPollPanelHistory measures one poll's panel lookups across open PRs
@@ -15,7 +17,7 @@ func BenchmarkCIPollPanelHistory(b *testing.B) {
 	for _, history := range []int{1000, 10000, 100000} {
 		for _, openPRs := range []int{50, 200} {
 			b.Run(fmt.Sprintf("history-%d/open-%d", history, openPRs), func(b *testing.B) {
-				db, err := Open(filepath.Join(b.TempDir(), "reviews.db"))
+				db, err := storage.Open(filepath.Join(b.TempDir(), "reviews.db"))
 				require.NoError(b, err)
 				b.Cleanup(func() { require.NoError(b, db.Close()) })
 				_, err = db.ExecContext(b.Context(), `

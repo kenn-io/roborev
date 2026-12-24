@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 )
 
 // selectBudgetJobAgent preserves pinned execution contracts and automatic
@@ -90,7 +91,7 @@ func (wp *WorkerPool) selectBudgetJobAgent(ctx context.Context, workerID string,
 		fallbackAgent = job.Agent
 		fallbackModel = job.Model
 	}
-	updated, err := storage.SetJobBudgetAgent(wp.db,
+	updated, err := jobcost.SetJobBudgetAgent(wp.db,
 		job.ID, workerID, selected.Name(), model, fallbackAgent, fallbackModel,
 	)
 	if err != nil {

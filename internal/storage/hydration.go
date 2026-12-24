@@ -10,7 +10,7 @@ import (
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
-type sqlScanner interface {
+type SqlScanner interface {
 	Scan(dest ...any) error
 }
 
@@ -247,7 +247,7 @@ func reviewScanDestinations(
 }
 
 func scanReviewFields(
-	scanner sqlScanner,
+	scanner SqlScanner,
 ) (Review, reviewScanFields, error) {
 	var review Review
 	var fields reviewScanFields
@@ -258,7 +258,7 @@ func scanReviewFields(
 	return review, fields, err
 }
 
-func scanReview(scanner sqlScanner) (Review, error) {
+func scanReview(scanner SqlScanner) (Review, error) {
 	review, _, err := scanReviewFields(scanner)
 	return review, err
 }
@@ -302,7 +302,7 @@ func applyReviewScan(review *Review, fields reviewScanFields) error {
 	return nil
 }
 
-func scanCommit(scanner sqlScanner) (*Commit, error) {
+func scanCommit(scanner SqlScanner) (*Commit, error) {
 	var commit Commit
 	var timestamp, createdAt string
 	if err := scanner.Scan(

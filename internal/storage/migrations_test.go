@@ -499,7 +499,7 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 	for i, job := range jobs {
 		var next any
 		if i > 0 {
-			next = formatSQLiteTimestamp(now.Add(time.Duration(i) * 24 * time.Hour))
+			next = FormatSQLiteTimestamp(now.Add(time.Duration(i) * 24 * time.Hour))
 		}
 		_, err := db.ExecContext(t.Context(), `INSERT INTO token_cost_lookups (job_id, started_at, session_id, misses, no_usage_session_id, next_check_at) VALUES (?, ?, ?, ?, ?, ?)`, job.ID, "start", "session", i+7, "session", next)
 		require.NoError(t, err)

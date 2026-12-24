@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 func TestCIPanelSkipRerunOrdering(t *testing.T) {
@@ -36,12 +36,12 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 				h.markJobFailed(t, synth.ID, "no member output")
 				if phase == "done" {
 					for range 2 {
-						require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
+						require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
 							"genuine", "model unavailable", &panel.PanelRunUUID, time.Now(), true))
 					}
 				}
 				h.Poller.HandleReviewFailed(jobtest.CiEvent(synth.ID, "review.failed"))
-				before, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+				before, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				require.Equal(t, phase, before.State)
 				*statuses = nil
@@ -90,7 +90,7 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 						require.ErrorIs(t, err, skipErr)
 					}
 					assert.Equal(1, skipCalls)
-					attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+					attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 					require.NoError(t, err)
 					if ordering == "skip first" {
 						assert.Nil(attempt)
@@ -124,7 +124,7 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 							h.markJobFailed(t, rerun.Body.JobID, "no member output")
 							h.Poller.HandleReviewFailed(jobtest.CiEvent(rerun.Body.JobID, "review.failed"))
 						}
-						finished, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+						finished, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 						require.NoError(t, err)
 						require.Equal(t, "done", finished.State)
 					}
@@ -132,15 +132,15 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 					// The skip decision was made from the previous attempt before
 					// the rerun transferred ownership, possibly finishing already.
 					err = h.Poller.SkipPR("acme/api", pr, skipReviewLabel, before)
-					require.ErrorIs(t, err, storage.ErrCIPanelActive)
+					require.ErrorIs(t, err, cistore.ErrCIPanelActive)
 					if ordering == "rerun queued" {
 						err = h.Poller.SkipPR("acme/api", pr, skipReviewLabel, nil)
-						require.ErrorIs(t, err, storage.ErrCIPanelActive, "a previously absent attempt cannot erase a new owner")
+						require.ErrorIs(t, err, cistore.ErrCIPanelActive, "a previously absent attempt cannot erase a new owner")
 					}
 					assert.Zero(skipCalls)
 					assert.Len(*statuses, statusCount, "stale skip must not overwrite successor status")
 				}
-				attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+				attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				require.NotNil(t, attempt, "skip must not remove the successor's attempt")
 				expectedState := "pending"
@@ -148,7 +148,7 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 					expectedState = "done"
 				}
 				assert.Equal(expectedState, attempt.State)
-				current, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+				current, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				assert.Equal(*rerun.Body.RunUUID, current.PanelRunUUID)
 			})

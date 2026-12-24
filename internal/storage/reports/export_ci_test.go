@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -38,42 +39,42 @@ func TestMigrationBackfillsPanelTerminalMetrics(t *testing.T) {
 
 	// (a) Synthesis FAILED but a member produced real output: the raw
 	// fallback was posted, so the outcome is review_posted, not a give-up.
-	rawFallback := seedPostedPanel(t, db, 60, "sha-raw-fallback", storage.PanelOutcomeReviewPosted)
+	rawFallback := seedPostedPanel(t, db, 60, "sha-raw-fallback", cistore.PanelOutcomeReviewPosted)
 	require.NotNil(t, rawFallback.SynthesisJobID)
 	completeMemberWithOutput(t, db, rawFallback.PanelRunUUID, "Found a bug.")
 	storagetest.SetStatus(t, db, *rawFallback.SynthesisJobID, storage.JobStatusFailed)
 
 	// (b) All members failed: the give-up note was posted.
-	giveup := seedPostedPanel(t, db, 61, "sha-giveup", storage.PanelOutcomeReviewPosted)
+	giveup := seedPostedPanel(t, db, 61, "sha-giveup", cistore.PanelOutcomeReviewPosted)
 	storagetest.SetStatus(t, db, panelMemberID(t, db, giveup.PanelRunUUID), storage.JobStatusFailed)
 
 	// (c) All members skipped: the all-skip notice was posted.
-	allSkip := seedPostedPanel(t, db, 62, "sha-all-skip", storage.PanelOutcomeReviewPosted)
+	allSkip := seedPostedPanel(t, db, 62, "sha-all-skip", cistore.PanelOutcomeReviewPosted)
 	storagetest.SetStatus(t, db, panelMemberID(t, db, allSkip.PanelRunUUID), storage.JobStatusSkipped)
 
 	// (d) Attempt row already cleaned up: first_attempt_at falls back to
 	// the run's earliest job enqueue; attempt_count is unrecoverable.
-	noAttempt := seedPostedPanel(t, db, 63, "sha-no-attempt", storage.PanelOutcomeReviewPosted)
+	noAttempt := seedPostedPanel(t, db, 63, "sha-no-attempt", cistore.PanelOutcomeReviewPosted)
 	completeMemberWithOutput(t, db, noAttempt.PanelRunUUID, "Looks good.")
-	require.NoError(t, storage.DeleteReviewAttempt(db, "o/r", 63, "sha-no-attempt"))
+	require.NoError(t, cistore.DeleteReviewAttempt(db, "o/r", 63, "sha-no-attempt"))
 
 	// (e) Member rows gone entirely: the outcome is unrecoverable.
-	noJobs := seedPostedPanel(t, db, 64, "sha-no-jobs", storage.PanelOutcomeReviewPosted)
+	noJobs := seedPostedPanel(t, db, 64, "sha-no-jobs", cistore.PanelOutcomeReviewPosted)
 	_, err = db.ExecContext(t.Context(), `DELETE FROM review_jobs WHERE panel_run_uuid = ?`, noJobs.PanelRunUUID)
 	require.NoError(t, err)
-	require.NoError(t, storage.DeleteReviewAttempt(db, "o/r", 64, "sha-no-jobs"))
+	require.NoError(t, cistore.DeleteReviewAttempt(db, "o/r", 64, "sha-no-jobs"))
 
 	// (f) Synthesis failed on a transient outage AND a member produced
 	// output: the live path deferred rather than post the degraded raw
 	// fallback, so a posted row here is the exhausted transient give-up, not
 	// a review — the synthesis-failure classification outranks member output.
-	transientGiveup := seedPostedPanel(t, db, 65, "sha-transient-giveup", storage.PanelOutcomeReviewPosted)
+	transientGiveup := seedPostedPanel(t, db, 65, "sha-transient-giveup", cistore.PanelOutcomeReviewPosted)
 	require.NotNil(t, transientGiveup.SynthesisJobID)
 	completeMemberWithOutput(t, db, transientGiveup.PanelRunUUID, "Partial output.")
 	failSynthesisWithError(t, db, *transientGiveup.SynthesisJobID, "outage: provider unavailable")
 
 	// (g) Same for a quota/session synthesis failure.
-	quotaGiveup := seedPostedPanel(t, db, 66, "sha-quota-giveup", storage.PanelOutcomeReviewPosted)
+	quotaGiveup := seedPostedPanel(t, db, 66, "sha-quota-giveup", cistore.PanelOutcomeReviewPosted)
 	require.NotNil(t, quotaGiveup.SynthesisJobID)
 	completeMemberWithOutput(t, db, quotaGiveup.PanelRunUUID, "Partial output.")
 	failSynthesisWithError(t, db, *quotaGiveup.SynthesisJobID, "quota: session limit reached")
@@ -98,7 +99,7 @@ func TestMigrationBackfillsPanelTerminalMetrics(t *testing.T) {
 	}
 
 	p := bySHA["sha-raw-fallback"]
-	assert.Equal(t, storage.PanelOutcomeReviewPosted, p.Outcome,
+	assert.Equal(t, cistore.PanelOutcomeReviewPosted, p.Outcome,
 		"a member with output posted the raw fallback despite the failed synthesis")
 	require.NotNil(t, p.FirstAttemptAt)
 	assert.Equal(t, "2026-07-01T10:00:00Z", *p.FirstAttemptAt,
@@ -106,23 +107,23 @@ func TestMigrationBackfillsPanelTerminalMetrics(t *testing.T) {
 	require.NotNil(t, p.AttemptCount, "attempt_count snapshots the surviving attempt row")
 	assert.Equal(t, int64(1), *p.AttemptCount)
 
-	assert.Equal(t, storage.PanelOutcomeGiveupPosted, bySHA["sha-giveup"].Outcome)
-	assert.Equal(t, storage.PanelOutcomeNoReviewPosted, bySHA["sha-all-skip"].Outcome)
+	assert.Equal(t, cistore.PanelOutcomeGiveupPosted, bySHA["sha-giveup"].Outcome)
+	assert.Equal(t, cistore.PanelOutcomeNoReviewPosted, bySHA["sha-all-skip"].Outcome)
 
 	p = bySHA["sha-no-attempt"]
-	assert.Equal(t, storage.PanelOutcomeReviewPosted, p.Outcome)
+	assert.Equal(t, cistore.PanelOutcomeReviewPosted, p.Outcome)
 	require.NotNil(t, p.FirstAttemptAt,
 		"first_attempt_at falls back to the run's earliest job enqueue")
 	assert.Nil(t, p.AttemptCount, "attempt counts are unrecoverable without the attempt row")
 
 	p = bySHA["sha-no-jobs"]
-	assert.Equal(t, storage.PanelOutcomeUnknown, p.Outcome,
+	assert.Equal(t, cistore.PanelOutcomeUnknown, p.Outcome,
 		"no surviving member rows leaves the outcome unknown")
 	assert.Nil(t, p.FirstAttemptAt)
 
-	assert.Equal(t, storage.PanelOutcomeGiveupPosted, bySHA["sha-transient-giveup"].Outcome,
+	assert.Equal(t, cistore.PanelOutcomeGiveupPosted, bySHA["sha-transient-giveup"].Outcome,
 		"a transient-failed synthesis is a give-up even with member output")
-	assert.Equal(t, storage.PanelOutcomeGiveupPosted, bySHA["sha-quota-giveup"].Outcome,
+	assert.Equal(t, cistore.PanelOutcomeGiveupPosted, bySHA["sha-quota-giveup"].Outcome,
 		"a quota-failed synthesis is a give-up even with member output")
 }
 
@@ -156,17 +157,17 @@ func TestMigrationBackfillsSynthesisSnapshotSurvivesCascade(t *testing.T) {
 
 	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	now := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
-	created, err := storage.ReserveReviewAttempt(db, "o/r", 70, "sha-cascade-pre", now)
+	created, err := cistore.ReserveReviewAttempt(db, "o/r", 70, "sha-cascade-pre", now)
 	require.NoError(t, err)
 	require.True(t, created)
 	members := []storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "b..h", Agent: "m", PanelMemberIndex: 0}}
 	synthesis := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "b..h", Agent: "test-synth", Model: "test-model"}
-	runCreated, _, _, err := storage.CreateCIPanelRun(db, "o/r", 70, "sha-cascade-pre", members, synthesis)
+	runCreated, _, _, err := cistore.CreateCIPanelRun(db, "o/r", 70, "sha-cascade-pre", members, synthesis)
 	require.NoError(t, err)
 	require.True(t, runCreated)
-	panel, err := storage.GetCIPanelByPRSHA(db, "o/r", 70, "sha-cascade-pre")
+	panel, err := cistore.GetCIPanelByPRSHA(db, "o/r", 70, "sha-cascade-pre")
 	require.NoError(t, err)
-	require.NoError(t, storage.MarkPanelPosted(db, panel.ID, storage.PanelOutcomeReviewPosted, "", ""))
+	require.NoError(t, cistore.MarkPanelPosted(db, panel.ID, cistore.PanelOutcomeReviewPosted, "", ""))
 	// Simulate a row finalized before the snapshot columns existed: clear
 	// the snapshot so only the live synthesis job carries the model.
 	_, err = db.ExecContext(t.Context(), `UPDATE ci_pr_panels
@@ -213,16 +214,16 @@ func completeMemberWithOutput(t *testing.T, db *storage.DB, runUUID uuid.UUID, o
 	require.NoError(t, err)
 }
 
-func seedPostedPanel(t *testing.T, db *storage.DB, pr int, sha, outcome string) *storage.CIPanel {
+func seedPostedPanel(t *testing.T, db *storage.DB, pr int, sha, outcome string) *cistore.CIPanel {
 	t.Helper()
 	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	now := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
-	created, err := storage.ReserveReviewAttempt(db, "o/r", pr, sha, now)
+	created, err := cistore.ReserveReviewAttempt(db, "o/r", pr, sha, now)
 	require.NoError(t, err)
 	require.True(t, created)
-	panel, _ := storagetest.SeedPanelRunForRepo(t, db, repo.ID, "o/r", pr, sha)
-	require.NoError(t, storage.MarkPanelPosted(db, panel.ID, outcome, "", ""))
-	got, err := storage.GetCIPanelByPRSHA(db, "o/r", pr, sha)
+	panel, _ := seedPanelRunForRepo(t, db, repo.ID, "o/r", pr, sha)
+	require.NoError(t, cistore.MarkPanelPosted(db, panel.ID, outcome, "", ""))
+	got, err := cistore.GetCIPanelByPRSHA(db, "o/r", pr, sha)
 	require.NoError(t, err)
 	return got
 }
@@ -231,7 +232,7 @@ func TestExportCIMetricsIncludesOnlyPostedPanels(t *testing.T) {
 	t.Parallel()
 	db := testutil.OpenTestDB(t)
 
-	posted := seedPostedPanel(t, db, 1, "sha-posted", storage.PanelOutcomeReviewPosted)
+	posted := seedPostedPanel(t, db, 1, "sha-posted", cistore.PanelOutcomeReviewPosted)
 	assignment := &storage.ExperimentAssignmentInput{
 		ExperimentID: "ci-v1", DefinitionHash: "definition-hash",
 		DefinitionJSON: `{"ratio":1}`, Arm: "experiment",
@@ -250,7 +251,7 @@ func TestExportCIMetricsIncludesOnlyPostedPanels(t *testing.T) {
 	require.NoError(t, err)
 	// An unposted panel must not export.
 	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo2"))
-	storagetest.SeedPanelRunForRepo(t, db, repo.ID, "o/r", 2, "sha-unposted")
+	seedPanelRunForRepo(t, db, repo.ID, "o/r", 2, "sha-unposted")
 
 	page, err := ExportCIMetrics(db, ExportCIMetricsOptions{})
 	require.NoError(t, err)
@@ -259,7 +260,7 @@ func TestExportCIMetricsIncludesOnlyPostedPanels(t *testing.T) {
 	assert.Equal(t, "o/r", p.GithubRepo)
 	assert.Equal(t, int64(1), p.PRNumber)
 	assert.Equal(t, "sha-posted", p.HeadSHA)
-	assert.Equal(t, storage.PanelOutcomeReviewPosted, p.Outcome)
+	assert.Equal(t, cistore.PanelOutcomeReviewPosted, p.Outcome)
 	require.NotNil(t, p.FirstAttemptAt)
 	require.NotNil(t, p.AttemptCount)
 	assert.Equal(t, int64(1), *p.AttemptCount)
@@ -288,7 +289,7 @@ func TestExportCIMetricsLegacyRowsAreUnknown(t *testing.T) {
 	t.Parallel()
 	db := testutil.OpenTestDB(t)
 
-	panel := seedPostedPanel(t, db, 3, "sha-legacy", storage.PanelOutcomeReviewPosted)
+	panel := seedPostedPanel(t, db, 3, "sha-legacy", cistore.PanelOutcomeReviewPosted)
 	// Simulate a row finalized before outcome persistence existed.
 	_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_panels
 		SET outcome = NULL, first_attempt_at = NULL, attempt_count = NULL
@@ -298,7 +299,7 @@ func TestExportCIMetricsLegacyRowsAreUnknown(t *testing.T) {
 	page, err := ExportCIMetrics(db, ExportCIMetricsOptions{})
 	require.NoError(t, err)
 	require.Len(t, page.Panels, 1)
-	assert.Equal(t, storage.PanelOutcomeUnknown, page.Panels[0].Outcome)
+	assert.Equal(t, cistore.PanelOutcomeUnknown, page.Panels[0].Outcome)
 	assert.Nil(t, page.Panels[0].FirstAttemptAt)
 	assert.Nil(t, page.Panels[0].AttemptCount)
 }
@@ -315,7 +316,7 @@ func TestExportCIMetricsSurvivesCascadeRepoDeletion(t *testing.T) {
 
 	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	now := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
-	created, err := storage.ReserveReviewAttempt(db, "o/r", 42, "sha-cascade", now)
+	created, err := cistore.ReserveReviewAttempt(db, "o/r", 42, "sha-cascade", now)
 	require.NoError(t, err)
 	require.True(t, created)
 
@@ -323,13 +324,13 @@ func TestExportCIMetricsSurvivesCascadeRepoDeletion(t *testing.T) {
 		RepoID: repo.ID, GitRef: "b..h", Agent: "test-member", PanelMemberIndex: 0,
 	}}
 	synthesis := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "b..h", Agent: "test-synth", Model: "test-model"}
-	runCreated, _, _, err := storage.CreateCIPanelRun(db, "o/r", 42, "sha-cascade", members, synthesis)
+	runCreated, _, _, err := cistore.CreateCIPanelRun(db, "o/r", 42, "sha-cascade", members, synthesis)
 	require.NoError(t, err)
 	require.True(t, runCreated)
 
-	panel, err := storage.GetCIPanelByPRSHA(db, "o/r", 42, "sha-cascade")
+	panel, err := cistore.GetCIPanelByPRSHA(db, "o/r", 42, "sha-cascade")
 	require.NoError(t, err)
-	require.NoError(t, storage.MarkPanelPosted(db, panel.ID, storage.PanelOutcomeReviewPosted, "", ""))
+	require.NoError(t, cistore.MarkPanelPosted(db, panel.ID, cistore.PanelOutcomeReviewPosted, "", ""))
 
 	require.NoError(t, db.DeleteRepo(repo.ID, true))
 
@@ -348,8 +349,8 @@ func TestExportCIMetricsCursorPagination(t *testing.T) {
 	t.Parallel()
 	db := testutil.OpenTestDB(t)
 
-	seedPostedPanel(t, db, 10, "sha-a", storage.PanelOutcomeReviewPosted)
-	seedPostedPanel(t, db, 11, "sha-b", storage.PanelOutcomeGiveupPosted)
+	seedPostedPanel(t, db, 10, "sha-a", cistore.PanelOutcomeReviewPosted)
+	seedPostedPanel(t, db, 11, "sha-b", cistore.PanelOutcomeGiveupPosted)
 
 	first, err := ExportCIMetrics(db, ExportCIMetricsOptions{Limit: 1})
 	require.NoError(t, err)
@@ -374,7 +375,7 @@ func TestExportCIMetricsPagesTiedPanelsWithTheirOwnRecords(t *testing.T) {
 		{"sha-c", "2026-07-01T12:00:00.5+02:00", ""},
 		{"sha-d", "2026-07-01 09:59:59", "exp-d"},
 	} {
-		seeded := seedPostedPanel(t, db, 10+i, panel.sha, storage.PanelOutcomeReviewPosted)
+		seeded := seedPostedPanel(t, db, 10+i, panel.sha, cistore.PanelOutcomeReviewPosted)
 		_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_panels SET posted_at = ? WHERE id = ?`, panel.posted, seeded.ID)
 		require.NoError(t, err)
 		experiments[panel.sha] = []string{}
@@ -423,7 +424,7 @@ func TestExportCIMetricsRejectsCursorFromDifferentDatabase(t *testing.T) {
 	t.Parallel()
 	db := testutil.OpenTestDB(t)
 
-	seedPostedPanel(t, db, 20, "sha-c", storage.PanelOutcomeReviewPosted)
+	seedPostedPanel(t, db, 20, "sha-c", cistore.PanelOutcomeReviewPosted)
 	raw, err := json.Marshal(ciMetricsCursor{
 		Version:    ciMetricsCursorVersion,
 		DatabaseID: storagetest.TestUUID("some-other-database"),
@@ -498,7 +499,7 @@ func TestExportCIMetricsLegacyCombinesPseudopanel(t *testing.T) {
 		"falls back to repos.name when no identity is recorded")
 	assert.Equal(t, int64(0), p.PRNumber, "the PR linkage is unrecoverable for legacy units")
 	assert.Equal(t, "head-legacy", p.HeadSHA)
-	assert.Equal(t, storage.PanelOutcomeLegacyReview, p.Outcome)
+	assert.Equal(t, cistore.PanelOutcomeLegacyReview, p.Outcome)
 	assert.Equal(t, "2026-03-01T10:30:00Z", p.PostedAt,
 		"latest finish of the unit's terminal jobs, including the failed sibling")
 	require.NotNil(t, p.FirstAttemptAt)
@@ -729,7 +730,7 @@ func TestExportCIMetricsRejectsCursorModeMismatch(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 
 	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	seedPostedPanel(t, db, 40, "sha-panel", storage.PanelOutcomeReviewPosted)
+	seedPostedPanel(t, db, 40, "sha-panel", cistore.PanelOutcomeReviewPosted)
 	seedLegacyCIJob(t, db, repo.ID, "sha-legacy", "codex",
 		"2026-03-01 10:00:00", "2026-03-01 10:05:00")
 	seedLegacyCIJob(t, db, repo.ID, "sha-legacy", "gemini",
@@ -757,7 +758,7 @@ func TestExportCIMetricsLegacyAndPanelModesAreDisjoint(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 
 	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	seedPostedPanel(t, db, 50, "sha-panel-only", storage.PanelOutcomeReviewPosted)
+	seedPostedPanel(t, db, 50, "sha-panel-only", cistore.PanelOutcomeReviewPosted)
 	seedLegacyCIJob(t, db, repo.ID, "sha-legacy-only", "codex",
 		"2026-03-01 10:00:00", "2026-03-01 10:05:00")
 	seedLegacyCIJob(t, db, repo.ID, "sha-legacy-only", "gemini",
@@ -767,13 +768,13 @@ func TestExportCIMetricsLegacyAndPanelModesAreDisjoint(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, panelPage.Panels, 1, "legacy rows must not appear in the default export")
 	assert.Equal(t, "sha-panel-only", panelPage.Panels[0].HeadSHA)
-	assert.NotEqual(t, storage.PanelOutcomeLegacyReview, panelPage.Panels[0].Outcome)
+	assert.NotEqual(t, cistore.PanelOutcomeLegacyReview, panelPage.Panels[0].Outcome)
 
 	legacyPage, err := ExportCIMetrics(db, ExportCIMetricsOptions{Legacy: true})
 	require.NoError(t, err)
 	require.Len(t, legacyPage.Panels, 1, "posted panels must not appear in the legacy export")
 	assert.Equal(t, "sha-legacy-only", legacyPage.Panels[0].HeadSHA)
-	assert.Equal(t, storage.PanelOutcomeLegacyReview, legacyPage.Panels[0].Outcome)
+	assert.Equal(t, cistore.PanelOutcomeLegacyReview, legacyPage.Panels[0].Outcome)
 }
 
 func TestExportCIMetricsSuppressedReview(t *testing.T) {
@@ -784,7 +785,7 @@ func TestExportCIMetricsSuppressedReview(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Panels, 1)
 	assert.Equal(t, "review_suppressed", page.Panels[0].Outcome)
-	posted, err := storage.HasPostedCIReview(db, "o/r", 71, "head-suppressed")
+	posted, err := cistore.HasPostedCIReview(db, "o/r", 71, "head-suppressed")
 	require.NoError(t, err)
 	assert.True(t, posted, "suppression is completed usable review history")
 }

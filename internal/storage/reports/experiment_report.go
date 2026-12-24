@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -328,7 +329,7 @@ func loadExperimentUnit(ctx context.Context, q *sql.Tx, u *experimentReportUnit)
         COALESCE(j.non_voting,0),
         CASE WHEN `+storage.AgentRan+` THEN 1 ELSE 0 END,
         CASE WHEN `+storage.CostEligible+` THEN 1 ELSE 0 END,
-        CASE WHEN `+storage.CostEligible+` AND `+storage.CostComplete+` THEN 1 ELSE 0 END,
+        CASE WHEN `+storage.CostEligible+` AND `+jobcost.CostComplete+` THEN 1 ELSE 0 END,
         CASE WHEN `+storage.CostEligible+` AND `+storage.HasCost+`
              THEN json_extract(j.token_usage,'$.cost_usd') ELSE NULL END,
         COALESCE(j.started_at,''), COALESCE(j.finished_at,''),

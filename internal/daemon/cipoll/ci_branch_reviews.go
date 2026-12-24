@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/procutil"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 // ciBranchStatusContext keeps default-branch results apart from the pull
@@ -72,13 +73,13 @@ func (p *CIPoller) pollDefaultBranch(ctx context.Context, ghRepo string, cfg *co
 		return err
 	}
 
-	cursor, err := storage.GetCIBranchCursor(ctx, p.Db, ghRepo)
+	cursor, err := cistore.GetCIBranchCursor(ctx, p.Db, ghRepo)
 	if err != nil {
 		return err
 	}
 	if cursor == nil || cursor.Branch != branch {
 		log.Printf("CI poller: starting %s default-branch reviews after %s@%s", ghRepo, branch, gitpkg.ShortSHA(head))
-		return storage.SetCIBranchCursor(ctx, p.Db, ghRepo, branch, head)
+		return cistore.SetCIBranchCursor(ctx, p.Db, ghRepo, branch, head)
 	}
 	if cursor.HeadSHA == head {
 		return nil
@@ -97,17 +98,17 @@ func (p *CIPoller) pollDefaultBranch(ctx context.Context, ghRepo string, cfg *co
 		// the new head.
 		log.Printf("CI poller: %s %s no longer follows %s; continuing default-branch reviews after %s",
 			ghRepo, branch, gitpkg.ShortSHA(cursor.HeadSHA), gitpkg.ShortSHA(head))
-		return storage.SetCIBranchCursor(ctx, p.Db, ghRepo, branch, head)
+		return cistore.SetCIBranchCursor(ctx, p.Db, ghRepo, branch, head)
 	}
 	for _, commit := range landed {
 		if commitOptedOut(repo.RootPath, commit.sha, scopedCfg, repoConfig) {
-			if err := storage.SetCIBranchCursor(ctx, p.Db, ghRepo, branch, commit.sha); err != nil {
+			if err := cistore.SetCIBranchCursor(ctx, p.Db, ghRepo, branch, commit.sha); err != nil {
 				return err
 			}
 			continue
 		}
 		if configErr != nil {
-			if err := storage.RecordCIBranchCommitOutcome(ctx, p.Db, ghRepo, branch, commit.sha, "error",
+			if err := cistore.RecordCIBranchCommitOutcome(ctx, p.Db, ghRepo, branch, commit.sha, "error",
 				"Review could not be queued; run roborev config validate"); err != nil {
 				return err
 			}
@@ -193,21 +194,21 @@ func (p *CIPoller) enqueueBranchCommit(
 	})
 	if err != nil {
 		if _, ok := errors.AsType[*ciConfigurationError](err); ok {
-			return storage.RecordCIBranchCommitOutcome(ctx, p.Db, ghRepo, branch, sha, "error",
+			return cistore.RecordCIBranchCommitOutcome(ctx, p.Db, ghRepo, branch, sha, "error",
 				"Review could not be queued; run roborev config validate")
 		}
 		if nothing, ok := errors.AsType[*ciNothingToReviewError](err); ok {
 			log.Printf("CI poller: skipping default-branch commit %s@%s because %s",
 				ghRepo, gitpkg.ShortSHA(sha), nothing.reason)
-			return storage.RecordCIBranchCommitOutcome(ctx, p.Db, ghRepo, branch, sha, "success",
+			return cistore.RecordCIBranchCommitOutcome(ctx, p.Db, ghRepo, branch, sha, "success",
 				CiNothingToReviewSkipReason)
 		}
 		return err
 	}
 	if len(plan.memberOpts) == 0 {
-		return storage.SetCIBranchCursor(ctx, p.Db, ghRepo, branch, sha)
+		return cistore.SetCIBranchCursor(ctx, p.Db, ghRepo, branch, sha)
 	}
-	existing, err := storage.GetCIBranchReview(ctx, p.Db, ghRepo, sha)
+	existing, err := cistore.GetCIBranchReview(ctx, p.Db, ghRepo, sha)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -220,7 +221,7 @@ func (p *CIPoller) enqueueBranchCommit(
 				ghRepo, gitpkg.ShortSHA(sha), err)
 		}
 	}
-	created, synth, err := storage.CreateCIBranchReviewRun(ctx, p.Db, ghRepo, branch, sha, plan.memberOpts, plan.synthOpts)
+	created, synth, err := cistore.CreateCIBranchReviewRun(ctx, p.Db, ghRepo, branch, sha, plan.memberOpts, plan.synthOpts)
 	if err != nil {
 		return fmt.Errorf("create default-branch panel run: %w", err)
 	}
@@ -240,7 +241,7 @@ func (p *CIPoller) expireTimedOutBranchReviews(ctx context.Context, ghRepo strin
 	if timeout <= 0 {
 		return
 	}
-	runs, err := storage.GetTimedOutCIBranchReviewRuns(ctx, p.Db, ghRepo, timeout)
+	runs, err := cistore.GetTimedOutCIBranchReviewRuns(ctx, p.Db, ghRepo, timeout)
 	if err != nil {
 		log.Printf("CI poller: error listing timed-out default-branch reviews for %s: %v", ghRepo, err)
 		return
@@ -262,7 +263,7 @@ func (p *CIPoller) routeBranchReviewEvent(jobID int64) {
 	// The event listener carries no context yet, so this starts its own, as
 	// routePanelEvent does.
 	ctx := context.Background()
-	review, err := storage.GetCIBranchReviewBySynthesisJobID(ctx, p.Db, jobID)
+	review, err := cistore.GetCIBranchReviewBySynthesisJobID(ctx, p.Db, jobID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return
 	}
@@ -273,7 +274,7 @@ func (p *CIPoller) routeBranchReviewEvent(jobID int64) {
 	p.recordBranchReviewResult(ctx, *review)
 	// Publish this result only. The poll retries the statuses that failed
 	// earlier, so a completion never waits on a GitHub outage for them.
-	recorded, err := storage.GetCIBranchReviewBySynthesisJobID(ctx, p.Db, jobID)
+	recorded, err := cistore.GetCIBranchReviewBySynthesisJobID(ctx, p.Db, jobID)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			log.Printf("CI poller: error loading default-branch result for job %d: %v", jobID, err)
@@ -288,7 +289,7 @@ func (p *CIPoller) routeBranchReviewEvent(jobID int64) {
 // recordFinishedBranchReviews recovers results whose completion events were
 // lost, for example in a restart.
 func (p *CIPoller) recordFinishedBranchReviews(ctx context.Context, ghRepo string) {
-	reviews, err := storage.ListCIBranchReviewsAwaitingResult(ctx, p.Db, ghRepo)
+	reviews, err := cistore.ListCIBranchReviewsAwaitingResult(ctx, p.Db, ghRepo)
 	if err != nil {
 		log.Printf("CI poller: error listing default-branch results for %s: %v", ghRepo, err)
 	}
@@ -299,7 +300,7 @@ func (p *CIPoller) recordFinishedBranchReviews(ctx context.Context, ghRepo strin
 
 // recordBranchReviewResult stores the status to publish for a review whose
 // synthesis job has finished. It does not publish it.
-func (p *CIPoller) recordBranchReviewResult(ctx context.Context, review storage.CIBranchReview) {
+func (p *CIPoller) recordBranchReviewResult(ctx context.Context, review cistore.CIBranchReview) {
 	if review.SynthesisJobID == nil || review.PanelRunUUID == nil {
 		return
 	}
@@ -333,7 +334,7 @@ func (p *CIPoller) recordBranchReviewResult(ctx context.Context, review storage.
 	default:
 		return
 	}
-	if err := storage.SetCIBranchReviewFinalStatus(ctx, p.Db, review, state, desc); err != nil {
+	if err := cistore.SetCIBranchReviewFinalStatus(ctx, p.Db, review, state, desc); err != nil {
 		log.Printf("CI poller: error recording default-branch result for %s@%s: %v",
 			review.GithubRepo, gitpkg.ShortSHA(review.SHA), err)
 	}
@@ -355,7 +356,7 @@ func branchCommitStatus(members []storage.BatchReviewResult, foundIssues bool) (
 // repository that is still unpublished, including those whose earlier send
 // failed.
 func (p *CIPoller) deliverPendingBranchStatuses(ctx context.Context, ghRepo string) {
-	reviews, err := storage.ListCIBranchReviewStatuses(ctx, p.Db, ghRepo)
+	reviews, err := cistore.ListCIBranchReviewStatuses(ctx, p.Db, ghRepo)
 	if err != nil {
 		log.Printf("CI poller: error listing default-branch statuses for %s: %v", ghRepo, err)
 		return
@@ -368,9 +369,9 @@ func (p *CIPoller) deliverPendingBranchStatuses(ctx context.Context, ghRepo stri
 // deliverBranchStatus publishes one recorded result. A failed send stays
 // unpublished for the next poll, unless GitHub will never accept the status.
 // That result stays in the database, and its commit gets no status.
-func (p *CIPoller) deliverBranchStatus(ctx context.Context, review storage.CIBranchReview) {
+func (p *CIPoller) deliverBranchStatus(ctx context.Context, review cistore.CIBranchReview) {
 	target := review.GithubRepo + "@" + gitpkg.ShortSHA(review.SHA)
-	won, err := storage.ClaimCIBranchReviewStatus(ctx, p.Db, review, panelPostingStaleWindow)
+	won, err := cistore.ClaimCIBranchReviewStatus(ctx, p.Db, review, panelPostingStaleWindow)
 	if err != nil {
 		log.Printf("CI poller: error claiming default-branch status for %s: %v", target, err)
 		return
@@ -384,7 +385,7 @@ func (p *CIPoller) deliverBranchStatus(ctx context.Context, review storage.CIBra
 	case refused:
 		log.Printf("CI poller: default-branch status for %s will not be published: %v", target, sendErr)
 	case sendErr != nil:
-		finished, err := storage.CIBranchReviewFinishedAt(context.WithoutCancel(ctx), p.Db, review)
+		finished, err := cistore.CIBranchReviewFinishedAt(context.WithoutCancel(ctx), p.Db, review)
 		if err != nil {
 			log.Printf("CI poller: error reading default-branch review finish time for %s: %v", target, err)
 		} else if reviewpkg.DefaultRetrySchedule.TransientExhausted(p.NowFn().Sub(finished)) {
@@ -396,7 +397,7 @@ func (p *CIPoller) deliverBranchStatus(ctx context.Context, review storage.CIBra
 	}
 	// The send already happened. Record its outcome even when the poller is
 	// stopping, so a restart does not publish the status again.
-	if err := storage.FinishCIBranchReviewStatus(context.WithoutCancel(ctx), p.Db, review, sendErr == nil || refused); err != nil {
+	if err := cistore.FinishCIBranchReviewStatus(context.WithoutCancel(ctx), p.Db, review, sendErr == nil || refused); err != nil {
 		log.Printf("CI poller: error acknowledging default-branch status for %s: %v", target, err)
 	}
 }

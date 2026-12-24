@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -84,23 +85,23 @@ func TestSummaryAndCostSinceUseEnqueuedIndex(t *testing.T) {
 			require.NoError(t, err)
 			_, err = summaryRepos(q, from, where, args)
 			require.NoError(t, err)
-			opts := storage.CostOptions{Since: since, Branch: scope.branch}
+			opts := jobcost.CostOptions{Since: since, Branch: scope.branch}
 			if scope.repo != "" {
 				opts.RepoPaths = []string{scope.repo}
 			}
-			_, err = storage.AggregateCost(q, opts)
+			_, err = jobcost.AggregateCost(q, opts)
 			require.NoError(t, err)
 			if scope.name == "all" {
 				opts.BranchEmpty = true
 				q.index = ""
-				_, err = storage.AggregateCost(q, opts)
+				_, err = jobcost.AggregateCost(q, opts)
 				require.NoError(t, err)
 			}
 			if scope.name == "repo" {
 				opts.RepoPaths = append(opts.RepoPaths, "/tmp/another-repo")
 				q.index = "idx_review_jobs_repo_enqueued"
 				opts.BranchEmpty = true
-				_, err = storage.AggregateCost(q, opts)
+				_, err = jobcost.AggregateCost(q, opts)
 				require.NoError(t, err)
 			}
 		})

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -299,7 +300,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 		EffectiveConfigHash: "cfg-hash-1",
 		EffectiveConfigJSON: `{"arm":"experiment"}`,
 	}
-	created, memberJobs, synthJob, err := storage.CreateCIPanelRun(db,
+	created, memberJobs, synthJob, err := cistore.CreateCIPanelRun(db,
 		"acme/widgets", 42, panelCommitSHA,
 		[]storage.EnqueueOpts{
 			{

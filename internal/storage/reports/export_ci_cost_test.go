@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -83,9 +84,9 @@ func TestExportCICostsIncludesMappedPanelJobWithoutSource(t *testing.T) {
 	require.NotNil(t, page.Jobs[0].ResumeSourceJobUUID)
 	assert.Equal(t, storagetest.TestUUID("source-job-uuid"), *page.Jobs[0].ResumeSourceJobUUID)
 
-	panel, err := storage.GetCIPanelByRunUUID(db, storagetest.TestUUID("run-mapped-panel"))
+	panel, err := cistore.GetCIPanelByRunUUID(db, storagetest.TestUUID("run-mapped-panel"))
 	require.NoError(t, err)
-	require.NoError(t, storage.MarkPanelRetired(db, panel.ID, storage.PanelRetireReasonCanceled))
+	require.NoError(t, cistore.MarkPanelRetired(db, panel.ID, cistore.PanelRetireReasonCanceled))
 	page, err = ExportCICosts(db, ExportCICostOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, reviewJobUUIDs(job), costJobUUIDs(page.Jobs))
@@ -384,7 +385,7 @@ func TestExportCICostsIncludesRetiredRetryJobs(t *testing.T) {
 	members := []storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "base..head", Agent: "agent-a"}}
 	synthesis := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "base..head", Agent: "synthesis-agent"}
 
-	created, firstMembers, _, err := storage.CreateCIPanelRun(db, "owner/project", 1, "head", members, synthesis)
+	created, firstMembers, _, err := cistore.CreateCIPanelRun(db, "owner/project", 1, "head", members, synthesis)
 	require.NoError(t, err)
 	require.True(t, created)
 	require.Len(t, firstMembers, 1)
@@ -392,11 +393,11 @@ func TestExportCICostsIncludesRetiredRetryJobs(t *testing.T) {
 		finished_at = '2026-08-01 01:01:00', agent_invoked = 1,
 		token_usage = '{"has_cost":true,"cost_usd":0.5}', source = NULL WHERE id = ?`, firstMembers[0].ID)
 	require.NoError(t, err)
-	firstPanel, err := storage.GetCIPanelByPRSHA(db, "owner/project", 1, "head")
+	firstPanel, err := cistore.GetCIPanelByPRSHA(db, "owner/project", 1, "head")
 	require.NoError(t, err)
-	require.NoError(t, storage.MarkPanelRetired(db, firstPanel.ID, storage.PanelRetireReasonCanceled))
+	require.NoError(t, cistore.MarkPanelRetired(db, firstPanel.ID, cistore.PanelRetireReasonCanceled))
 
-	created, replacementMembers, _, err := storage.CreateCIPanelRun(db, "owner/project", 1, "head", members, synthesis)
+	created, replacementMembers, _, err := cistore.CreateCIPanelRun(db, "owner/project", 1, "head", members, synthesis)
 	require.NoError(t, err)
 	require.True(t, created)
 	require.Len(t, replacementMembers, 1)

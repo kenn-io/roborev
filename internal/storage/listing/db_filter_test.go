@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kit/search/textmatch/textmatchtest"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -381,11 +382,11 @@ func TestListJobsWithSearch(t *testing.T) {
 	// A panel run for PR 42 and a pre-panel CI review for PR 7.
 	members := []storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test", PanelMemberIndex: 0}}
 	synthesis := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test"}
-	created, panelMembers, synth, err := storage.CreateCIPanelRun(db, "o/r", 42, "cafe000", members, synthesis)
+	created, panelMembers, synth, err := cistore.CreateCIPanelRun(db, "o/r", 42, "cafe000", members, synthesis)
 	require.NoError(t, err)
 	require.True(t, created)
 	require.Len(t, panelMembers, 1)
-	require.NoError(t, storage.RecordCIReview(db, "o/r", 7, "abd5678", ids["abd5678"]))
+	require.NoError(t, cistore.RecordCIReview(db, "o/r", 7, "abd5678", ids["abd5678"]))
 
 	search := func(t *testing.T, query string, opts ...storage.ListJobsOption) []int64 {
 		t.Helper()

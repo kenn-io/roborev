@@ -1,4 +1,4 @@
-package storage
+package cistore
 
 import (
 	"database/sql"
@@ -7,9 +7,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
-func panelRetireReason(t *testing.T, db *DB, id int64) sql.NullString {
+func panelRetireReason(t *testing.T, db *storage.DB, id int64) sql.NullString {
 	t.Helper()
 	var reason sql.NullString
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT retire_reason FROM ci_pr_panels WHERE id = ?`, id).Scan(&reason))
@@ -18,7 +21,7 @@ func panelRetireReason(t *testing.T, db *DB, id int64) sql.NullString {
 
 func TestPanelRetirementPreservesFirstReason(t *testing.T) {
 	t.Parallel()
-	db := openReviewAttemptsTestDB(t)
+	db := storagetest.OpenReviewAttemptsTestDB(t)
 	cases := []struct {
 		reason string
 		want   string
@@ -55,7 +58,7 @@ func TestPanelRetirementPreservesFirstReason(t *testing.T) {
 
 func TestPanelRetirementDeletesAttemptAfterStaleRetirement(t *testing.T) {
 	t.Parallel()
-	db := openReviewAttemptsTestDB(t)
+	db := storagetest.OpenReviewAttemptsTestDB(t)
 	id := seedPanelRow(t, db, "acme/api", 7, "head")
 	_, err := ReserveReviewAttempt(db, "acme/api", 7, "head", time.Now())
 	require.NoError(t, err)
@@ -71,7 +74,7 @@ func TestPanelRetirementDeletesAttemptAfterStaleRetirement(t *testing.T) {
 
 func TestPanelRetirementPreservesUnknownHistoryAndPostedRows(t *testing.T) {
 	t.Parallel()
-	db := openReviewAttemptsTestDB(t)
+	db := storagetest.OpenReviewAttemptsTestDB(t)
 	unknown := seedPanelRow(t, db, "acme/api", 7, "unknown")
 	_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_panels SET retired_at = datetime('now') WHERE id = ?`, unknown)
 	require.NoError(t, err)

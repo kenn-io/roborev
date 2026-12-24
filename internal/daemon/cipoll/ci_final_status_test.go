@@ -10,7 +10,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	reviewpkg "go.kenn.io/roborev/internal/review"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 func TestCIPanelFinalStatusDoesNotOverwriteSkip(t *testing.T) {
@@ -35,11 +35,11 @@ func TestCIPanelFinalStatusDoesNotOverwriteSkip(t *testing.T) {
 				if desc != "Review skipped: label skip-review" {
 					assert.Equal(state, gotState)
 					finalAttempts++
-					attempt, err := storage.GetReviewAttempt(h.DB, repo, pr.Number, sha)
+					attempt, err := cistore.GetReviewAttempt(h.DB, repo, pr.Number, sha)
 					require.NoError(t, err)
 					require.NotNil(t, attempt)
 					err = h.Poller.SkipPR(repo, pr, skipReviewLabel, attempt)
-					require.ErrorIs(t, err, storage.ErrCIPanelActive)
+					require.ErrorIs(t, err, cistore.ErrCIPanelActive)
 					return errors.New("GitHub unavailable")
 				}
 				if failSkip {
@@ -49,7 +49,7 @@ func TestCIPanelFinalStatusDoesNotOverwriteSkip(t *testing.T) {
 				return nil
 			}
 			h.Poller.HandleReviewCompleted(jobtest.CiEvent(synth.ID, "review.completed"))
-			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 			require.NoError(t, err)
 			require.NotNil(t, attempt)
 			require.ErrorContains(t, h.Poller.SkipPR("acme/api", pr, skipReviewLabel, attempt), "skip status unavailable")
@@ -75,12 +75,12 @@ func TestCIPanelFinalStatusWithoutTokenRemainsPending(t *testing.T) {
 	h.Poller.SetCommitStatusFn = nil
 	h.Poller.HandleReviewCompleted(jobtest.CiEvent(synth.ID, "review.completed"))
 	require.Len(t, *comments, 1)
-	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 7, "head-a")
+	attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 7, "head-a")
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	err = h.Poller.SkipPR("acme/api", GhPR{Number: 7, HeadRefOid: "head-a"}, skipReviewLabel, attempt)
 	require.ErrorContains(t, err, "GitHub token")
-	attempt, err = storage.GetReviewAttempt(h.DB, "acme/api", 7, "head-a")
+	attempt, err = cistore.GetReviewAttempt(h.DB, "acme/api", 7, "head-a")
 	require.NoError(t, err)
 	require.NotNil(t, attempt, "an undelivered skip must retain the attempt")
 	var state string
