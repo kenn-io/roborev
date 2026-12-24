@@ -2486,7 +2486,7 @@ func (s *Server) humaResolveRepo(
 		)
 	}
 	if !resolved.Tracked {
-		return &ResolveRepoOutput{}, nil
+		return s.resolveUntrackedRepo(ctx, path)
 	}
 
 	state, err := s.db.RepoReviewState(ctx, resolved.RootPath)
@@ -2503,6 +2503,31 @@ func (s *Server) humaResolveRepo(
 	}
 	if !resolved.SnoozedUntil.IsZero() {
 		resp.Body.Repo.AgentHookSnoozedUntil = &resolved.SnoozedUntil
+	}
+	return resp, nil
+}
+
+// resolveUntrackedRepo reports the review state an unregistered clone would
+// get on its first commit.
+func (s *Server) resolveUntrackedRepo(ctx context.Context, path string) (*ResolveRepoOutput, error) {
+	resp := &ResolveRepoOutput{}
+	root, err := gitrepo.MainRoot(ctx, path)
+	if err != nil {
+		return resp, nil
+	}
+	// A registered checkout that changed identity stays plainly untracked.
+	if _, err := s.db.GetRepoByPath(root); !errors.Is(err, sql.ErrNoRows) {
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		return resp, nil
+	}
+	state, err := s.db.RepoReviewState(ctx, root)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	if state != "" {
+		resp.Body.Repo = &ResolvedRepo{ReviewState: state, RootPath: root}
 	}
 	return resp, nil
 }

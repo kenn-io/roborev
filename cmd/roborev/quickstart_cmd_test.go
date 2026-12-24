@@ -274,18 +274,19 @@ func TestDetectStateAutomaticReviews(t *testing.T) {
 		{"pattern", `excluded_branch_patterns = ["ma*"]`, "", "excluded"},
 		{"paused", "", "paused", "paused"},
 		{"removed", "", "removed", "removed"},
+		{"untracked paused", "", "paused", "paused"},
 		{"offline", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 			repo := newTempGitRepo(t)
 			require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", repo, "symbolic-ref", "HEAD", "refs/heads/main").Run())
-			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(tc.cfg), 0600))
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(tc.cfg), 0o600))
 			require.NoError(t, githook.Install(filepath.Join(repo, ".git", "hooks"), "post-commit", false))
 			if tc.name != "offline" {
 				newMockDaemonBuilder(t).WithHandler("/api/repos/resolve", func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintf(w, `{"tracked":true,"repo":{"review_state":%q}}`, tc.state)
+					fmt.Fprintf(w, `{"tracked":%t,"repo":{"review_state":%q}}`, !strings.HasPrefix(tc.name, "untracked"), tc.state)
 				}).Build()
 			}
 			got := quickstartCheckByID(t, detectState(t.Context(), repo, true), "post_commit_hook")
