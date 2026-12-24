@@ -91,14 +91,16 @@ func TestExportReviewsPagesUseCompletedIndex(t *testing.T) {
 		name       string
 		cursor     *exportCursor
 		closedOnly bool
+		repo       string
 		access     string
 	}{
-		{"first", nil, false, "SCAN rv USING INDEX idx_reviews_export_completed"},
-		{"cursor", cursor, false, "SEARCH rv USING INDEX idx_reviews_export_completed (<expr>>?)"},
-		{"closed first", nil, true, "SCAN rv USING INDEX idx_reviews_export_completed"},
+		{"first", nil, false, "", "SCAN rv USING INDEX idx_reviews_export_completed"},
+		{"cursor", cursor, false, "", "SEARCH rv USING INDEX idx_reviews_export_completed (<expr>>?)"},
+		{"repo", cursor, false, "github.com/acme/widgets", "SEARCH rv USING INDEX idx_reviews_export_completed (<expr>>?)"},
+		{"closed first", nil, true, "", "SCAN rv USING INDEX idx_reviews_export_completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			query, args := exportReviewRowsQuery(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 500, ClosedOnly: tc.closedOnly}, tc.cursor)
+			query, args := exportReviewRowsQuery(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 500, ClosedOnly: tc.closedOnly, Repo: tc.repo}, tc.cursor, []int64{1, 2})
 			plan := queryPlan(t, db, query, args...)
 			assert := assert.New(t)
 			assert.Contains(plan, tc.access)
@@ -324,31 +326,55 @@ func TestExportReviewsExportsSubagentDocuments(t *testing.T) {
 	assert.Nil(metadata.Reviews[0].Subagents[0].Document)
 }
 
-func TestExportReviewsRepoFilterUsesExportedRepoIdentifier(t *testing.T) {
+func TestExportReviewsRepoMatchesAcrossRemoteForms(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
+	const (
+		name      = "github.com/acme/widgets"
+		https     = "https://github.com/acme/widgets.git"
+		ssh       = "git@github.com:acme/widgets.git"
+		explicit  = "https://example.org/acme/widgets.git"
+		otherUser = "alice@example.com:acme/widgets"
+	)
+	local := createRepo(t, db, filepath.Join(t.TempDir(), "local"))
+	localReview := seedCompletedExportReview(t, db, local.ID, fmt.Sprintf("%040x", 0), "2026-06-29 00:00:00", false)
+	var ids []uuid.UUID
+	for i, repo := range []struct{ identity, source string }{
+		{ssh, "remote"},
+		{https, ""},
+		{explicit, "explicit"},
+		{otherUser, "remote"},
+	} {
+		r, err := db.GetOrCreateRepo(t.TempDir(), repo.identity, repo.source)
+		require.NoError(t, err)
+		review := seedCompletedExportReview(t, db, r.ID, fmt.Sprintf("%040x", i+1), "2026-06-29 00:00:00", false)
+		ids = append(ids, *review.UUID)
+	}
 
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-29 00:00:00", false)
-
-	byRootPath, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: repo.RootPath, Limit: 10})
-	require.NoError(t, err)
-	assert.Empty(t, byRootPath.Reviews)
-
-	byFallbackName, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: repo.Name, Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, byFallbackName.Reviews, 1)
-	assert.Equal(t, repo.Name, byFallbackName.Reviews[0].Repo)
-
-	require.NoError(t, db.SetRepoIdentity(repo.ID, "github.com/acme/widgets"))
-	byOldFallbackName, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: repo.Name, Limit: 10})
-	require.NoError(t, err)
-	assert.Empty(t, byOldFallbackName.Reviews)
-
-	byIdentity, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: "github.com/acme/widgets", Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, byIdentity.Reviews, 1)
-	assert.Equal(t, "github.com/acme/widgets", byIdentity.Reviews[0].Repo)
+	for _, tc := range []struct {
+		filter, label string
+		want          []uuid.UUID
+	}{
+		{local.Name, local.Name, []uuid.UUID{*localReview.UUID}},
+		{local.RootPath, "", nil},
+		{"widgets", "", nil},
+		{name, name, ids[:2]},
+		{ssh, name, ids[:2]},
+		{explicit, explicit, ids[2:3]},
+		{otherUser, otherUser, ids[3:4]},
+		{"example.org/acme/widgets", "", nil},
+	} {
+		t.Run(tc.filter, func(t *testing.T) {
+			page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: tc.filter})
+			require.NoError(t, err)
+			var got []uuid.UUID
+			for _, review := range page.Reviews {
+				assert.Equal(t, tc.label, review.Repo)
+				got = append(got, review.ReviewID)
+			}
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
 }
 
 func TestExportReviewsFiltersAndOrdering(t *testing.T) {

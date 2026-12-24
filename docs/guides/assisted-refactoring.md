@@ -16,7 +16,7 @@ roborev fix                                                    # Fix all open fi
 
 ## Analysis Types
 
-Seven built-in analysis types target common refactoring concerns:
+Eight built-in analysis types cover refactoring and security:
 
 | Type | Description |
 |------|-------------|
@@ -27,6 +27,7 @@ Seven built-in analysis types target common refactoring concerns:
 | `api-design` | Reviews public API surface for naming consistency, parameter ordering, and error handling patterns. |
 | `dead-code` | Finds unused exports, unreachable code paths, and stale commented-out code. |
 | `architecture` | Evaluates package organization, dependency flow, separation of concerns, and layering violations. |
+| `security` | Finds concrete security risks such as missing permission checks, injection, path traversal, and exposed secrets. |
 
 List available types with `roborev analyze --list`, or preview a prompt template
 with `roborev analyze --show-prompt <type>`. If you have shell completions

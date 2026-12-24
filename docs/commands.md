@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-21
+last_edited: 2026-12-22
 title: Command Cheat Sheet
 description: Quick reference for all roborev commands and flags
 ---
@@ -567,7 +567,7 @@ roborev export reviews --updated-since 2026-07-01T00:00:00Z
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--closed-only` | Include only reviews you have marked resolved |
 | `--updated-since <time>` | Inclusive `updated_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Combines with every other flag, including `--cursor`. Cannot be empty |
-| `--repo <id>` | Exact exported repo identifier, usually `github.com/org/repo`. Cannot be empty |
+| `--repo <id>` | Repository as exported in `repo`, such as `github.com/org/repo`. Also accepts its HTTPS, `ssh://`, or `git@host:org/repo` remote address. Cannot be empty |
 | `--project <name>` | Exact local project/workspace label. Cannot be empty |
 | `--limit <n>` | Maximum top-level reviews to emit |
 
@@ -578,8 +578,9 @@ Both profiles include these fields on each top-level review:
 |-------|------|---------|
 | `source_machine_id` | UUID | Machine that ran the review. Omitted when unknown. It differs from `exported_by_machine_id` when sync pulled the review from another machine |
 | `exported_by_machine_id` | UUID | Machine running the export |
+| `repo` | string | Repository the review belongs to. HTTPS, `ssh://`, and `git@host:org/repo` remotes export as `host/org/repo`, so clones of one repository share a value. A `.roborev-id` value or any other remote address exports unchanged. A repository without a remote exports `local://` plus its path, while older records with no identity export the directory name |
 
-A daemon that predates these fields omits both.
+A daemon that predates the machine ID fields omits both.
 
 roborev stores each review as a JSON review document. The default `content`
 profile exports that document in two fields, on every top-level review and on
@@ -771,9 +772,9 @@ by more than your sync delay so those changes are not missed.
 
 After upgrading, run one full export without `--cursor` or `--updated-since` to
 correct reviews exported by older releases: `source_machine_id` on any review,
-and `commit_sha`, which was `null` on panel reviews of a single commit. Reviews
-already stamped with the local machine remain indistinguishable from local
-reviews.
+`repo`, which held the raw remote address, and `commit_sha`, which was `null` on
+panel reviews of a single commit. Reviews already stamped with the local machine
+remain indistinguishable from local reviews.
 
 !!! warning "Review content may be sensitive"
 
@@ -1680,7 +1681,10 @@ same completion-time window to identify recurring patterns and recommend at most
 one concrete improvement to review guidelines. The command loads the currently
 resolved `review_guidelines` from global and repo config, full-window finding
 counts, validated rebuttal labels (including labels on passing reviews), and any
-prior completed insights run for the same repository and branch scope.
+prior completed insights run for the same repository and branch scope. If your
+guidelines are longer than 10% of
+[`max_prompt_size`](/docs/configuration/#prompt-size-budget), the agent sees
+only the beginning, and roborev prints a warning to stderr (with `--json` too).
 
 Each review panel contributes its synthesis review once; individual panel
 members are excluded. Panel entries include the panel name and configured member
@@ -1799,8 +1803,8 @@ roborev ci review --comment                  # Post results as PR/MR comment
 |------|-------------|
 | `--ref <range>` | Git ref or range to review (default: in GitHub Actions, the PR's merge base to its head, from `GITHUB_EVENT_PATH`; in GitLab CI, the [detected range](/docs/integrations/gitlab/)) |
 | `--comment` | Post results as a PR comment (GitHub) or MR note (GitLab) |
-| `--gh-repo <owner/repo>` | GitHub repo (default: `GITHUB_REPOSITORY` env var) |
-| `--gl-repo <group/project>` | GitLab project path, subgroups allowed (default: `CI_MERGE_REQUEST_PROJECT_PATH`, then `CI_PROJECT_PATH`); mutually exclusive with `--gh-repo` |
+| `--gh-repo <owner/repo>` | GitHub repo (case-insensitive; default: `GITHUB_REPOSITORY` env var) |
+| `--gl-repo <group/project>` | GitLab project path, subgroups allowed (case-insensitive; default: `CI_MERGE_REQUEST_PROJECT_PATH`, then `CI_PROJECT_PATH`); mutually exclusive with `--gh-repo` |
 | `--gl-host <url>` | GitLab server URL or hostname; selects GitLab (default: `CI_SERVER_URL`, then `GITLAB_HOST`/`GL_HOST`); hardcode it in the job script when `GITLAB_TOKEN` is protected; mutually exclusive with `--gh-repo` |
 | `--pr <number>` | PR number / GitLab MR IID (default: `GITHUB_EVENT_PATH` or `CI_MERGE_REQUEST_IID`) |
 | `--agent <names>` | Agents to use (comma-separated, default: `[ci]` config, then auto-detect) |
@@ -2338,7 +2342,7 @@ browser sessions):
 roborev kata show 42                              # Read-only view of findings and replies
 roborev kata show --issue reviews#abc4 --json     # Inspect an explicit Kata issue as JSON
 roborev kata create 42                            # Publish or resume within the 7-day window
-roborev kata comment 42 --confirm 1 -m 'Reproduced on main with TestSessionNil.'
+roborev kata comment 42 --confirm 1 -m 'Reproduced on main: TestSessionNil panics when the session is nil.'
 roborev kata comment 42 --refute c:000001 --reason false-positive -m 'Guarded in middleware.go:24 before handler runs.'
 ```
 

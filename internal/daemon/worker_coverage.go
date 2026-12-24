@@ -122,7 +122,7 @@ func (wp *WorkerPool) skipUnreviewableWithoutAgent(
 	// Validate the worktree like checkout preparation does: a stale path
 	// inside the main checkout would narrow the census to that directory.
 	repoPath := resolveEffectiveRepoPath(workerID, job)
-	settings, err := reviewJobSettings(job, repoPath, cfg)
+	settings, err := reviewJobSettings(ctx, job, repoPath, cfg)
 	if err != nil {
 		return false
 	}

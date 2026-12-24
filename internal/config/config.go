@@ -26,7 +26,6 @@ import (
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/atomicfile"
 	kitdaemon "go.kenn.io/kit/daemon"
-	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agentname"
@@ -615,8 +614,15 @@ func validateAgentReferences(cfg any) error {
 	})
 }
 
+func isAgentKey(tag string) bool {
+	if tag == "agent" || strings.HasSuffix(tag, "_agent") {
+		return true
+	}
+	return strings.Contains(tag, "_agent_")
+}
+
 // walkAgentReferences calls visit for every agent name a config struct sets:
-// string fields tagged "agent" or "*_agent", "agents" slices, and the keys of
+// agent settings (including reasoning overrides), "agents" slices, and the keys of
 // "reviews" maps. The path is the dotted TOML key that holds the name.
 func walkAgentReferences(value reflect.Value, path string, visit func(path, name string) error) error {
 	if !value.IsValid() {
@@ -645,8 +651,7 @@ func walkAgentReferences(value reflect.Value, path string, visit func(path, name
 		}
 		field := value.Field(i)
 
-		if field.Kind() == reflect.String &&
-			(tag == "agent" || strings.HasSuffix(tag, "_agent")) {
+		if field.Kind() == reflect.String && isAgentKey(tag) {
 			if err := visit(fieldPath, field.String()); err != nil {
 				return err
 			}
@@ -2092,7 +2097,7 @@ func LoadRepoConfigFromRef(repoPath, ref string) (*RepoConfig, error) {
 // settings in the file fail validation. It returns nil when the file or the
 // key is absent, or when the file is not valid TOML.
 func RepoCIReviewDefaultBranchAtRef(repoPath, ref string) *bool {
-	data, err := git.ReadFile(context.Background(), repoPath, ref, ".roborev.toml")
+	data, err := git.ReadPolicyFile(context.Background(), repoPath, ref, ".roborev.toml")
 	if err != nil {
 		return nil
 	}
@@ -2111,9 +2116,12 @@ func RepoCIReviewDefaultBranchAtRef(repoPath, ref string) *bool {
 // from a git ref. The raw map preserves whether zero values were explicitly
 // configured, which experiment overlays need for recursive merging.
 func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string]any, error) {
-	data, err := git.ReadFile(context.Background(), repoPath, ref, ".roborev.toml")
+	data, err := git.ReadPolicyFile(context.Background(), repoPath, ref, ".roborev.toml")
 	if err != nil {
-		if git.IsMissingPathError(err) {
+		if errors.Is(err, git.ErrUnresolvedLink) {
+			return nil, nil, &ConfigParseError{Ref: ref, Err: err}
+		}
+		if errors.Is(err, git.ErrNotFile) {
 			return nil, nil, nil
 		}
 		return nil, nil, fmt.Errorf("read .roborev.toml at %s: %w", ref, err)
@@ -2454,16 +2462,12 @@ func ResolveExcludePatternsLocal(
 // .roborev.toml not yet committed). This mirrors loadGuidelines
 // to prevent untrusted branches from controlling review scope.
 func loadRepoExcludePatterns(ctx context.Context, repoPath string) []string {
-	if defaultBranch, err := gitrepo.DefaultBranch(ctx, repoPath); err == nil {
-		cfg, err := LoadRepoConfigFromRef(repoPath, defaultBranch)
-		if err != nil {
-			if IsConfigParseError(err) {
-				return nil
-			}
-			// Fall through to filesystem
-		} else if cfg != nil {
-			return cfg.ExcludePatterns
-		}
+	onDefault := LoadDefaultBranchConfig(ctx, repoPath)
+	if onDefault.Err != nil && IsConfigParseError(onDefault.Err) {
+		return nil
+	}
+	if onDefault.Config != nil {
+		return onDefault.Config.ExcludePatterns
 	}
 	if fsCfg, err := LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
 		return fsCfg.ExcludePatterns
@@ -2809,23 +2813,15 @@ func writeGlobalFile(path string, data []byte, validate bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-config-*.toml")
+	f, err := atomicfile.Create(path, atomicfile.WithPerm(0o600), atomicfile.WithFollowLink())
 	if err != nil {
 		return err
 	}
-	tmpPath := f.Name()
-	defer os.Remove(tmpPath)
-
+	defer func() { _ = f.Abort() }()
 	if _, err := f.Write(data); err != nil {
-		f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		return err
-	}
+	tmpPath := f.TempName()
 	if validate {
 		if _, err := LoadGlobalFrom(tmpPath); err != nil {
 			if strings.Contains(err.Error(), tmpPath) {
@@ -2834,7 +2830,7 @@ func writeGlobalFile(path string, data []byte, validate bool) error {
 			return err
 		}
 	}
-	return atomicfile.Replace(tmpPath, path)
+	return f.Commit()
 }
 
 func preserveLegacyEmbeddingAPIKeyEnvTOML(data []byte, cfg *Config) ([]byte, error) {
@@ -2977,28 +2973,7 @@ func SaveRepoConfigTo(path string, cfg *RepoConfig) error {
 }
 
 func writeRepoFile(path string, data []byte) error {
-	mode := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		mode = info.Mode()
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-repo-config-*.toml")
-	if err != nil {
-		return err
-	}
-	tmpPath := f.Name()
-	defer os.Remove(tmpPath)
-
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpPath, mode); err != nil {
-		return err
-	}
-	return atomicfile.Replace(tmpPath, path)
+	return atomicfile.WriteFile(path, data, atomicfile.WithPerm(0o644), atomicfile.WithPreserveMode(), atomicfile.WithFollowLink())
 }
 
 func filterUnintendedZeroRepoConfigKeys(

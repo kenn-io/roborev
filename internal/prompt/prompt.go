@@ -1105,10 +1105,10 @@ func withReviewMD(g loadedGuidelines, read func() string) loadedGuidelines {
 // reviewMDFromRef reads REVIEW.md at a git ref. The file is optional, so
 // absence is not an error; anything else means a committed policy file was
 // dropped, which is worth a log line rather than a silent empty prompt.
-func reviewMDFromRef(repoPath, ref string) string {
-	data, err := git.ReadFile(context.Background(), repoPath, ref, reviewMDFile)
+func reviewMDFromRef(ctx context.Context, repoPath, ref string) string {
+	data, err := git.ReadPolicyFile(ctx, repoPath, ref, reviewMDFile)
 	if err != nil {
-		if !git.IsMissingPathError(err) {
+		if !errors.Is(err, git.ErrNotFile) {
 			log.Printf("prompt: failed to read %s from %s: %v", reviewMDFile, ref, err)
 		}
 		return ""
@@ -1198,9 +1198,9 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 	// Load review guidelines from the default branch (origin/main,
 	// origin/master, etc.). Branch-specific guidelines are intentionally
 	// ignored to prevent prompt injection from untrusted PR authors.
-	if defaultBranch, err := gitrepo.DefaultBranch(ctx, repoPath); err == nil {
-		readReviewMD = func() string { return reviewMDFromRef(repoPath, defaultBranch) }
-		cfg, err := config.LoadRepoConfigFromRef(repoPath, defaultBranch)
+	if onDefault := config.LoadDefaultBranchConfig(ctx, repoPath); onDefault.Ref != "" {
+		defaultBranch, cfg, err := onDefault.Ref, onDefault.Config, onDefault.Err
+		readReviewMD = func() string { return reviewMDFromRef(ctx, repoPath, onDefault.FilesRef()) }
 		if err != nil {
 			if config.IsConfigParseError(err) {
 				// A broken config suppresses every fallback, REVIEW.md

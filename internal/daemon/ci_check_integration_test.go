@@ -137,6 +137,7 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 		tc.Pool.cfgGetter = NewStaticConfig(cfg)
 	}
 	repoRoot := tc.TmpDir
+	base := testutil.GetHeadSHA(t, repoRoot)
 	require.NoError(t, os.WriteFile(filepath.Join(repoRoot, "fixture.txt"), []byte("committed contents"), 0o600))
 	gitCmd := exec.Command("git", "-C", repoRoot, "add", "fixture.txt")
 	require.NoError(t, gitCmd.Run())
@@ -190,6 +191,7 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 		var rewriteWork string
 		if phase == 1 {
 			assert.Contains(t, string(request.Input), "Make it fail.")
+			assert.Contains(t, string(request.Input), base+" is its frozen base commit")
 		}
 		var err error
 		checkouts, err = filepath.Glob(checkoutPattern)
@@ -218,6 +220,7 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 					assert.Equal(t, "committed contents", string(content))
 					assert.Contains(t, string(request.Input), labelRepo)
 					assert.Contains(t, string(request.Input), "1. save.go:4: data loss Suggested fix: fix")
+					assert.Contains(t, string(request.Input), "HEAD against "+base)
 					if failLabel.Load() {
 						http.Error(w, "label failed", http.StatusBadRequest)
 						return
@@ -290,8 +293,10 @@ echo 'OK rewrite read-only'
 	job.CheckLogLabel = "experiment/run"
 	logDir := t.TempDir()
 	tc.Pool.cfgGetter.Config().CI.CheckLogDir = logDir
-	job.GitRef = sha + ".." + sha
+	job.GitRef = base + ".." + sha
 	job.MinSeverity = "medium"
+	// Supplied panels report each model call; CI panels report only the job.
+	job.Source, job.PanelMemberConfigJSON = storage.JobSourceReviewPrompt, `{"supplied":{}}`
 	tc.Pool.ciCheckUpstream = server.URL
 	raw, err := json.Marshal(doc)
 	require.NoError(t, err)
@@ -347,6 +352,24 @@ echo 'OK rewrite read-only'
 	assert.True(t, checked.Findings[0].Nit)
 	assert.Equal(t, []structuredreview.CheckLabel{{Label: "nit", Reason: "Can wait."}}, checked.Check.Findings[1].Labels)
 
+	reports, err := tc.DB.ListReviewInvocations(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Len(t, reports, 4, "the check, the labels, and both rewrite calls")
+	for i, want := range []struct {
+		model, reasoning string
+		inputTokens      int64
+	}{{"test-model", "high", 11}, {"label-model", "medium", 11}, {"test-model", "high", 46}, {"test-model", "high", 82}} {
+		assert.Equal(t, "succeeded", reports[i].Status)
+		assert.Equal(t, "codex", reports[i].Agent)
+		assert.Equal(t, want.model, reports[i].Model)
+		assert.Equal(t, want.reasoning, reports[i].Reasoning)
+		require.NotNil(t, reports[i].Usage)
+		assert.Equal(t, want.inputTokens, reports[i].Usage.InputTokens)
+	}
+	job.Source, job.PanelMemberConfigJSON = "", ""
+
+	// A single commit is checked against its parent, the same base as the range.
+	job.GitRef = sha
 	calls.Store(0)
 	failLabel.Store(true)
 	rewritten, err := tc.Pool.runCICheck(t.Context(), job, check, doc, nil, io.Discard)

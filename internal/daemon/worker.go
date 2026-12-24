@@ -934,7 +934,7 @@ func (wp *WorkerPool) promptBuilderForJob(
 ) (*prompt.Builder, error) {
 	builder := wp.basePromptBuilderForJob(ctx, checkout, job, cfg)
 	if job.IsCIReview() && strings.TrimSpace(job.CIBaseBranch) != "" {
-		repoConfig, err := loadCIRepoConfig(checkout.resolvedConfigRepoPath())
+		repoConfig, err := loadCIRepoConfigContext(ctx, checkout.resolvedConfigRepoPath())
 		if err != nil {
 			if !config.IsConfigParseError(err) {
 				return nil, fmt.Errorf("load CI review config: %w", err)
@@ -1212,6 +1212,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	ctx, cancel := withWallClockTimeout(context.Background(), timeoutDuration)
 	defer cancel()
 	ctx = context.WithValue(ctx, jobTimeoutKey{}, jobTimeoutDuration)
+	ctx = config.RememberDefaultBranchConfigs(ctx)
 	if job.IsCIReview() {
 		// CI jobs run in a checkout of the pull request head, so the agent
 		// must not load project configuration its author controls.
@@ -1406,7 +1407,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	checkout = wp.refreshIsolatedReviewConfigPath(workerID, checkout, job)
 	checkout.snapshotTarget.IgnoreRepoConfig = hasSuppliedReviewSettings(job)
 	// Settings frozen at enqueue time decide this review's tools and evidence.
-	settings, err := reviewJobSettings(job, checkout.resolvedConfigRepoPath(), cfg)
+	settings, err := reviewJobSettings(ctx, job, checkout.resolvedConfigRepoPath(), cfg)
 	if err != nil {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, err.Error())
 		return

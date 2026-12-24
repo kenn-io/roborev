@@ -510,6 +510,11 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 	return start + separator + end, nil
 }
 
+func applyCodexReviewSettings(a agent.Agent, repoPath string, cfg *config.Config) agent.Agent {
+	a = agent.WithCodexSkillsDisabled(a, config.ResolveDisableCodexReviewSkills(repoPath, cfg))
+	return agent.WithCodexUserConfigIgnored(a, config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg))
+}
+
 // runLocalReview runs a review directly without the daemon
 func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
 	ctx := cmd.Context()
@@ -529,6 +534,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	}
 
 	cfg = cfg.ForRepo(repoPath)
+	agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 	repoCfg, err := config.LoadRepoConfig(repoPath)
 	if err != nil {
 		return fmt.Errorf("load repository config: %w", err)
@@ -576,20 +582,12 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 
 	// Configure agent with model and reasoning. applyModelForAgent
 	// handles backup-vs-primary model resolution.
-	reasoningLevel := agent.ParseReasoningLevel(reasoning)
-	a = a.WithReasoning(reasoningLevel)
+	a = a.WithReasoning(agent.ParseReasoningLevel(reasoning))
 	a, model = applyModelForAgent(
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		model, repoPath, cfg, workflow, reasoning,
 	)
-	a = agent.WithCodexSkillsDisabled(
-		a,
-		config.ResolveDisableCodexReviewSkills(repoPath, cfg),
-	)
-	a = agent.WithCodexUserConfigIgnored(
-		a,
-		config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg),
-	)
+	a = applyCodexReviewSettings(a, repoPath, cfg)
 
 	// Configure provider for pi agent
 	if provider != "" {

@@ -113,6 +113,8 @@ func (wp *WorkerPool) checkSynthesis(ctx context.Context, job *storage.ReviewJob
 			checked = doc
 			checked.Check = &structuredreview.Check{Status: structuredreview.CheckFailed}
 		} else if len(checked.Findings) < len(doc.Findings) {
+			// Dropping a finding replaced the summary, which named failed reviewers.
+			annotateLocalPanelOutcome(job, &checked, res.outcome)
 			checked.Verdict = map[bool]string{true: structuredreview.VerdictPass, false: structuredreview.VerdictFail}[reviewpkg.SynthesisVerdict(checked, job.MinSeverity).Passed()]
 		}
 		if reflect.DeepEqual(checked.Findings, doc.Findings) {
@@ -159,7 +161,13 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 	a.Command = run.Command
 	a.Model = cfg.Model
 	a.Reasoning = agent.ParseReasoningLevel(cfg.Reasoning)
-	base, _, _ := strings.Cut(job.GitRef, "..")
+	base, _, isRange := gitpkg.ParseRange(job.GitRef)
+	if !isRange {
+		// A supplied panel can review one commit, which names no base.
+		if base, err = gitpkg.CommitBaseCtx(ctx, job.RepoPath, job.GitRef); err != nil {
+			return structuredreview.Document{}, err
+		}
+	}
 	current, err := wp.db.GetJobByID(job.ID)
 	if err != nil {
 		return structuredreview.Document{}, err
@@ -168,7 +176,9 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 	if current.CommandLine == "" {
 		wp.markAgentInvoked(job.WorkerID, job, a)
 	}
-	raw, err := a.ReviewWithSchema(ctx, run.Repo, job.GitRef, fmt.Sprintf(ciCheckPrompt, base), ciCheckSchema, out)
+	raw, err := wp.runCheckerCall(ctx, job, cfg, out, func(out io.Writer) (jsontext.Value, error) {
+		return a.ReviewWithSchema(ctx, run.Repo, job.GitRef, fmt.Sprintf(ciCheckPrompt, base), ciCheckSchema, out)
+	})
 	if err != nil {
 		return structuredreview.Document{}, fmt.Errorf("run CI checker: %w", err)
 	}
@@ -204,7 +214,9 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 			}
 			phase++
 			fmt.Fprintf(out, "CI %s phase %d\n", name, phase)
-			return stepAgent.ReviewWithSchema(stepCtx, repo, job.GitRef, text, schema, out)
+			return wp.runCheckerCall(stepCtx, job, ciCheckConfig{Model: model, Reasoning: reasoning}, out, func(out io.Writer) (jsontext.Value, error) {
+				return stepAgent.ReviewWithSchema(stepCtx, repo, job.GitRef, text, schema, out)
+			})
 		})
 		if closeErr := scope.Close(); closeErr != nil {
 			log.Printf("CI %s for job %d: %v", name, job.ID, closeErr)
@@ -229,6 +241,39 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 		})
 	}
 	return checked, nil
+}
+
+// runCheckerCall makes one check, label, or rewrite call. A supplied panel reports
+// every model call its jobs make, so the call gets its own invocation record,
+// even when it fails and the review keeps its earlier findings.
+func (wp *WorkerPool) runCheckerCall(ctx context.Context, job *storage.ReviewJob, cfg ciCheckConfig, out io.Writer,
+	call func(io.Writer) (jsontext.Value, error),
+) (jsontext.Value, error) {
+	if !hasSuppliedReviewSettings(job) {
+		return call(out)
+	}
+	checkerJob := *job
+	checkerJob.Model, checkerJob.Provider, checkerJob.Reasoning = cfg.Model, "", cfg.Reasoning
+	var record storage.ReviewInvocation
+	var err error
+	skipped := wp.runAttemptTransition(job.WorkerID, job, func() {
+		record, err = wp.db.BeginReviewInvocation(ctx, &checkerJob, "codex")
+	})
+	if err != nil {
+		return nil, fmt.Errorf("record checker invocation: %w", err)
+	}
+	if skipped || record.ID == 0 {
+		// The attempt already ended, so the call must not start.
+		return nil, context.Canceled
+	}
+	var emitted invocationOutput
+	raw, err := call(io.MultiWriter(&emitted, out))
+	// The checker's session lives in a disposable CODEX_HOME, so none is kept.
+	result := reviewpkg.ReviewResult{Output: string(raw), RawOutput: string(raw)}
+	if recordErr := wp.finishReviewInvocation(ctx, record, result, err, "", emitted.String()); recordErr != nil {
+		return nil, fmt.Errorf("record checker invocation outcome: %w", recordErr)
+	}
+	return raw, err
 }
 
 type ciAsk func(string, jsontext.Value) (jsontext.Value, error)

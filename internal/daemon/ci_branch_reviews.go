@@ -62,7 +62,9 @@ func (p *CIPoller) pollDefaultBranch(ctx context.Context, ghRepo string, cfg *co
 	}
 
 	scopedCfg := cfg.ForRepo(repo.RootPath)
-	repoConfig, err := p.loadCIRepoConfigFor(repo.RootPath, ghRepo)
+	// All commits of this poll use the settings that the fetch above brought in.
+	ctx = p.rememberSettings(ctx)
+	repoConfig, err := p.loadCIRepoConfigFor(ctx, repo.RootPath, ghRepo)
 	configErr := err
 	if err != nil && !config.IsExperimentConfigError(err) && !config.IsConfigValidationError(err) {
 		return err

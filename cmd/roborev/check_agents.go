@@ -53,6 +53,7 @@ Examples:
 				return fmt.Errorf("load repo config: %w", err)
 			}
 
+			agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 			names := agent.AvailableNamesFromConfig(repoCfg, cfg)
 
 			timeout := time.Duration(timeoutSecs) * time.Second
@@ -80,6 +81,8 @@ Examples:
 					skipped++
 					continue
 				}
+
+				a = applyCodexReviewSettings(a, repoPath, cfg)
 
 				cmdName := ""
 				if ca, ok := a.(agent.CommandAgent); ok {

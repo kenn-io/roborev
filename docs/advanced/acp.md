@@ -247,7 +247,7 @@ disable_mode_negotiation = false   # Skip SetSessionMode RPC
 | `timeout` | int | `600` | Command timeout in seconds |
 | `read_only_mode` | string | `"plan"` | Mode value sent for review (read-only) flows |
 | `auto_approve_mode` | string | `"auto-approve"` | Mode value sent for agentic flows |
-| `mode` | string | | Default agent mode (overrides `read_only_mode` unless explicitly opting in) |
+| `mode` | string | | Mode value sent for review and planning flows, overriding `read_only_mode`. Fixes still use `auto_approve_mode`. Ignored when it equals `auto_approve_mode` |
 | `disable_mode_negotiation` | bool | `false` | Skip ACP `SetSessionMode` RPC while keeping authorization behavior |
 
 The subtable key is the agent name. It must not be empty, contain dots, or
@@ -323,9 +323,11 @@ roborev selects the ACP session mode automatically based on the workflow.
 
 ### Review Flow
 
-Uses `read_only_mode` (default: `"plan"`). The agent can read files but cannot
-write or run commands. This is used during `roborev review` and `roborev run`
-(without `--agentic`).
+Uses `mode` if set, otherwise `read_only_mode` (default: `"plan"`). roborev
+ignores a `mode` equal to `auto_approve_mode`. `mode`, like `read_only_mode`,
+must name a read-only agent mode: roborev refuses edits and commands the agent
+asks it to allow, but can't stop an agent that edits without asking. This is
+used during `roborev review`, `roborev run` (without `--agentic`), and planning.
 
 ### Fix/Refine Flow
 
@@ -355,6 +357,18 @@ ACP agents run as subprocesses with the following guardrails:
     at 1 MB.
 
 ## Troubleshooting
+
+### "stopped because roborev refused"
+
+Read-only jobs can't run commands or edit files. When roborev refuses one, some
+agents, including Codex, may end the whole turn. roborev then asks the agent
+once more, telling it not to run commands or edit files, and to say so if it
+can't read something it needs.
+
+If you see this error, the review didn't finish. The job log may show which
+command or edit was refused. Pass `--agent <other>` to use another reviewer, or
+set [`default_backup_agent`](/docs/configuration/#backup-agents) so roborev
+switches for you.
 
 ### "no Codex ACP wrapper command was found"
 

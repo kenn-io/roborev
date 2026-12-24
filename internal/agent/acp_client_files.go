@@ -155,6 +155,7 @@ func (c *acpClient) WriteTextFile(ctx context.Context, params acp.WriteTextFileR
 	// Enforce authorization at point of operation.
 	if !c.agent.mutatingOperationsAllowed() {
 		if c.agent.effectivePermissionMode() == c.agent.ReadOnlyMode {
+			c.recordToolRefusal()
 			return acp.WriteTextFileResponse{}, fmt.Errorf("write operation not permitted in read-only mode")
 		}
 		return acp.WriteTextFileResponse{}, fmt.Errorf("write operation not permitted unless auto-approve mode is explicitly enabled")

@@ -95,9 +95,10 @@ func TestDroidReview(t *testing.T) {
 			wantResult: "Review feedback from Droid\n",
 		},
 		{
-			name:     "Failure",
-			mockOpts: MockCLIOpts{StderrLines: []string{"error: something went wrong"}, ExitCode: 1},
-			wantErr:  "droid failed",
+			name:         "Failure",
+			mockOpts:     MockCLIOpts{StdoutLines: []string{"login required"}, StderrLines: []string{"error: something went wrong"}, ExitCode: 1},
+			wantErr:      "droid failed",
+			wantProgress: "login required",
 		},
 		{
 			name:       "Empty Output",
@@ -162,12 +163,11 @@ func TestDroidReview(t *testing.T) {
 				prompt = "review this commit"
 			}
 			var progress bytes.Buffer
-			var result string
-			var err error
+			result, err := a.Review(t.Context(), t.TempDir(), "HEAD", prompt, &progress)
 			if tt.wantProgress != "" {
-				result, err = a.Review(t.Context(), t.TempDir(), "HEAD", prompt, &progress)
+				assert.Contains(t, progress.String(), tt.wantProgress)
 			} else {
-				result, err = a.Review(t.Context(), t.TempDir(), "HEAD", prompt, nil)
+				assert.Empty(t, progress.String())
 			}
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
@@ -175,9 +175,6 @@ func TestDroidReview(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantResult, result)
-			if tt.wantProgress != "" {
-				assert.Contains(t, progress.String(), tt.wantProgress)
-			}
 			if tt.wantCmdSubstr != "" {
 				assert.Contains(t, a.CommandLine(), tt.wantCmdSubstr)
 			}
