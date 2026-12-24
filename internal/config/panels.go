@@ -40,7 +40,7 @@ type SubagentSpec struct {
 	Timeout   string `toml:"timeout"`
 	// Tools, when set, replaces the review type's tool policy as a whole.
 	Tools     *ReviewToolPolicy `toml:"tools"`
-	Fallbacks []FallbackTarget  `toml:"fallbacks"`
+	Fallbacks []FallbackTarget  `toml:"fallbacks,omitempty"`
 }
 
 // PanelSpec is a named set of subagent members plus an optional synthesis
@@ -60,7 +60,7 @@ type PanelSpec struct {
 	// synthesis agent may read the repository with its read-only tools to
 	// follow them; when empty, synthesis only merges the member reviews.
 	SynthesisInstructions string           `toml:"synthesis_instructions"`
-	SynthesisFallbacks    []FallbackTarget `toml:"synthesis_fallbacks"`
+	SynthesisFallbacks    []FallbackTarget `toml:"synthesis_fallbacks,omitempty"`
 }
 
 // ReviewConfig holds the [review] table: panel selection defaults plus the
