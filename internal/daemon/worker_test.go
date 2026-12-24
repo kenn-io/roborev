@@ -4745,7 +4745,7 @@ func TestCodexProviderInvalidKeyError(t *testing.T) {
 	tc.reconfigurePool(cfg)
 	job := tc.createAndClaimJobWithAgent(t, "router-invalid-key", testWorkerID, "codex")
 	job.Provider = "openrouter"
-	_, err := tc.DB.Exec("UPDATE review_jobs SET retry_count = ? WHERE id = ?", maxRetries, job.ID)
+	_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET retry_count = ? WHERE id = ?", maxRetries, job.ID)
 	require.NoError(t, err)
 	tc.Pool.failOrRetryAgentExecutionContext(t.Context(), testWorkerID, job, cfg, "codex", "codex", errors.New("401 Unauthorized: Invalid API key: fixture-secret"))
 	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)

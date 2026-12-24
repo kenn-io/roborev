@@ -2631,6 +2631,7 @@ func TestClaimableForegroundReviews(t *testing.T) {
 }
 
 func TestPiFailoverKeepsProvider(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	repo := createRepo(t, db, "/tmp/pi-failover")
 	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "claude-code", Provider: "anthropic"})
