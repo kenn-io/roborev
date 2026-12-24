@@ -43,6 +43,11 @@ func RunPlan(ctx context.Context, a Agent, repoPath, ref, planningPrompt string,
 		return "", fmt.Errorf("create planning worktree: %w", err)
 	}
 	defer func() { _ = wt.Close(context.Background()) }()
+	// A planner must not commit. If it does, this keeps the post-commit hook
+	// from queueing a review of a commit that is about to disappear.
+	if err := gitpkg.MarkAgentWorktree(wt.Dir); err != nil {
+		return "", fmt.Errorf("mark planning worktree: %w", err)
+	}
 	if prepare != nil {
 		prepared, cleanup, prepareErr := prepare(wt.Dir, planningPrompt)
 		if cleanup != nil {

@@ -1446,6 +1446,13 @@ func TestPostCommitSkipsAgentWorktree(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "temporary agent worktree")
 
+	require.NoError(t, os.Truncate(logFile, 0))
+	branch := repo.Run("branch", "--show-current")
+	runPostCommit(t, "--repo", wt.Dir, "--flush", "--flush-branch", branch)
+	data, err = os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "temporary agent worktree", "a flush reviews a real branch")
+
 	runPostCommit(t, "--repo", repo.Dir)
 
 	require.Len(t, enqueued, 1, "commits in the user's checkout are still reviewed")

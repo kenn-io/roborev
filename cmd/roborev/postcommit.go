@@ -85,8 +85,9 @@ func postCommitCmd() *cobra.Command {
 			}
 
 			// roborev copies an agent's changes out of its temporary worktree as
-			// a patch, so a commit made there never reaches a branch.
-			if git.IsAgentWorktree(root) {
+			// a patch, so a commit made there never reaches a branch. A flush
+			// names a real branch, whatever checkout it runs from.
+			if !flush && flushBranch == "" && git.IsAgentWorktree(root) {
 				hookLog(root, "skip", "temporary agent worktree")
 				return nil
 			}

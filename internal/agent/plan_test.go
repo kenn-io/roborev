@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -31,6 +32,7 @@ func TestRunPlanIsolation(t *testing.T) {
 			a := &FakeAgent{NameStr: "planner", ReviewFn: func(ctx context.Context, dir, ref, p string, w io.Writer) (string, error) {
 				planningDir = dir
 				assert.NotEqual(t, repoPath, dir)
+				assert.True(t, gitpkg.IsAgentWorktree(dir))
 				assert.Equal(t, "plan the fix", p)
 				switch action {
 				case "edit", "commit":
