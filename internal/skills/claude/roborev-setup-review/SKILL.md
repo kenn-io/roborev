@@ -494,6 +494,8 @@ or another workflow setting, and can fall back to any installed agent.
 - Check `roborev config --from-skill list --show-origin` for `backup_agent`
     and `*_backup_agent`, and every panel for `synthesis_backup_agent`. Each
     backup must be an approved agent or be removed.
+- Check every subagent's `fallbacks` and every panel's `synthesis_fallbacks`.
+    Remove targets that use unapproved agents or providers.
 - Check `budget.enabled` and `budget.agent_costs`. Budget routing does not
     change panel members or synthesis, but can move any other review. While it
     is on, run every review through a panel, a one-member panel for a single

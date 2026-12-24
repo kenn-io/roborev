@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -1359,7 +1360,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// Skip immediately if the agent is in quota cooldown.
 	// Resolve alias so "claude" checks cooldown for "claude-code".
 	canonicalAgent := agent.CanonicalName(job.Agent)
-	if wp.isAgentCoolingDown(canonicalAgent) {
+	if wp.jobCoolingDown(job, canonicalAgent) {
 		// A review with nothing to review needs no agent, so it is skipped
 		// rather than failed for the agent's cooldown.
 		if wp.skipUnreviewableWithoutAgent(ctx, workerID, job, cfg) {
@@ -1644,7 +1645,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 	if agentErr != nil {
 		log.Printf("[%s] Error getting agent: %v", workerID, agentErr)
-		wp.failOrRetryAgentContext(ctx, workerID, job, job.Agent, fmt.Sprintf("get agent: %v", agentErr))
+		wp.handleAgentSelectionError(ctx, workerID, job, agentErr)
 		return
 	}
 
@@ -2596,21 +2597,8 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 		log.Printf("[%s] Job %d %s queued for retry (%d/%d)",
 			workerID, job.ID, job.RepoName, retryCount, maxRetries)
 	} else {
-		// Retries exhausted -- attempt failover to backup agent if this is an agent error
-		if agentError {
-			backupAgent := wp.resolveBackupAgent(job)
-			if backupAgent != "" && !wp.isAgentCoolingDown(backupAgent) {
-				backupModel := wp.resolveBackupModel(job)
-				failedOver, foErr := wp.db.FailoverJob(job.ID, workerID, backupAgent, backupModel)
-				if foErr != nil {
-					log.Printf("[%s] Error attempting failover for job %d: %v", workerID, job.ID, foErr)
-				}
-				if failedOver {
-					log.Printf("[%s] Job %d failing over from %s to %s after %d retries: %s",
-						workerID, job.ID, agentName, backupAgent, maxRetries, errorMsg)
-					return
-				}
-			}
+		if agentError && wp.tryFailoverLocked(workerID, job, agentName) {
+			return
 		}
 
 		// No backup or failover failed -- mark as failed
@@ -2643,21 +2631,9 @@ func (wp *WorkerPool) failoverOrFailNonRetryableAgentContext(
 func (wp *WorkerPool) failoverOrFailNonRetryableAgentLocked(
 	workerID string, job *storage.ReviewJob, agentName, errorMsg string,
 ) {
-	backupAgent := wp.resolveBackupAgent(job)
-	if backupAgent != "" && agent.CanonicalName(backupAgent) != agent.CanonicalName(agentName) && !wp.isAgentCoolingDown(backupAgent) {
-		backupModel := wp.resolveBackupModel(job)
-		failedOver, err := wp.db.FailoverJob(job.ID, workerID, backupAgent, backupModel)
-		if err != nil {
-			log.Printf("[%s] Error attempting failover for job %d: %v",
-				workerID, job.ID, err)
-		}
-		if failedOver {
-			log.Printf("[%s] Job %d failing over from %s to %s (non-retryable): %s",
-				workerID, job.ID, agentName, backupAgent, errorMsg)
-			return
-		}
+	if wp.tryFailoverLocked(workerID, job, agentName) {
+		return
 	}
-
 	wp.failNonRetryableJobLocked(workerID, job, agentName, errorMsg)
 }
 
@@ -2735,7 +2711,7 @@ func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
 	if job.IsGoalReviewJob() && goalreview.ValidateAgent(resolved) != nil {
 		return ""
 	}
-	if resolution.AgentMatches(resolved.Name(), job.Agent) {
+	if resolution.AgentMatches(resolved.Name(), job.Agent) && len(jobFallbacks(job).Fallbacks) == 0 {
 		return ""
 	}
 	return resolved.Name()
@@ -2773,6 +2749,9 @@ func (wp *WorkerPool) resolveBackupModel(job *storage.ReviewJob) string {
 	// applies: an inherited global default_backup_model must not be
 	// persisted for a mispaired ACP backup agent, or the failover attempt
 	// would hand ACP a model it never advertised and fail again.
+	if len(jobFallbacks(job).Fallbacks) > 0 {
+		resolution.PreferredAgent = ""
+	}
 	return resolution.ModelForSelectedAgent(backup, "")
 }
 
@@ -3163,24 +3142,147 @@ func (wp *WorkerPool) failoverOrFailWithPrefixLocked(
 	workerID string, job *storage.ReviewJob,
 	agentName, errorMsg, prefix, label string,
 ) {
-	backupAgent := wp.resolveBackupAgent(job)
-	if backupAgent != "" && !wp.isAgentCoolingDown(backupAgent) {
-		backupModel := wp.resolveBackupModel(job)
-		failedOver, err := wp.db.FailoverJob(
-			job.ID, workerID, backupAgent, backupModel,
-		)
-		if err != nil {
-			log.Printf("[%s] Error attempting failover for job %d: %v",
-				workerID, job.ID, err)
-		}
-		if failedOver {
-			log.Printf("[%s] Job %d failing over from %s to %s (%s): %s",
-				workerID, job.ID, agentName, backupAgent, label, errorMsg)
-			return
+	if wp.tryFailoverLocked(workerID, job, agentName) {
+		return
+	}
+	wp.failJobWithPrefixLocked(workerID, job, agentName, errorMsg, prefix, label)
+}
+
+// Keep the full list for reruns. Next is one past the selected entry, or
+// one past the end of the list after switching to the legacy backup.
+type fallbackProgress struct {
+	Primary config.FallbackTarget `json:"primary"`
+	Next    int                   `json:"next"`
+}
+
+type fallbackSnapshot struct {
+	Fallbacks []config.FallbackTarget `json:"fallbacks,omitempty"`
+	Progress  *fallbackProgress       `json:"fallback_progress,omitzero"`
+	raw       string
+}
+
+func jobFallbacks(job *storage.ReviewJob) fallbackSnapshot {
+	var snapshot fallbackSnapshot
+	if job.PanelMemberConfigJSON != "" && json.Unmarshal([]byte(job.PanelMemberConfigJSON), &snapshot) != nil {
+		return fallbackSnapshot{}
+	}
+	snapshot.raw = fallbackSettings(cmp.Or(job.PanelMemberConfigJSON, "{}"), snapshot.Progress)
+	return snapshot
+}
+
+const progressKey = `"fallback_progress":`
+
+// Session reuse compares settings byte for byte. Only strip a cursor we
+// decoded at the top level, since an ACP agent can have the same name.
+func fallbackSettings(raw string, progress *fallbackProgress) string {
+	if progress == nil {
+		return raw
+	}
+	if settings, _, ok := strings.CutLast(raw, ","+progressKey); ok {
+		return settings + "}"
+	}
+	if strings.HasPrefix(raw, "{"+progressKey) {
+		return "{}"
+	}
+	return raw
+}
+
+func (s fallbackSnapshot) encode() (string, error) {
+	if s.Progress == nil {
+		return s.raw, nil
+	}
+	raw, err := json.Marshal(s.Progress)
+	if err != nil {
+		return "", err
+	}
+	body := strings.TrimSuffix(s.raw, "}")
+	if body != "{" {
+		body += ","
+	}
+	return body + progressKey + string(raw) + "}", nil
+}
+
+func (wp *WorkerPool) handleAgentSelectionError(ctx context.Context, workerID string, job *storage.ReviewJob, err error) {
+	msg := fmt.Sprintf("get agent: %v", err)
+	if len(jobFallbacks(job).Fallbacks) > 0 {
+		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, job.Agent, review.UnavailableError(msg))
+		return
+	}
+	wp.failOrRetryAgentContext(ctx, workerID, job, job.Agent, msg)
+}
+
+func (wp *WorkerPool) jobCoolingDown(job *storage.ReviewJob, name string) bool {
+	if !wp.isAgentCoolingDown(name) {
+		return false
+	}
+	// A quota may apply to only one model. Let each explicit target run.
+	s := jobFallbacks(job)
+	return len(s.Fallbacks) == 0 && s.Progress == nil
+}
+
+func normalizedFallback(target config.FallbackTarget) config.FallbackTarget {
+	target.Agent = agent.CanonicalName(strings.TrimSpace(target.Agent))
+	target.Model = strings.TrimSpace(target.Model)
+	target.Provider = strings.TrimSpace(target.Provider)
+	return target
+}
+
+func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob, agentName string) bool {
+	s := jobFallbacks(job)
+	current := config.FallbackTarget{Agent: job.Agent, Model: job.Model, Provider: job.Provider}
+	if s.Progress == nil {
+		s.Progress = &fallbackProgress{Primary: current}
+	}
+	current.Agent = agent.CanonicalName(current.Agent)
+	if s.Progress.Next > len(s.Fallbacks) {
+		return false
+	}
+	var target config.FallbackTarget
+	for s.Progress.Next < len(s.Fallbacks) {
+		candidate := normalizedFallback(s.Fallbacks[s.Progress.Next])
+		s.Progress.Next++
+		if candidate.Agent != "" && candidate != current {
+			target = candidate
+			break
 		}
 	}
-
-	wp.failJobWithPrefixLocked(workerID, job, agentName, errorMsg, prefix, label)
+	explicit := len(s.Fallbacks) > 0
+	if target.Agent == "" {
+		backup := agent.CanonicalName(wp.resolveBackupAgent(job))
+		explicit = explicit || (job.JobType == storage.JobTypeSynthesis && backup == current.Agent)
+		if backup == "" || (!explicit && (backup == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(backup))) {
+			return false
+		}
+		target = config.FallbackTarget{Agent: backup, Model: wp.resolveBackupModel(job), Provider: s.Progress.Primary.Provider}
+		primary := s.Progress.Primary
+		primary.Agent = agent.CanonicalName(primary.Agent)
+		for _, tried := range s.Fallbacks {
+			if normalizedFallback(tried) == target {
+				return false
+			}
+		}
+		if target == current || target == primary {
+			return false
+		}
+		s.Progress.Next++
+	}
+	var snapshot string
+	if explicit {
+		var err error
+		snapshot, err = s.encode()
+		if err != nil {
+			return false
+		}
+	}
+	// Finalize the owned attempt even if the agent context was canceled.
+	changed, err := wp.db.FailoverJobToTarget(context.Background(), job.ID, workerID, target.Agent, target.Model, target.Provider, snapshot)
+	if err != nil {
+		log.Printf("[%s] Error attempting failover for job %d: %v", workerID, job.ID, err)
+	}
+	if changed {
+		log.Printf("[%s] Job %d failing over from %s to %s/%s", workerID, job.ID, agentName, target.Agent, target.Model)
+	}
+	return changed
 }
 
 func (wp *WorkerPool) failJobWithPrefixLocked(
