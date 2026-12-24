@@ -25,13 +25,6 @@ import (
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
-func TestCICheckRejectsUnsupportedCodexProvider(t *testing.T) {
-	pool := &WorkerPool{}
-	job := &storage.ReviewJob{Agent: "codex", Provider: "openrouter"}
-	_, err := pool.runCICheck(t.Context(), job, ciCheckConfig{}, structuredreview.Document{}, nil, io.Discard)
-	require.ErrorContains(t, err, `CI checker does not support Codex provider "openrouter"`)
-}
-
 func TestCICheckApply(t *testing.T) {
 	doc := structuredreview.Document{SchemaVersion: 4, Summary: "Original summary", Verdict: "fail", Findings: []structuredreview.Finding{
 		{Severity: "high", Problem: "first", Fix: "fix"}, {Severity: "low", Problem: "second", Fix: "fix"},

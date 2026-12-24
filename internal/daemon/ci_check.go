@@ -148,9 +148,6 @@ func validateCICheckProvider(name, provider string) error {
 
 // runCICheck owns the disposable checkout and every process used by the checker.
 func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cfg ciCheckConfig, doc structuredreview.Document, gitEnv []string, out io.Writer) (structuredreview.Document, error) {
-	if err := validateCICheckProvider(job.Agent, job.Provider); err != nil {
-		return structuredreview.Document{}, err
-	}
 	baseAgent, err := agent.GetAvailableExactWithConfigFromConfig(nil, "codex", wp.cfgGetter.Config())
 	if err != nil {
 		return structuredreview.Document{}, fmt.Errorf("get checker codex: %w", err)

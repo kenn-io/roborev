@@ -100,24 +100,6 @@ func TestRerunSynthesisRejectsNonTerminal(t *testing.T) {
 	assert.NotEmpty(t, runUUID)
 }
 
-func TestRerunPanelRejectsCustomCodexChecker(t *testing.T) {
-	server, db, repoPath := newTestServer(t)
-	server.configWatcher.Config().Agent.Codex = openRouterConfig().Agent.Codex
-	server.configWatcher.Config().CodexCmd = "go"
-	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
-	repo, err := db.GetOrCreateRepo(repoPath)
-	require.NoError(t, err)
-	members, synth := panelRunOpts(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "abc123", Agent: "test", PanelName: "p"}, 1)
-	synth.Agent, synth.Provider, synth.Model = "codex", "openrouter", "vendor/model"
-	synth.PanelMemberConfigJSON = `{"check":{"model":"checker"}}`
-	_, job, err := db.EnqueuePanelRun(members, synth)
-	require.NoError(t, err)
-	markPanelMembersStatus(t, db, *synth.PanelRunUUID, storage.JobStatusDone)
-	markJobStatus(t, db, job.ID, storage.JobStatusDone)
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
-	require.ErrorContains(t, err, "CI checker does not support Codex provider")
-}
-
 func TestRerunPanelRejectsSelectedAgent(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	runUUID, _, synth := enqueueServerPanelRun(t, db, 2)

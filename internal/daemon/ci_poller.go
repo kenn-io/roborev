@@ -1899,7 +1899,6 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 			BackupAgent:           m.BackupAgent,
 			BackupModel:           m.BackupModel,
 			Provider:              m.Provider,
-			RequestedProvider:     m.Provider,
 			Reasoning:             m.Reasoning,
 			ReviewType:            m.ReviewType,
 			MinSeverity:           reviewMinSeverity,

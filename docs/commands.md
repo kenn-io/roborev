@@ -1994,7 +1994,6 @@ cat review-checklist.txt | roborev run --wait
 | `--wait` | Wait for completion and display result |
 | `--quiet` | Only show progress/elapsed time |
 | `--agent <name>` | Use specific agent |
-| `--model <model>` | Model to use (format varies by agent) |
 | `--provider <name>` | Model provider for Codex or Pi. See [Choosing a Provider](#choosing-a-provider) |
 | `--reasoning <level>` | Set reasoning depth |
 | `--agentic, --yolo` | Enable agentic mode (can modify files) |

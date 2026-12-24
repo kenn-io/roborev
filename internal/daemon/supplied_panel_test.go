@@ -441,7 +441,7 @@ func TestSuppliedPanelRecordsUnavailablePrimarySynthesisModel(t *testing.T) {
 func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	server.configWatcher.Config().Agent.Codex = openRouterConfig().Agent.Codex
-	server.configWatcher.Config().CodexCmd = "true"
+	server.configWatcher.Config().CodexCmd = "go"
 	t.Setenv("OPENROUTER_API_KEY", "")
 	repo := testutil.NewGitRepo(t)
 	head := repo.CommitFile("file.txt", "target", "target")

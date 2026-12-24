@@ -79,9 +79,6 @@ func (a *CodexAgent) WithModel(model string) Agent {
 
 // WithProvider selects a daemon-owned Codex provider profile for this job.
 func (a *CodexAgent) WithProvider(provider string, cfg config.CodexConfig) (*CodexAgent, error) {
-	if a.sandbox != nil {
-		return nil, errors.New("codex provider profiles are unavailable with the isolated credential route")
-	}
 	profile, err := cfg.ProviderProfile(provider)
 	if err != nil {
 		return nil, err

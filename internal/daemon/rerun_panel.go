@@ -18,18 +18,11 @@ type experimentPanelMemberKey struct {
 	index int
 }
 
-func validatePanelRerunProviders(cfg *config.Config, job *storage.ReviewJob, members []storage.EnqueueOpts, synth storage.EnqueueOpts) error {
+func validatePanelRerunProviders(cfg *config.Config, members []storage.EnqueueOpts, synth storage.EnqueueOpts) error {
 	for _, opts := range append(members, synth) {
 		if err := validateSavedProvider(nil, cfg, opts.Agent, opts.Provider, opts.Model); err != nil {
 			return err
 		}
-	}
-	stored, err := synthesisConfig(job)
-	if err != nil {
-		return err
-	}
-	if stored.Check != nil {
-		return validateCICheckProvider(synth.Agent, synth.Provider)
 	}
 	return nil
 }
@@ -231,7 +224,7 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*Re
 			fmt.Sprintf("restore panel experiment plan: %v", err))
 	}
 
-	if err := validatePanelRerunProviders(s.configWatcher.Config(), job, memberOpts, synthOpts); err != nil {
+	if err := validatePanelRerunProviders(s.configWatcher.Config(), memberOpts, synthOpts); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	_, synthJob, replayed, err := s.db.EnqueuePanelRerun(memberOpts, synthOpts, requestID, job.ID)

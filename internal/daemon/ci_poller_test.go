@@ -4678,7 +4678,6 @@ func TestBuildPanelOpts_RecordsPRBranchOnJobs(t *testing.T) {
 	require.NoError(t, panelErr)
 
 	require.Len(t, memberOpts, 1)
-	assert.Equal(t, "openrouter", memberOpts[0].RequestedProvider)
 	assert.Equal(t, storage.JobSourceCI, memberOpts[0].Source)
 	assert.Equal(t, "origin/main", promptConfigRef,
 		"prompt files must use the same ref that supplied repository config")

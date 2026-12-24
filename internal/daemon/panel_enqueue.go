@@ -749,9 +749,6 @@ func panelMemberOpts(
 			return nil, fmt.Errorf("panel member %q: %w", m.Name, err)
 		}
 		o.Provider = m.Provider
-		if m.Provider != "" {
-			o.RequestedProvider = m.Provider
-		}
 		o.Reasoning, o.ReviewType = m.Reasoning, m.ReviewType
 		o.PanelRunUUID, o.PanelRole = &runUUID, storage.PanelRoleMember
 		o.PanelName, o.PanelMemberName, o.PanelMemberIndex = panelName, m.Name, m.Index
