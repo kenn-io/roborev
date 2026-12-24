@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -22,6 +23,12 @@ import (
 // WaitForJob polls until a job completes and displays the review
 // Uses the provided ServerAddr to ensure we poll the same daemon that received the job.
 func WaitForJob(cmd *cobra.Command, ep daemonapi.DaemonEndpoint, jobID int64, quiet, all bool) error {
+	_, err := WaitForJobResult(cmd, ep, jobID, quiet, all)
+	return err
+}
+
+// WaitForJobResult is WaitForJob for callers that also need the finished job.
+func WaitForJobResult(cmd *cobra.Command, ep daemonapi.DaemonEndpoint, jobID int64, quiet, all bool) (*storage.ReviewJob, error) {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -44,32 +51,32 @@ func WaitForJob(cmd *cobra.Command, ep daemonapi.DaemonEndpoint, jobID int64, qu
 		return job, nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if job.HasViewableOutput() {
 		if !quiet {
 			cmd.Printf(" done!\n\n")
 		}
-		return ShowReview(cmd, ep, jobID, quiet, all)
+		return job, ShowReview(cmd, ep, jobID, quiet, all)
 	}
 	switch job.Status {
 	case storage.JobStatusFailed:
 		if !quiet {
 			cmd.Printf(" failed!\n")
 		}
-		return fmt.Errorf("review failed: %s", job.Error)
+		return job, fmt.Errorf("review failed: %s", job.Error)
 	case storage.JobStatusCanceled:
 		if !quiet {
 			cmd.Printf(" canceled!\n")
 		}
-		return fmt.Errorf("review was canceled")
+		return job, fmt.Errorf("review was canceled")
 	default: // storage.JobStatusSkipped
 		// No agent ran, so there is no verdict to report or fail on.
 		if !quiet {
 			cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
 		}
-		return nil
+		return job, nil
 	}
 }
 
@@ -139,7 +146,7 @@ func ShowReview(cmd *cobra.Command, ep daemonapi.DaemonEndpoint, jobID int64, qu
 	if !quiet {
 		cmd.Printf("Review (by %s)\n", review.Agent)
 		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(ReviewText(review, all, ep))
+		cmd.Println(streamfmt.SanitizeBlock(ReviewText(review, all, ep)))
 		if review.Job != nil && review.Job.IsReadableReview() {
 			ReportActionOutput(cmd.OutOrStderr(), telemetry.EventReviewViewed)
 		}
