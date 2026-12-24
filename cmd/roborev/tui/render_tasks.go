@@ -144,7 +144,7 @@ func (m model) taskCells(job storage.ReviewJob) []string {
 		refSubject += job.CommitSubject
 	}
 
-	return []string{statusLabel, jobID, parentRef, queued, elapsed, branch, repo, stripControlChars(refSubject)}
+	return []string{statusLabel, jobID, parentRef, queued, elapsed, stripControlChars(branch), stripControlChars(repo), stripControlChars(refSubject)}
 }
 
 func taskHelpRows() [][]helplayout.HelpItem {

@@ -1306,7 +1306,7 @@ func runRefineList(
 		cmd.Printf("Job #%d\n", job.ID)
 		cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
 		if job.Branch != "" {
-			cmd.Printf("  Branch:   %s\n", job.Branch)
+			cmd.Printf("  Branch:   %s\n", sanitizeSearchSingleLine(job.Branch))
 		}
 		if job.CommitSubject != "" {
 			cmd.Printf(
@@ -1326,7 +1326,7 @@ func runRefineList(
 		}
 		summary := firstLine(review.Output)
 		if summary != "" {
-			cmd.Printf("  Summary:  %s\n", summary)
+			cmd.Printf("  Summary:  %s\n", sanitizeSearchSingleLine(summary))
 		}
 		cmd.Println()
 	}

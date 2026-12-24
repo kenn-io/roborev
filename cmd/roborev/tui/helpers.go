@@ -736,7 +736,7 @@ func preserveHTMLBlocks(parent ast.Node) {
 func renderMarkdownLines(text string, wrapWidth, maxWidth int, glamourStyle gansi.StyleConfig, tabWidth int, colorProfile termenv.Profile) []string {
 	// Truncate long lines before glamour so they don't get word-wrapped.
 	// Use maxWidth (terminal width) so content fills the available space.
-	text = truncateLongLines(sanitizeForDisplay(text), maxWidth, tabWidth)
+	text = truncateLongLines(streamfmt.SanitizeControlKeepNewlines(text), maxWidth, tabWidth)
 	inlines := parser.DefaultInlineParsers()
 	for i, p := range inlines {
 		switch p.Value {

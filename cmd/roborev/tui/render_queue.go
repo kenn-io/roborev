@@ -1058,7 +1058,7 @@ func (m model) jobCells(job storage.ReviewJob) []string {
 	cost := m.jobCostCell(job)
 	findings := findingCountsCell(job.FindingCounts)
 
-	return []string{ref, branch, repo, agentName, reviewType, enqueued, elapsed, status, verdict, handled, sessionID, requestedModel, requestedProvider, cost, displayReasoning(job.Reasoning), findings}
+	return []string{stripControlChars(ref), stripControlChars(branch), stripControlChars(repo), agentName, reviewType, enqueued, elapsed, status, verdict, handled, sessionID, requestedModel, requestedProvider, cost, displayReasoning(job.Reasoning), findings}
 }
 
 func findingCountsCell(counts *storage.FindingCounts) string {

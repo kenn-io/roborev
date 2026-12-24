@@ -71,7 +71,7 @@ func TestRenderMarkdownLinesRendersMarkdownAfterLeadingTag(t *testing.T) {
 func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
 	t.Parallel()
 	// Verify that single newlines in plain text are preserved (not collapsed into one paragraph)
-	lines := renderMarkdownLines("Line 1\nLine 2\nLine 3", 80, 80, styles.DarkStyleConfig, 2, termenv.TrueColor)
+	lines := renderMarkdownLines("Line 1\r\nLine 2\rLine 3", 80, 80, styles.DarkStyleConfig, 2, termenv.TrueColor)
 
 	found := 0
 	for _, line := range lines {

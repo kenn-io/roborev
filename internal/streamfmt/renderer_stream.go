@@ -134,7 +134,7 @@ func (r *Renderer) writeText(text string) {
 		r.writef("%s\n", text)
 		return
 	}
-	for _, line := range RenderMarkdownLines(
+	for _, line := range renderCleanMarkdownLines(
 		text,
 		r.width,
 		r.width,

@@ -135,7 +135,7 @@ func formatReviewersSummary(members []storage.ReviewJob) string {
 		if m.NonVoting {
 			name += " (non-voting)"
 		}
-		parts[i] = fmt.Sprintf("%s %s", name, verdict)
+		parts[i] = fmt.Sprintf("%s %s", sanitizeSearchSingleLine(name), verdict)
 	}
 	return fmt.Sprintf("%d reviewers: %s", len(members), strings.Join(parts, ", "))
 }

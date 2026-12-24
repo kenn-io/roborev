@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.kenn.io/kit/search/rrf"
 	"go.kenn.io/kit/vector"
@@ -756,7 +757,13 @@ func sanitizePlainExcerpt(value string) string {
 }
 
 func sanitizeControls(value string) string {
-	return streamfmt.SanitizeBlock(value)
+	value = streamfmt.StripANSI(value)
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+			return r
+		}
+		return -1
+	}, value)
 }
 
 func truncateRunes(value string, limit int) string {

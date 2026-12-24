@@ -90,7 +90,7 @@ func TestFormatReviewersSummaryFallsBackToAgent(t *testing.T) {
 	assert := assert.New(t)
 
 	members := []storage.ReviewJob{
-		{ID: 1, PanelMemberName: "", Agent: "codex", Status: storage.JobStatusDone, Verdict: new("P")},
+		{ID: 1, PanelMemberName: "", Agent: "co\u202edex", Status: storage.JobStatusDone, Verdict: new("P")},
 	}
 	assert.Equal("1 reviewers: codex P", formatReviewersSummary(members))
 }

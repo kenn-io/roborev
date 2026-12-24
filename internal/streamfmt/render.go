@@ -211,7 +211,15 @@ func RenderMarkdownLines(
 	glamourStyle gansi.StyleConfig, tabWidth int,
 	colorProfile termenv.Profile,
 ) []string {
-	text = TruncateLongLines(SanitizeControlKeepNewlines(text), maxWidth, tabWidth)
+	return renderCleanMarkdownLines(SanitizeControlKeepNewlines(text), wrapWidth, maxWidth, glamourStyle, tabWidth, colorProfile)
+}
+
+func renderCleanMarkdownLines(
+	text string, wrapWidth, maxWidth int,
+	glamourStyle gansi.StyleConfig, tabWidth int,
+	colorProfile termenv.Profile,
+) []string {
+	text = TruncateLongLines(text, maxWidth, tabWidth)
 	r, err := glamour.NewTermRenderer(
 		glamour.WithStyles(glamourStyle),
 		glamour.WithWordWrap(wrapWidth),
