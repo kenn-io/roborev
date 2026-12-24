@@ -16,38 +16,21 @@ import (
 type queuePauseNotice struct {
 	nextCheck time.Time
 	reported  bool
-	result    chan bool
 }
 
 func (n *queuePauseNotice) check(ctx context.Context, ep daemon.DaemonEndpoint, output io.Writer) {
-	if ep.IsRemote() || n.reported {
-		return
-	}
-	if n.result != nil {
-		select {
-		case paused := <-n.result:
-			n.result = nil
-			if paused {
-				fmt.Fprintf(output, "\nThe queue is paused. To resume it, run: %s daemon resume\n", followupCommand(ep))
-				n.reported = true
-				return
-			}
-		default:
-			return
-		}
-	}
-	if time.Now().Before(n.nextCheck) {
+	if ep.IsRemote() || n.reported || time.Now().Before(n.nextCheck) {
 		return
 	}
 	// Full daemon status is more expensive than polling one job.
 	n.nextCheck = time.Now().Add(5 * time.Second)
-	// The job may finish before the next queued poll reads the result.
-	result := make(chan bool, 1)
-	n.result = result
-	go func() {
-		status, err := fetchDaemonStatus(ctx, ep)
-		result <- err == nil && status.QueuePaused
-	}()
+	// This runs inside the job poll, so cap it at 1s to avoid stalling for the HTTP client’s full 5s timeout.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if status, err := fetchDaemonStatus(ctx, ep); err == nil && status.QueuePaused {
+		fmt.Fprintf(output, "\nThe queue is paused. To resume it, run: %s daemon resume\n", followupCommand(ep))
+		n.reported = true
+	}
 }
 
 // waitForJobCompletion polls a job until it completes, streaming output if provided.
