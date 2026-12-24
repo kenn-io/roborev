@@ -86,6 +86,16 @@ roborev job comment <review-id>
 # Opens your $EDITOR for multi-line input
 ```
 
+You can also comment on a commit:
+
+```bash
+roborev job comment <sha> "Your comment text"
+```
+
+The comment shows with every review of that single commit, including a panel's
+combined review, and `roborev fix` gives it to the agent. It doesn't show with
+reviews of commit ranges or uncommitted changes.
+
 ## How Comments Are Used
 
 When the AI reviews the same commit again (or related commits), your comments
