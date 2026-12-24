@@ -5,7 +5,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -103,8 +105,15 @@ func TestClientResponseObserver(t *testing.T) {
 }
 
 func TestClientResponseObserverUnixSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix sockets not supported on Windows")
+	}
 	assert := assert.New(t)
-	sockPath := filepath.Join(setShortRuntimeDir(t), "daemon.sock")
+	// Keep the socket in a private folder and its path short enough for macOS.
+	socketDir, err := os.MkdirTemp("/tmp", "rr-observer-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(socketDir) })
+	sockPath := filepath.Join(socketDir, "d.sock")
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", sockPath)
 	require.NoError(t, err)
 	defer ln.Close()
