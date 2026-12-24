@@ -2463,9 +2463,11 @@ func (m model) handleApplyPatchResultMsg(
 	if msg.success && !msg.commitFailed {
 		actionCmd = m.reportAction(telemetry.EventFindingFixed, nil)
 	}
-	if msg.needWorktree {
+	if msg.confirmDir != "" {
 		m.worktreeConfirmJobID = msg.jobID
 		m.worktreeConfirmBranch = msg.branch
+		m.worktreeConfirmDir = msg.confirmDir
+		m.worktreeConfirmTemp = msg.needWorktree
 		m.currentView = viewKindWorktreeConfirm
 		return m, nil
 	}
