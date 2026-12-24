@@ -3,20 +3,15 @@ package daemon
 import (
 	"context"
 	"database/sql"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
-	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -25,46 +20,6 @@ type (
 	RebuttalInput  struct{ Body daemonapi.RebuttalRequest }
 	RebuttalOutput struct{ Body *storage.ReviewJob }
 )
-
-func rebuttalAgent(job *storage.ReviewJob, cfg *config.Config) (agent.Agent, error) {
-	if strings.TrimSpace(job.SessionID) == "" || strings.HasPrefix(job.SessionID, "-") || strings.ContainsAny(job.SessionID, "\x00\r\n") {
-		return nil, fmt.Errorf("review has no valid stored session; cannot re-evaluate in the original session")
-	}
-	info, err := os.Stat(job.RepoPath)
-	if err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("original review repository is no longer available")
-	}
-	a, err := resolveReviewJobAgent(job, cfg)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := a.(agent.SessionAgent); !ok {
-		return nil, fmt.Errorf("agent %s does not support session resume", job.Agent)
-	}
-	readOnlyAgent, ok := a.(agent.ReadOnlyReviewAgent)
-	if !ok || !readOnlyAgent.SupportsReadOnlyReview() {
-		return nil, fmt.Errorf("agent %s cannot enforce read-only review permissions for rebuttals", job.Agent)
-	}
-	if cli := sessionCLIForAgent(a); job.SessionCLI != cli {
-		if job.SessionCLI == "" {
-			return nil, fmt.Errorf("review session was saved without its %s session record; cannot re-evaluate in the original session", cli)
-		}
-		return nil, fmt.Errorf("review session was created by %q, but the agent reports %q; cannot re-evaluate in the original session", job.SessionCLI, cli)
-	}
-	if job.WorktreePath != "" && !gitpkg.ValidateWorktreeForRepo(job.WorktreePath, job.RepoPath) {
-		return nil, fmt.Errorf("original review worktree is no longer available")
-	}
-	if checker, ok := a.(agent.SessionResumeChecker); ok {
-		dir := job.RepoPath
-		if job.WorktreePath != "" {
-			dir = job.WorktreePath
-		}
-		if err := checker.CheckSessionResume(job.SessionID, dir); err != nil {
-			return nil, fmt.Errorf("agent %s cannot resume the review session here (%w); cannot re-evaluate in the original session", job.Agent, err)
-		}
-	}
-	return a, nil
-}
 
 func containsFindingExcerpt(output, finding string) bool {
 	if strings.Contains(output, finding) {
@@ -105,7 +60,7 @@ func (s *Server) humaRebuttal(ctx context.Context, in *RebuttalInput) (*Rebuttal
 	if isolated {
 		return nil, huma.Error400BadRequest("isolated review sessions cannot be reused for rebuttals")
 	}
-	if _, err := rebuttalAgent(parent, s.configWatcher.Config()); err != nil {
+	if _, err := workerpool.RebuttalAgent(parent, s.configWatcher.Config()); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	if review.UUID == nil {
@@ -142,7 +97,7 @@ User explanation: %q
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("save explanation: %v", err))
 	}
 	s.broadcaster.Broadcast(eventForMutationPrincipal(
-		ctx, events.EventForJob(jobEventType(parent, "commented"), parent, parent.ID),
+		ctx, events.EventForJob(workerpool.JobEventType(parent, "commented"), parent, parent.ID),
 	))
 	job, err := s.db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: parent.RepoID, GitRef: parent.GitRef, Branch: parent.Branch, Agent: parent.Agent,
@@ -157,33 +112,6 @@ User explanation: %q
 	job.RepoName = parent.RepoName
 	job.OriginalReviewUUID = review.UUID
 	s.broadcaster.Broadcast(events.EventForJob("review.enqueued", job, job.ID))
-	s.workerPool.wake()
+	s.workerPool.Wake()
 	return &RebuttalOutput{Body: job}, nil
-}
-
-const assessmentJSONSchema = `{"type":"object","additionalProperties":false,"required":["outcome","explanation"],"properties":{"outcome":{"type":"string","enum":["confirmed","refuted","superseded"]},"explanation":{"type":"string","minLength":1}}}`
-
-// runRebuttalAssessment returns the final assessment output, using the agent's
-// native structured-review mode when available.
-func runRebuttalAssessment(
-	ctx context.Context,
-	a agent.Agent,
-	repoPath, gitRef, prompt string,
-	out io.Writer,
-) (string, error) {
-	readOnly, ok := a.(agent.ReadOnlyReviewAgent)
-	if !ok || !readOnly.SupportsReadOnlyReview() {
-		return "", fmt.Errorf("agent %q cannot enforce read-only assessments", a.Name())
-	}
-	ctx = agent.WithReadOnlyReview(ctx)
-	if structured, ok := agent.AsStructuredReviewAgent(a); ok {
-		result, err := structured.ReviewWithSchema(
-			ctx, repoPath, gitRef, prompt, jsontext.Value(assessmentJSONSchema), out,
-		)
-		if err != nil {
-			return "", err
-		}
-		return string(result), nil
-	}
-	return a.Review(ctx, repoPath, gitRef, prompt, out)
 }

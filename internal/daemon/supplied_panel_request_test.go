@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -173,10 +174,10 @@ func TestSuppliedPanelRequestGeneratedClientRecoversLostResponse(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, first)
 	// The member has already run when the caller recovers the submission.
-	job, err := db.ClaimJob(testWorkerID)
+	job, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, job)
-	server.workerPool.processJob(testWorkerID, job)
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 	done, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	require.Equal(t, storage.JobStatusDone, done.Status, done.Error)
@@ -184,7 +185,7 @@ func TestSuppliedPanelRequestGeneratedClientRecoversLostResponse(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, *done.PanelRunUUID, replay.PanelRunUUID)
 	assert.Equal(t, []int64{done.ID}, replay.MemberJobIds)
-	job, err = db.ClaimJob(testWorkerID)
+	job, err = db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	assert.Nil(t, job, "replay must not queue another member or release held synthesis")
 }

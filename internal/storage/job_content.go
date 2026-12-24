@@ -304,7 +304,7 @@ func legacyJobPromptExpr(archiveExpr string) string {
 	// placeholders a retry needs, but without the member's reviewer
 	// instructions. The worker appended those to the prompt it sent and to the
 	// review's copy only. Restore them, in the format memberInstructionSuffix
-	// in internal/daemon/worker.go used when this migration was written.
+	// in internal/daemon/workerpool/worker.go used when this migration was written.
 	memberInstructions := `json_extract(j.panel_member_config_json, '$.instructions')`
 	memberSuffix := `CASE WHEN j.prompt_prebuilt != 0 AND j.panel_role = 'member'
 		AND json_valid(j.panel_member_config_json)

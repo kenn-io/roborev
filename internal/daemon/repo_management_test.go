@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -62,7 +63,7 @@ func TestRepoManagementWaitsForScheduledEnqueue(t *testing.T) {
 				_, err := watcher.enqueueType(t.Context(), *source, "refactor", []string{"a.go"}, head, map[string]string{"a.go": "package a\n"})
 				enqueued <- err
 			}()
-			testutil.ReceiveWithTimeout(t, ready, workerStartTimeout)
+			testutil.ReceiveWithTimeout(t, ready, jobtest.WorkerStartTimeout)
 			done := make(chan error, 1)
 			go func() {
 				switch action {
@@ -94,12 +95,12 @@ func TestRepoManagementWaitsForScheduledEnqueue(t *testing.T) {
 				default:
 				}
 				return early || waitsForMutex(handler)
-			}, workerStartTimeout, time.Millisecond, "%s neither finished nor waited for the registration lock", action)
+			}, jobtest.WorkerStartTimeout, time.Millisecond, "%s neither finished nor waited for the registration lock", action)
 			close(release)
 			released = true
-			require.NoError(t, testutil.ReceiveWithTimeout(t, enqueued, workerStartTimeout))
+			require.NoError(t, testutil.ReceiveWithTimeout(t, enqueued, jobtest.WorkerStartTimeout))
 			if !early {
-				err = testutil.ReceiveWithTimeout(t, done, workerStartTimeout)
+				err = testutil.ReceiveWithTimeout(t, done, jobtest.WorkerStartTimeout)
 			}
 			require.NoError(t, err)
 			assert.False(t, early, "%s completed while scheduling held the registration lock", action)

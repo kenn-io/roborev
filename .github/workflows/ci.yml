@@ -89,10 +89,10 @@ jobs:
               - 'internal/{agent,daemon,git,goalreview,sandbox,testutil}/**/*integration*.go'
               - 'cmd/roborev/jobs/list_test.go'
               - 'internal/agent/{kilo,opencode}_test.go'
-              - 'internal/daemon/worker_snapshot_test.go'
+              - 'internal/daemon/workerpool/worker_snapshot_test.go'
             postgres:
               - 'internal/storage/**'
-              - 'internal/daemon/*{sync,postgres}*.go'
+              - 'internal/daemon/**/*{sync,postgres}*.go'
             lint:
               - '*.go'
               - '**/*.go'

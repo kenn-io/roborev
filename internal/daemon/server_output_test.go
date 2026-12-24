@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon/joblog"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -57,7 +58,7 @@ func TestHandleJobOutput(t *testing.T) {
 
 	t.Run("polling running job", func(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-running"), "abc123", "test-agent")
-		setJobStatus(t, db, job.ID, storage.JobStatusRunning)
+		jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusRunning)
 
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
@@ -73,7 +74,7 @@ func TestHandleJobOutput(t *testing.T) {
 
 	t.Run("polling completed job", func(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-done"), "abc123", "test-agent")
-		setJobStatus(t, db, job.ID, storage.JobStatusDone)
+		jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusDone)
 
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
@@ -88,7 +89,7 @@ func TestHandleJobOutput(t *testing.T) {
 
 	t.Run("polling completed job restores persisted output", func(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-persisted"), "def456", "test-agent")
-		setJobStatus(t, db, job.ID, storage.JobStatusDone)
+		jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusDone)
 		require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 		require.NoError(t, os.WriteFile(
 			joblog.JobLogPath(job.ID),
@@ -132,13 +133,13 @@ func TestHandleJobOutput(t *testing.T) {
 
 	t.Run("polling failed rerun ignores output older than the attempt", func(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-failed-rerun"), "retry123", "test-agent")
-		setJobStatus(t, db, job.ID, storage.JobStatusFailed)
+		jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusFailed)
 		require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 		require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte("prior attempt output\n"), 0o600))
 		oldTime := time.Now().Add(-time.Hour)
 		require.NoError(t, os.Chtimes(joblog.JobLogPath(job.ID), oldTime, oldTime))
 		require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
-		setJobStatus(t, db, job.ID, storage.JobStatusFailed)
+		jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusFailed)
 
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
@@ -150,7 +151,7 @@ func TestHandleJobOutput(t *testing.T) {
 
 	t.Run("polling completed job normalizes persisted output with review agent", func(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-agent-alias"), "agent123", "claude")
-		setJobStatus(t, db, job.ID, storage.JobStatusRunning)
+		jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusRunning)
 		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "claude-code", "prompt", "No issues found."))
 		require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 		require.NoError(t, os.WriteFile(
@@ -172,7 +173,7 @@ func TestHandleJobOutput(t *testing.T) {
 
 	t.Run("stream completed job returns NDJSON complete", func(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-stream"), "abc123", "test-agent")
-		setJobStatus(t, db, job.ID, storage.JobStatusDone)
+		jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusDone)
 
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d&stream=1", job.ID), nil)
 

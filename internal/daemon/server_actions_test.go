@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -255,7 +256,7 @@ func TestRunningJobCancellationBroadcastsOnce(t *testing.T) {
 	require.Equal(t, job.ID, claimed.ID)
 	go func() {
 		defer close(finished)
-		server.workerPool.processJob("local-cancel-worker", claimed)
+		server.workerPool.ProcessJob("local-cancel-worker", claimed)
 	}()
 	t.Cleanup(func() {
 		server.workerPool.CancelJob(job.ID)
@@ -269,7 +270,7 @@ func TestRunningJobCancellationBroadcastsOnce(t *testing.T) {
 		default:
 			return false
 		}
-	}, workerStartTimeout, 10*time.Millisecond)
+	}, jobtest.WorkerStartTimeout, 10*time.Millisecond)
 
 	_, eventCh := server.broadcaster.Subscribe("")
 	recorder := serve(server, testutil.MakeJSONRequest(
@@ -729,7 +730,7 @@ func TestResolveRerunClassifierModelUsesClassifierConfig(t *testing.T) {
 	), 0o644))
 
 	const selectedAgent = "rerun-classifier-model"
-	agent.RegisterForTest(t, &fakeSchemaAgent{name: selectedAgent})
+	agent.RegisterForTest(t, &jobtest.FakeSchemaAgent{NameValue: selectedAgent})
 
 	job := &storage.ReviewJob{
 		Agent: selectedAgent, JobType: storage.JobTypeClassify,
@@ -938,7 +939,7 @@ func TestHandleAddCommentToJobStates(t *testing.T) {
 
 			// Set job to desired state
 			if tc.status != "" {
-				setJobStatus(t, db, job.ID, tc.status)
+				jobtest.SetJobStatus(t, db, job.ID, tc.status)
 			}
 
 			// Add comment via API
@@ -984,7 +985,7 @@ func TestHandleAddCommentWithoutReview(t *testing.T) {
 	job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo"), "abc123", "test-agent")
 
 	// Set job to running (no review exists yet)
-	setJobStatus(t, db, job.ID, storage.JobStatusRunning)
+	jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusRunning)
 
 	// Verify no review exists
 	_, err := db.GetReviewByJobID(job.ID)
@@ -1113,7 +1114,7 @@ func TestHandleCloseReview_ReopenDuringAutoClose(t *testing.T) {
 
 	// Pause completion between the auto-close write and its broadcasts.
 	pool := server.workerPool
-	mu := &pool.attemptTransitionsMu
+	mu := &pool.AttemptTransitionsMu
 	mu.RLock()
 	done := make(chan int, 1)
 	go func() { done <- serve(server, req).Code }()
@@ -1125,7 +1126,7 @@ func TestHandleCloseReview_ReopenDuringAutoClose(t *testing.T) {
 		mu.RUnlock()
 		return len(done) != 0
 	}, time.Second, time.Millisecond)
-	pool.broadcastReviewCompletion(job, daemonapi.Event{Type: "review.completed", JobID: job.ID}, true)
+	pool.BroadcastReviewCompletion(job, daemonapi.Event{Type: "review.completed", JobID: job.ID}, true)
 	mu.RUnlock()
 
 	require.Equal(t, http.StatusOK, <-done)

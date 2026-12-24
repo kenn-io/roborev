@@ -19,8 +19,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -32,13 +34,13 @@ func newCIHealthHarness(t *testing.T) (*ciPollerHarness, *Server) {
 	t.Setenv("GH_TOKEN", "test-token")
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 	h.Cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
-	h.Poller.repoResolver.CanonicalRepoFn = nil
+	h.Poller.RepoResolver.CanonicalRepoFn = nil
 	server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	server.SetCIPoller(h.Poller)
 	// Drive polls synchronously so each health request observes a complete poll.
-	h.Poller.running = true
+	h.Poller.Running = true
 	t.Cleanup(func() {
-		h.Poller.running = false
+		h.Poller.Running = false
 		require.NoError(t, server.Close())
 	})
 	return h, server
@@ -49,7 +51,7 @@ func TestHealthCIPollerRepositoryFailureAndRecovery(t *testing.T) {
 	h.Cfg.CI.Repos = []string{"acme/api", "acme/web"}
 	listErr := errors.New("provider unavailable")
 	var visited []string
-	h.Poller.listOpenPRsFn = func(_ context.Context, repo string) ([]ghPR, error) {
+	h.Poller.ListOpenPRsFn = func(_ context.Context, repo string) ([]cipoll.GhPR, error) {
 		visited = append(visited, repo)
 		if repo == "acme/api" {
 			return nil, listErr
@@ -59,7 +61,7 @@ func TestHealthCIPollerRepositoryFailureAndRecovery(t *testing.T) {
 
 	for range 2 {
 		visited = nil
-		h.Poller.poll(t.Context())
+		h.Poller.Poll(t.Context())
 		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 		assert := assert.New(t)
 		assert.Equal([]string{"acme/api", "acme/web"}, visited)
@@ -74,7 +76,7 @@ func TestHealthCIPollerRepositoryFailureAndRecovery(t *testing.T) {
 	}
 
 	listErr = nil
-	h.Poller.poll(t.Context())
+	h.Poller.Poll(t.Context())
 	health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 	assert.True(t, health.Healthy)
 	assert.True(t, health.Ready)
@@ -90,21 +92,21 @@ func TestHealthCIPollerPRFailureContinuesPolling(t *testing.T) {
 	h.Cfg.CI.Repos = []string{"acme/api", "acme/web"}
 	h.Cfg.CI.SkipLabels = []string{"skip-review"}
 	fetchErr := errors.New("fetch failed with diagnostic output")
-	h.Poller.gitFetchFn = func(context.Context, string, []string) error { return fetchErr }
+	h.Poller.GitFetchFn = func(context.Context, string, []string) error { return fetchErr }
 	var visited []string
-	h.Poller.listOpenPRsFn = func(_ context.Context, repo string) ([]ghPR, error) {
+	h.Poller.ListOpenPRsFn = func(_ context.Context, repo string) ([]cipoll.GhPR, error) {
 		visited = append(visited, repo)
 		if repo == "acme/web" {
 			return nil, nil
 		}
-		return []ghPR{
+		return []cipoll.GhPR{
 			{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"},
 			{Number: 2, HeadRefOid: "head-b", Labels: []string{"skip-review"}},
 		}, nil
 	}
 	skipped := h.CaptureSkippedChecks()
 
-	h.Poller.poll(t.Context())
+	h.Poller.Poll(t.Context())
 	health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 	assert := assert.New(t)
 	assert.False(health.Healthy)
@@ -118,7 +120,7 @@ func TestHealthCIPollerPRFailureContinuesPolling(t *testing.T) {
 	assert.Equal("polling failed for acme/api; see daemon log for details", health.RecentErrors[0].Message)
 
 	// The repository poll must propagate processing errors to its caller.
-	err := h.Poller.pollRepo(t.Context(), "acme/api", h.Cfg)
+	err := h.Poller.PollRepo(t.Context(), "acme/api", h.Cfg)
 	assert.ErrorIs(err, fetchErr)
 }
 
@@ -129,37 +131,37 @@ func TestHealthCIPollerReviewRecovery(t *testing.T) {
 	h.Cfg.CI.Repos = []string{"acme/api"}
 	h.Cfg.CI.Agents = []string{"test"}
 	h.Cfg.CI.ReviewTypes = []string{"security"}
-	pr := ghPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
-	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return []ghPR{pr}, nil }
+	pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
+	h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
 	comments := h.CaptureComments()
-	h.Poller.poll(t.Context())
+	h.Poller.Poll(t.Context())
 	assert.True(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
 		"ordinary queued reviews are healthy")
 
 	for range 2 {
 		synthID := h.drivePanelOutcome(t, "acme/api", pr.Number, pr.HeadRefOid, "transient")
-		h.Poller.handleReviewFailed(ciEvent(synthID, "review.failed"))
-		h.Poller.poll(t.Context())
+		h.Poller.HandleReviewFailed(jobtest.CiEvent(synthID, "review.failed"))
+		h.Poller.Poll(t.Context())
 		assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 
 		_, err := h.DB.MakeTransientReviewAttemptsDue(time.Now())
 		require.NoError(t, err)
 		// Observe health inside enqueue, before end-of-poll reconciliation can
 		// hide a premature recovery from a concurrent health request.
-		h.Poller.setCommitStatusFn = func(_, _, state, _ string) error {
+		h.Poller.SetCommitStatusFn = func(_, _, state, _ string) error {
 			if state == "pending" {
 				assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
 					"enqueueing a retry does not prove recovery")
 			}
 			return nil
 		}
-		h.Poller.poll(t.Context())
+		h.Poller.Poll(t.Context())
 		assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
 			"a queued retry must retain its previous failure")
 		for _, member := range h.panelMembers(t, "acme/api", pr.Number, pr.HeadRefOid) {
 			h.markJobRunning(t, member.ID)
 		}
-		h.Poller.poll(t.Context())
+		h.Poller.Poll(t.Context())
 		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 		assert.False(health.Healthy,
 			"a running retry must retain its previous failure")
@@ -168,9 +170,9 @@ func TestHealthCIPollerReviewRecovery(t *testing.T) {
 	}
 	assert.Empty(*comments, "failed runs produce no review")
 	synthID := h.drivePanelOutcome(t, "acme/api", pr.Number, pr.HeadRefOid, "done")
-	h.Poller.handleReviewCompleted(ciEvent(synthID, "review.completed"))
+	h.Poller.HandleReviewCompleted(jobtest.CiEvent(synthID, "review.completed"))
 	require.Len(t, *comments, 1, "recovery requires delivery of usable review output")
-	h.Poller.poll(t.Context())
+	h.Poller.Poll(t.Context())
 	assert.True(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 }
 
@@ -181,9 +183,9 @@ func TestHealthCIPollerFirstAttemptWithoutOutput(t *testing.T) {
 	h.Cfg.CI.Repos = []string{"acme/api"}
 	h.Cfg.CI.Agents = []string{"test"}
 	h.Cfg.CI.ReviewTypes = []string{"security"}
-	pr := ghPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
-	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return []ghPR{pr}, nil }
-	h.Poller.poll(t.Context())
+	pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
+	h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
+	h.Poller.Poll(t.Context())
 	assert.True(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 
 	panel, err := h.DB.GetActiveCIPanelByPRSHA("acme/api", pr.Number, pr.HeadRefOid)
@@ -193,8 +195,8 @@ func TestHealthCIPollerFirstAttemptWithoutOutput(t *testing.T) {
 	}
 	require.NotNil(t, panel.SynthesisJobID)
 	h.markJobFailed(t, *panel.SynthesisJobID, "synthesis released after all members timed out")
-	h.Poller.handleReviewFailed(ciEvent(*panel.SynthesisJobID, "review.failed"))
-	h.Poller.poll(t.Context())
+	h.Poller.HandleReviewFailed(jobtest.CiEvent(*panel.SynthesisJobID, "review.failed"))
+	h.Poller.Poll(t.Context())
 
 	attempt, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
@@ -231,8 +233,8 @@ func TestHealthCIPollerSkipStatusIsNotRepeated(t *testing.T) {
 				h, healthServer := newCIHealthHarness(t)
 				h.Cfg.CI.Repos = []string{"acme/api"}
 				h.Cfg.CI.SkipLabels = []string{"skip-review"}
-				pr := ghPR{Number: 1, HeadRefOid: "head-a", Labels: []string{"skip-review"}}
-				h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return []ghPR{pr}, nil }
+				pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", Labels: []string{"skip-review"}}
+				h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
 				current := googlegithub.RepoStatus{
 					Context: new("roborev"), State: &tc.state, Description: &tc.description,
 				}
@@ -267,10 +269,10 @@ func TestHealthCIPollerSkipStatusIsNotRepeated(t *testing.T) {
 				transport := http.DefaultTransport
 				http.DefaultTransport = api.Client().Transport
 				defer func() { http.DefaultTransport = transport }()
-				h.Poller.githubAPIURL = api.URL + "/api/v3"
-				h.Poller.setCommitStatusFn = nil
+				h.Poller.GithubAPIURL = api.URL + "/api/v3"
+				h.Poller.SetCommitStatusFn = nil
 				for range 2 {
-					h.Poller.poll(t.Context())
+					h.Poller.Poll(t.Context())
 					assert.Equal(!tc.readError, decodeHealthStatus(t, executeHealthCheck(t.Context(), healthServer, http.MethodGet)).Healthy)
 				}
 				require.Len(t, writes, tc.wantWrites)
@@ -308,30 +310,30 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 			h.Cfg.CI.Agents = []string{"test"}
 			h.Cfg.CI.ReviewTypes = []string{"security"}
 			h.Cfg.CI.ThrottleInterval = "0"
-			pr := ghPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return []ghPR{pr}, nil }
+			pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
 			comments := h.CaptureComments()
-			h.Poller.poll(t.Context())
+			h.Poller.Poll(t.Context())
 			// Exhaust the existing retry window through the normal finalizer.
 			_, err := h.DB.ExecContext(t.Context(), `UPDATE ci_pr_review_attempts SET first_attempt_at = datetime('now', '-4 days')`)
 			require.NoError(t, err)
 			synthID := h.drivePanelOutcome(t, "acme/api", pr.Number, pr.HeadRefOid, "transient")
-			h.Poller.handleReviewFailed(ciEvent(synthID, "review.failed"))
-			h.Poller.poll(t.Context())
+			h.Poller.HandleReviewFailed(jobtest.CiEvent(synthID, "review.failed"))
+			h.Poller.Poll(t.Context())
 			failedPanel, err := h.DB.GetActiveCIPanelByPRSHA("acme/api", pr.Number, pr.HeadRefOid)
 			require.NoError(t, err)
 			assert.Empty(*comments)
 			assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
 				"giving up without a review is not recovery")
-			var skipped *[]capturedSkippedCheck
+			var skipped *[]jobtest.CapturedSkippedCheck
 			switch recovery {
 			case "closed":
-				h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
-				h.Poller.isPROpenFn = func(string, int) bool { return false }
+				h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
+				h.Poller.IsPROpenFn = func(string, int) bool { return false }
 				_, err := h.DB.ExecContext(t.Context(), `CREATE TRIGGER fail_cleanup BEFORE DELETE ON ci_pr_review_attempts
 					BEGIN SELECT RAISE(FAIL, 'cleanup unavailable'); END`)
 				require.NoError(t, err)
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 				assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 				panel, err := h.DB.GetCIPanelByRunUUID(failedPanel.PanelRunUUID)
 				require.NoError(t, err)
@@ -344,10 +346,10 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 				pr.HeadRefOid = "head-b"
 				pr.Author.Login = "mallory"
 				h.Cfg.CI.AllowCodeowners = true
-				h.Poller.codeownersFn = func(context.Context, string, string) (map[string]struct{}, error) {
+				h.Poller.CodeownersFn = func(context.Context, string, string) (map[string]struct{}, error) {
 					return nil, errors.New("CODEOWNERS unavailable")
 				}
-				require.NoError(t, h.Poller.reconcileRetryHealth(t.Context(), "acme/api", []ghPR{pr}, h.Cfg, nil),
+				require.NoError(t, h.Poller.ReconcileRetryHealth(t.Context(), "acme/api", []cipoll.GhPR{pr}, h.Cfg, nil),
 					"retiring an exhausted failure at an old head needs no ownership lookup")
 				attempt, err := h.DB.GetReviewAttempt("acme/api", pr.Number, "head-a")
 				require.NoError(t, err)
@@ -361,10 +363,10 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 					pr.Labels = nil
 					pr.Draft = true
 				}
-				h.Poller.setSkippedCheckFn = func(string, string, string) error {
+				h.Poller.SetSkippedCheckFn = func(string, string, string) error {
 					return errors.New("check publishing unavailable")
 				}
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 				assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
 					"failed check publishing must retain the failure for the next poll")
 				attempt, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
@@ -372,10 +374,10 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 				require.NotNil(t, attempt, "publication failure retains retry state")
 				assert.Equal("done", attempt.State)
 				skipped = h.CaptureSkippedChecks()
-				h.Poller.setCommitStatusFn = func(string, string, string, string) error {
+				h.Poller.SetCommitStatusFn = func(string, string, string, string) error {
 					return errors.New("status publishing unavailable")
 				}
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 				assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
 					"failed status publishing must retain the failure for the next poll")
 				attempt, err = h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
@@ -384,7 +386,7 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 				assert.Equal("done", attempt.State)
 			}
 			statuses := h.CaptureCommitStatuses()
-			h.Poller.poll(t.Context())
+			h.Poller.Poll(t.Context())
 			assert.True(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
 				"a failed review no longer needed by the PR must not hold health unhealthy")
 			if recovery == "skipped" {
@@ -394,10 +396,10 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 				var finalStatus string
 				require.NoError(t, h.DB.QueryRowContext(t.Context(), `SELECT final_status_state FROM ci_pr_panels WHERE id = ?`, failedPanel.ID).Scan(&finalStatus))
 				assert.Empty(finalStatus, "obsolete panel status cannot overwrite the skip")
-				assert.Contains(*skipped, capturedSkippedCheck{
+				assert.Contains(*skipped, jobtest.CapturedSkippedCheck{
 					Repo: "acme/api", SHA: "head-a", Summary: reason,
 				})
-				assert.Contains(*statuses, capturedStatus{
+				assert.Contains(*statuses, jobtest.CapturedStatus{
 					Repo: "acme/api", SHA: "head-a", State: "success", Desc: reason,
 				})
 			}
@@ -407,14 +409,14 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 			pr.HeadRefOid = "head-a"
 			pr.Labels = nil
 			pr.Draft = false
-			h.Poller.isPROpenFn = func(string, int) bool { return true }
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return []ghPR{pr}, nil }
-			h.Poller.poll(t.Context())
+			h.Poller.IsPROpenFn = func(string, int) bool { return true }
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
+			h.Poller.Poll(t.Context())
 			panel, err := h.DB.GetActiveCIPanelByPRSHA("acme/api", pr.Number, pr.HeadRefOid)
 			require.NoError(t, err)
 			require.NotEqual(t, failedPanel.PanelRunUUID, panel.PanelRunUUID)
 			synthID = h.drivePanelOutcome(t, "acme/api", pr.Number, pr.HeadRefOid, "done")
-			h.Poller.handleReviewCompleted(ciEvent(synthID, "review.completed"))
+			h.Poller.HandleReviewCompleted(jobtest.CiEvent(synthID, "review.completed"))
 			assert.Len(*comments, 1, "the reopened review delivers output")
 		})
 	}
@@ -438,7 +440,7 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 			h.Cfg.CI.Repos = []string{"acme/api"}
 			h.Cfg.CI.Agents = []string{"test"}
 			h.Cfg.CI.ReviewTypes = []string{"security"}
-			pr := ghPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
+			pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
 			now := time.Now()
 			created, err := h.DB.ReserveReviewAttempt("acme/api", pr.Number, pr.HeadRefOid, now.Add(-time.Hour))
 			require.NoError(t, err)
@@ -446,19 +448,19 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 			// A stranded enqueue has no provider failure to recover from.
 			_, err = h.DB.RearmStuckReviewAttempt("acme/api", pr.Number, pr.HeadRefOid, now.Add(-time.Minute))
 			require.NoError(t, err)
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
-				return []ghPR{pr}, nil
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) {
+				return []cipoll.GhPR{pr}, nil
 			}
 			fetches := 0
-			h.Poller.gitFetchFn = func(context.Context, string, []string) error {
+			h.Poller.GitFetchFn = func(context.Context, string, []string) error {
 				fetches++
 				return errors.New("fetch failed")
 			}
 
 			// A deferred head skips the ordinary enqueue path before the retry sweep.
-			require.NoError(t, h.Poller.processPR(t.Context(), "acme/api", pr, h.Cfg))
+			require.NoError(t, h.Poller.ProcessPR(t.Context(), "acme/api", pr, h.Cfg))
 			require.Zero(t, fetches)
-			h.Poller.poll(t.Context())
+			h.Poller.Poll(t.Context())
 			health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 			assert.Equal(t, 1, fetches)
 			assert.False(t, health.Healthy)
@@ -468,11 +470,11 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 
 			// Reconciliation defers the stranded attempt; skipping it during backoff
 			// is not evidence that enqueueing has recovered.
-			h.Poller.poll(t.Context())
+			h.Poller.Poll(t.Context())
 			assert.Equal(t, 1, fetches)
 			assert.False(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 
-			h.Poller.gitFetchFn = func(context.Context, string, []string) error { return nil }
+			h.Poller.GitFetchFn = func(context.Context, string, []string) error { return nil }
 			skipped := h.CaptureSkippedChecks()
 			comments := h.CaptureComments()
 			statuses := h.CaptureCommitStatuses()
@@ -501,7 +503,7 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 						require.Equal(t, storage.JobStatusDone, h.jobStatus(t, member.ID))
 					}
 					h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
-					h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
+					h.Poller.HandleReviewCompleted(jobtest.CiEvent(synth.ID, "review.completed"))
 					require.Equal(t, storage.JobStatusDone, h.jobStatus(t, synth.ID), "completed fixture must finish synthesis")
 					completedPanel, err = h.DB.GetCIPanelByPRSHA("acme/api", pr.Number, pr.HeadRefOid)
 					require.NoError(t, err)
@@ -510,7 +512,7 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 					require.NoError(t, err)
 					require.NotNil(t, completedReview)
 					require.Len(t, *comments, 1)
-					require.Equal(t, []capturedStatus{{Repo: "acme/api", SHA: pr.HeadRefOid, State: "success", Desc: "Review complete"}}, *statuses)
+					require.Equal(t, []jobtest.CapturedStatus{{Repo: "acme/api", SHA: pr.HeadRefOid, State: "success", Desc: "Review complete"}}, *statuses)
 				}
 				h.Cfg.CI.SkipLabels = []string{"skip-review"}
 				pr.Labels = []string{"skip-review"}
@@ -520,8 +522,8 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 					pr.Draft = true
 				}
 			case "closed":
-				h.Poller.isPROpenFn = func(string, int) bool { return false }
-				h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
+				h.Poller.IsPROpenFn = func(string, int) bool { return false }
+				h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
 			case "skipped":
 				h.Cfg.CI.SkipLabels = []string{"skip-review"}
 				pr.Labels = []string{"skip-review"}
@@ -543,7 +545,7 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 				pr.HeadRefOid = "head-b"
 			}
 			if recovery == "new head" || recovery == "reviewed head" {
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 				assert.False(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
 					"a newer review does not resolve the older attempt until it is removed")
 			}
@@ -552,10 +554,10 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 					WHERE state = 'deferred'`)
 				require.NoError(t, err)
 			}
-			h.Poller.poll(t.Context())
+			h.Poller.Poll(t.Context())
 			assert.True(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 			if recovery == "skipped" || recovery == "disabled" {
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 				attempt, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				assert.Nil(t, attempt, "canceled attempts must not be re-armed")
@@ -572,7 +574,7 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 					require.NotNil(t, review)
 					assert.Equal(t, completedReview.ID, review.ID)
 					assert.Len(t, *comments, 1, "polling must preserve the delivered review")
-					assert.Equal(t, []capturedStatus{{Repo: "acme/api", SHA: pr.HeadRefOid, State: "success", Desc: "Review complete"}}, *statuses)
+					assert.Equal(t, []jobtest.CapturedStatus{{Repo: "acme/api", SHA: pr.HeadRefOid, State: "success", Desc: "Review complete"}}, *statuses)
 				}
 			}
 			if recovery == "retry" || recovery == "new head" {
@@ -588,7 +590,7 @@ func TestHealthCIPollerStartRestoresRetryHealth(t *testing.T) {
 		h, server := newCIHealthHarness(t)
 		h.Cfg.CI.Repos = []string{"acme/api"}
 		h.Cfg.CI.PollInterval = "30s"
-		pr := ghPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
+		pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
 		nextAt := time.Now().Add(time.Hour).Truncate(time.Second)
 		for _, repo := range []string{"acme/api", "acme/unconfigured"} {
 			_, err := h.DB.ReserveReviewAttempt(repo, pr.Number, pr.HeadRefOid, time.Now())
@@ -596,10 +598,10 @@ func TestHealthCIPollerStartRestoresRetryHealth(t *testing.T) {
 			require.NoError(t, h.DB.DeferReviewAttempt(repo, pr.Number, pr.HeadRefOid,
 				"genuine", "review failed", nil, nextAt, true))
 		}
-		h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return []ghPR{pr}, nil }
+		h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
 		// Start a fresh poller over persisted failures. Unlike transient failures,
 		// genuine failures retain their backoff across startup.
-		h.Poller.running = false
+		h.Poller.Running = false
 		require.NoError(t, h.Poller.Start())
 		defer h.Poller.Stop()
 		synctest.Wait()
@@ -637,7 +639,7 @@ func TestHealthCIPollerRestartRecognizesRetryOutcome(t *testing.T) {
 		t.Run(recovery, func(t *testing.T) {
 			h, server := newCIHealthHarness(t)
 			h.Cfg.CI.Repos = []string{"acme/api"}
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
 			_, err := h.DB.ReserveReviewAttempt("acme/api", 1, "head-a", time.Now())
 			require.NoError(t, err)
 			require.NoError(t, h.DB.DeferReviewAttempt("acme/api", 1, "head-a",
@@ -667,7 +669,7 @@ func TestHealthCIPollerRestartRecognizesRetryOutcome(t *testing.T) {
 			case "removed":
 				require.NoError(t, h.DB.DeleteReviewAttempt("acme/api", 1, "head-a"))
 			}
-			h.Poller.poll(t.Context())
+			h.Poller.Poll(t.Context())
 			health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 			if recovery == "posted" || recovery == "removed" {
 				assert.True(t, health.Healthy)
@@ -684,7 +686,7 @@ func TestHealthCIPollerRetryErrorsBelongToHead(t *testing.T) {
 	h, server := newCIHealthHarness(t)
 	h.stubProcessPRGit()
 	h.Cfg.CI.Repos = []string{"acme/api"}
-	pr := ghPR{Number: 1, HeadRefOid: "head-new", BaseRefName: "main"}
+	pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-new", BaseRefName: "main"}
 	// The current retry fails before the sweep removes the older attempt.
 	for _, head := range []string{"head-new", "head-old"} {
 		_, err := h.DB.ReserveReviewAttempt("acme/api", pr.Number, head, time.Now())
@@ -692,9 +694,9 @@ func TestHealthCIPollerRetryErrorsBelongToHead(t *testing.T) {
 		require.NoError(t, h.DB.DeferReviewAttempt("acme/api", pr.Number, head,
 			"transient", "provider unavailable", nil, time.Now().Add(-time.Minute), false))
 	}
-	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return []ghPR{pr}, nil }
-	h.Poller.gitFetchFn = func(context.Context, string, []string) error { return errors.New("fetch unavailable") }
-	h.Poller.poll(t.Context())
+	h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
+	h.Poller.GitFetchFn = func(context.Context, string, []string) error { return errors.New("fetch unavailable") }
+	h.Poller.Poll(t.Context())
 	assert.False(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 	old, err := h.DB.GetReviewAttempt("acme/api", pr.Number, "head-old")
 	require.NoError(t, err)
@@ -713,16 +715,16 @@ func TestHealthCIPollerRetrySweepFailures(t *testing.T) {
 			h.Cfg.CI.Repos = []string{"acme/api"}
 			h.Cfg.CI.Agents = []string{"test"}
 			h.Cfg.CI.ReviewTypes = []string{"security"}
-			pr := ghPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
+			pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
 			_, err := h.DB.ReserveReviewAttempt("acme/api", pr.Number, pr.HeadRefOid, time.Now())
 			require.NoError(t, err)
 			require.NoError(t, h.DB.DeferReviewAttempt("acme/api", pr.Number, pr.HeadRefOid,
 				"transient", "provider unavailable", nil, time.Now().Add(-time.Minute), false))
 			// The ordinary list can omit a PR; the retry sweep checks it directly.
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
-			target := panelPostTarget{Open: true, HeadSHA: pr.HeadRefOid, BaseRefName: pr.BaseRefName}
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
+			target := cipoll.PanelPostTarget{Open: true, HeadSHA: pr.HeadRefOid, BaseRefName: pr.BaseRefName}
 			var lookupErr error
-			h.Poller.prPostTargetFn = func(_ context.Context, repo string, number int) (panelPostTarget, error) {
+			h.Poller.PrPostTargetFn = func(_ context.Context, repo string, number int) (cipoll.PanelPostTarget, error) {
 				require.Equal(t, "acme/api", repo)
 				require.Equal(t, pr.Number, number)
 				return target, lookupErr
@@ -751,7 +753,7 @@ func TestHealthCIPollerRetrySweepFailures(t *testing.T) {
 				}
 			}
 			require.NoError(t, err)
-			h.Poller.poll(t.Context())
+			h.Poller.Poll(t.Context())
 			health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 			assert.False(t, health.Healthy)
 			require.NotEmpty(t, health.RecentErrors)
@@ -766,7 +768,7 @@ func TestHealthCIPollerRetrySweepFailures(t *testing.T) {
 			if failure == "missing refs" {
 				target.HeadSHA = pr.HeadRefOid
 			}
-			h.Poller.poll(t.Context())
+			h.Poller.Poll(t.Context())
 			if failure == "delete stale" || failure == "delete skipped" || failure == "delete closed" {
 				assert.True(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 			} else {
@@ -774,9 +776,9 @@ func TestHealthCIPollerRetrySweepFailures(t *testing.T) {
 					"a repaired sweep must still deliver the failed review")
 				comments := h.CaptureComments()
 				synthID := h.drivePanelOutcome(t, "acme/api", pr.Number, pr.HeadRefOid, "done")
-				h.Poller.handleReviewCompleted(ciEvent(synthID, "review.completed"))
+				h.Poller.HandleReviewCompleted(jobtest.CiEvent(synthID, "review.completed"))
 				require.Len(t, *comments, 1)
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 				assert.True(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 			}
 		})
@@ -802,7 +804,7 @@ func TestHealthCIPollerCleanupNonPullRequestTarget(t *testing.T) {
 				h, server := newCIHealthHarness(t)
 				h.Cfg.CI.Repos = []string{"acme/api"}
 				panel, synth, members := h.seedBlockedPanelRun(t, "acme/api", 1, "head-a", "base..head-a",
-					[]jobSpec{{Agent: "test", ReviewType: "review"}})
+					[]jobtest.JobSpec{{Agent: "test", ReviewType: "review"}})
 				require.NoError(t, h.DB.MarkPanelRetired(panel.ID, storage.PanelRetireReasonCanceled))
 				require.NoError(t, h.DB.DeferReviewAttempt("acme/api", 1, "head-a",
 					"genuine", "review failed", &panel.PanelRunUUID, time.Now().Add(time.Hour), true))
@@ -823,12 +825,12 @@ func TestHealthCIPollerCleanupNonPullRequestTarget(t *testing.T) {
 				transport := http.DefaultTransport
 				http.DefaultTransport = api.Client().Transport
 				defer func() { http.DefaultTransport = transport }()
-				h.Poller.githubAPIURL = api.URL + "/api/v3"
-				h.Poller.prPostTargetFn = nil
-				h.Poller.isPROpenFn = nil
-				h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
+				h.Poller.GithubAPIURL = api.URL + "/api/v3"
+				h.Poller.PrPostTargetFn = nil
+				h.Poller.IsPROpenFn = nil
+				h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
 				for range 2 {
-					h.Poller.poll(t.Context())
+					h.Poller.Poll(t.Context())
 					assert.Equal(tc.wantCleanup, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 				}
 				attempt, err := h.DB.GetReviewAttempt("acme/api", 1, "head-a")
@@ -858,18 +860,18 @@ func TestHealthCIPollerClosedPRCleanupFailure(t *testing.T) {
 			h, server := newCIHealthHarness(t)
 			h.Cfg.CI.Repos = []string{"acme/api"}
 			_, synth, members := h.seedBlockedPanelRun(t, "acme/api", 1, "head-a", "base..head-a",
-				[]jobSpec{{Agent: "test", ReviewType: "review"}})
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
-			h.Poller.isPROpenFn = func(string, int) bool { return false }
+				[]jobtest.JobSpec{{Agent: "test", ReviewType: "review"}})
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
+			h.Poller.IsPROpenFn = func(string, int) bool { return false }
 			var lookupErr error
-			h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-				return panelPostTarget{Open: false}, lookupErr
+			h.Poller.PrPostTargetFn = func(context.Context, string, int) (cipoll.PanelPostTarget, error) {
+				return cipoll.PanelPostTarget{Open: false}, lookupErr
 			}
 			// Workers can emit cancellation before the rest of the sweep finishes.
 			// The synthesis event removes its attempt, so cleanup must remain
 			// discoverable through the panel mapping if a later operation fails.
-			h.Poller.jobCancelFn = func(id int64) {
-				h.Poller.handleReviewCanceled(daemonapi.Event{Type: "review.canceled", JobID: id})
+			h.Poller.JobCancelFn = func(id int64) {
+				h.Poller.HandleReviewCanceled(daemonapi.Event{Type: "review.canceled", JobID: id})
 			}
 			var trigger string
 			switch failure {
@@ -895,7 +897,7 @@ func TestHealthCIPollerClosedPRCleanupFailure(t *testing.T) {
 				require.NoError(t, err)
 			}
 			for range 2 {
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 				health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 				assert.False(health.Healthy, "an unrelated successful sweep must not clear the failure")
 				assert.Contains(health.Components, storage.ComponentHealth{
@@ -919,7 +921,7 @@ func TestHealthCIPollerClosedPRCleanupFailure(t *testing.T) {
 			_, err := h.DB.ExecContext(t.Context(), `DROP TRIGGER IF EXISTS fail_cleanup`)
 			require.NoError(t, err)
 			lookupErr = nil
-			h.Poller.poll(t.Context())
+			h.Poller.Poll(t.Context())
 			assert.True(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 			assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, synth.ID))
 			assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, members[0].ID))
@@ -941,11 +943,11 @@ func TestHealthCIPollerSupersededCleanupFailure(t *testing.T) {
 			h.stubProcessPRGit()
 			h.Cfg.CI.Repos = []string{"acme/api"}
 			oldPanel, oldSynth, oldMembers := h.seedBlockedPanelRun(t, "acme/api", 1, "head-old", "base..head-old",
-				[]jobSpec{{Agent: "test", ReviewType: "review"}})
-			pr := ghPR{Number: 1, HeadRefOid: "head-new", BaseRefName: "main"}
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return []ghPR{pr}, nil }
-			h.Poller.jobCancelFn = func(id int64) {
-				h.Poller.handleReviewCanceled(daemonapi.Event{Type: "review.canceled", JobID: id})
+				[]jobtest.JobSpec{{Agent: "test", ReviewType: "review"}})
+			pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-new", BaseRefName: "main"}
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
+			h.Poller.JobCancelFn = func(id int64) {
+				h.Poller.HandleReviewCanceled(daemonapi.Event{Type: "review.canceled", JobID: id})
 			}
 			var trigger string
 			switch failure {
@@ -963,14 +965,14 @@ func TestHealthCIPollerSupersededCleanupFailure(t *testing.T) {
 			}
 			_, err := h.DB.ExecContext(t.Context(), trigger)
 			require.NoError(t, err)
-			require.Error(t, h.Poller.processPR(t.Context(), "acme/api", pr, h.Cfg))
+			require.Error(t, h.Poller.ProcessPR(t.Context(), "acme/api", pr, h.Cfg))
 
 			// A replacement may already have been queued by another poller. Its
 			// deduplication gate must not hide unfinished cleanup of the old run.
 			_, newSynth, newMembers := h.seedBlockedPanelRun(t, "acme/api", 1, pr.HeadRefOid, "base..head-new",
-				[]jobSpec{{Agent: "test", ReviewType: "review"}})
+				[]jobtest.JobSpec{{Agent: "test", ReviewType: "review"}})
 			for range 2 {
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 				assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 			}
 			if failure == "parent cancellation" {
@@ -984,7 +986,7 @@ func TestHealthCIPollerSupersededCleanupFailure(t *testing.T) {
 
 			_, err = h.DB.ExecContext(t.Context(), `DROP TRIGGER fail_supersede`)
 			require.NoError(t, err)
-			h.Poller.poll(t.Context())
+			h.Poller.Poll(t.Context())
 			assert.True(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 			assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, oldSynth.ID))
 			assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, oldMembers[0].ID))
@@ -1003,16 +1005,16 @@ func TestHealthCIPollerSupersededCleanupFailure(t *testing.T) {
 func TestHealthCIPollerRetiredCurrentRetryKeepsBackoff(t *testing.T) {
 	h, server := newCIHealthHarness(t)
 	h.Cfg.CI.Repos = []string{"acme/api"}
-	pr := ghPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
+	pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
 	panel, synth, _ := h.seedBlockedPanelRun(t, "acme/api", pr.Number, pr.HeadRefOid, "base..head-a",
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "provider unavailable"}})
+		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "provider unavailable"}})
 	h.markJobFailed(t, synth.ID, "provider unavailable")
 	require.NoError(t, h.DB.MarkPanelRetired(panel.ID, storage.PanelRetireReasonCanceled))
 	nextAt := time.Now().Add(time.Hour).Truncate(time.Second)
 	require.NoError(t, h.DB.DeferReviewAttempt("acme/api", pr.Number, pr.HeadRefOid,
 		"transient", "provider unavailable", &panel.PanelRunUUID, nextAt, false))
-	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return []ghPR{pr}, nil }
-	h.Poller.poll(t.Context())
+	h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
+	h.Poller.Poll(t.Context())
 	assert.False(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 	attempt, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
@@ -1028,10 +1030,10 @@ func TestHealthCIPollerStuckAttemptFailure(t *testing.T) {
 			assert := assert.New(t)
 			h, server := newCIHealthHarness(t)
 			h.Cfg.CI.Repos = []string{"acme/api"}
-			pr := ghPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
+			pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
 			_, err := h.DB.ReserveReviewAttempt("acme/api", pr.Number, pr.HeadRefOid, time.Now())
 			require.NoError(t, err)
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
 			switch failure {
 			case "list":
 				_, err = h.DB.ExecContext(t.Context(), `UPDATE ci_pr_review_attempts SET last_panel_run_uuid = 'invalid'`)
@@ -1041,7 +1043,7 @@ func TestHealthCIPollerStuckAttemptFailure(t *testing.T) {
 			}
 			require.NoError(t, err)
 			for range 2 {
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 				assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 				var state string
 				require.NoError(t, h.DB.QueryRowContext(t.Context(), `SELECT state FROM ci_pr_review_attempts`).Scan(&state))
@@ -1051,7 +1053,7 @@ func TestHealthCIPollerStuckAttemptFailure(t *testing.T) {
 			require.NoError(t, err)
 			_, err = h.DB.ExecContext(t.Context(), `UPDATE ci_pr_review_attempts SET last_panel_run_uuid = ''`)
 			require.NoError(t, err)
-			h.Poller.poll(t.Context())
+			h.Poller.Poll(t.Context())
 			assert.True(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 			attempt, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
 			require.NoError(t, err)
@@ -1071,14 +1073,14 @@ func TestHealthCIPollerDiscoveryFailureAndRecovery(t *testing.T) {
 				h.Cfg.CI.Repos = []string{"acme/api"}
 				if discovery == "wildcard" {
 					h.Cfg.CI.Repos = append(h.Cfg.CI.Repos, "acme/*")
-					h.Poller.repoResolver.ListReposFn = func(context.Context, string, string) ([]string, error) {
+					h.Poller.RepoResolver.ListReposFn = func(context.Context, string, string) ([]string, error) {
 						if discoveryErr != nil {
 							return nil, discoveryErr
 						}
 						return []string{"acme/api"}, nil
 					}
 				} else {
-					h.Poller.repoResolver.CanonicalRepoFn = func(context.Context, string, string) (string, error) {
+					h.Poller.RepoResolver.CanonicalRepoFn = func(context.Context, string, string) (string, error) {
 						if discoveryErr != nil {
 							return "", discoveryErr
 						}
@@ -1086,12 +1088,12 @@ func TestHealthCIPollerDiscoveryFailureAndRecovery(t *testing.T) {
 					}
 				}
 				var visited []string
-				h.Poller.listOpenPRsFn = func(_ context.Context, repo string) ([]ghPR, error) {
+				h.Poller.ListOpenPRsFn = func(_ context.Context, repo string) ([]cipoll.GhPR, error) {
 					visited = append(visited, repo)
 					return nil, nil
 				}
 
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 				health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 				assert.False(t, health.Healthy)
 				assert.Contains(t, health.Components, storage.ComponentHealth{
@@ -1101,7 +1103,7 @@ func TestHealthCIPollerDiscoveryFailureAndRecovery(t *testing.T) {
 
 				discoveryErr = nil
 				time.Sleep(15 * time.Minute)
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 				health = decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 				assert.True(t, health.Healthy)
 			})
@@ -1112,14 +1114,14 @@ func TestHealthCIPollerDiscoveryFailureAndRecovery(t *testing.T) {
 func TestHealthCIPollerRemovedRepository(t *testing.T) {
 	h, server := newCIHealthHarness(t)
 	h.Cfg.CI.Repos = []string{"acme/api"}
-	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+	h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) {
 		return nil, errors.New("provider unavailable")
 	}
-	h.Poller.poll(t.Context())
+	h.Poller.Poll(t.Context())
 	assert.False(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 
 	h.Cfg.CI.Repos = nil
-	h.Poller.poll(t.Context())
+	h.Poller.Poll(t.Context())
 	assert.True(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 }
 
@@ -1127,7 +1129,7 @@ func TestHealthCIPollerStopped(t *testing.T) {
 	server := setupTestServer(t)
 	cfg := config.DefaultConfig()
 	cfg.CI.Enabled = true
-	p := NewCIPoller(server.db, daemontest.NewStaticConfig(cfg), nil)
+	p := cipoll.NewCIPoller(server.db, daemontest.NewStaticConfig(cfg), nil)
 	server.SetCIPoller(p)
 	require.NoError(t, p.Start())
 	p.Stop()
@@ -1155,7 +1157,7 @@ func TestHealthCIPollerForkHeadWithStalePullRef(t *testing.T) {
 			h.Cfg.CI.Repos = []string{"acme/api"}
 			h.Cfg.CI.Agents = []string{"test"}
 			h.Cfg.CI.ReviewTypes = []string{"security"}
-			h.Poller.agentResolverFn = func(name string) (string, error) { return name, nil }
+			h.Poller.AgentResolverFn = func(name string) (string, error) { return name, nil }
 
 			upstream := testutil.NewBareTestRepo(t)
 			fork := testutil.NewBareTestRepo(t)
@@ -1182,13 +1184,13 @@ func TestHealthCIPollerForkHeadWithStalePullRef(t *testing.T) {
 			require.Equal(t, oldHead,
 				strings.Fields(dev.Run("ls-remote", upstream.Root, "refs/pull/7/head"))[0])
 
-			pr := ghPR{Number: 7, HeadRefOid: newHead, HeadRefName: "feature", BaseRefName: "main"}
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
-				return []ghPR{pr}, nil
+			pr := cipoll.GhPR{Number: 7, HeadRefOid: newHead, HeadRefName: "feature", BaseRefName: "main"}
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) {
+				return []cipoll.GhPR{pr}, nil
 			}
 
 			for range 2 {
-				h.Poller.poll(t.Context())
+				h.Poller.Poll(t.Context())
 			}
 			health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 
@@ -1211,7 +1213,7 @@ func TestHealthCIPollerForkHeadWithStalePullRef(t *testing.T) {
 			assert.Contains(health.Components, storage.ComponentHealth{
 				Name: "ci", Healthy: false, Message: "review failed for acme/api#7",
 			})
-			err := h.Poller.processPR(t.Context(), "acme/api", pr, h.Cfg)
+			err := h.Poller.ProcessPR(t.Context(), "acme/api", pr, h.Cfg)
 			assert.ErrorContains(err, "PR #7 head commit "+newHead+" is not available locally")
 		})
 	}

@@ -36,7 +36,7 @@ func (s *Server) sweepOrphanedJobs(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if s.workerPool.ownsJob(attempt.WorkerID, attempt.JobID) {
+		if s.workerPool.OwnsJob(attempt.WorkerID, attempt.JobID) {
 			continue
 		}
 		job, err := s.db.GetJobByIDContext(ctx, attempt.JobID)
@@ -50,9 +50,9 @@ func (s *Server) sweepOrphanedJobs(ctx context.Context) {
 
 func (s *Server) failOrphanedJob(ctx context.Context, job *storage.ReviewJob) {
 	wp := s.workerPool
-	wp.attemptTransitionsMu.RLock()
-	defer wp.attemptTransitionsMu.RUnlock()
-	if wp.ownsJob(job.WorkerID, job.ID) {
+	wp.AttemptTransitionsMu.RLock()
+	defer wp.AttemptTransitionsMu.RUnlock()
+	if wp.OwnsJob(job.WorkerID, job.ID) {
 		return
 	}
 	const errorMsg = "daemon did not save the job's outcome"
@@ -65,12 +65,12 @@ func (s *Server) failOrphanedJob(ctx context.Context, job *storage.ReviewJob) {
 		return
 	}
 	log.Printf("panel sweep: job %d failed: %s", job.ID, errorMsg)
-	wp.invalidateBudgetSpend()
-	wp.broadcastFailed(job, job.Agent, errorMsg)
-	if wp.errorLog != nil {
-		wp.errorLog.LogError("worker", fmt.Sprintf("job %d failed: %s", job.ID, errorMsg), job.ID)
+	wp.InvalidateBudgetSpend()
+	wp.BroadcastFailed(job, job.Agent, errorMsg)
+	if wp.ErrorLog != nil {
+		wp.ErrorLog.LogError("worker", fmt.Sprintf("job %d failed: %s", job.ID, errorMsg), job.ID)
 	}
-	wp.logJobFailed(job.ID, job.WorkerID, job.Agent, errorMsg)
+	wp.LogJobFailed(job.ID, job.WorkerID, job.Agent, errorMsg)
 }
 
 // sweepStuckPanels fails orphaned jobs, then releases panels with terminal members.
@@ -92,6 +92,6 @@ func (s *Server) sweepStuckPanels(ctx context.Context) {
 			log.Printf("panel sweep: release %s: %v", u, err)
 			continue
 		}
-		s.workerPool.wake()
+		s.workerPool.Wake()
 	}
 }

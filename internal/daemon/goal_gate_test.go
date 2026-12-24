@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
@@ -26,12 +27,12 @@ func TestGoalGateModes(t *testing.T) {
 	for _, mode := range []string{"block", "warn", "off"} {
 		t.Run(mode, func(t *testing.T) {
 			server, _, _ := newTestServer(t)
-			registerGoalReviewPi(t, server.configWatcher.Config())
+			jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 			server.configWatcher.Config().GoalReview.KataGate.Default = new(mode)
 			repo := testutil.NewGitRepo(t)
-			goalArtifacts(t, repo.Path())
+			jobtest.GoalArtifacts(t, repo.Path())
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("review_agent = \"pi\"\n[goal_review]\nenabled = false\n"), 0o600))
-			server.workerPool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, snapshot goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+			server.workerPool.GoalReviewRunner = goalReviewTestRunner(func(_ context.Context, snapshot goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
 				return goalreview.Check(snapshot), nil
 			})
 			server.workerPool.Start()
@@ -59,14 +60,14 @@ func TestGoalGateModes(t *testing.T) {
 
 func TestGoalGateDoesNotEnqueueRemovedRepository(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
-	registerGoalReviewPi(t, server.configWatcher.Config())
+	jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 	server.configWatcher.Config().GoalReview.KataGate.Default = new("block")
-	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+	server.workerPool.GoalReviewRunner = goalReviewTestRunner(func(_ context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
 		return nil, nil
 	})
 	server.workerPool.Start()
 	repo := testutil.NewGitRepo(t)
-	goalArtifacts(t, repo.Path())
+	jobtest.GoalArtifacts(t, repo.Path())
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("review_agent = \"pi\"\n"), 0o600))
 	_, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
@@ -83,7 +84,7 @@ func TestGoalGateDoesNotEnqueueRemovedRepository(t *testing.T) {
 
 func TestGoalGateRejectsFirstRequestFromRemovedClone(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
-	registerGoalReviewPi(t, server.configWatcher.Config())
+	jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 	first := testutil.NewGitRepo(t)
 	clone := testutil.NewGitRepo(t)
 	clone.WriteFile(".roborev.toml", "review_agent = 'pi'\n")
@@ -119,12 +120,12 @@ func TestGoalGatePreservesConfiguredModeForInvalidRepoConfig(t *testing.T) {
 
 func TestGoalGateFailsClosedForCheckoutGateOverride(t *testing.T) {
 	server, _, _ := newTestServer(t)
-	registerGoalReviewPi(t, server.configWatcher.Config())
+	jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 	repo := testutil.NewGitRepo(t)
-	goalArtifacts(t, repo.Path())
+	jobtest.GoalArtifacts(t, repo.Path())
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("review_agent = \"pi\"\n[goal_review.kata_gate]\ndefault = \"off\"\n"), 0o600))
 	runCount := 0
-	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+	server.workerPool.GoalReviewRunner = goalReviewTestRunner(func(_ context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
 		runCount++
 		return []goalreview.Finding{{Severity: "medium", Message: "incomplete intent", Location: goalreview.Location{File: "spec.md"}}}, nil
 	})
@@ -144,16 +145,16 @@ func TestGoalGateFailsClosedForCheckoutGateOverride(t *testing.T) {
 
 func TestGoalGateAcceptsPromptAboveInlineBudget(t *testing.T) {
 	server, _, _ := newTestServer(t)
-	registerGoalReviewPi(t, server.configWatcher.Config())
+	jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 	server.configWatcher.Config().DefaultMaxPromptSize = 1024
 	repo := testutil.NewGitRepo(t)
-	goalArtifacts(t, repo.Path())
+	jobtest.GoalArtifacts(t, repo.Path())
 	marker := "last complete requirement evidence"
 	largeSpec := strings.Repeat("complete requirement evidence\n", 1000) + marker + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), "docs/superpowers/specs/feature-design.md"), []byte(largeSpec), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"),
 		[]byte("review_agent = \"pi\"\n"), 0o600))
-	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, _ goalreview.Snapshot, prepared prompt.SnapshotResult) ([]goalreview.Finding, error) {
+	server.workerPool.GoalReviewRunner = goalReviewTestRunner(func(_ context.Context, _ goalreview.Snapshot, prepared prompt.SnapshotResult) ([]goalreview.Finding, error) {
 		complete := prepared.Prompt
 		if prepared.FilePath != "" {
 			data, readErr := os.ReadFile(prepared.FilePath)
@@ -175,14 +176,14 @@ func TestGoalGateAcceptsPromptAboveInlineBudget(t *testing.T) {
 
 func TestGoalGateHonorsConfiguredJobTimeout(t *testing.T) {
 	server, _, _ := newTestServer(t)
-	registerGoalReviewPi(t, server.configWatcher.Config())
+	jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 	server.configWatcher.Config().JobTimeoutMinutes = 15
 	repo := testutil.NewGitRepo(t)
-	goalArtifacts(t, repo.Path())
+	jobtest.GoalArtifacts(t, repo.Path())
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("review_agent = \"pi\"\n"), 0o600))
 	var deadline time.Time
 	var hasDeadline bool
-	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(ctx context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+	server.workerPool.GoalReviewRunner = goalReviewTestRunner(func(ctx context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
 		deadline, hasDeadline = ctx.Deadline()
 		return nil, nil
 	})
@@ -213,13 +214,13 @@ func TestGoalGateCancelsAdmittedRequests(t *testing.T) {
 	for _, shutdown := range []bool{false, true} {
 		t.Run(fmt.Sprint(shutdown), func(t *testing.T) {
 			server, _, _ := newTestServer(t)
-			registerGoalReviewPi(t, server.configWatcher.Config())
+			jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 			repo := testutil.NewGitRepo(t)
-			goalArtifacts(t, repo.Path())
+			jobtest.GoalArtifacts(t, repo.Path())
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"),
 				[]byte("review_agent = \"pi\"\n"), 0o600))
 			started := make(chan struct{})
-			server.workerPool.goalReviewRunner = goalReviewTestRunner(func(ctx context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+			server.workerPool.GoalReviewRunner = goalReviewTestRunner(func(ctx context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
 				close(started)
 				<-ctx.Done()
 				return nil, ctx.Err()
@@ -298,12 +299,12 @@ func TestGoalGateStopsAdmission(t *testing.T) {
 
 func TestGoalGateCandidateIsInMemory(t *testing.T) {
 	server, db, _ := newTestServer(t)
-	registerGoalReviewPi(t, server.configWatcher.Config())
+	jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 	repo := testutil.NewGitRepo(t)
-	goalArtifacts(t, repo.Path())
+	jobtest.GoalArtifacts(t, repo.Path())
 	require.NoError(t, os.Remove(filepath.Join(repo.Path(), "docs/superpowers/plans/feature.md")))
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("review_agent = \"pi\"\n"), 0o600))
-	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+	server.workerPool.GoalReviewRunner = goalReviewTestRunner(func(_ context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
 		return nil, nil
 	})
 	server.workerPool.Start()
@@ -339,7 +340,7 @@ func TestGoalGateCandidateIsInMemory(t *testing.T) {
 func TestGoalGateRejectsAdmissionDuringShutdown(t *testing.T) {
 	server, _, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
-	goalArtifacts(t, repo.Path())
+	jobtest.GoalArtifacts(t, repo.Path())
 	server.goalGate.stop()
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost,
@@ -353,12 +354,12 @@ func TestGoalGateRejectsAdmissionDuringShutdown(t *testing.T) {
 
 func TestGoalGateWaitsForWorkerAndCancelsQueuedJob(t *testing.T) {
 	server, db, _ := newTestServer(t)
-	registerGoalReviewPi(t, server.configWatcher.Config())
+	jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 	repo := testutil.NewGitRepo(t)
-	goalArtifacts(t, repo.Path())
+	jobtest.GoalArtifacts(t, repo.Path())
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("review_agent = \"pi\"\n"), 0o600))
 	called := make(chan struct{}, 1)
-	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(context.Context, goalreview.Snapshot, prompt.SnapshotResult) ([]goalreview.Finding, error) {
+	server.workerPool.GoalReviewRunner = goalReviewTestRunner(func(context.Context, goalreview.Snapshot, prompt.SnapshotResult) ([]goalreview.Finding, error) {
 		called <- struct{}{}
 		return nil, nil
 	})
@@ -398,13 +399,13 @@ func TestGoalGateWaitsForWorkerAndCancelsQueuedJob(t *testing.T) {
 
 func TestGoalGatePreservesCandidateLargerThanOneMiB(t *testing.T) {
 	server, _, _ := newTestServer(t)
-	registerGoalReviewPi(t, server.configWatcher.Config())
+	jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 	repo := testutil.NewGitRepo(t)
-	goalArtifacts(t, repo.Path())
+	jobtest.GoalArtifacts(t, repo.Path())
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("review_agent = \"pi\"\n"), 0o600))
 	candidateBody := strings.Repeat("complete proposed requirement ", 40000) + "final requirement line"
 	var capturedBody string
-	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, snapshot goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+	server.workerPool.GoalReviewRunner = goalReviewTestRunner(func(_ context.Context, snapshot goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
 		for _, issue := range snapshot.Issues {
 			if issue.ShortID == "proposed" {
 				capturedBody = issue.Body

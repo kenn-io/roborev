@@ -13,7 +13,9 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -39,9 +41,9 @@ func TestSingleSurvivorDisplayPolicyHandoff(t *testing.T) {
 			} {
 				t.Run(fmt.Sprintf("%s/%s/%s", format, mode, policy.name), func(t *testing.T) {
 					assert := assert.New(t)
-					runUUID, members, synthJob := enqueuePanelRun(t, tc, "display-policy", []memberSpec{
-						{name: "first", agent: "test"},
-						{name: "second", agent: "test"},
+					runUUID, members, synthJob := enqueuePanelRun(t, tc, "display-policy", []jobtest.MemberSpec{
+						{Name: "first", Agent: "test"},
+						{Name: "second", Agent: "test"},
 					})
 					_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET min_severity = ? WHERE id = ?", policy.ci, synthJob.ID)
 					require.NoError(t, err)
@@ -55,21 +57,21 @@ func TestSingleSurvivorDisplayPolicyHandoff(t *testing.T) {
 					failMember(t, tc, members[0].ID)
 					synth := releaseAndClaimSynthesis(t, tc, runUUID)
 					if mode == "passthrough" {
-						tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
+						tc.Pool.ProcessSynthesisJob(t.Context(), jobtest.TestWorkerID, synth)
 						stored, err := tc.DB.GetReviewByJobID(synth.ID)
 						require.NoError(t, err)
 						assert.Contains(stored.Output, "Minor naming issue.", "storage retains the finding")
 						assert.Contains(stored.Output, "Missing cleanup.")
 						assert.Len(stored.StructuredOutput["findings"], 3)
 					} else {
-						failed, err := tc.DB.FailJob(synth.ID, testWorkerID, "Synthesis unavailable.")
+						failed, err := tc.DB.FailJob(synth.ID, jobtest.TestWorkerID, "Synthesis unavailable.")
 						require.NoError(t, err)
 						require.True(t, failed)
 					}
 					rows, err := tc.DB.GetPanelMemberReviews(runUUID)
 					require.NoError(t, err)
-					poller := &CIPoller{db: tc.DB, cfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
-					body, err := poller.panelCommentBody(&storage.CIPanel{
+					poller := &cipoll.CIPoller{Db: tc.DB, CfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
+					body, err := poller.PanelCommentBody(&storage.CIPanel{
 						PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project",
 					}, rows)
 					require.NoError(t, err)
@@ -87,8 +89,8 @@ func TestSingleSurvivorDisplayPolicyHandoff(t *testing.T) {
 					if mode == "fallback" && policy.name == "stricter override" {
 						cfg := config.DefaultConfig()
 						cfg.CI.CommentShowAll = true
-						poller.cfgGetter = daemontest.NewStaticConfig(cfg)
-						showAllBody, err := poller.panelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
+						poller.CfgGetter = daemontest.NewStaticConfig(cfg)
+						showAllBody, err := poller.PanelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
 						require.NoError(t, err)
 						assert.Contains(showAllBody, "Minor naming issue.")
 						assert.Contains(showAllBody, "Missing cleanup.")
@@ -125,10 +127,10 @@ func TestSuccessfulPanelSynthesisInheritsThreshold(t *testing.T) {
 			document := jsontext.Value(`{"schema_version":4,"summary":"Combined.","verdict":"fail","findings":[{"severity":"low","kind":"improvement","confidence":0.6,"problem":"Minor naming issue.","fix":"Rename it.","file":null,"start_line":null,"end_line":null,"sources":[1,2]}]}`)
 			// Storage holds the canonical encoding, which adds the derived location.
 			canonical := `{"schema_version":4,"summary":"Combined.","verdict":"fail","findings":[{"severity":"low","kind":"improvement","topic":null,"confidence":0.6,"problem":"Minor naming issue.","fix":"Rename it.","file":null,"start_line":null,"end_line":null,"location":null,"sources":[1,2]}]}`
-			a := &synthesisEntrypointTestAgent{name: "threshold-synthesis", result: string(document)}
+			a := &jobtest.SynthesisEntrypointTestAgent{NameValue: "threshold-synthesis", Result: string(document)}
 			agent.RegisterForTest(t, a)
-			runUUID, members, synthJob := enqueuePanelRun(t, tc, "threshold-synthesis", []memberSpec{{name: "first", agent: "test"}, {name: "second", agent: "test"}})
-			setSynthesisAgent(t, tc, runUUID, a.name)
+			runUUID, members, synthJob := enqueuePanelRun(t, tc, "threshold-synthesis", []jobtest.MemberSpec{{Name: "first", Agent: "test"}, {Name: "second", Agent: "test"}})
+			setSynthesisAgent(t, tc, runUUID, a.NameValue)
 			_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET min_severity=? WHERE id=?", policy.ci, synthJob.ID)
 			require.NoError(t, err)
 			for i, m := range members {
@@ -136,10 +138,10 @@ func TestSuccessfulPanelSynthesisInheritsThreshold(t *testing.T) {
 				require.NoError(t, tc.DB.CompleteJobResult(m.ID, "test", storage.ReviewCompletion{Output: "### Low\nMinor naming issue.", StructuredOutput: document, Verdict: storage.ParseVerdictAtSeverity("### Low\nMinor naming issue.", policy.members[i]), MinSeverity: policy.members[i]}))
 			}
 			synth := releaseAndClaimSynthesis(t, tc, runUUID)
-			tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
+			tc.Pool.ProcessSynthesisJob(t.Context(), jobtest.TestWorkerID, synth)
 			stored, err := tc.DB.GetReviewByJobID(synth.ID)
 			require.NoError(t, err)
-			assert.Contains(a.synthPrompt, "Minor naming issue.", "successful synthesis uses the full member review")
+			assert.Contains(a.SynthPrompt, "Minor naming issue.", "successful synthesis uses the full member review")
 			assert.Contains(stored.Output, "Minor naming issue.")
 			assert.Equal(policy.effective, stored.Job.MinSeverity)
 			assert.Equal(policy.verdict, stored.Verdict())
@@ -149,8 +151,8 @@ func TestSuccessfulPanelSynthesisInheritsThreshold(t *testing.T) {
 			assert.JSONEq(canonical, string(raw))
 			rows, err := tc.DB.GetPanelMemberReviews(runUUID)
 			require.NoError(t, err)
-			p := &CIPoller{db: tc.DB, cfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
-			body, err := p.panelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
+			p := &cipoll.CIPoller{Db: tc.DB, CfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
+			body, err := p.PanelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
 			require.NoError(t, err)
 			if policy.verdict == storage.VerdictFail {
 				assert.Contains(body, "Minor naming issue.")
@@ -191,9 +193,9 @@ func TestPanelDisplayPolicyAcrossOutcomes(t *testing.T) {
 				}}
 				raw, err := json.Marshal(doc)
 				require.NoError(t, err)
-				a := &synthesisEntrypointTestAgent{name: "policy-outcome", result: string(raw)}
+				a := &jobtest.SynthesisEntrypointTestAgent{NameValue: "policy-outcome", Result: string(raw)}
 				agent.RegisterForTest(t, a)
-				runUUID, members, synthJob := enqueuePanelRun(t, tc, "policy-outcome", []memberSpec{{name: "first", agent: "test"}, {name: "second", agent: "test"}})
+				runUUID, members, synthJob := enqueuePanelRun(t, tc, "policy-outcome", []jobtest.MemberSpec{{Name: "first", Agent: "test"}, {Name: "second", Agent: "test"}})
 				setSynthesisAgent(t, tc, runUUID, a.Name())
 				_, err = tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET min_severity=? WHERE id=?", policy.ci, synthJob.ID)
 				require.NoError(t, err)
@@ -211,21 +213,21 @@ func TestPanelDisplayPolicyAcrossOutcomes(t *testing.T) {
 				}
 				synth := releaseAndClaimSynthesis(t, tc, runUUID)
 				if outcome == "synthesis" {
-					tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
+					tc.Pool.ProcessSynthesisJob(t.Context(), jobtest.TestWorkerID, synth)
 					stored, err := tc.DB.GetReviewByJobID(synth.ID)
 					require.NoError(t, err)
 					require.NotNil(t, stored)
 					assert.Contains(stored.Output, "Low finding.")
-					assert.Contains(a.synthPrompt, "Low finding.")
+					assert.Contains(a.SynthPrompt, "Low finding.")
 				} else {
-					failed, err := tc.DB.FailJob(synth.ID, testWorkerID, "Synthesis unavailable.")
+					failed, err := tc.DB.FailJob(synth.ID, jobtest.TestWorkerID, "Synthesis unavailable.")
 					require.NoError(t, err)
 					require.True(t, failed)
 				}
 				rows, err := tc.DB.GetPanelMemberReviews(runUUID)
 				require.NoError(t, err)
-				p := &CIPoller{db: tc.DB, cfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
-				body, err := p.panelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
+				p := &cipoll.CIPoller{Db: tc.DB, CfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
+				body, err := p.PanelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
 				require.NoError(t, err)
 				assert.Equal(outcome == "fallback", strings.Contains(body, "Synthesis unavailable."))
 				for _, f := range doc.Findings {

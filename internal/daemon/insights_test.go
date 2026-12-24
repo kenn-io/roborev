@@ -501,7 +501,7 @@ func TestWorkerStripsInsightsScopeHeaderBeforeAgentCall(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
 
-	server.workerPool.processJob("worker-1", claimed)
+	server.workerPool.ProcessJob("worker-1", claimed)
 
 	assert.Contains(t, seenPrompt, "Actual insights prompt body")
 	assert.NotContains(t, seenPrompt, "roborev-insights-scope-v1:")

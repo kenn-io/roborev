@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/browser"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -388,11 +389,11 @@ func TestWebSettingsApplyToNextReview(t *testing.T) {
 	response := putLocalWebSettings(t, server, update)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: sha})
-	claimed, err := server.db.ClaimJob(testWorkerID)
+	claimed, err := server.db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	assert.Equal(t, "test", claimed.Agent)
-	server.workerPool.processJob(testWorkerID, claimed)
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 	stored, err := server.db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)

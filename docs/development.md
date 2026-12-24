@@ -123,7 +123,7 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 | `cmd/roborev/tui/tui.go` | Bubble Tea terminal UI entry point |
 | `internal/daemonapi/` | Finding and calling the daemon: runtime records, endpoints, HTTP client, request and response types |
 | `internal/daemon/server.go`, `routes.go` | HTTP API routes and handlers |
-| `internal/daemon/worker.go` | Worker pool, job processing, retry and failover |
+| `internal/daemon/workerpool/worker.go` | Worker pool, job processing, retry and failover |
 | `internal/storage/migrations.go` | Numbered SQLite schema migrations |
 | `internal/storage/postgres.go` | PostgreSQL mirror and schema versioning (`internal/storage/schemas/postgres_v*.sql`) |
 | `internal/agent/agent.go`, `spec.go` | Agent interface and registry (`agent.go`); built-in agent specs, aliases and fallback order (`spec.go`; alias names also live in `internal/agentname`) |
@@ -166,7 +166,7 @@ To add an agent:
     shares an output format: `internal/streamfmt/decoder.go`,
     `internal/streamfmt/decoder_legacy.go`, `internal/daemon/joblog/joblog.go`,
     `internal/daemon/joblog/normalize.go`,
-    `internal/daemon/review_invocations.go` and
+    `internal/daemon/workerpool/review_invocations.go` and
     `internal/tokens/schema_usage.go`.
 1. If the agent can run in GitHub Actions, add it to `allowedAgents` in
     `internal/ghaction/ghaction.go`, and to the `AgentInstallCmd` switch (and

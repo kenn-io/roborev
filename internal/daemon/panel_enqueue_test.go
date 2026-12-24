@@ -13,6 +13,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -211,7 +213,7 @@ trigger_paths = ["migrations/**"]
 	require.NoError(t, err)
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"default panel enqueue should preserve auto-design follow-up coverage")
-	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
+	assert.EqualValues(1, workerpool.DesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestEnqueuePanelDoesNotDuplicateAutoDesignWhenPanelHasDesignMember(t *testing.T) {
@@ -238,7 +240,7 @@ func TestEnqueuePanelDoesNotDuplicateAutoDesignWhenPanelHasDesignMember(t *testi
 	require.NoError(t, err)
 	assert.Equal(0, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"explicit design panel member should satisfy design coverage without an auto_design duplicate")
-	assert.EqualValues(0, autoDesignMetrics.Snapshot().TriggeredHeuristic)
+	assert.EqualValues(0, workerpool.DesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 // TestEnqueuePanelNonVotingDesignMemberKeepsAutoDesign verifies a non-voting
@@ -704,7 +706,7 @@ func TestEnqueuePanelOmittedMemberAgentAutoDetectDoesNotInheritRequestedModel(t 
 
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "panel-auto-detected"})
 
-	pathWithOnlyGit(t)
+	jobtest.PathWithOnlyGit(t)
 
 	const panelWithOmittedAgent = `
 agent = "acp.unavailable-default"
@@ -821,7 +823,7 @@ Start each problem with "Label: just fix" or "Label: needs the user".
 	synth, err := db.GetSynthesisJob(resp.PanelRunUUID)
 	require.NoError(t, err)
 	require.NotNil(t, synth)
-	instructions, err := synthesisInstructions(synth)
+	instructions, err := workerpool.SynthesisInstructions(synth)
 	require.NoError(t, err)
 	assert.Equal(t,
 		"Verify each finding against the code.\nStart each problem with \"Label: just fix\" or \"Label: needs the user\".",
@@ -1008,7 +1010,7 @@ trigger_paths = ["migrations/**"]
 	require.NoError(t, err)
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"hook-only auto-design should see the post_commit source from HTTP enqueue")
-	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
+	assert.EqualValues(1, workerpool.DesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 // TestEnqueuePanelNonVotingMemberGetsBanner verifies a non_voting subagent is

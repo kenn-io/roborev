@@ -16,8 +16,12 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -446,9 +450,9 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 		PanelRole: storage.PanelRoleSynthesis, PanelName: "panel",
 		JobType: storage.JobTypeSynthesis, CheckLogLabel: "experiment/run",
 	}
-	plan, err := experimentPlanForPanel(srcMembers, srcSynth)
+	plan, err := cipoll.ExperimentPlanForPanel(srcMembers, srcSynth)
 	require.NoError(t, err)
-	assignment, err := storageAssignmentForExperiment(&config.ExperimentAssignment{
+	assignment, err := cipoll.StorageAssignmentForExperiment(&config.ExperimentAssignment{
 		ID: "panel-v1", DefinitionHash: "definition-hash",
 		DefinitionJSON: `{"ratio":1}`, Arm: config.ExperimentArmExperimental,
 		SubjectHash: subjectHash,
@@ -546,7 +550,7 @@ func TestRerunCIPanelPreservesExactCheckoutSource(t *testing.T) {
 	require.Len(t, newMembers, 1)
 
 	assert.Equal(storage.JobSourceCI, newMembers[0].Source, "rerun CI members should retain exact-checkout metadata")
-	requiresExact, err := server.workerPool.jobRequiresCIExactCheckout(&newMembers[0])
+	requiresExact, err := server.workerPool.JobRequiresCIExactCheckout(&newMembers[0])
 	require.NoError(t, err)
 	assert.True(requiresExact, "rerun CI members should still use exact checkouts")
 
@@ -641,7 +645,7 @@ func TestRerunCIPanelPreservesSynthesisACPSnapshot(t *testing.T) {
 	require.NoError(t, os.WriteFile(liveCommand, script, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".roborev.toml"),
 		fmt.Appendf(nil, "[acp.goose]\ncommand = %q\n", liveCommand), 0o644))
-	snapshot, err := json.Marshal(ciACPExecutionConfig{ACP: config.ACPAgentConfigs{
+	snapshot, err := json.Marshal(reviewplan.CiACPExecutionConfig{ACP: config.ACPAgentConfigs{
 		"goose": {Command: frozenCommand},
 	}})
 	require.NoError(t, err)
@@ -666,8 +670,8 @@ func TestRerunCIPanelPreservesSynthesisACPSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, string(snapshot), newSynth.PanelMemberConfigJSON)
 
-	pool := NewWorkerPool(db, daemontest.NewStaticConfig(config.DefaultConfig()), 1, events.NewBroadcaster(), nil, nil)
-	configured, agentName, err := pool.configureSynthesisAgentContext(t.Context(), testWorkerID, newSynth)
+	pool := workerpool.NewWorkerPool(db, daemontest.NewStaticConfig(config.DefaultConfig()), 1, events.NewBroadcaster(), nil, nil)
+	configured, agentName, err := pool.ConfigureSynthesisAgentContext(t.Context(), jobtest.TestWorkerID, newSynth)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.goose", agentName)
 	configuredACP, ok := configured.(*agent.ACPAgent)

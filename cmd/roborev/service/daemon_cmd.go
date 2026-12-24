@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/searchdoc"
@@ -495,7 +496,7 @@ func daemonRunCmd() *cobra.Command {
 				}
 			}
 
-			ciPoller := daemon.NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+			ciPoller := cipoll.NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
 			server.SetCIPoller(ciPoller)
 			if cfg.CI.Enabled {
 				if err := ciPoller.Start(); err != nil {

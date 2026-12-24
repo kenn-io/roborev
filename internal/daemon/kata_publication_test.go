@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/browser"
 	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katafake"
@@ -89,7 +90,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("app.go", "package app\n", "initial")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event:    "review.completed",
@@ -250,7 +251,7 @@ func TestKataPublicationDeadlineAndDeletedIssueGuards(t *testing.T) {
 	fake.Token = "synthetic-kata-credential"
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("a.go", "package a\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
 	}}
@@ -336,7 +337,7 @@ func TestKataSummaryPolicyWithholdsFindingsAndErrorDiagnostic(t *testing.T) {
 	fake.Token = "synthetic-kata-credential"
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("secret.go", "package s\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.*", Type: "kata", Findings: config.KataFindingsSummary,
@@ -419,7 +420,7 @@ func TestKataTruncatedExplicitIssueAndResumeAuthorMismatch(t *testing.T) {
 	// principal fails explicitly with 409 Conflict instead of silently looping partial.
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("m.go", "package m\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
 	}}
@@ -452,7 +453,7 @@ func TestKataConflictingHooksAndClosedIssueReceiptReplay(t *testing.T) {
 	fake.Token = "synthetic-kata-credential"
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("a.go", "package a\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 
 	findings := []structuredreview.Finding{
 		{Severity: "high", Kind: structuredreview.KindDefect, Confidence: 0.9, Location: "a.go:1", File: "a.go", StartLine: 1, EndLine: 1, Problem: "Bug", Fix: "Fix"},
@@ -517,7 +518,7 @@ func TestKataCrossMachinePolicyMismatchDoesNotPoisonLocalState(t *testing.T) {
 	fake.Token = "synthetic-kata-credential"
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("p.go", "package p\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 
 	// Machine 1 publishes a summary issue.
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
@@ -587,7 +588,7 @@ func TestKataCommentRefuteReasonEndToEnd(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("app.go", "package app\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
 	}}
