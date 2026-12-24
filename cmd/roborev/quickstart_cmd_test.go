@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,7 +15,6 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/githook"
-	"go.kenn.io/roborev/internal/skills"
 )
 
 func TestCheckConfiguredAgentRequiresNonEmptyGlobalDefault(t *testing.T) {
@@ -168,24 +166,6 @@ func TestCheckSkillsAcceptsAgentFixAndRefine(t *testing.T) {
 			assert.Contains(t, check.Details, tc.wantDetails)
 		})
 	}
-}
-
-func TestAgentsWithRequiredQuickstartSkills_UnknownAgentNoBlankLabel(t *testing.T) {
-	// Unknown agent enum still produces a non-empty label (never "for ").
-	statuses := []skills.AgentStatus{
-		{
-			Agent:     skills.Agent("future-agent"),
-			Available: true,
-			Skills: map[string]skills.SkillState{
-				"roborev-fix":    skills.SkillCurrent,
-				"roborev-refine": skills.SkillCurrent,
-			},
-		},
-	}
-	got := agentsWithRequiredQuickstartSkills(statuses)
-	require.Len(t, got, 1)
-	assert.Equal(t, "future-agent", got[0])
-	assert.NotContains(t, strings.Join(got, " and "), "  ")
 }
 
 func TestQuickstartCheckIDsStableNine(t *testing.T) {

@@ -239,27 +239,8 @@ func checkConfiguredAgent(repoRoot string, inGitRepo bool, agent string) quickst
 		c.Status = statusUnknown
 		return c
 	}
-	explicit := false
 	global, _ := loadClientConfig()
-	global = global.ForRepo(repoRoot)
-	if repoCfg, err := config.LoadRepoConfig(repoRoot); err == nil {
-		reasoning := ""
-		if resolved, resolveErr := config.ResolveReviewReasoningFromConfig("", repoCfg, global); resolveErr == nil {
-			reasoning = resolved
-		}
-		if repoCfg != nil && strings.TrimSpace(repoCfg.Agent) != "" {
-			explicit = true
-		}
-		if config.HasWorkflowAgentOverrideFromConfig(repoCfg, global, "review", reasoning) {
-			explicit = true
-		}
-	}
-	if raw, err := config.LoadRawGlobal(); err == nil {
-		if v, ok := raw["default_agent"].(string); ok && strings.TrimSpace(v) != "" {
-			explicit = true
-		}
-	}
-	if explicit {
+	if config.HasExplicitReviewAgent(repoRoot, global) {
 		c.Status = statusOK
 		c.Details = fmt.Sprintf("review agent: %s", agent)
 		return c
@@ -291,7 +272,7 @@ func checkAgentHook(id, path, agent, fix string) quickstartCheck {
 
 func checkSkills() quickstartCheck {
 	c := quickstartCheck{ID: "skills_installed"}
-	installedFor := agentsWithRequiredQuickstartSkills(skills.Status())
+	installedFor := skills.AgentsWithFixAndRefine(skills.Status())
 	if len(installedFor) > 0 {
 		c.Status = statusOK
 		c.Details = "roborev fix/refine skills installed for " + strings.Join(installedFor, " and ")
@@ -301,40 +282,4 @@ func checkSkills() quickstartCheck {
 	c.Details = "roborev fix/refine skills not installed"
 	c.FixCommand = "roborev skills install"
 	return c
-}
-
-func agentsWithRequiredQuickstartSkills(statuses []skills.AgentStatus) []string {
-	required := []string{"roborev-fix", "roborev-refine"}
-	labels := map[skills.Agent]string{
-		skills.AgentClaude: "Claude Code",
-		skills.AgentCodex:  "Codex",
-		skills.AgentDroid:  "Factory Droid",
-		skills.AgentGrok:   "Grok Build",
-		skills.AgentPi:     "Pi",
-		skills.AgentZcode:  "ZCode",
-	}
-	var installedFor []string
-	for _, status := range statuses {
-		if !status.Available {
-			continue
-		}
-		complete := true
-		for _, name := range required {
-			if status.Skills[name] == skills.SkillMissing {
-				complete = false
-				break
-			}
-		}
-		if !complete {
-			continue
-		}
-		label := labels[status.Agent]
-		if label == "" {
-			label = string(status.Agent)
-		}
-		if label != "" {
-			installedFor = append(installedFor, label)
-		}
-	}
-	return installedFor
 }

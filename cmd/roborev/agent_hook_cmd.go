@@ -353,15 +353,6 @@ func runAgentHook(
 	stdin io.Reader,
 	stdout, stderr io.Writer,
 ) error {
-	return runHook(agent, opts, stdin, stdout, stderr)
-}
-
-func runHook(
-	agent kitagenthook.Agent,
-	opts agenthook.Options,
-	stdin io.Reader,
-	stdout, stderr io.Writer,
-) error {
 	var handler kitagenthook.Handler = newRoborevAgentHookHandler(agent, opts, stderr)
 	if insideRoborevAgent() {
 		handler = kitagenthook.NoopHandler{}
