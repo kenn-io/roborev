@@ -291,6 +291,7 @@ func TestDetectStateAutomaticReviews(t *testing.T) {
 			got := quickstartCheckByID(t, detectState(t.Context(), repo, true), "post_commit_hook")
 			if tc.reason == "" {
 				assert.Equal(t, statusOK, got.Status)
+				assert.Equal(t, "post-commit hook installed", got.Details)
 			} else {
 				assert.Equal(t, checkStatus("disabled"), got.Status)
 				assert.Contains(t, got.Details, tc.reason)

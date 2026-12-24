@@ -186,6 +186,9 @@ func agentHookInstallCmd() *cobra.Command {
 		Args:                  cobra.NoArgs,
 		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("binary") && strings.TrimSpace(hookBinary) == "" {
+				return fmt.Errorf("--binary needs a program name or path")
+			}
 			if hookBinary != "" && opts.Command != "" {
 				return fmt.Errorf("--binary and --command cannot be used together")
 			}

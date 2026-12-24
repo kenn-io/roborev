@@ -96,14 +96,19 @@ func TestAgentHookInstallChangesBinary(t *testing.T) {
 				require.NoError(t, err)
 				return string(body)
 			}
-			a, b := filepath.Join(t.TempDir(), "first-roborev"), filepath.Join(t.TempDir(), "second-roborev")
-			for _, binary := range []string{a, b} {
-				require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\n"), 0755))
-			}
+			a, err := exec.LookPath(filepath.Join(writeFakeAgentBinary(t, "first-roborev"), "first-roborev"))
+			require.NoError(t, err)
+			b, err := exec.LookPath(filepath.Join(writeFakeAgentBinary(t, "second-roborev"), "second-roborev"))
+			require.NoError(t, err)
 			assert.Contains(t, install("--binary", a), "first-roborev")
 			second := install("--binary", b)
 			assert.Contains(t, second, "second-roborev")
 			assert.NotContains(t, second, "first-roborev")
+			cmd := agentHookCmd()
+			cmd.SetErr(io.Discard)
+			cmd.SetOut(io.Discard)
+			cmd.SetArgs([]string{"install", "--agent", agent, "--config", path, "--binary", " "})
+			require.ErrorContains(t, cmd.Execute(), "--binary needs a program name or path")
 			assert.Equal(t, second, install())
 		})
 	}

@@ -170,7 +170,7 @@ func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) q
 		return c
 	}
 	c.Status = statusOK
-	c.Details = "every commit is auto-reviewed"
+	c.Details = "post-commit hook installed"
 	return c
 }
 
