@@ -3257,12 +3257,6 @@ func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob,
 		target = config.FallbackTarget{Agent: backup, Model: wp.resolveBackupModel(job)}
 		primary := s.Progress.Primary
 		primary.Agent = agent.CanonicalName(primary.Agent)
-		// Legacy cross-agent panel backups inherit the provider. Record
-		// the switch so a failure ends the run and a rerun restores the primary.
-		if !explicit && job.PanelRole != "" {
-			explicit = true
-			target.Provider = current.Provider
-		}
 		if len(s.Fallbacks) == 0 && target.Agent == current.Agent && target.Model == current.Model {
 			return false
 		}

@@ -97,6 +97,11 @@ func TestUnavailablePanelPrimaryKeepsFallbackOrder(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "codex", got)
 			assert.Equal(t, "primary", model)
+			if backup == got {
+				assert.Empty(t, last)
+				assert.Empty(t, lastModel)
+				continue
+			}
 			assert.Equal(t, backup, last)
 			assert.Equal(t, "last", lastModel)
 		}
@@ -178,8 +183,6 @@ func TestSynthesisBackupRunsOnceWithProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "p1", backup.Provider)
 	require.False(t, tc.Pool.tryFailoverLocked(testWorkerID, backup, backup.Agent))
-	rerun := panelRerunSynthesisOpts(backup, uuid.New(), "", nil, "")
-	assert.Equal(t, "pi", rerun.Agent)
 }
 
 func TestPanelMissingPrimaryCLI(t *testing.T) {
@@ -194,25 +197,6 @@ func TestPanelMissingPrimaryCLI(t *testing.T) {
 	next, err := tc.DB.GetJobByID(job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "test", next.Agent)
-}
-
-func TestPanelMemberRerunAfterWorkflowBackup(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	tc.Pool.cfgGetter.Config().ReviewBackupAgent = "test"
-	_, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
-		RepoID: tc.Repo.ID, GitRef: "abc1234", PanelRole: storage.PanelRoleMember,
-		Agent: "codex", Model: "primary", PanelMemberConfigJSON: `{"agent":"codex"}`,
-	})
-	require.NoError(t, err)
-	primary, err := tc.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.True(t, tc.Pool.tryFailoverLocked(testWorkerID, primary, primary.Agent))
-	backup, err := tc.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.Equal(t, "test", backup.Agent)
-	rerun := panelRerunMemberOpts(*backup, uuid.New(), "", nil, "")
-	assert.Equal(t, "codex", rerun.Agent)
-	assert.Equal(t, "primary", rerun.Model)
 }
 
 func TestWorkflowBackupWithoutFallbacksUsesReviewModel(t *testing.T) {
