@@ -304,6 +304,38 @@ func TestRepoDeleteFromLinkedSubdirectory(t *testing.T) {
 	require.ErrorContains(t, cmd.Execute(), "pass the full path to select one: "+linked+" or "+repo.Dir)
 }
 
+func TestRepoDeleteRedirectedBarePath(t *testing.T) {
+	root, err := filepath.EvalSymlinks(cli.NewTestGitRepo(t).Dir)
+	require.NoError(t, err)
+	t.Chdir(t.TempDir())
+	old, err := filepath.Abs("old")
+	require.NoError(t, err)
+	if err := os.Symlink(root, old); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	cli.NewMockDaemon(t, cli.MockRefineHooks{Routes: map[string]http.HandlerFunc{
+		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Query().Get("identifier") {
+			case old:
+				fmt.Fprintf(w, `{"repo":{"id":1,"name":"retired","root_path":%q}}`, old)
+			case root:
+				fmt.Fprintf(w, `{"repo":{"id":2,"name":"current","root_path":%q}}`, root)
+			default:
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"status":404,"detail":"repository not found"}`)
+			}
+		},
+		"/api/repos/delete": func(w http.ResponseWriter, r *http.Request) {
+			t.Error("unexpected repository deletion")
+			w.WriteHeader(http.StatusBadRequest)
+		},
+	}})
+	command := cli.RepoCmd()
+	command.SetArgs([]string{"delete", "old", "--cascade", "--yes"})
+	require.ErrorContains(t, command.Execute(), "is stored as repository \"retired\", but Git now resolves it to repository \"current\"")
+}
+
 func TestRepoNestedStoredPathInLinkedWorktree(t *testing.T) {
 	repo, linked := cli.SetupWorktree(t)
 	linked, err := filepath.EvalSymlinks(linked)

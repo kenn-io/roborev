@@ -97,9 +97,7 @@ func LookupBare(ctx context.Context, api *roborevclient.Client, arg, pathCandida
 		return nil, nameErr
 	}
 
-	byPath, pathErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
-		Query: &generated.GetRepoQuery{Identifier: pathCandidate, ByPath: new(true)},
-	})
+	byPath, pathErr := Identifier{Arg: arg, Root: pathCandidate}.Get(ctx, api)
 	if pathErr != nil && !NotFound(pathErr) {
 		return nil, pathErr
 	}
