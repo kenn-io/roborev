@@ -697,8 +697,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				} else {
 					// Check the exact range after pending jobs so we also catch
 					// a review that finished between the two lookups.
-					var latest *storage.ReviewJob
-					review, latest, err = lookupRefineReview(ctx, client, repoPath, rangeRef)
+					latest, err := client.FindJobForCommit(ctx, repoPath, rangeRef)
 					if err == nil && latest != nil && latest.Status == storage.JobStatusDone {
 						review, err = client.GetReviewByJobID(ctx, latest.ID)
 					}
@@ -1598,33 +1597,15 @@ func findPendingJobForBranch(ctx context.Context, client daemon.Client, repoPath
 	return nil, nil
 }
 
-// A newer CI job can mask a local review even when the SHA lookup returns
-// nothing: the daemon selects the newest job before looking for its result.
-func lookupRefineReview(ctx context.Context, client daemon.Client, repoPath, gitRef string) (*storage.Review, *storage.ReviewJob, error) {
-	review, err := client.GetReviewBySHA(ctx, repoPath, gitRef)
-	if err != nil {
-		return nil, nil, err
-	}
-	if review != nil && (review.Job == nil || daemon.IsRefineReview(*review.Job)) {
-		return review, nil, nil
-	}
-
-	job, err := client.FindJobForCommit(ctx, repoPath, gitRef)
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, job, nil
-}
-
 // resolvePendingReviewRef recovers a review before another branch review can
-// replace the pending fix's stall chain. The SHA lookup catches completed
-// results; the job lookup covers queued, running, and completed reviews.
+// replace the pending fix's stall chain.
 func resolvePendingReviewRef(ctx context.Context, client daemon.Client, repoPath, gitRef string) (*storage.Review, *storage.ReviewJob, error) {
-	review, job, err := lookupRefineReview(ctx, client, repoPath, gitRef)
+	job, err := client.FindJobForCommit(ctx, repoPath, gitRef)
 	if err != nil || job == nil {
-		return review, nil, err
+		return nil, nil, err
 	}
 
+	var review *storage.Review
 	switch job.Status {
 	case storage.JobStatusQueued, storage.JobStatusRunning, storage.JobStatusDone:
 		// The review may not be stored yet even when the job is done.

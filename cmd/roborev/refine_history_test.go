@@ -41,7 +41,6 @@ type refineHistoryDaemon struct {
 	pendingFixReviewRef               string
 	pendingFixReviewJobID             int64
 	pendingFixJobType                 string
-	pendingFixReviewMissed            bool
 	jobReviewFetches                  map[int64]int
 	rangeBase                         string
 	branchName                        string
@@ -140,13 +139,12 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 				writeJobs(w, openRefineJobs(d.reviews, func(id, _ int64) storage.ReviewJob { return jobs[id] }))
 				return
 			}
-			if d.completePendingFixReviewOnLookup && d.pendingFixReviewMissed && d.pendingFixReviewJobID > 0 && ref == d.pendingFixReviewRef && status == "" {
+			if d.completePendingFixReviewOnLookup && d.pendingFixReviewJobID > 0 && ref == d.pendingFixReviewRef && status == "" {
 				job := jobs[d.pendingFixReviewJobID]
 				job.Status = storage.JobStatusDone
 				jobs[job.ID] = job
 				d.completePendingFixReviewOnLookup = false
 				d.completedPendingFixReviewOnLookup = true
-				d.pendingFixReviewMissed = false
 				writeJobs(w, []storage.ReviewJob{job})
 				return
 			}
@@ -207,9 +205,6 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 			}
 			if id == 0 {
 				sha := r.URL.Query().Get("sha")
-				if sha == d.pendingFixReviewRef && sha != "" && d.pendingFixReviewJobID > 0 && jobs[d.pendingFixReviewJobID].Status != storage.JobStatusDone {
-					d.pendingFixReviewMissed = true
-				}
 				if hiddenID := hidden[sha]; hiddenID > 0 {
 					if jobs[hiddenID].Status == storage.JobStatusDone && jobs[hiddenID].GitRef == sha {
 						id = hiddenID

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -378,21 +379,9 @@ func IsRefineReview(job storage.ReviewJob) bool {
 	return job.IsReadableReview() && !job.IsGoalReviewJob() && !job.IsCIReview()
 }
 
-func firstMatchingJob(jobs []storage.ReviewJob, match func(storage.ReviewJob) bool) *storage.ReviewJob {
-	for i := range jobs {
-		if match(jobs[i]) {
-			return &jobs[i]
-		}
-	}
-	return nil
-}
-
 func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error) {
-	return FindJobForCommitMatching(ctx, c.apiClient(), c.reviewRoot(ctx, repoPath), sha, IsRefineReview)
-}
-
-// FindJobForCommitMatching returns the newest matching job for a ref in the specified repository.
-func FindJobForCommitMatching(ctx context.Context, api *roborevclient.Client, normalizedRepo, sha string, match func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
+	api := c.apiClient()
+	normalizedRepo := c.reviewRoot(ctx, repoPath)
 	// Also resolve symlinks and make absolute
 	if resolved, err := pathresolve.EvalSymlinks(normalizedRepo); err == nil {
 		normalizedRepo = resolved
@@ -426,8 +415,8 @@ func FindJobForCommitMatching(ctx context.Context, api *roborevclient.Client, no
 		return nil, fmt.Errorf("query for %s: decode error: %w", sha, err)
 	}
 
-	if job := firstMatchingJob(result.Jobs, match); job != nil {
-		return job, nil
+	if i := slices.IndexFunc(result.Jobs, IsRefineReview); i >= 0 {
+		return &result.Jobs[i], nil
 	}
 
 	// Fallback: if repo filter yielded no matching jobs, try git_ref only.
@@ -461,7 +450,7 @@ func FindJobForCommitMatching(ctx context.Context, api *roborevclient.Client, no
 		if resolved, err := pathresolve.EvalSymlinks(jobRepo); err == nil {
 			jobRepo = resolved
 		}
-		if jobRepo == normalizedRepo && match(*job) {
+		if jobRepo == normalizedRepo && IsRefineReview(*job) {
 			return job, nil
 		}
 	}
@@ -509,8 +498,8 @@ func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef 
 		}
 		resp.Body.Close()
 
-		if job := firstMatchingJob(result.Jobs, IsRefineReview); job != nil {
-			return job, nil
+		if i := slices.IndexFunc(result.Jobs, IsRefineReview); i >= 0 {
+			return &result.Jobs[i], nil
 		}
 	}
 

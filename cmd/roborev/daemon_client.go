@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -160,7 +162,75 @@ func findJobForCommit(ctx context.Context, repoPath, sha string) (*storage.Revie
 // the specified repo that satisfies match.
 func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
 	ep := getDaemonEndpoint()
-	return daemon.FindJobForCommitMatching(ctx, newDaemonAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second)), repoPath, sha, match)
+	addr := ep.BaseURL()
+	client := ep.HTTPClient(5 * time.Second)
+
+	// Normalize repo path to handle symlinks/relative paths consistently
+	normalizedRepo := repoPath
+	if resolved, err := pathresolve.EvalSymlinks(repoPath); err == nil {
+		normalizedRepo = resolved
+	}
+	if abs, err := filepath.Abs(normalizedRepo); err == nil {
+		normalizedRepo = abs
+	}
+
+	// Query by git_ref and repo to avoid matching jobs from different repos.
+	// Fetch every match: newer fix and task jobs can share the ref.
+	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
+		OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
+		GitRef:        &sha,
+		Repo:          []string{normalizedRepo},
+		SharedHistory: new(true),
+		Limit:         new(int64(0)),
+	}})
+	if err != nil {
+		return nil, err
+	}
+	result, err := decodeDaemonResponse[jobsResponse](resp, "query for "+sha)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range result.Jobs {
+		if match(result.Jobs[i]) {
+			return &result.Jobs[i], nil
+		}
+	}
+
+	// Fallback: if repo filter yielded no results, try git_ref only
+	// This handles cases where daemon stores paths differently
+	// Fetch jobs and filter client-side to avoid cross-repo mismatch
+	// Use high limit since we're filtering client-side; in practice same SHA
+	// across many repos is rare
+	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
+	if err != nil {
+		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
+	}
+	fallbackResult, err := decodeDaemonResponse[jobsResponse](fallbackResp, "fallback query for "+sha)
+	if err != nil {
+		return nil, err
+	}
+
+	// Filter client-side: find a job whose repo path matches when normalized
+	for i := range fallbackResult.Jobs {
+		job := &fallbackResult.Jobs[i]
+		if !match(*job) {
+			continue
+		}
+		jobRepo := job.RepoPath
+		// Skip empty or relative paths to avoid false matches from cwd resolution
+		if jobRepo == "" || !filepath.IsAbs(jobRepo) {
+			continue
+		}
+		if resolved, err := pathresolve.EvalSymlinks(jobRepo); err == nil {
+			jobRepo = resolved
+		}
+		if jobRepo == normalizedRepo {
+			return job, nil
+		}
+	}
+
+	return nil, nil
 }
 
 // reviewsCommit reports whether a job reviews the commit named by its git_ref.

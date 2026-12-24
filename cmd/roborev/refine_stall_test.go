@@ -281,7 +281,7 @@ func TestRefineStallLoop(t *testing.T) {
 				a.Positive(d.jobReviewFetches[d.pendingFixReviewJobID], "the pending fix review must be recovered by job ID")
 			}
 			if tc.pendingFixMode == "race" {
-				a.True(d.completedPendingFixReviewOnLookup, "the review must complete between the SHA and job lookups")
+				a.True(d.completedPendingFixReviewOnLookup, "the review must complete between the initial and recovery job lookups")
 			}
 			a.Equal(tc.wantSignals, strings.Count(output, "Refine advisory:"))
 			var advisories []storage.Response
