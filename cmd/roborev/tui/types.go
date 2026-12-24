@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/streamfmt"
 )
 
@@ -192,7 +193,7 @@ type (
 		hasMore bool
 		append  bool             // true to append to existing jobs, false to replace
 		seq     int              // fetch sequence number — stale responses (seq < model.fetchSeq) are discarded
-		stats   storage.JobStats // aggregate counts from server
+		stats   listing.JobStats // aggregate counts from server
 	}
 )
 

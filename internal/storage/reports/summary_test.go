@@ -9,11 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestGetSummary_Empty(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	s, err := GetSummary(db, SummaryOptions{
 		Since: time.Now().Add(-7 * 24 * time.Hour),
@@ -28,20 +30,20 @@ func TestGetSummary_Empty(t *testing.T) {
 
 func TestGetSummary_OverviewAndVerdicts(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
+	repo := storagetest.CreateRepo(t, db, "/tmp/test-repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "abc123")
 
 	// 2 pass, 1 fail, 1 still queued
 	for _, output := range []string{"No issues found.", "No issues found.", "- High — Security issue"} {
-		j := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-		claimJob(t, db, "w1")
-		require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", output))
+		j := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
+		storagetest.ClaimJob(t, db, "w1")
+		require.NoError(t, testutil.CompleteReviewFixture(db, j.ID, "codex", "p", output))
 	}
-	_ = enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	skipped := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	setJobStatus(t, db, skipped.ID, storage.JobStatusSkipped)
+	_ = storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	skipped := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	storagetest.SetJobStatus(t, db, skipped.ID, storage.JobStatusSkipped)
 
 	s, err := GetSummary(db, SummaryOptions{
 		Since: time.Now().Add(-1 * time.Hour),
@@ -62,16 +64,16 @@ func TestGetSummary_OverviewAndVerdicts(t *testing.T) {
 
 func TestGetSummary_ResolutionRate(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
+	repo := storagetest.CreateRepo(t, db, "/tmp/test-repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "abc123")
 
 	// 3 failing reviews, close 2 of them (addressed)
 	for i := range 3 {
-		j := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-		claimJob(t, db, "w1")
-		require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", "- High — Bug"))
+		j := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
+		storagetest.ClaimJob(t, db, "w1")
+		require.NoError(t, testutil.CompleteReviewFixture(db, j.ID, "codex", "p", "- High — Bug"))
 		if i < 2 {
 			require.NoError(t, db.MarkReviewClosedByJobID(j.ID, true))
 		}
@@ -89,18 +91,18 @@ func TestGetSummary_ResolutionRate(t *testing.T) {
 
 func TestGetSummary_AgentBreakdown(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
+	repo := storagetest.CreateRepo(t, db, "/tmp/test-repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "abc123")
 
 	for _, agent := range []string{"codex", "codex", "claude-code"} {
 		j, err := db.EnqueueJob(storage.EnqueueOpts{
 			RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: agent,
 		})
 		require.NoError(t, err)
-		claimJob(t, db, "w1")
-		require.NoError(t, completeReviewFixture(db, j.ID, agent, "p", "No issues found."))
+		storagetest.ClaimJob(t, db, "w1")
+		require.NoError(t, testutil.CompleteReviewFixture(db, j.ID, agent, "p", "No issues found."))
 	}
 
 	s, err := GetSummary(db, SummaryOptions{
@@ -117,12 +119,12 @@ func TestGetSummary_AgentBreakdown(t *testing.T) {
 
 func TestGetSummary_JobTypes(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
+	repo := storagetest.CreateRepo(t, db, "/tmp/test-repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "abc123")
 
-	enqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
 
 	_, err := db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: repo.ID, GitRef: "analyze", Agent: "codex",
@@ -146,10 +148,10 @@ func TestGetSummary_JobTypes(t *testing.T) {
 
 func TestGetSummary_Failures(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
+	repo := storagetest.CreateRepo(t, db, "/tmp/test-repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "abc123")
 
 	errors := []string{
 		"quota exceeded: rate limit hit",
@@ -157,8 +159,8 @@ func TestGetSummary_Failures(t *testing.T) {
 		"exit status 1",
 	}
 	for _, errMsg := range errors {
-		j := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-		claimJob(t, db, "w1")
+		j := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
+		storagetest.ClaimJob(t, db, "w1")
 		_, err := db.FailJob(j.ID, "w1", errMsg)
 		require.NoError(t, err)
 	}
@@ -176,16 +178,16 @@ func TestGetSummary_Failures(t *testing.T) {
 
 func TestGetSummary_RepoFilter(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo1 := createRepo(t, db, "/tmp/repo1")
-	repo2 := createRepo(t, db, "/tmp/repo2")
-	c1 := createCommit(t, db, repo1.ID, "aaa111")
-	c2 := createCommit(t, db, repo2.ID, "bbb222")
+	repo1 := storagetest.CreateRepo(t, db, "/tmp/repo1")
+	repo2 := storagetest.CreateRepo(t, db, "/tmp/repo2")
+	c1 := storagetest.CreateCommit(t, db, repo1.ID, "aaa111")
+	c2 := storagetest.CreateCommit(t, db, repo2.ID, "bbb222")
 
-	enqueueJob(t, db, repo1.ID, c1.ID, "aaa111")
-	enqueueJob(t, db, repo1.ID, c1.ID, "aaa111")
-	enqueueJob(t, db, repo2.ID, c2.ID, "bbb222")
+	storagetest.EnqueueJob(t, db, repo1.ID, c1.ID, "aaa111")
+	storagetest.EnqueueJob(t, db, repo1.ID, c1.ID, "aaa111")
+	storagetest.EnqueueJob(t, db, repo2.ID, c2.ID, "bbb222")
 
 	// All repos
 	s, err := GetSummary(db, SummaryOptions{
@@ -205,11 +207,11 @@ func TestGetSummary_RepoFilter(t *testing.T) {
 
 func TestGetSummary_RepoFilterNormalizesWindowsSeparators(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, `C:\Users\dev\Projects\repo`)
-	commit := createCommit(t, db, repo.ID, "aaa111")
-	enqueueJob(t, db, repo.ID, commit.ID, "aaa111")
+	repo := storagetest.CreateRepo(t, db, `C:\Users\dev\Projects\repo`)
+	commit := storagetest.CreateCommit(t, db, repo.ID, "aaa111")
+	storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "aaa111")
 
 	s, err := GetSummary(db, SummaryOptions{
 		RepoPath: `C:\Users\dev\Projects\repo`,
@@ -222,10 +224,10 @@ func TestGetSummary_RepoFilterNormalizesWindowsSeparators(t *testing.T) {
 
 func TestGetSummary_BranchFilter(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
+	repo := storagetest.CreateRepo(t, db, "/tmp/test-repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "abc123")
 
 	for _, branch := range []string{"main", "main", "feature"} {
 		_, err := db.EnqueueJob(storage.EnqueueOpts{
@@ -245,12 +247,12 @@ func TestGetSummary_BranchFilter(t *testing.T) {
 
 func TestGetSummary_SinceFilter(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
+	repo := storagetest.CreateRepo(t, db, "/tmp/test-repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "abc123")
 
-	enqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
 
 	// Since in the future — nothing
 	s, err := GetSummary(db, SummaryOptions{
@@ -269,22 +271,22 @@ func TestGetSummary_SinceFilter(t *testing.T) {
 
 func TestGetSummary_MixedTimestampBoundary(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/summary-boundary")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/summary-boundary")
 	since := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
 	for _, stamp := range []string{
 		"2026-01-01 11:59:59", "2026-01-01T06:59:59-05:00",
 		"2026-01-01 12:00:00", "2026-01-01T12:00:00Z", "2026-01-01T07:00:00-05:00",
 	} {
-		commit := createCommit(t, db, repo.ID, stamp)
-		job := enqueueJob(t, db, repo.ID, commit.ID, stamp)
+		commit := storagetest.CreateCommit(t, db, repo.ID, stamp)
+		job := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, stamp)
 		_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ?,
 			status = 'done', agent_invoked = 1, started_at = ?, finished_at = ? WHERE id = ?`, stamp, stamp, stamp, job.ID)
 		require.NoError(t, err)
 	}
-	otherRepo := createRepo(t, db, "/tmp/another-summary-boundary")
-	otherCommit := createCommit(t, db, otherRepo.ID, "other")
-	otherJob := enqueueJob(t, db, otherRepo.ID, otherCommit.ID, "other")
+	otherRepo := storagetest.CreateRepo(t, db, "/tmp/another-summary-boundary")
+	otherCommit := storagetest.CreateCommit(t, db, otherRepo.ID, "other")
+	otherJob := storagetest.EnqueueJob(t, db, otherRepo.ID, otherCommit.ID, "other")
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ?,
 		status = 'done', agent_invoked = 1, started_at = ?, finished_at = ? WHERE id = ?`,
 		"2026-01-01 12:00:00", "2026-01-01 12:00:00", "2026-01-01 12:00:00", otherJob.ID)
@@ -305,20 +307,20 @@ func TestGetSummary_MixedTimestampBoundary(t *testing.T) {
 
 func TestGetSummary_VerdictExcludesNonReviewJobs(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
+	repo := storagetest.CreateRepo(t, db, "/tmp/test-repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "abc123")
 
 	// Normal review (pass)
-	j1 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j1.ID, "codex", "p", "No issues found."))
+	j1 := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, j1.ID, "codex", "p", "No issues found."))
 
 	// Normal review (fail)
-	j2 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j2.ID, "codex", "p", "- High — Bug found"))
+	j2 := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, j2.ID, "codex", "p", "- High — Bug found"))
 
 	// Task job (no meaningful verdict)
 	j3, err := db.EnqueueJob(storage.EnqueueOpts{
@@ -326,8 +328,8 @@ func TestGetSummary_VerdictExcludesNonReviewJobs(t *testing.T) {
 		Prompt: "analyze this", JobType: storage.JobTypeTask,
 	})
 	require.NoError(t, err)
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j3.ID, "codex", "", "some analysis output"))
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, j3.ID, "codex", "", "some analysis output"))
 
 	// Fix job (no meaningful verdict)
 	j4, err := db.EnqueueJob(storage.EnqueueOpts{
@@ -335,8 +337,8 @@ func TestGetSummary_VerdictExcludesNonReviewJobs(t *testing.T) {
 		Agent: "codex", JobType: storage.JobTypeFix, ParentJobID: j2.ID,
 	})
 	require.NoError(t, err)
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j4.ID, "codex", "", "applied fix"))
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, j4.ID, "codex", "", "applied fix"))
 
 	s, err := GetSummary(db, SummaryOptions{
 		Since: time.Now().Add(-1 * time.Hour),
@@ -358,26 +360,26 @@ func TestGetSummary_VerdictExcludesNonReviewJobs(t *testing.T) {
 
 func TestGetSummary_RepoBreakdown(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo1 := createRepo(t, db, "/tmp/repo1")
-	repo2 := createRepo(t, db, "/tmp/repo2")
-	c1 := createCommit(t, db, repo1.ID, "aaa111")
-	c2 := createCommit(t, db, repo2.ID, "bbb222")
+	repo1 := storagetest.CreateRepo(t, db, "/tmp/repo1")
+	repo2 := storagetest.CreateRepo(t, db, "/tmp/repo2")
+	c1 := storagetest.CreateCommit(t, db, repo1.ID, "aaa111")
+	c2 := storagetest.CreateCommit(t, db, repo2.ID, "bbb222")
 
 	// repo1: 2 jobs (1 pass, 1 fail)
-	j := enqueueJob(t, db, repo1.ID, c1.ID, "aaa111")
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", "No issues found."))
+	j := storagetest.EnqueueJob(t, db, repo1.ID, c1.ID, "aaa111")
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, j.ID, "codex", "p", "No issues found."))
 
-	j = enqueueJob(t, db, repo1.ID, c1.ID, "aaa111")
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", "- High — Bug"))
+	j = storagetest.EnqueueJob(t, db, repo1.ID, c1.ID, "aaa111")
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, j.ID, "codex", "p", "- High — Bug"))
 
 	// repo2: 1 job (pass)
-	j = enqueueJob(t, db, repo2.ID, c2.ID, "bbb222")
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", "No issues found."))
+	j = storagetest.EnqueueJob(t, db, repo2.ID, c2.ID, "bbb222")
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, j.ID, "codex", "p", "No issues found."))
 
 	// All repos query includes repo breakdown
 	s, err := GetSummary(db, SummaryOptions{
@@ -401,11 +403,11 @@ func TestGetSummary_RepoBreakdown(t *testing.T) {
 
 func TestGetSummary_RepoBreakdownOmittedForSingleRepo(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
-	enqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	repo := storagetest.CreateRepo(t, db, "/tmp/test-repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "abc123")
+	storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
 
 	s, err := GetSummary(db, SummaryOptions{
 		RepoPath: repo.RootPath,
@@ -417,23 +419,23 @@ func TestGetSummary_RepoBreakdownOmittedForSingleRepo(t *testing.T) {
 
 func TestBackfillVerdictBool(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
+	repo := storagetest.CreateRepo(t, db, "/tmp/test-repo")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "abc123")
 
 	// Create reviews with verdict_bool set (normal path)
-	j1 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j1.ID, "codex", "p", "No issues found."))
+	j1 := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, j1.ID, "codex", "p", "No issues found."))
 
-	j2 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j2.ID, "codex", "p", "- High — Bug"))
+	j2 := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, j2.ID, "codex", "p", "- High — Bug"))
 
-	j3 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j3.ID, "codex", "p", "I am unable to read the diff file because it is ignored by configured ignore patterns."))
+	j3 := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, j3.ID, "codex", "p", "I am unable to read the diff file because it is ignored by configured ignore patterns."))
 
 	// Simulate legacy rows by nullifying verdict_bool
 	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = NULL`)
@@ -517,17 +519,17 @@ func TestCategorizeError(t *testing.T) {
 
 func TestGetSummary_PanelVerdict(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/test-repo")
-	synth, members := enqueuePanelRun(t, db, repo.ID, "trio", 3)
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/test-repo")
+	synth, members := storagetest.EnqueuePanelRun(t, db, repo.ID, "trio", 3)
 	require.NoError(t, db.CancelJob(members[2].ID))
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, members[0].ID, "test", "p", "No issues found."))
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, members[1].ID, "test", "p", "- High — Bug"))
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, members[0].ID, "test", "p", "No issues found."))
+	storagetest.ClaimJob(t, db, "w1")
+	require.NoError(t, testutil.CompleteReviewFixture(db, members[1].ID, "test", "p", "- High — Bug"))
 	require.NoError(t, db.MarkReviewClosedByJobID(members[1].ID, true))
-	setStatus(t, db, synth.ID, storage.JobStatusRunning)
-	require.NoError(t, completeReviewFixture(db, synth.ID, "test", "p", "- High — Required member canceled"))
+	storagetest.SetStatus(t, db, synth.ID, storage.JobStatusRunning)
+	require.NoError(t, testutil.CompleteReviewFixture(db, synth.ID, "test", "p", "- High — Required member canceled"))
 	require.NoError(t, db.MarkReviewClosedByJobID(synth.ID, true))
 
 	s, err := GetSummary(db, SummaryOptions{AllRepos: true, Since: time.Now().Add(-time.Hour)})

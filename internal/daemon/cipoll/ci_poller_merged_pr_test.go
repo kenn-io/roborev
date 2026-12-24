@@ -116,8 +116,8 @@ func TestMergedPanelRetry(t *testing.T) {
 			}
 			now := time.Now()
 			panel, _, _ := h.seedCIPanelRun(t, repo, 7, head, base+".."+head, []jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "unavailable"}})
-			require.NoError(t, h.DB.MarkPanelRetired(panel.ID, storage.PanelRetireReasonDeferredRetry))
-			require.NoError(t, h.DB.DeferReviewAttempt(repo, 7, head, "transient", "unavailable", &panel.PanelRunUUID, now.Add(-time.Minute), false))
+			require.NoError(t, storage.MarkPanelRetired(h.DB, panel.ID, storage.PanelRetireReasonDeferredRetry))
+			require.NoError(t, storage.DeferReviewAttempt(h.DB, repo, 7, head, "transient", "unavailable", &panel.PanelRunUUID, now.Add(-time.Minute), false))
 			var open []GhPR
 			if tc.listed {
 				open = []GhPR{{Number: 7, HeadRefOid: head, BaseRefOid: baseSHA, BaseRefName: "target"}}
@@ -128,11 +128,11 @@ func TestMergedPanelRetry(t *testing.T) {
 				require.NoError(t, h.Poller.CleanupClosedPRPanels(t.Context(), repo, nil))
 			}
 			require.NoError(t, h.Poller.RetryDueReviewAttempts(t.Context(), repo, open, h.Cfg))
-			attempt, err := h.DB.GetReviewAttempt(repo, 7, head)
+			attempt, err := storage.GetReviewAttempt(h.DB, repo, 7, head)
 			require.NoError(t, err)
 			if !tc.wantRetry {
 				assert.Nil(t, attempt)
-				panels, err := h.DB.GetActivePanelsForPR(repo, 7)
+				panels, err := storage.GetActivePanelsForPR(h.DB, repo, 7)
 				require.NoError(t, err)
 				assert.Empty(t, panels)
 				return
@@ -155,10 +155,10 @@ func TestMergedPanelCleanup(t *testing.T) {
 	}
 	specs := []jobtest.JobSpec{{Agent: "test", ReviewType: "review"}}
 	failed, _, _ := h.seedBlockedPanelRun(t, repo, 1, "head", "base..head", specs)
-	require.NoError(t, h.DB.MarkPanelPosted(failed.ID, storage.PanelOutcomeGiveupPosted, "failure", "gave up"))
+	require.NoError(t, storage.MarkPanelPosted(h.DB, failed.ID, storage.PanelOutcomeGiveupPosted, "failure", "gave up"))
 
 	require.NoError(t, h.Poller.CleanupClosedPRPanels(t.Context(), repo, nil))
-	attempt, err := h.DB.GetReviewAttempt(repo, 1, "head")
+	attempt, err := storage.GetReviewAttempt(h.DB, repo, 1, "head")
 	require.NoError(t, err)
 	assert.Nil(t, attempt)
 }

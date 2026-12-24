@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -776,10 +777,10 @@ func TestMCPJobRepoPaths(t *testing.T) {
 					branch = "stored"
 				}
 				var got struct {
-					Branches []storage.BranchWithCount `json:"branches"`
+					Branches []listing.BranchWithCount `json:"branches"`
 				}
 				require.NoError(t, json.Unmarshal([]byte(branches.Content[0].(*mcp.TextContent).Text), &got))
-				assert.Equal(t, []storage.BranchWithCount{{Name: branch, Count: 1}}, got.Branches)
+				assert.Equal(t, []listing.BranchWithCount{{Name: branch, Count: 1}}, got.Branches)
 				result := list("roborev_list_jobs", path)
 				require.False(t, result.IsError, result.Content)
 				var out struct {

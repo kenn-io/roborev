@@ -228,7 +228,7 @@ func TestGoalWorkerRecordsUsageAndFindings(t *testing.T) {
 	assert.Equal(t, int64(20), usage.OutputTokens)
 	assert.True(t, usage.HasCost)
 	assert.InDelta(t, 0.25, usage.CostUSD, 1e-9)
-	spend, err := c.DB.GetBudgetSpend(time.Now())
+	spend, err := storage.GetBudgetSpend(c.DB, time.Now())
 	require.NoError(t, err)
 	assert.InDelta(t, 0.25, spend.TotalUSD, 1e-9)
 	review, err := c.DB.GetReviewByJobIDWithFindingCounts(job.ID)

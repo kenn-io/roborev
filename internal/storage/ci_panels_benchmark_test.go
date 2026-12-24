@@ -33,14 +33,14 @@ func BenchmarkCIPollPanelHistory(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
 					for pr := 1; pr <= openPRs; pr++ {
-						panels, err := db.GetUnpostedPanelsForPR("acme/api", pr)
+						panels, err := GetUnpostedPanelsForPR(db, "acme/api", pr)
 						require.NoError(b, err)
 						require.Empty(b, panels)
-						_, err = db.GetCIPanelByPRSHA("acme/api", pr, "head")
+						_, err = GetCIPanelByPRSHA(db, "acme/api", pr, "head")
 						require.ErrorIs(b, err, sql.ErrNoRows)
-						_, err = db.GetActiveCIPanelByPRSHA("acme/api", pr, "head")
+						_, err = GetActiveCIPanelByPRSHA(db, "acme/api", pr, "head")
 						require.ErrorIs(b, err, sql.ErrNoRows)
-						posted, err := db.HasPostedCIReview("acme/api", pr, "head")
+						posted, err := HasPostedCIReview(db, "acme/api", pr, "head")
 						require.NoError(b, err)
 						require.False(b, posted)
 					}

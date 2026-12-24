@@ -10,17 +10,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestReviewFileCoveragePartialAndSync(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	_, _, job := createJobChain(t, db, "/tmp/coverage-sync", "sync-sha")
-	setJobStatus(t, db, job.ID, storage.JobStatusRunning)
+	_, _, job := storagetest.CreateJobChain(t, db, "/tmp/coverage-sync", "sync-sha")
+	storagetest.SetJobStatus(t, db, job.ID, storage.JobStatusRunning)
 	reviewed := 4
 	require.NoError(t, db.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{
-		StructuredOutput: reviewFixtureJSON("PASS"),
+		StructuredOutput: testutil.ReviewFixtureJSON("PASS"),
 		Output:           "PASS",
 		FileCoverage:     &storage.ReviewFileCoverage{Reviewed: &reviewed},
 	}))
@@ -50,7 +52,7 @@ func TestReviewFileCoveragePartialAndSync(t *testing.T) {
 	require.NotNil(t, review.UUID)
 	require.NoError(t, UpsertPulledReview(db, PulledReview{
 		JobEnqueuedAt: storedJobEnqueuedAt(t, db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, db, job.ID),
-		StructuredOutput:   reviewFixtureJSON("PASS"),
+		StructuredOutput:   testutil.ReviewFixtureJSON("PASS"),
 		UUID:               *review.UUID,
 		JobUUID:            *job.UUID,
 		Agent:              "remote",
@@ -69,7 +71,7 @@ func TestReviewFileCoveragePartialAndSync(t *testing.T) {
 	future = future.Add(time.Hour)
 	require.NoError(t, UpsertPulledReview(db, PulledReview{
 		JobEnqueuedAt: storedJobEnqueuedAt(t, db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, db, job.ID),
-		StructuredOutput:   reviewFixtureJSON("PASS"),
+		StructuredOutput:   testutil.ReviewFixtureJSON("PASS"),
 		UUID:               *review.UUID,
 		JobUUID:            *job.UUID,
 		Agent:              "remote",
@@ -106,7 +108,7 @@ func TestIntegrationCoveragePostgres(t *testing.T) { //nolint:paralleltest // sh
 	excluded := 3
 	updatedBy := uuid.New()
 	require.NoError(t, upsertReview(ctx, pool, SyncableReview{
-		StructuredOutput: reviewFixtureJSON("PASS"),
+		StructuredOutput: testutil.ReviewFixtureJSON("PASS"),
 		UUID:             reviewUUID,
 		JobUUID:          jobUUID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobUUID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobUUID),
 		Agent:              "test",
@@ -124,7 +126,7 @@ func TestIntegrationCoveragePostgres(t *testing.T) { //nolint:paralleltest // sh
 	assert.Equal(t, 3, *reviews[0].ExcludedFileCount)
 
 	require.NoError(t, upsertReview(ctx, pool, SyncableReview{
-		StructuredOutput: reviewFixtureJSON("PASS"),
+		StructuredOutput: testutil.ReviewFixtureJSON("PASS"),
 		UUID:             reviewUUID,
 		JobUUID:          jobUUID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobUUID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobUUID),
 		Agent:              "test",

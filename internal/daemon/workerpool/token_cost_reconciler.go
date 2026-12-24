@@ -168,7 +168,7 @@ func (wp *WorkerPool) recoverTokenUsageLogs(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		candidates, err := wp.db.ListTokenUsageLogCandidates(
+		candidates, err := storage.ListTokenUsageLogCandidates(wp.db,
 			cursor, wp.tokenUsageLogPageSize,
 			time.Now().Add(-wp.tokenCostMaxCandidateAge),
 		)
@@ -344,8 +344,8 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 		return 0, false
 	}
 	startedAfter := now.Add(-wp.tokenCostMaxCandidateAge)
-	candidates, err := wp.db.ListDueTokenCostCandidates(
-		ctx, afterJobID, wp.tokenCostPageSize, startedAfter, now,
+	candidates, err := storage.ListDueTokenCostCandidates(
+		ctx, wp.db, afterJobID, wp.tokenCostPageSize, startedAfter, now,
 	)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -355,7 +355,7 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 	}
 	if len(candidates) < wp.tokenCostPageSize {
 		// The scan wraps here, so drop state for jobs that left the scan.
-		if err := wp.db.PruneTokenCostLookups(ctx, startedAfter); err != nil &&
+		if err := storage.PruneTokenCostLookups(ctx, wp.db, startedAfter); err != nil &&
 			!errors.Is(err, context.Canceled) {
 			log.Printf("token cost reconciliation: %v", err)
 		}
@@ -459,7 +459,7 @@ func (wp *WorkerPool) recordTokenCostMiss(
 		Misses:    candidate.LookupMisses + 1,
 	}
 	lookup.NextCheckAt = now.Add(wp.tokenCostMissDelay(lookup.Misses, now.Sub(candidate.StartedAt)))
-	if err := wp.db.SaveTokenCostLookup(ctx, lookup); err != nil &&
+	if err := storage.SaveTokenCostLookup(ctx, wp.db, lookup); err != nil &&
 		!errors.Is(err, context.Canceled) {
 		log.Printf("token cost reconciliation: job %d: %v", candidate.JobID, err)
 	}
@@ -468,7 +468,7 @@ func (wp *WorkerPool) recordTokenCostMiss(
 func (wp *WorkerPool) reconcileTokenCostJob(
 	ctx context.Context, jobID int64,
 ) (bool, error) {
-	candidate, err := wp.db.GetTokenCostCandidate(jobID)
+	candidate, err := storage.GetTokenCostCandidate(wp.db, jobID)
 	if err != nil {
 		return false, err
 	}

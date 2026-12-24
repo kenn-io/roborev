@@ -383,7 +383,7 @@ func TestCICheckCompletionUnpricedUsageAggregation(t *testing.T) {
 	assert.False(usage.HasCost)
 	assert.Equal(int64(13), usage.InputTokens)
 	assert.Equal(int64(25), usage.OutputTokens)
-	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
+	candidate, err := storage.GetTokenCostCandidate(tc.DB, job.ID)
 	require.NoError(t, err)
 	require.NotNil(t, candidate)
 }

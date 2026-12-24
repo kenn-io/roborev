@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/update"
@@ -55,7 +56,7 @@ func (m model) tickInterval() time.Duration {
 type jobsPageResult struct {
 	Jobs    []storage.ReviewJob `json:"jobs"`
 	HasMore bool                `json:"has_more"`
-	Stats   storage.JobStats    `json:"stats"`
+	Stats   listing.JobStats    `json:"stats"`
 }
 
 type repoListResult struct {

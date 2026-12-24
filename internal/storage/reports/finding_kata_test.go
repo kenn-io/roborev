@@ -9,13 +9,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 func kataOutcomeFixture(t *testing.T) (*storage.DB, *FindingStats, FindingKataReview) {
 	t.Helper()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/outcome-repo")
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/outcome-repo")
 	findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "optional operation can fail", Fix: "retry"}})
 	stats, err := GetFindingStats(t.Context(), db, SummaryOptions{}, "severity")
 	require.NoError(t, err)

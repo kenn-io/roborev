@@ -10,17 +10,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestGetAnalyticsClassifiesReviewsAttemptsAndProjects(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	base := time.Date(2026, time.August, 1, 0, 0, 0, 0, time.UTC)
-	repoA := createRepo(t, db, filepath.Join(t.TempDir(), "project-a"))
-	repoB := createRepo(t, db, filepath.Join(t.TempDir(), "project-a"))
-	repoC := createRepo(t, db, filepath.Join(t.TempDir(), "project-c"))
+	repoA := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project-a"))
+	repoB := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project-a"))
+	repoC := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project-c"))
 	for _, repo := range []*storage.Repo{repoA, repoB} {
 		_, err := db.ExecContext(t.Context(), `UPDATE repos SET name = 'shared-project' WHERE id = ?`, repo.ID)
 		require.NoError(t, err)
@@ -123,10 +125,10 @@ func TestGetAnalyticsClassifiesReviewsAttemptsAndProjects(t *testing.T) {
 func TestGetAnalyticsUsesVerdictsForFailureRateAcrossSuccessfulTerminalStates(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	base := time.Date(2026, time.August, 2, 0, 0, 0, 0, time.UTC)
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project-a"))
+	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project-a"))
 	seeds := []analyticsJobSeed{
 		{name: "pass", jobType: storage.JobTypeReview, status: storage.JobStatusDone, verdict: new(1)},
 		{name: "fail-open", jobType: storage.JobTypeReview, status: storage.JobStatusApplied, verdict: new(0)},
@@ -161,9 +163,9 @@ func TestGetAnalyticsUsesVerdictsForFailureRateAcrossSuccessfulTerminalStates(t 
 
 func TestGetAnalyticsIncludesInvokedSkippedAttempts(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	base := time.Date(2026, time.August, 2, 0, 0, 0, 0, time.UTC)
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project-a"))
+	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project-a"))
 
 	seedAnalyticsJob(t, db, repo, analyticsJobSeed{
 		name: "classifier-ran", jobType: storage.JobTypeReview, status: storage.JobStatusSkipped,
@@ -189,9 +191,9 @@ func TestGetAnalyticsIncludesInvokedSkippedAttempts(t *testing.T) {
 
 func TestGetAnalyticsAttributesInvokedClassifierSkip(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	jobID := seedRunningClassify(
+	jobID := storagetest.SeedRunningClassify(
 		t, db, filepath.Join(t.TempDir(), "classifier-project"), "classifier-sha", "worker-1",
 	)
 	require.NoError(t, db.MarkClassifyAgentInvoked(
@@ -219,9 +221,9 @@ func TestGetAnalyticsAttributesInvokedClassifierSkip(t *testing.T) {
 
 func TestGetAnalyticsPreservesFractionalSecondBounds(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	base := time.Date(2026, time.August, 3, 0, 0, 0, 0, time.UTC)
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
+	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project"))
 	job := seedAnalyticsJob(t, db, repo, analyticsJobSeed{
 		name: "fractional", jobType: storage.JobTypeReview, status: storage.JobStatusDone,
 		enqueuedAt: base, startedAt: base, finishedAt: base, verdict: new(1),
@@ -251,9 +253,9 @@ func TestGetAnalyticsPreservesFractionalSecondBounds(t *testing.T) {
 
 func TestGetAnalyticsEmitsContinuousTimeBuckets(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	base := time.Date(2026, time.August, 1, 0, 0, 0, 0, time.UTC)
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
+	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project"))
 	for day, name := range map[int]string{0: "first", 2: "third"} {
 		at := base.AddDate(0, 0, day).Add(time.Hour)
 		seedAnalyticsJob(t, db, repo, analyticsJobSeed{
@@ -339,7 +341,7 @@ func TestGetAnalyticsAlignsBucketBoundaries(t *testing.T) {
 		{
 			name: "populated-explicit",
 			seed: func(t *testing.T, db *storage.DB) {
-				repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
+				repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project"))
 				seedAnalyticsJob(t, db, repo, analyticsJobSeed{
 					name: "preallocation", jobType: storage.JobTypeReview, status: storage.JobStatusDone,
 					enqueuedAt: base, startedAt: base, finishedAt: base.Add(time.Hour), verdict: new(1),
@@ -354,7 +356,7 @@ func TestGetAnalyticsAlignsBucketBoundaries(t *testing.T) {
 		{
 			name: "inferred",
 			seed: func(t *testing.T, db *storage.DB) {
-				repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
+				repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project"))
 				seedAnalyticsJob(t, db, repo, analyticsJobSeed{
 					name: "inferred", jobType: storage.JobTypeReview, status: storage.JobStatusDone,
 					enqueuedAt: base, startedAt: base, finishedAt: base.Add(2*time.Hour + 15*time.Minute), verdict: new(1),
@@ -371,7 +373,7 @@ func TestGetAnalyticsAlignsBucketBoundaries(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			db := openTestDB(t)
+			db := testutil.OpenTestDB(t)
 			if tc.seed != nil {
 				tc.seed(t, db)
 			}
@@ -399,10 +401,10 @@ func analyticsTestTimeSeriesEndpoints(series []AnalyticsTimeBucket) (time.Time, 
 
 func TestGetAnalyticsIgnoresIneligibleJobsWhenBuildingDimensions(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	base := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
-	oldRepo := createRepo(t, db, filepath.Join(t.TempDir(), "old-project"))
-	recentRepo := createRepo(t, db, filepath.Join(t.TempDir(), "recent-project"))
+	oldRepo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "old-project"))
+	recentRepo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "recent-project"))
 	recent := base.Add(1002 * time.Hour)
 
 	seedAnalyticsJob(t, db, oldRepo, analyticsJobSeed{
@@ -430,9 +432,9 @@ func TestGetAnalyticsIgnoresIneligibleJobsWhenBuildingDimensions(t *testing.T) {
 func TestGetAnalyticsFiltersPopulationsIndependently(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	base := time.Date(2026, time.August, 2, 0, 0, 0, 0, time.UTC)
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
+	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project"))
 	_, err := db.ExecContext(t.Context(), `UPDATE repos SET name = 'project' WHERE id = ?`, repo.ID)
 	require.NoError(t, err)
 
@@ -474,9 +476,9 @@ func TestGetAnalyticsFiltersPopulationsIndependently(t *testing.T) {
 func TestGetAnalyticsSplitsTimeSeriesByModel(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	base := time.Date(2026, time.August, 3, 0, 0, 0, 0, time.UTC)
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
+	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project"))
 
 	seedAnalyticsJob(t, db, repo, analyticsJobSeed{
 		name: "a-first", jobType: storage.JobTypeReview, status: storage.JobStatusDone,
@@ -558,7 +560,7 @@ type analyticsJobSeed struct {
 
 func seedAnalyticsJob(t *testing.T, db *storage.DB, repo *storage.Repo, seed analyticsJobSeed) *storage.ReviewJob {
 	t.Helper()
-	commit := createCommit(t, db, repo.ID, "analytics-"+seed.name)
+	commit := storagetest.CreateCommit(t, db, repo.ID, "analytics-"+seed.name)
 	job, err := db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA,
 		Agent: seed.agent, Model: seed.model, JobType: seed.jobType,
@@ -593,11 +595,11 @@ func seedAnalyticsJob(t *testing.T, db *storage.DB, repo *storage.Repo, seed ana
 func TestGetAnalyticsFilterOptionsIgnoreActiveFilters(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	base := time.Date(2026, time.August, 4, 0, 0, 0, 0, time.UTC)
-	alpha := createRepo(t, db, filepath.Join(t.TempDir(), "alpha"))
-	beta := createRepo(t, db, filepath.Join(t.TempDir(), "beta"))
-	gamma := createRepo(t, db, filepath.Join(t.TempDir(), "gamma"))
+	alpha := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "alpha"))
+	beta := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "beta"))
+	gamma := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "gamma"))
 
 	seedAnalyticsJob(t, db, alpha, analyticsJobSeed{
 		name: "alpha-ci", jobType: storage.JobTypeReview, status: storage.JobStatusDone,
@@ -641,8 +643,8 @@ func TestGetAnalyticsFilterOptionsIgnoreActiveFilters(t *testing.T) {
 
 func TestGetAnalyticsWindowsOffsetTimestampsByInstant(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project"))
 	job := seedAnalyticsJob(t, db, repo, analyticsJobSeed{
 		name: "offset", jobType: storage.JobTypeReview, status: storage.JobStatusDone,
 		enqueuedAt: time.Date(2026, time.August, 2, 23, 0, 0, 0, time.UTC),
@@ -674,7 +676,7 @@ func TestGetAnalyticsWindowsOffsetTimestampsByInstant(t *testing.T) {
 
 func TestAnalyticsRowsQueryReadsOnlyAnalyticsIndexes(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	until := time.Date(2026, time.August, 5, 0, 0, 0, 0, time.UTC)
 
 	// Analytics columns are stored after the large prompt columns of
@@ -685,7 +687,7 @@ func TestAnalyticsRowsQueryReadsOnlyAnalyticsIndexes(t *testing.T) {
 		"all-time": {Until: until},
 	} {
 		query, args := analyticsRowsQuery(opts)
-		plan := queryPlan(t, db, query, args...)
+		plan := storagetest.QueryPlan(t, db, query, args...)
 		assert.Contains(t, plan, "SEARCH j USING COVERING INDEX idx_review_jobs_analytics", name)
 		assert.Contains(t, plan, "USING COVERING INDEX idx_reviews_job_verdict", name)
 		assert.NotContains(t, plan, "TEMP B-TREE", name)
@@ -694,7 +696,7 @@ func TestAnalyticsRowsQueryReadsOnlyAnalyticsIndexes(t *testing.T) {
 
 func TestGetAnalyticsEncodesEmptyFilterOptionsAsArrays(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	until := time.Date(2026, time.August, 5, 0, 0, 0, 0, time.UTC)
 
 	got, err := GetAnalytics(db, AnalyticsOptions{
@@ -708,9 +710,9 @@ func TestGetAnalyticsEncodesEmptyFilterOptionsAsArrays(t *testing.T) {
 
 func TestGetAnalyticsAppliesEachOpenEndedBound(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	base := time.Date(2026, time.August, 6, 0, 0, 0, 0, time.UTC)
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
+	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "project"))
 	for i, name := range []string{"first", "second", "third"} {
 		at := base.Add(time.Duration(i) * time.Hour)
 		seedAnalyticsJob(t, db, repo, analyticsJobSeed{

@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemon/workerpool"
 	reviewpkg "go.kenn.io/roborev/internal/review"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestPanelWithoutReviewOnlyNotifiesMemberFailures(t *testing.T) {
@@ -44,7 +45,7 @@ func TestPanelWithoutReviewOnlyNotifiesMemberFailures(t *testing.T) {
 
 		panel, _, members := h.seedCIPanelRun(t, "example/project", 1, "no-output", "base..no-output",
 			[]jobtest.JobSpec{{Agent: "test", Status: "failed", Error: "agent execution failed"}})
-		_, err := h.DB.ReserveReviewAttempt("example/project", 1, "no-output", time.Now())
+		_, err := storage.ReserveReviewAttempt(h.DB, "example/project", 1, "no-output", time.Now())
 		require.NoError(t, err)
 		_, err = h.DB.ExecContext(t.Context(), `UPDATE ci_pr_review_attempts SET consecutive_genuine_attempts = ?`,
 			reviewpkg.DefaultRetrySchedule.GenuineMax-1)

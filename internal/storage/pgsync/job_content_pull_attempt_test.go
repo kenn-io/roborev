@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPulledContentKeepsNewerLocalAttempt(t *testing.T) {
@@ -28,12 +30,12 @@ func TestPulledContentKeepsNewerLocalAttempt(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				status := tc.status
 				assert := assert.New(t)
-				db := openTestDB(t)
-				repo := createRepo(t, db, t.TempDir())
+				db := testutil.OpenTestDB(t)
+				repo := storagetest.CreateRepo(t, db, t.TempDir())
 				machineID, err := db.GetMachineID()
 				require.NoError(t, err)
 				remote := PulledJob{
-					UUID: testUUID("imported-rerun"), SourceMachineID: testUUID("remote-machine"),
+					UUID: storagetest.TestUUID("imported-rerun"), SourceMachineID: storagetest.TestUUID("remote-machine"),
 					GitRef: "a..b", Agent: "test", JobType: storage.JobTypeRange, Status: "done",
 					Prompt: "remote attempt prompt", EnqueuedAt: time.Now().Add(tc.offset), UpdatedAt: time.Now(),
 				}
@@ -51,7 +53,7 @@ func TestPulledContentKeepsNewerLocalAttempt(t *testing.T) {
 				require.NoError(t, db.SaveJobPrompt(id, "local rerun prompt"))
 				if status == storage.JobStatusDone {
 					require.NoError(t, db.CompleteJobResult(id, "test", storage.ReviewCompletion{
-						StructuredOutput: reviewFixtureJSON("Local rerun result."),
+						StructuredOutput: testutil.ReviewFixtureJSON("Local rerun result."),
 					}))
 				} else {
 					require.NoError(t, db.CancelJob(id))
@@ -100,9 +102,9 @@ func TestPulledContentKeepsNewerLocalAttempt(t *testing.T) {
 				// Even a later edit to the remote review still belongs to the
 				// older job attempt. It must not replace or resurrect a review.
 				oldReview := PulledReview{
-					UUID: testUUID("old-remote-review"), JobUUID: remote.UUID, Agent: "test",
+					UUID: storagetest.TestUUID("old-remote-review"), JobUUID: remote.UUID, Agent: "test",
 					JobPrompt: remote.Prompt, JobEnqueuedAt: remote.EnqueuedAt, JobSourceMachineID: remote.SourceMachineID,
-					StructuredOutput: reviewFixtureJSON("Remote result."),
+					StructuredOutput: testutil.ReviewFixtureJSON("Remote result."),
 					CreatedAt:        remote.EnqueuedAt, UpdatedAt: time.Now().Add(time.Hour),
 					UpdatedByMachineID: remote.SourceMachineID,
 				}
@@ -132,7 +134,7 @@ func TestPulledContentKeepsNewerLocalAttempt(t *testing.T) {
 					changed, err = upsertPulledReview(db, PulledReview{
 						UUID: *review.UUID, JobUUID: remote.UUID, Agent: "test", Closed: true,
 						JobPrompt: "local rerun prompt", JobEnqueuedAt: before.EnqueuedAt.Truncate(time.Microsecond), JobSourceMachineID: *before.SourceMachineID,
-						StructuredOutput: reviewFixtureJSON("Local rerun result."),
+						StructuredOutput: testutil.ReviewFixtureJSON("Local rerun result."),
 						CreatedAt:        review.CreatedAt, UpdatedAt: time.Now().Add(time.Hour),
 						UpdatedByMachineID: remote.SourceMachineID,
 					})
@@ -152,13 +154,13 @@ func TestPulledContentKeepsNewerLocalAttempt(t *testing.T) {
 func TestPulledContentAcceptsNewerRemoteAttempt(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
-	repo := createRepo(t, db, t.TempDir())
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, t.TempDir())
 	_, err := db.GetMachineID()
 	require.NoError(t, err)
 	first := time.Date(2026, 9, 1, 12, 0, 0, 1000, time.UTC)
 	remote := PulledJob{
-		UUID: testUUID("remote-rerun"), SourceMachineID: testUUID("remote-machine"),
+		UUID: storagetest.TestUUID("remote-rerun"), SourceMachineID: storagetest.TestUUID("remote-machine"),
 		GitRef: "a..b", Agent: "test", JobType: storage.JobTypeRange, Status: "failed",
 		Prompt: "first prompt", EnqueuedAt: first, UpdatedAt: first,
 	}
@@ -174,9 +176,9 @@ func TestPulledContentAcceptsNewerRemoteAttempt(t *testing.T) {
 	assert.Equal(remote.EnqueuedAt, job.EnqueuedAt)
 
 	review := PulledReview{
-		UUID: testUUID("remote-rerun-review"), JobUUID: remote.UUID, Agent: "test",
+		UUID: storagetest.TestUUID("remote-rerun-review"), JobUUID: remote.UUID, Agent: "test",
 		JobPrompt: "complete second prompt", JobEnqueuedAt: remote.EnqueuedAt, JobSourceMachineID: remote.SourceMachineID,
-		StructuredOutput: reviewFixtureJSON("No issues found."),
+		StructuredOutput: testutil.ReviewFixtureJSON("No issues found."),
 		CreatedAt:        remote.EnqueuedAt, UpdatedAt: remote.UpdatedAt.Add(time.Second),
 		UpdatedByMachineID: remote.SourceMachineID,
 	}
@@ -199,8 +201,8 @@ func TestReviewAttemptRepairWithinSameSecond(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		env := setupJobEnv(t, t.TempDir(), "same-second-upgrade")
-		claimJob(t, env.db, "worker")
-		require.NoError(t, completeReviewFixture(env.db, env.job.ID, "test", "prompt", "Current review."))
+		storagetest.ClaimJob(t, env.db, "worker")
+		require.NoError(t, testutil.CompleteReviewFixture(env.db, env.job.ID, "test", "prompt", "Current review."))
 		machine, err := env.db.GetMachineID()
 		require.NoError(t, err)
 		// Old releases acknowledged reviews at whole-second precision. The
@@ -230,13 +232,13 @@ func TestNewerAttemptReplacesLaterAppliedState(t *testing.T) {
 			_, err := env.db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type = 'fix', status = ?, updated_at = ? WHERE id = ?`, status, storage.PreciseTimestampAt(oldTime.Add(2*time.Hour)), env.job.ID)
 			require.NoError(t, err)
 			incoming := PulledJob{
-				UUID: *env.job.UUID, SourceMachineID: testUUID("new-executor"), GitRef: env.job.GitRef,
+				UUID: *env.job.UUID, SourceMachineID: storagetest.TestUUID("new-executor"), GitRef: env.job.GitRef,
 				Agent: "test", JobType: storage.JobTypeFix, Status: "done", Prompt: "new fix prompt",
 				EnqueuedAt: oldTime.Add(time.Hour), UpdatedAt: oldTime.Add(time.Hour),
 			}
 			require.NoError(t, UpsertPulledJob(env.db, incoming, env.repo.ID, nil))
 			require.NoError(t, UpsertPulledReview(env.db, PulledReview{
-				UUID: testUUID("new-fix-review"), JobUUID: incoming.UUID, Agent: "test", Output: "New fix result.",
+				UUID: storagetest.TestUUID("new-fix-review"), JobUUID: incoming.UUID, Agent: "test", Output: "New fix result.",
 				JobEnqueuedAt: incoming.EnqueuedAt, JobSourceMachineID: incoming.SourceMachineID,
 				CreatedAt: incoming.UpdatedAt, UpdatedAt: incoming.UpdatedAt, UpdatedByMachineID: incoming.SourceMachineID,
 			}))
@@ -265,8 +267,8 @@ func TestReviewAcknowledgmentKeepsReplacementAndEditsPending(t *testing.T) {
 				require.Len(t, pushed, 1)
 				if rerun {
 					require.NoError(t, h.db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
-					claimJob(t, h.db, "rerun-worker")
-					require.NoError(t, completeReviewFixture(h.db, job.ID, "test", "rerun prompt", "New result."))
+					storagetest.ClaimJob(t, h.db, "rerun-worker")
+					require.NoError(t, testutil.CompleteReviewFixture(h.db, job.ID, "test", "rerun prompt", "New result."))
 					require.NoError(t, MarkJobSynced(h.db, job.ID))
 					current, err := h.db.GetReviewByJobID(job.ID)
 					require.NoError(t, err)
@@ -330,8 +332,8 @@ func TestPulledReviewKeepsSubsecondEditOrder(t *testing.T) {
 	incoming := PulledReview{
 		UUID: *review.UUID, JobUUID: *job.UUID, Agent: "test",
 		JobEnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID), JobSourceMachineID: *job.SourceMachineID,
-		StructuredOutput: reviewFixtureJSON("Review result."),
-		CreatedAt:        review.CreatedAt, UpdatedByMachineID: testUUID("peer-editor"),
+		StructuredOutput: testutil.ReviewFixtureJSON("Review result."),
+		CreatedAt:        review.CreatedAt, UpdatedByMachineID: storagetest.TestUUID("peer-editor"),
 	}
 	for _, edit := range []struct {
 		offset  time.Duration
@@ -354,7 +356,7 @@ func TestPulledOwnReviewWithFutureTimestampIsNotDirty(t *testing.T) {
 	job := h.createCompletedJob("future-review-echo")
 	review, err := h.db.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
-	producer := testUUID("remote-producer")
+	producer := storagetest.TestUUID("remote-producer")
 	_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET source_machine_id = ? WHERE id = ?`, producer, job.ID)
 	require.NoError(t, err)
 	require.NoError(t, MarkJobSynced(h.db, job.ID))
@@ -364,7 +366,7 @@ func TestPulledOwnReviewWithFutureTimestampIsNotDirty(t *testing.T) {
 	incoming := PulledReview{
 		UUID: *review.UUID, JobUUID: *job.UUID, Agent: "test",
 		JobEnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID), JobSourceMachineID: producer,
-		StructuredOutput: reviewFixtureJSON("Review result."),
+		StructuredOutput: testutil.ReviewFixtureJSON("Review result."),
 		CreatedAt:        review.CreatedAt, UpdatedAt: time.Now().Add(time.Hour),
 		UpdatedByMachineID: h.machineID,
 	}
@@ -404,7 +406,7 @@ func TestPulledParentReconcilesPendingReviewIdentity(t *testing.T) {
 			job := h.createCompletedJob("pending-parent-repair")
 			review, err := h.db.GetReviewByJobID(job.ID)
 			require.NoError(t, err)
-			producer := testUUID("parent-producer")
+			producer := storagetest.TestUUID("parent-producer")
 			_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET source_machine_id = ? WHERE id = ?`, producer, job.ID)
 			require.NoError(t, err)
 			require.NoError(t, MarkJobSynced(h.db, job.ID))
@@ -418,7 +420,7 @@ func TestPulledParentReconcilesPendingReviewIdentity(t *testing.T) {
 			case "same":
 				incoming.CurrentReviewUUID = review.UUID
 			case "different":
-				incoming.CurrentReviewUUID = new(testUUID("replacement-review"))
+				incoming.CurrentReviewUUID = new(storagetest.TestUUID("replacement-review"))
 			}
 			changed, err := upsertPulledJob(h.db, incoming, h.repo.ID, nil)
 			if tc.retry {

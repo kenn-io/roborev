@@ -30,19 +30,6 @@ type CostOptions struct {
 	Since       time.Time // zero = all time; else enqueued_at >= Since
 }
 
-// HasCost is the SQL predicate for a row carrying a recorded dollar cost. It
-// gates total_usd; CostComplete gates the priced numerator (jobs_with_cost). Requires
-// review_jobs aliased as "j".
-//
-// The flag alone is not enough: rows written while agentsview reported cost in a
-// shape roborev could not read carry has_cost with no cost_usd, and counting
-// them would report $0 spend at full coverage while real money went unrecorded.
-// json_extract yields NULL for both an absent key and an explicit null, while a
-// genuine free run stores 0 and still counts.
-const HasCost = "json_valid(j.token_usage) AND " +
-	"COALESCE(json_extract(j.token_usage, '$.has_cost'), 0) " +
-	"AND json_extract(j.token_usage, '$.cost_usd') IS NOT NULL"
-
 // CostComplete narrows HasCost to rows whose dollars cover every expected
 // provider session, matching tokens.Usage.CostComplete. A priced row missing a
 // session still adds to total_usd but stays out of jobs_with_cost, so coverage
@@ -51,45 +38,12 @@ const CostComplete = HasCost + " AND " +
 	"COALESCE(json_extract(j.token_usage, '$.expected_provider_sessions'), 0) <= " +
 	"COALESCE(json_array_length(j.token_usage, '$.provider_session_ids'), 0)"
 
-// AgentRanByUsage is the fallback agent-ran signal: a token_usage blob that
-// records real consumption — a cost flag, output tokens, peak context, or a
-// dollar figure. Only an agent run can produce any of these, so it backs
-// eligibility for rows whose agent_invoked marker is absent: rows from before
-// the column existed, rows backfilled from token_usage, or remote rows synced
-// before the marker was added. Requires review_jobs aliased as "j".
-const AgentRanByUsage = "json_valid(j.token_usage) AND (" +
-	"json_extract(j.token_usage, '$.has_cost') " +
-	"OR json_extract(j.token_usage, '$.total_output_tokens') > 0 " +
-	"OR json_extract(j.token_usage, '$.peak_context_tokens') > 0 " +
-	"OR json_extract(j.token_usage, '$.cache_creation_tokens') > 0 " +
-	"OR json_extract(j.token_usage, '$.cost_usd') > 0)"
-
-// CostEligible is the shared eligibility predicate: a terminal job where an
-// agent actually ran. It gates total_usd and jobs_with_cost so
-// coverage cannot exceed 100%. Requires review_jobs aliased as "j".
-//
-// "An agent ran" is the agent_invoked marker — the worker sets it immediately
-// before the agent call, after all pre-agent gates, and it syncs across
-// machines — or a token_usage blob proving consumption (AgentRanByUsage), which
-// covers rows predating the marker. Terminal rows that never run an agent (panel
-// synthesis passthrough/all-failed/all-passed, or a job that failed a pre-agent
-// gate) carry neither signal and stay out of the denominator, so coverage is not
-// dragged below 100% by rows that could never report cost. Invoked classifier
-// attempts remain eligible when their terminal review row is marked skipped.
-const costTerminal = "j.started_at IS NOT NULL AND j.finished_at IS NOT NULL " +
-	"AND j.status IN ('done','applied','rebased','failed','canceled','skipped')"
-
-const (
-	AgentRan     = "j.agent_invoked = 1 OR (" + AgentRanByUsage + ")"
-	CostEligible = costTerminal + " AND (" + AgentRan + ")"
-)
-
 // A dropped attempt counts even while its retry is queued or running.
 const AggregateEligible = "j.attempt_dropped = 1 OR " + CostEligible
 
 // GetCostAggregate computes approximate agent spend for the given scope on a
 // fresh read.
-func (db *DB) GetCostAggregate(opts CostOptions) (CostAggregate, error) {
+func GetCostAggregate(db *DB, opts CostOptions) (CostAggregate, error) {
 	return AggregateCost(db, opts)
 }
 
@@ -114,7 +68,7 @@ func AggregateCost(q Querier, opts CostOptions) (CostAggregate, error) {
 		conditions = append(conditions, "r.root_path IN ("+strings.Join(placeholders, ",")+")")
 	}
 	if opts.BranchEmpty {
-		conditions = append(conditions, emptyBranchCondition)
+		conditions = append(conditions, EmptyBranchCondition)
 	} else if opts.Branch != "" {
 		conditions = append(conditions, "j.branch = ?")
 		args = append(args, opts.Branch)

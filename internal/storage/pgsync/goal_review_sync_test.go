@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 const goalReviewDocument = `{"schema_version":2,"summary":"Goal review complete.","verdict":"fail","findings":[{"severity":"medium","problem":"The plan omits a required outcome.","fix":"Add the missing outcome.","location":"plan.md:4"}]}`
@@ -22,7 +24,7 @@ func TestGoalReviewDocumentStorage(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
 			assert := assert.New(t)
-			db := openTestDB(t)
+			db := testutil.OpenTestDB(t)
 			repo, err := db.GetOrCreateRepo(t.TempDir())
 			require.NoError(t, err)
 			job, err := db.EnqueueJob(storage.EnqueueOpts{
@@ -37,7 +39,7 @@ func TestGoalReviewDocumentStorage(t *testing.T) {
 					Output: "stale prose", StructuredOutput: jsontext.Value(goalReviewDocument),
 				}))
 			case "pull":
-				setStatus(t, db, job.ID, storage.JobStatusDone)
+				storagetest.SetStatus(t, db, job.ID, storage.JobStatusDone)
 				require.NoError(t, UpsertPulledReview(db, PulledReview{
 					JobEnqueuedAt: storedJobEnqueuedAt(t, db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, db, job.ID),
 					UUID: uuid.New(), JobUUID: *job.UUID, Agent: "test",

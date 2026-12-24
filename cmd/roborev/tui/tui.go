@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -120,7 +121,7 @@ type model struct {
 	api                  *roborevclient.Client
 	glamourStyle         gansi.StyleConfig // updated when the terminal reports its background
 	jobs                 []storage.ReviewJob
-	jobStats             storage.JobStats       // aggregate done/closed/open from server
+	jobStats             listing.JobStats       // aggregate done/closed/open from server
 	jobsErr              error                  // latest full jobs-list request failure
 	cost                 *storage.CostAggregate // approx agent spend for the active filter scope; nil = hidden
 	costSeq              int                    // fetchSeq of the stored cost; segment hides until it matches m.fetchSeq

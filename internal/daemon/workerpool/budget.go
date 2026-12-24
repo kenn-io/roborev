@@ -14,9 +14,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-type budgetSpendSource interface {
-	GetBudgetSpend(time.Time) (storage.CostAggregate, error)
-}
+type budgetSpendSource func(day time.Time) (storage.CostAggregate, error)
 
 // BudgetRouter selects exact available agents using a global soft daily cap.
 // Config is supplied per decision so policy reloads never wait for cache expiry.
@@ -49,7 +47,7 @@ func (r *BudgetRouter) dailySpend() (storage.CostAggregate, error) {
 	if r.day.Equal(day) && now.Before(r.expires) {
 		return r.spend, nil
 	}
-	spend, err := r.source.GetBudgetSpend(day)
+	spend, err := r.source(day)
 	if err != nil {
 		return storage.CostAggregate{}, err
 	}

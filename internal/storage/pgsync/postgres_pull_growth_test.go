@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kit/growthtest"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func BenchmarkIntegration_FirstPull(b *testing.B) {
@@ -23,7 +24,7 @@ func BenchmarkIntegration_FirstPull(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				b.StopTimer()
-				db := openTestDB(b)
+				db := testutil.OpenTestDB(b)
 				worker := NewSyncWorker(db, config.SyncConfig{})
 				b.StartTimer()
 				_, err := worker.pullChangesWithStats(b.Context(), env.Pool)

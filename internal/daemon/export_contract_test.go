@@ -299,7 +299,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 		EffectiveConfigHash: "cfg-hash-1",
 		EffectiveConfigJSON: `{"arm":"experiment"}`,
 	}
-	created, memberJobs, synthJob, err := db.CreateCIPanelRun(
+	created, memberJobs, synthJob, err := storage.CreateCIPanelRun(db,
 		"acme/widgets", 42, panelCommitSHA,
 		[]storage.EnqueueOpts{
 			{

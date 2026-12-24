@@ -8,18 +8,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 func TestGetExperimentDefinitionsToSyncIncludesForeignDefinitionForLocalAssignment(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "experiment-definition-dependency")
+	db, repo := storagetest.SetupDBAndRepo(t, "experiment-definition-dependency")
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	definition := storage.SyncableExperimentDefinition{
 		ExperimentID: "session-v1", DefinitionHash: "definition-a",
 		DefinitionJSON:  `{"ratio":0.5}`,
 		FirstSeenAt:     time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC),
-		SourceMachineID: testUUID("machine-a"),
+		SourceMachineID: storagetest.TestUUID("machine-a"),
 	}
 	require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), definition))
 
@@ -43,29 +44,29 @@ func TestGetExperimentDefinitionsToSyncIncludesForeignDefinitionForLocalAssignme
 
 func TestUpsertPulledExperimentAssignmentConflictLeavesOriginalRow(t *testing.T) {
 	t.Parallel()
-	db, _ := setupDBAndRepo(t, "experiment-pull-conflict")
+	db, _ := storagetest.SetupDBAndRepo(t, "experiment-pull-conflict")
 	assignedAt := time.Date(2026, 8, 18, 12, 0, 0, 0, time.UTC)
 	for _, definition := range []storage.SyncableExperimentDefinition{
 		{
 			ExperimentID: "session-v1", DefinitionHash: "definition-a",
 			DefinitionJSON: `{"ratio":0.5}`, FirstSeenAt: assignedAt,
-			SourceMachineID: testUUID("machine-a"),
+			SourceMachineID: storagetest.TestUUID("machine-a"),
 		},
 		{
 			ExperimentID: "model-v1", DefinitionHash: "definition-b",
 			DefinitionJSON: `{"ratio":0.5}`, FirstSeenAt: assignedAt,
-			SourceMachineID: testUUID("machine-a"),
+			SourceMachineID: storagetest.TestUUID("machine-a"),
 		},
 	} {
 		require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), definition))
 	}
 
 	original := storage.SyncableExperimentAssignment{
-		ReviewUnitKind: storage.ReviewUnitJob, ReviewUnitUUID: testUUID("job-unit-1"),
+		ReviewUnitKind: storage.ReviewUnitJob, ReviewUnitUUID: storagetest.TestUUID("job-unit-1"),
 		ExperimentID: "session-v1", Arm: "experiment",
 		SubjectHash: "subject-a", EffectiveConfigHash: "config-a",
 		EffectiveConfigJSON: `{"agent":"codex"}`,
-		AssignedAt:          assignedAt, SourceMachineID: testUUID("machine-a"),
+		AssignedAt:          assignedAt, SourceMachineID: storagetest.TestUUID("machine-a"),
 	}
 	ctx := t.Context()
 	s, err := newPullSession(ctx, db)

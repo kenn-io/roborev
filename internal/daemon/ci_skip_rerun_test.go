@@ -36,12 +36,12 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 				h.markJobFailed(t, synth.ID, "no member output")
 				if phase == "done" {
 					for range 2 {
-						require.NoError(t, h.DB.DeferReviewAttempt("acme/api", pr.Number, pr.HeadRefOid,
+						require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
 							"genuine", "model unavailable", &panel.PanelRunUUID, time.Now(), true))
 					}
 				}
 				h.Poller.HandleReviewFailed(jobtest.CiEvent(synth.ID, "review.failed"))
-				before, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
+				before, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				require.Equal(t, phase, before.State)
 				*statuses = nil
@@ -90,7 +90,7 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 						require.ErrorIs(t, err, skipErr)
 					}
 					assert.Equal(1, skipCalls)
-					attempt, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
+					attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 					require.NoError(t, err)
 					if ordering == "skip first" {
 						assert.Nil(attempt)
@@ -124,7 +124,7 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 							h.markJobFailed(t, rerun.Body.JobID, "no member output")
 							h.Poller.HandleReviewFailed(jobtest.CiEvent(rerun.Body.JobID, "review.failed"))
 						}
-						finished, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
+						finished, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 						require.NoError(t, err)
 						require.Equal(t, "done", finished.State)
 					}
@@ -140,7 +140,7 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 					assert.Zero(skipCalls)
 					assert.Len(*statuses, statusCount, "stale skip must not overwrite successor status")
 				}
-				attempt, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
+				attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				require.NotNil(t, attempt, "skip must not remove the successor's attempt")
 				expectedState := "pending"
@@ -148,7 +148,7 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 					expectedState = "done"
 				}
 				assert.Equal(expectedState, attempt.State)
-				current, err := h.DB.GetActiveCIPanelByPRSHA("acme/api", pr.Number, pr.HeadRefOid)
+				current, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				assert.Equal(*rerun.Body.RunUUID, current.PanelRunUUID)
 			})

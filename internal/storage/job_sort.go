@@ -2,9 +2,7 @@ package storage
 
 import (
 	"database/sql/driver"
-	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -28,10 +26,6 @@ const (
 	JobSortFindings   JobSortColumn = "findings"
 	JobSortEnqueuedAt JobSortColumn = "enqueued_at"
 )
-
-// ErrInvalidSortPosition reports a resume position whose key count does not
-// match the listing's sort column.
-var ErrInvalidSortPosition = errors.New("sort position does not match the sort column")
 
 // ParseJobSortColumn returns the sort column with the given name. An empty
 // name selects the default enqueue-time order.
@@ -69,109 +63,14 @@ type JobSortPosition struct {
 
 // WithSort orders the listing. Without it, jobs are listed newest first.
 func WithSort(sort JobSort) ListJobsOption {
-	return func(o *listJobsOptions) { o.sort = sort }
+	return func(o *ListJobsOptions) { o.Sort = sort }
 }
 
 // WithSortAfter resumes the listing strictly after the given position in its
 // sort order.
 func WithSortAfter(position JobSortPosition) ListJobsOption {
-	return func(o *listJobsOptions) { o.sortAfter = &position }
+	return func(o *ListJobsOptions) { o.SortAfter = &position }
 }
-
-// jobSortKeys returns the SQL expressions a listing sorts by before the job
-// ID, and the arguments those expressions bind, in order. Expressions are
-// non-NULL so row-value comparisons against a resume position stay defined.
-// NOT NULL columns appear bare, so a sort on an indexed column such as status
-// can read the index in order. The enqueue time is the one nullable
-// expression: it must match idx_review_jobs_enqueued_position,
-// idx_review_jobs_branch_position, and idx_review_jobs_closed_position for
-// the default listing to use those indexes. It is NULL only for timestamp
-// text SQLite cannot parse.
-// The expressions reproduce what the web table showed when it sorted rows
-// itself, so the server order matches the displayed values.
-func jobSortKeys(sort JobSort, includeFindings bool) ([]string, []any) {
-	switch sort.Column {
-	case JobSortID:
-		return nil, nil
-	case JobSortRepo:
-		return []string{"r.name", "COALESCE(j.branch, '')"}, nil
-	case JobSortAgent:
-		return []string{ResultAgentExpr}, nil
-	case JobSortReviewType:
-		return []string{jobReviewTypeLabelExpr}, nil
-	case JobSortStatus:
-		return []string{"j.status"}, nil
-	case JobSortVerdict:
-		if includeFindings {
-			return []string{"j.sort_verdict"}, nil
-		}
-		// Without finding counts, legacy jobs do not load their diff, which can change their verdict.
-		return []string{jobVerdictSortExpr()}, nil
-	case JobSortClosed:
-		return []string{"j.sort_closed"}, nil
-	case JobSortElapsed:
-		asOf := PreciseTimestampAt(sort.AsOf)
-		return []string{jobElapsedSortExpr}, slices.Repeat([]any{asOf}, strings.Count(jobElapsedSortExpr, "?"))
-	case JobSortCost:
-		return []string{"j.sort_cost"}, nil
-	case JobSortFindings:
-		return []string{"j.sort_findings"}, nil
-	default:
-		return []string{SqliteNormalizedTimestampExpr("j.enqueued_at")}, nil
-	}
-}
-
-// jobReviewTypeLabelExpr is the text of the table's type column: the review
-// type ("panel" for a synthesis row, "default" for a plain review), prefixed
-// with the job type for jobs other than plain reviews and syntheses.
-var jobReviewTypeLabelExpr = func() string {
-	label := "CASE WHEN j.panel_role = 'synthesis' THEN 'panel'" +
-		" WHEN COALESCE(j.review_type, '') IN ('', 'default', 'general', 'review') THEN 'default'" +
-		" ELSE j.review_type END"
-	return "CASE WHEN COALESCE(j.job_type, '') IN ('" + JobTypeReview + "', '" + JobTypeSynthesis + "') THEN " + label +
-		" ELSE COALESCE(j.job_type, '') || ' ' || char(183) || ' ' || " + label + " END"
-}()
-
-// Live refreshes use today's verdict rules without changing migration 26.
-func liveSortRefreshSQL(where string) string {
-	return strings.Replace(v26SortRefreshSQL(where), v26VerdictSortExpr(), "CASE WHEN j.job_type = 'fix' THEN '' ELSE "+v26VerdictSortExpr()+" END", 1)
-}
-
-// jobVerdictSortExpr is the verdict ListJobs reports ('P', 'F', or ” for
-// none), following applyJobVerdict. Free-form job types have no stored
-// verdict, so their review text is parsed as the listing does.
-func jobVerdictSortExpr() string {
-	// The listing loads a legacy row's diff only with finding counts, and
-	// IsTaskJob treats a loaded diff as a review.
-	isTask := "CASE WHEN COALESCE(j.job_type, '') != '' THEN j.job_type IN ('" + JobTypeFix + "', '" + JobTypeTask + "', '" + JobTypeInsights + "')" +
-		" ELSE j.commit_id IS NULL" +
-		" AND COALESCE(j.git_ref, '') NOT IN ('', 'dirty') AND instr(j.git_ref, '..') = 0 END"
-	reviewDocumentTypes := []string{"", JobTypeReview, JobTypeRange, JobTypeDirty, JobTypeSynthesis, JobTypeCompact, JobTypeGoalReview}
-	return "CASE" +
-		" WHEN rv.verdict_bool IS NULL AND COALESCE(rv.output, '') = '' THEN ''" +
-		" WHEN COALESCE(j.error, '') != '' THEN ''" +
-		" WHEN " + isTask + " THEN ''" +
-		" WHEN rv.verdict_bool = 1 THEN 'P'" +
-		" WHEN rv.verdict_bool IS NOT NULL THEN 'F'" +
-		" WHEN COALESCE(j.job_type, '') IN ('" + strings.Join(reviewDocumentTypes, "', '") + "') THEN ''" +
-		" ELSE roborev_parse_verdict(rv.output) END"
-}
-
-// jobElapsedSortExpr is a job's run time in whole seconds as of the bound
-// AsOf time, or -1 for a job that had not started by then. Every "?" binds
-// AsOf. Measuring at AsOf keeps a job in place when it starts or finishes
-// between pages: its real finish time would otherwise move it past the cursor
-// and out of every later page. Times keep their fractional seconds, so a job
-// that starts later in the same second as AsOf still counts as not started.
-// A panel synthesis row starts with its earliest member.
-var jobElapsedSortExpr = func() string {
-	// Use migration 26's frozen start expression to keep stored and live keys aligned.
-	start := v26ElapsedStartExpr("?")
-	end := "MIN(COALESCE(" + sqlitePreciseJulianExpr("j.finished_at") + ", julianday(?)), julianday(?))"
-	// Julian days are floating point, so round to the millisecond before
-	// dropping the fraction; 100 seconds can otherwise come out as 99.
-	return "COALESCE(MAX(0, CAST(ROUND((" + end + " - (" + start + ")) * 86400, 3) AS INTEGER)), -1)"
-}()
 
 func sqlParseVerdict(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 	switch v := args[0].(type) {

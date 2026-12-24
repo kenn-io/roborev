@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -118,7 +119,7 @@ func TestGoalWatchWorkerRetriesFailedReview(t *testing.T) {
 	tc.Pool.ProcessJob(jobtest.TestWorkerID, job)
 	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 	require.NoError(t, watcher.pollCheckout(t.Context(), checkout))
-	jobs, err := tc.DB.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err := listing.ListJobs(tc.DB, "", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	require.Len(t, jobs, 3)
 }

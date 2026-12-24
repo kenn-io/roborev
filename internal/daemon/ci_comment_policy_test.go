@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestCIPanelSuppressedRerunCancellation(t *testing.T) {
@@ -32,7 +33,7 @@ func TestCIPanelSuppressedRerunCancellation(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 	require.NoError(t, err)
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 7, "head-a")
+	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 7, "head-a")
 	require.NoError(t, err)
 	assert.Empty(t, attempt.LastErrorClass)
 	assert.Empty(t, attempt.LastErrorExcerpt)
@@ -41,7 +42,7 @@ func TestCIPanelSuppressedRerunCancellation(t *testing.T) {
 	reviewed, _, err := h.Poller.AlreadyReviewedPR("acme/api", cipoll.GhPR{Number: 7, HeadRefOid: "head-a"})
 	require.NoError(t, err)
 	assert.True(t, reviewed)
-	original, err := h.DB.GetCIPanelBySynthesisJobID(synth.ID)
+	original, err := storage.GetCIPanelBySynthesisJobID(h.DB, synth.ID)
 	require.NoError(t, err)
 	assert.Equal(t, panel.ID, original.ID)
 	assert.Equal(t, "review_suppressed", *original.Outcome)

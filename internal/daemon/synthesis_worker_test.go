@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -139,7 +140,7 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 	require.NotNil(t, source)
 	assert.Equal(memberAgent, source.Agent)
 
-	jobs, err := tc.DB.ListJobs("", "", 0, 0, storage.WithExcludePanelRole(storage.PanelRoleMember))
+	jobs, err := listing.ListJobs(tc.DB, "", "", 0, 0, storage.WithExcludePanelRole(storage.PanelRoleMember))
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(memberAgent, jobs[0].Agent)

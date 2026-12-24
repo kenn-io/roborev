@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // seedPullHistory gives each cursor a distinct timestamp and every job a review.
@@ -46,7 +47,7 @@ func seedPullHistory(t testing.TB, pool *PgPool, n int) uuid.UUID {
 		case 0:
 			args = []any{n, repoID, machineID, base}
 		case 1:
-			args = []any{n, string(reviewFixtureJSON("No issues found.")), machineID}
+			args = []any{n, string(testutil.ReviewFixtureJSON("No issues found.")), machineID}
 		}
 		_, err := pool.pool.Exec(ctx, query, args...)
 		require.NoError(t, err)

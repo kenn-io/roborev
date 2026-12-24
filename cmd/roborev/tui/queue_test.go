@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -1815,34 +1816,34 @@ func TestTUIClosedHideClosedStats(t *testing.T) {
 		name           string
 		initialJobs    []storage.ReviewJob
 		initialPending map[int64]pendingState
-		initialStats   storage.JobStats
+		initialStats   listing.JobStats
 		msg            tea.Msg
 		wantPending    bool
-		wantStats      *storage.JobStats
+		wantStats      *listing.JobStats
 	}{
 		{
 			name:           "HideClosed stats not double counted",
 			initialJobs:    []storage.ReviewJob{makeJob(1, withClosed(new(false)))},
-			initialStats:   storage.JobStats{Done: 10, Closed: 6, Open: 4},
+			initialStats:   listing.JobStats{Done: 10, Closed: 6, Open: 4},
 			initialPending: map[int64]pendingState{1: {newState: true, seq: 1}},
 			msg: jobsMsg{
 				jobs:  []storage.ReviewJob{},
-				stats: storage.JobStats{Done: 10, Closed: 6, Open: 4},
+				stats: listing.JobStats{Done: 10, Closed: 6, Open: 4},
 			},
 			wantPending: false,
-			wantStats:   &storage.JobStats{Closed: 6, Open: 4},
+			wantStats:   &listing.JobStats{Closed: 6, Open: 4},
 		},
 		{
 			name:           "HideClosed pending not cleared when server lags",
 			initialJobs:    []storage.ReviewJob{makeJob(1, withClosed(new(false)))},
-			initialStats:   storage.JobStats{Done: 10, Closed: 6, Open: 4},
+			initialStats:   listing.JobStats{Done: 10, Closed: 6, Open: 4},
 			initialPending: map[int64]pendingState{1: {newState: true, seq: 1}},
 			msg: jobsMsg{
 				jobs:  []storage.ReviewJob{makeJob(1, withClosed(new(false)))},
-				stats: storage.JobStats{Done: 10, Closed: 5, Open: 5},
+				stats: listing.JobStats{Done: 10, Closed: 5, Open: 5},
 			},
 			wantPending: true,
-			wantStats:   &storage.JobStats{Closed: 6, Open: 4},
+			wantStats:   &listing.JobStats{Closed: 6, Open: 4},
 		},
 	}
 
@@ -2967,7 +2968,7 @@ func TestMemberCloseDoesNotTouchParentStatsOrSelection(t *testing.T) {
 	m := seededPanelModel(t)
 	m.expandedPanels[testUUID("R")] = true
 	m.hideClosed = true
-	m.jobStats = storage.JobStats{Open: 5, Closed: 2}
+	m.jobStats = listing.JobStats{Open: 5, Closed: 2}
 	closed := false
 	m.panelMembers[testUUID("R")][0].Closed = &closed // member 11 is closable
 	m.selectedJobID = 11

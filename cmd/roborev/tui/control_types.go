@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 // controlRequest is the JSON envelope for incoming control commands.
@@ -44,7 +45,7 @@ type stateSnapshot struct {
 	SelectedJobID   int64            `json:"selected_job_id"`
 	JobCount        int              `json:"job_count"`
 	VisibleJobCount int              `json:"visible_job_count"`
-	Stats           storage.JobStats `json:"stats"`
+	Stats           listing.JobStats `json:"stats"`
 	Layout          string           `json:"layout"`
 	Focus           string           `json:"focus"`
 }
