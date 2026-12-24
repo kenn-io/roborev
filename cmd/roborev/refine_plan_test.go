@@ -401,6 +401,7 @@ func TestRefinePlanStopsAfterCallerChangesDuringPlanning(t *testing.T) {
 				Output:      "High: missing cancellation",
 			}
 			_ = newMockDaemonBuilder(t).
+				WithJobs([]storage.ReviewJob{job}).
 				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
 					writeJSON(w, review)
 				}).
