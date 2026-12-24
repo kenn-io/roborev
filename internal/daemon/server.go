@@ -1738,6 +1738,11 @@ func (s *Server) humaListJobs(
 			"unknown job status %q; use one of %s", input.Status, strings.Join(storage.JobStatusNames(), ", "),
 		))
 	}
+	if input.JobType != "" && !slices.Contains(storage.JobTypeNames(), input.JobType) {
+		return nil, huma.Error400BadRequest(fmt.Sprintf(
+			"unknown job type %q; use one of %s", input.JobType, strings.Join(storage.JobTypeNames(), ", "),
+		))
+	}
 
 	// repo is repeatable: a display name spanning multiple repos sends one
 	// ?repo= per path. A single path uses the positional equality filter

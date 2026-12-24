@@ -72,6 +72,14 @@ const (
 	JobTypeSynthesis  = "synthesis"   // Panel synthesis job: produces the canonical review from member reviews
 )
 
+// JobTypeNames returns every job type.
+func JobTypeNames() []string {
+	return []string{
+		JobTypeReview, JobTypeGoalReview, JobTypeRange, JobTypeDirty, JobTypeTask,
+		JobTypeInsights, JobTypeCompact, JobTypeFix, JobTypeClassify, JobTypeSynthesis,
+	}
+}
+
 // Panel roles classify a review_jobs row within a panel run. These values
 // must equal the bare string literals used in the panel SQL predicates.
 const (
