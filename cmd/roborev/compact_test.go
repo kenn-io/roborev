@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -439,4 +440,18 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompactWaitTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := pollStartInterval
+		pollStartInterval = 5 * time.Second
+		defer func() { pollStartInterval = old }()
+		oldAddr := serverAddr
+		serverAddr = "127.0.0.1:9999"
+		defer func() { serverAddr = oldAddr }()
+		err := waitForConsolidation(t.Context(), &cobra.Command{}, 42, compactOptions{timeout: 2 * time.Second})
+		require.ErrorContains(t, err, "the job was not canceled")
+		assert.ErrorContains(t, err, "roborev --server '127.0.0.1:9999' job wait --job 42")
+	})
 }

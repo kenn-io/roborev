@@ -1901,7 +1901,7 @@ func validateRepoConfigScope(md toml.MetaData) error {
 			"goal_review.kata_gate",
 		)
 	}
-	for _, key := range []string{"check_model", "check_reasoning", "check_log_dir", "label_model", "label_reasoning"} {
+	for _, key := range []string{"check_model", "check_reasoning", "check_log_dir", "label_model", "label_reasoning", "complete_merged_reviews"} {
 		if md.IsDefined("ci", key) {
 			return fmt.Errorf(
 				"repository config key %q is global-only; move it to ~/.roborev/config.toml",

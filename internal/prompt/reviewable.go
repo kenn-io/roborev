@@ -57,7 +57,7 @@ func (c ReviewPathCensus) Reviewable(ctx context.Context, binaryEvidence bool) e
 	return &NoReviewableChangesError{Ref: c.Ref, Excluded: len(c.Total)}
 }
 
-// NoReviewableChangesError reports a committed review subject whose diff is
+// NoReviewableChangesError reports a review subject whose diff is
 // empty once exclusions apply. An agent given an empty diff answers that it
 // found no issues, which reads exactly like a review that passed, so callers
 // skip the review instead of running the agent.
