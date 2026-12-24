@@ -315,12 +315,12 @@ const NonVotingBanner = "> **Non-voting reviewer.** This review is advisory only
 	"it was excluded from panel synthesis and did not affect the verdict.\n\n"
 
 // LegacyCommentLookupTarget returns the legacy commit-comment lookup key for
-// this job. Only single-commit review rows are eligible: dirty jobs may carry a
+// this job. Include single-commit panels. Dirty jobs may carry a
 // base HEAD commit_id for session reuse, but that base is not the reviewed
 // subject and must not pull commit-scoped comments into dirty-review prompts.
 func (j ReviewJob) LegacyCommentLookupTarget() (commitID int64, fallbackSHA string) {
 	if j.IsDirtyJob() || strings.Contains(j.GitRef, "..") ||
-		j.UsesStoredPrompt() || j.IsSynthesisJob() {
+		j.UsesStoredPrompt() || (j.IsSynthesisJob() && j.GitRef == "dirty") {
 		return 0, ""
 	}
 	if j.CommitID != nil {
