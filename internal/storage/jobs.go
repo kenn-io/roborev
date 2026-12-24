@@ -2197,6 +2197,7 @@ const emptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '
 
 type listJobsOptions struct {
 	gitRef             string
+	rangeFallback      bool
 	gitRefsOrRanges    bool
 	activeOrJobIDs     []int64
 	activeOrJobIDsSet  bool
@@ -2250,6 +2251,11 @@ func WithFailedReviewsInWindow(since, asOf time.Time) ListJobsOption {
 		o.failedReviewsSince = &since
 		o.failedReviewsAsOf = asOf
 	}
+}
+
+// WithRangeFallback includes ranges ending at a commit without an exact review.
+func WithRangeFallback() ListJobsOption {
+	return func(o *listJobsOptions) { o.rangeFallback = true }
 }
 
 // WithGitRef filters jobs by git ref.
@@ -2502,7 +2508,7 @@ func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([
 	if o.historyCheckout != 0 {
 		// A ref lookup must select the same job as ReviewByRef, even when
 		// a newer fix or classifier has inherited the same ref.
-		if o.gitRef != "" {
+		if o.gitRef != "" && !o.rangeFallback {
 			conditions = append(conditions, refReviewSQL)
 		}
 		conditions = append(conditions, `(j.repo_id = ? OR j.job_type = 'compact' OR
@@ -2565,7 +2571,11 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 	}
 	conditions, args = o.appendHistoryFilter(conditions, args)
 
-	if o.gitRef != "" {
+	if o.gitRef != "" && o.rangeFallback {
+		target, values := reviewTargetSQL(o.gitRef, o.repoIDs, true)
+		conditions = append(conditions, target)
+		args = append(args, values...)
+	} else if o.gitRef != "" {
 		conditions = append(conditions, "j.git_ref = ?")
 		args = append(args, o.gitRef)
 	}

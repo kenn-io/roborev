@@ -13,6 +13,10 @@ import type { ListJobsOmitStats } from "./listJobsOmitStats";
 
 export type ListJobsParams = {
   /**
+   * With shared_history=true, include ranges ending at the commit only when it has no exact review
+   */
+  range_fallback?: boolean;
+  /**
    * Include committed reviews from checkouts sharing the given local repository’s identity
    */
   shared_history?: boolean;

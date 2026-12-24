@@ -1809,6 +1809,9 @@ func (s *Server) humaListJobs(
 	scope := append(remoteJobOptions(ctx), historyOpts...)
 	if input.GitRef != "" {
 		scope = append(scope, storage.WithGitRef(input.GitRef))
+		if input.RangeFallback && input.SharedHistory {
+			scope = append(scope, storage.WithRangeFallback())
+		}
 	}
 	if input.Search != "" {
 		scope = append(scope, storage.WithSearch(input.Search))
@@ -2046,7 +2049,7 @@ func (s *Server) humaGetReview(
 				ids = []int64{id}
 			}
 		}
-		review, err = s.db.ReviewByRef(ctx, input.SHA, ids)
+		review, err = s.db.LookupReviewByRef(ctx, input.SHA, ids, input.RangeFallback)
 	} else {
 		return nil, huma.Error400BadRequest(
 			"job_id or sha parameter required",
