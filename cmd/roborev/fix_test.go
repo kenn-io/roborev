@@ -2729,8 +2729,10 @@ func TestRunFixList(t *testing.T) {
 			repo := createTestRepo(t, map[string]string{"f.txt": "x"})
 			base := repo.HeadSHA()
 			head := repo.CommitFile("f.txt", "y", "Update file")
-			job := storage.ReviewJob{ID: 42, RepoPath: repo.Dir, Branch: currentBranch(t, repo), GitRef: base + ".." + head,
-				Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F")}
+			job := storage.ReviewJob{
+				ID: 42, RepoPath: repo.Dir, Branch: currentBranch(t, repo), GitRef: base + ".." + head,
+				Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F"),
+			}
 			pr := job
 			pr.ID, pr.Source = 43, storage.JobSourceCI
 			unpulled := job
@@ -4786,8 +4788,10 @@ func TestDefaultBranchReviewLists(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
 	base := repo.HeadSHA()
 	head := repo.CommitFile("f.txt", "y", "Update file")
-	job := storage.ReviewJob{ID: 42, RepoPath: repo.Dir, Branch: currentBranch(t, repo), GitRef: base + ".." + head,
-		Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F")}
+	job := storage.ReviewJob{
+		ID: 42, RepoPath: repo.Dir, Branch: currentBranch(t, repo), GitRef: base + ".." + head,
+		Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F"),
+	}
 	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job}).WithReview(42, "Missing validation").Build()
 	for _, list := range []func(*cobra.Command) error{
 		func(cmd *cobra.Command) error { return runFixList(cmd, "", false, false, false, false) },
