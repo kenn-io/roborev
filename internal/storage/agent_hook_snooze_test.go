@@ -46,9 +46,11 @@ func TestAgentHookSnoozeIsScopedAndExpires(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(expired)
 
-	require.NoError(t, db.ClearAgentHookSnooze(
+	deleted, err := db.ClearAgentHookSnooze(
 		repoPath, worktreePath, "feature/snooze",
-	))
+	)
+	require.NoError(t, err)
+	assert.Equal(int64(1), deleted)
 	cleared, err := db.ActiveAgentHookSnooze(
 		repoPath, worktreePath, "feature/snooze", now,
 	)
