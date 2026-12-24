@@ -1518,6 +1518,9 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 		resolvedAgent = selected.Name()
 	}
 	resolvedAgent = agent.StorageNameFromConfig(resolvedAgent, repoCfg, cfg)
+	if customCodexProvider(resolvedAgent, member.Provider) {
+		resolution.BackupAgent = ""
+	}
 	if err := agent.ValidateStructuredReviewBackup(
 		member.ReviewType, resolution, resolvedAgent,
 	); err != nil {
@@ -1535,7 +1538,7 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
 		resolution, resolvedAgent, repoCfg, cfg,
 	)
-	if err := validateExecutionProvider(selected, cfg, resolvedAgent, member.Provider, model); err != nil {
+	if err := validateSavedProvider(selected, cfg, resolvedAgent, member.Provider, model); err != nil {
 		return "", "", "", "", err
 	}
 	return resolvedAgent, model, backupAgent, backupModel, nil

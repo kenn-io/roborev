@@ -43,6 +43,8 @@ func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, err
 		return CodexProviderProfile{ModelProvider: provider}, nil
 	case strings.TrimSpace(profile.ModelProvider) == "":
 		return CodexProviderProfile{}, fmt.Errorf("unknown Codex provider profile %q", provider)
+	case !isBareTOMLKey(profile.ModelProvider):
+		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q has an invalid model_provider", provider)
 	case profile.ModelCatalog != "":
 		if info, err := os.Stat(profile.ModelCatalog); !filepath.IsAbs(profile.ModelCatalog) || err != nil || !info.Mode().IsRegular() {
 			return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires an absolute path to an existing file for model_catalog_json", provider)
@@ -74,9 +76,12 @@ func validCodexBaseURL(raw string) bool {
 }
 
 // ReplacesOverride reports which daemon settings the selected profile supersedes.
-func (profile CodexProviderProfile) ReplacesOverride(override string) bool {
-	return strings.HasPrefix(override, "model_provider=") || (profile.BaseURL != "" &&
-		(strings.HasPrefix(override, "model_catalog_json=") || strings.HasPrefix(override, "model_providers."+tomlOverrideKeySegment(profile.ModelProvider)+".")))
+func (profile CodexProviderProfile) ReplacesOverride(override, defaultProvider string) bool {
+	if strings.HasPrefix(override, "model_catalog_json=") {
+		return profile.BaseURL != "" || (defaultProvider != "" && defaultProvider != "openai")
+	}
+	return strings.HasPrefix(override, "model_provider=") ||
+		(profile.BaseURL != "" && strings.HasPrefix(override, "model_providers."+profile.ModelProvider+"."))
 }
 
 // ProviderOverrideArgs generates Codex overrides without exposing credentials.

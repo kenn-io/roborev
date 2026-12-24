@@ -1066,13 +1066,13 @@ synthesis_agent = "test"
 	assert.Contains(review.Output, "bug in a.go:1")
 }
 
-func TestPanelRejectsUnsupportedMemberProvider(t *testing.T) {
+func TestPanelRetainsUnusedMemberProvider(t *testing.T) {
 	cfg := config.DefaultConfig()
 	m := config.ResolvedMember{Agent: "test", AgentExplicit: true, Provider: "openrouter"}
 	_, _, _, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
-	require.ErrorContains(t, err, "does not support provider selection")
+	require.NoError(t, err)
 	_, _, _, _, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, m)
-	require.ErrorContains(t, err, "does not support provider selection")
+	require.NoError(t, err)
 }
 
 func TestPanelRejectsProviderOverrideWithExplicitAgent(t *testing.T) {
@@ -1098,4 +1098,25 @@ func TestPanelCodexProviderRequiresSelectedAgent(t *testing.T) {
 	m.Provider = "unknown"
 	_, _, _, _, err = resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
 	require.ErrorContains(t, err, "unknown Codex provider")
+}
+
+func TestCustomCodexProviderIgnoresCopilotBackup(t *testing.T) {
+	cfg := openRouterConfig()
+	cfg.Review.Types = map[string]config.ReviewTypeSpec{"custom": {Template: "custom-review.md"}}
+	cfg.CodexCmd = "go"
+	cfg.DefaultBackupAgent = "copilot"
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	m := config.ResolvedMember{Agent: "codex", AgentExplicit: true, Provider: "openrouter", Model: "vendor/model", ModelExplicit: true, ReviewType: "custom"}
+	_, _, backup, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+	require.NoError(t, err)
+	require.Empty(t, backup)
+	_, _, backup, _, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, m)
+	require.NoError(t, err)
+	require.Empty(t, backup)
+	execution, failure := (&Server{}).resolveSingleAgent(singleAgentInputs{
+		cfg: cfg, workflow: workflowForPanelReviewType(m.ReviewType), requestedModel: m.Model,
+		req: EnqueueRequest{Agent: m.Agent, Provider: m.Provider, ReviewType: m.ReviewType},
+	})
+	require.Nil(t, failure)
+	require.Empty(t, execution.BackupAgent)
 }

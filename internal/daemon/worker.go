@@ -1359,7 +1359,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// Skip immediately if the agent is in quota cooldown.
 	// Resolve alias so "claude" checks cooldown for "claude-code".
 	canonicalAgent := agent.CanonicalName(job.Agent)
-	if wp.isAgentCoolingDown(providerCooldownKey(canonicalAgent, job.Provider, cfg)) {
+	if wp.isJobCoolingDown(job, cfg) {
 		// A review with nothing to review needs no agent, so it is skipped
 		// rather than failed for the agent's cooldown.
 		if wp.skipUnreviewableWithoutAgent(ctx, workerID, job, cfg) {
@@ -2392,6 +2392,10 @@ func separateCodexProvider(agentName, provider string, cfg *config.Config) bool 
 	defaultProvider, _ := cfg.Agent.Codex.Config["model_provider"].(string)
 	return agent.CanonicalName(agentName) == "codex" && provider != "" &&
 		(provider != "openai" || (defaultProvider != "" && defaultProvider != "openai"))
+}
+
+func (wp *WorkerPool) isJobCoolingDown(job *storage.ReviewJob, cfg *config.Config) bool {
+	return wp.isAgentCoolingDown(providerCooldownKey(job.Agent, job.Provider, cfg))
 }
 
 func providerCooldownKey(agentName, provider string, cfg *config.Config) string {

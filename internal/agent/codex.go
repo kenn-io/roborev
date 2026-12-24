@@ -92,8 +92,9 @@ func (a *CodexAgent) WithProvider(provider string, cfg config.CodexConfig) (*Cod
 	overrides := profile.ProviderOverrideArgs()
 	clone := cloneAgent(a, func(*CodexAgent) {})
 	clone.ConfigOverrides = make([]string, 0, len(a.ConfigOverrides)+len(overrides))
+	defaultProvider, _ := cfg.Config["model_provider"].(string)
 	for _, override := range a.ConfigOverrides {
-		if !profile.ReplacesOverride(override) {
+		if !profile.ReplacesOverride(override, defaultProvider) {
 			clone.ConfigOverrides = append(clone.ConfigOverrides, override)
 		}
 	}

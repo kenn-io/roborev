@@ -827,6 +827,9 @@ func resolvePanelMemberExecution(
 		return "", "", "", "", err
 	}
 	selectedName := agent.StorageNameFromConfig(selected.Name(), repoCfg, cfg)
+	if customCodexProvider(selectedName, m.Provider) {
+		resolution.BackupAgent = ""
+	}
 	if err := agent.ValidateReviewToolBackup(m.Tools, resolution, selectedName); err != nil {
 		return "", "", "", "", err
 	}
@@ -844,7 +847,7 @@ func resolvePanelMemberExecution(
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
 		resolution, selectedName, repoCfg, cfg,
 	)
-	if err := validateExecutionProvider(selected, cfg, selectedName, m.Provider, model); err != nil {
+	if err := validateSavedProvider(selected, cfg, selectedName, m.Provider, model); err != nil {
 		return "", "", "", "", err
 	}
 	return selectedName, model, backupAgent, backupModel, nil

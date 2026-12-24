@@ -3003,7 +3003,7 @@ func (s *Server) humaRerunJob(
 	if name == "" {
 		name = job.Agent
 	}
-	if err := validateRerunProvider(s.configWatcher.Config(), name, rerunOpts.Provider, rerunOpts.Model); err != nil {
+	if err := validateSavedProvider(nil, s.configWatcher.Config(), name, rerunOpts.Provider, rerunOpts.Model); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	if job.Source == storage.JobSourceScheduled && job.AnalysisType != "" {
@@ -3644,6 +3644,9 @@ func (s *Server) resolveSingleAgent(
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
 	agentName = resolved.Name()
+	if customCodexProvider(agentName, strings.TrimSpace(in.req.Provider)) {
+		resolution.BackupAgent = ""
+	}
 	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.baseOpts()), ReviewType: in.req.ReviewType}
 	settings, err := currentReviewSettings(target, in.repoCfg, in.cfg)
 	if err == nil {

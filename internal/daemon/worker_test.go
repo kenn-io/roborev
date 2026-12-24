@@ -4690,6 +4690,19 @@ func openRouterConfig() *config.Config {
 	return cfg
 }
 
+func TestCodexProviderQuotaIsolation(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := openRouterConfig()
+	cfg.Agent.Codex.Config = map[string]any{"model_provider": "azure"}
+	tc.reconfigurePool(cfg)
+	job := tc.createAndClaimJobWithAgent(t, "router-quota", testWorkerID, "codex")
+	job.Provider, job.RequestedProvider = "openrouter", "openrouter"
+	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, job, "codex", "resource exhausted: reset after 1h")
+	require.True(t, tc.Pool.isJobCoolingDown(job, cfg))
+	assert.False(t, tc.Pool.isJobCoolingDown(&storage.ReviewJob{Agent: "codex", Provider: "openai"}, cfg))
+	assert.False(t, tc.Pool.isJobCoolingDown(&storage.ReviewJob{Agent: "codex"}, cfg))
+}
+
 func TestExplicitOpenAIHealth(t *testing.T) {
 	for _, provider := range []string{"", "openai", "azure"} {
 		t.Run("default="+provider, func(t *testing.T) {

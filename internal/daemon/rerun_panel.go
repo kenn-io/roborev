@@ -20,7 +20,7 @@ type experimentPanelMemberKey struct {
 
 func validatePanelRerunProviders(cfg *config.Config, job *storage.ReviewJob, members []storage.EnqueueOpts, synth storage.EnqueueOpts) error {
 	for _, opts := range append(members, synth) {
-		if err := validateRerunProvider(cfg, opts.Agent, opts.Provider, opts.Model); err != nil {
+		if err := validateSavedProvider(nil, cfg, opts.Agent, opts.Provider, opts.Model); err != nil {
 			return err
 		}
 	}

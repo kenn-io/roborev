@@ -192,9 +192,9 @@ func customCodexProvider(name, provider string) bool {
 }
 
 // Retain unused provider labels on older agents that never supported selection.
-func validateRerunProvider(cfg *config.Config, name, provider, model string) error {
+func validateSavedProvider(selected agent.Agent, cfg *config.Config, name, provider, model string) error {
 	if agent.CanonicalName(name) != "codex" {
 		return nil
 	}
-	return validateExecutionProvider(nil, cfg, name, provider, model)
+	return validateExecutionProvider(selected, cfg, name, provider, model)
 }
