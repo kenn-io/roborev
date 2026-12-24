@@ -17,6 +17,44 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
+type Identifier struct {
+	Arg, Root, PathCandidate string
+}
+
+func Resolve(ctx context.Context, arg string) (Identifier, error) {
+	if IsExplicit(arg) {
+		root, err := Root(ctx, arg)
+		return Identifier{Arg: arg, Root: root}, err
+	}
+	candidate, _ := BareCandidate(ctx, arg)
+	return Identifier{Arg: arg, Root: arg, PathCandidate: candidate}, nil
+}
+
+func (id Identifier) Get(ctx context.Context, api *roborevclient.Client) (*generated.GetRepoResponse, error) {
+	if exact, err := id.Lookup(ctx, api); err != nil || exact != nil {
+		return exact, err
+	}
+	return Fetch(ctx, api, id.Root)
+}
+
+func (id Identifier) Lookup(ctx context.Context, api *roborevclient.Client) (*generated.GetRepoResponse, error) {
+	if id.PathCandidate != "" {
+		return LookupBare(ctx, api, id.Arg, id.PathCandidate)
+	}
+	return Lookup(ctx, api, id.Arg, id.Root)
+}
+
+// History falls back to the main checkout only for read-only history requests.
+func (id Identifier) History(ctx context.Context, api *roborevclient.Client) (*generated.GetRepoResponse, error) {
+	repo, err := id.Get(ctx, api)
+	if NotFound(err) && filepath.IsAbs(id.Root) {
+		if main, gitErr := git.MainCheckoutRoot(ctx, id.Root); gitErr == nil && main != id.Root {
+			return Fetch(ctx, api, main)
+		}
+	}
+	return repo, err
+}
+
 func NotFound(err error) bool {
 	var status interface{ StatusCode() int }
 	return errors.As(err, &status) && status.StatusCode() == http.StatusNotFound

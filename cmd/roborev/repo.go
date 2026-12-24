@@ -13,37 +13,9 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/git"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
-
-type repoIdentifier struct {
-	arg, root, pathCand string
-}
-
-func resolveRepoIdentifier(ctx context.Context, arg string) (repoIdentifier, error) {
-	if repopath.IsExplicit(arg) {
-		root, err := repopath.Root(ctx, arg)
-		return repoIdentifier{arg: arg, root: root}, err
-	}
-	candidate, _ := repopath.BareCandidate(ctx, arg)
-	return repoIdentifier{arg: arg, root: arg, pathCand: candidate}, nil
-}
-
-func getManagedRepo(ctx context.Context, api *roborevclient.Client, id repoIdentifier) (*generated.GetRepoResponse, error) {
-	if exact, err := lookupRepo(ctx, api, id); err != nil || exact != nil {
-		return exact, err
-	}
-	return repopath.Fetch(ctx, api, id.root)
-}
-
-func lookupRepo(ctx context.Context, api *roborevclient.Client, id repoIdentifier) (*generated.GetRepoResponse, error) {
-	if id.pathCand != "" {
-		return repopath.LookupBare(ctx, api, id.arg, id.pathCand)
-	}
-	return repopath.Lookup(ctx, api, id.arg, id.root)
-}
 
 // resolveRepoFlag resolves a --repo flag value to the main repo root.
 // An empty or "." value resolves to the current directory's repo.
@@ -164,7 +136,7 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := resolveRepoIdentifier(cmd.Context(), args[0])
+			id, err := repopath.Resolve(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -173,12 +145,7 @@ Examples:
 				return err
 			}
 
-			stats, err := getManagedRepo(cmd.Context(), api, id)
-			if repopath.NotFound(err) && filepath.IsAbs(id.root) {
-				if main, gitErr := git.MainCheckoutRoot(cmd.Context(), id.root); gitErr == nil && main != id.root {
-					stats, err = repopath.Fetch(cmd.Context(), api, main)
-				}
-			}
+			stats, err := id.History(cmd.Context(), api)
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -260,7 +227,7 @@ Examples:
 				return fmt.Errorf("new name cannot be empty")
 			}
 
-			id, err := resolveRepoIdentifier(cmd.Context(), args[0])
+			id, err := repopath.Resolve(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -269,8 +236,8 @@ Examples:
 				return err
 			}
 
-			identifier := id.root
-			stats, err := lookupRepo(cmd.Context(), api, id)
+			identifier := id.Root
+			stats, err := id.Lookup(cmd.Context(), api)
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -351,7 +318,7 @@ Examples:
 				return err
 			}
 
-			id, err := resolveRepoIdentifier(cmd.Context(), args[0])
+			id, err := repopath.Resolve(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -360,7 +327,7 @@ Examples:
 				return err
 			}
 
-			stats, err := getManagedRepo(cmd.Context(), api, id)
+			stats, err := id.Get(cmd.Context(), api)
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -409,7 +376,7 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := resolveRepoIdentifier(cmd.Context(), args[0])
+			id, err := repopath.Resolve(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -418,7 +385,7 @@ Examples:
 				return err
 			}
 
-			stats, err := getManagedRepo(cmd.Context(), api, id)
+			stats, err := id.Get(cmd.Context(), api)
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -510,11 +477,11 @@ Examples:
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := resolveRepoIdentifier(cmd.Context(), args[0])
+			id, err := repopath.Resolve(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
-			targetID, err := resolveRepoIdentifier(cmd.Context(), args[1])
+			targetID, err := repopath.Resolve(cmd.Context(), args[1])
 			if err != nil {
 				return err
 			}
@@ -523,11 +490,11 @@ Examples:
 				return err
 			}
 
-			sourceStats, err := getManagedRepo(cmd.Context(), api, id)
+			sourceStats, err := id.Get(cmd.Context(), api)
 			if err != nil {
 				return daemonRequestError("get source repository", err)
 			}
-			targetStats, err := getManagedRepo(cmd.Context(), api, targetID)
+			targetStats, err := targetID.Get(cmd.Context(), api)
 			if err != nil {
 				return daemonRequestError("get target repository", err)
 			}

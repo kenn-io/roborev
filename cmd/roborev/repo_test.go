@@ -17,17 +17,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestResolveRepoIdentifier(t *testing.T) {
-	resolve := func(t *testing.T, arg string) repoIdentifier {
+	resolve := func(t *testing.T, arg string) repopath.Identifier {
 		t.Helper()
-		id, err := resolveRepoIdentifier(t.Context(), arg)
+		id, err := repopath.Resolve(t.Context(), arg)
 		require.NoError(t, err)
-		assert.Equal(t, arg, id.arg)
-		id.arg = ""
+		assert.Equal(t, arg, id.Arg)
+		id.Arg = ""
 		return id
 	}
 	// 1. Simple identifiers (no disk interaction or simple non-path)
@@ -35,10 +36,10 @@ func TestResolveRepoIdentifier(t *testing.T) {
 		tests := []struct {
 			name  string
 			input string
-			want  repoIdentifier
+			want  repopath.Identifier
 		}{
-			{"name unchanged", "my-project", repoIdentifier{root: "my-project"}},
-			{"name with slash unchanged", "org/project", repoIdentifier{root: "org/project"}},
+			{"name unchanged", "my-project", repopath.Identifier{Root: "my-project"}},
+			{"name with slash unchanged", "org/project", repopath.Identifier{Root: "org/project"}},
 		}
 
 		for _, tt := range tests {
@@ -69,7 +70,7 @@ func TestResolveRepoIdentifier(t *testing.T) {
 
 		// The test expects "org/project" because it can't stat "org" to see if it's a repo,
 		// so it treats it as a name string.
-		assert.Equal(t, repoIdentifier{root: "org/project"}, resolve(t, "org/project"))
+		assert.Equal(t, repopath.Identifier{Root: "org/project"}, resolve(t, "org/project"))
 	})
 
 	// 3. Git repo resolution
@@ -91,73 +92,73 @@ func TestResolveRepoIdentifier(t *testing.T) {
 			name  string
 			dir   string // directory to execute from
 			input string
-			want  repoIdentifier
+			want  repopath.Identifier
 		}{
 			{
 				name:  "dot in subdir",
 				dir:   filepath.Join(root, "sub", "dir"),
 				input: ".",
-				want:  repoIdentifier{root: root},
+				want:  repopath.Identifier{Root: root},
 			},
 			{
 				name:  "relative path",
 				dir:   filepath.Join(root, "sub"),
 				input: "./",
-				want:  repoIdentifier{root: root},
+				want:  repopath.Identifier{Root: root},
 			},
 			{
 				name:  "explicit relative subdir resolves to enclosing repo",
 				dir:   root,
 				input: "./sub",
-				want:  repoIdentifier{root: root},
+				want:  repopath.Identifier{Root: root},
 			},
 			{
 				name:  "bare relative subdirectory stays a name",
 				dir:   root,
 				input: "sub",
-				want:  repoIdentifier{root: "sub"},
+				want:  repopath.Identifier{Root: "sub"},
 			},
 			{
 				name:  "bare nested subdirectory stays a name",
 				dir:   root,
 				input: filepath.Join("sub", "dir"),
-				want:  repoIdentifier{root: filepath.Join("sub", "dir")},
+				want:  repopath.Identifier{Root: filepath.Join("sub", "dir")},
 			},
 			{
 				name:  "bare regular file stays a name",
 				dir:   root,
 				input: "web",
-				want:  repoIdentifier{root: "web"},
+				want:  repopath.Identifier{Root: "web"},
 			},
 			{
 				name:  "bare non-git directory carries path candidate",
 				dir:   resolvedNonGit,
 				input: "plain",
-				want:  repoIdentifier{root: "plain", pathCand: filepath.Join(resolvedNonGit, "plain")},
+				want:  repopath.Identifier{Root: "plain", PathCandidate: filepath.Join(resolvedNonGit, "plain")},
 			},
 			{
 				name:  "bare local git repo root carries path candidate",
 				dir:   filepath.Dir(root),
 				input: filepath.Base(root),
-				want:  repoIdentifier{root: filepath.Base(root), pathCand: root},
+				want:  repopath.Identifier{Root: filepath.Base(root), PathCandidate: root},
 			},
 			{
 				name:  "absolute path",
 				dir:   root,
 				input: subDir,
-				want:  repoIdentifier{root: root},
+				want:  repopath.Identifier{Root: root},
 			},
 			{
 				name:  "parent traversal",
 				dir:   filepath.Join(root, "sub", "dir"),
 				input: "..",
-				want:  repoIdentifier{root: root},
+				want:  repopath.Identifier{Root: root},
 			},
 			{
 				name:  "non-git path returns absolute path",
 				dir:   resolvedNonGit,
 				input: ".",
-				want:  repoIdentifier{root: resolvedNonGit},
+				want:  repopath.Identifier{Root: resolvedNonGit},
 			},
 		}
 
@@ -178,8 +179,8 @@ func TestResolveRepoIdentifier(t *testing.T) {
 			require.NoError(t, os.Symlink(otherRoot, otherLink))
 
 			chdir(t, root)
-			assert.Equal(t, repoIdentifier{root: "sub-link"}, resolve(t, "sub-link"))
-			assert.Equal(t, repoIdentifier{root: "other-link", pathCand: otherRoot}, resolve(t, "other-link"))
+			assert.Equal(t, repopath.Identifier{Root: "sub-link"}, resolve(t, "sub-link"))
+			assert.Equal(t, repopath.Identifier{Root: "other-link", PathCandidate: otherRoot}, resolve(t, "other-link"))
 		})
 	})
 }
