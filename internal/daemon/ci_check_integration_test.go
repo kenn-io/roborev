@@ -22,6 +22,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/prompt"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/sandbox"
@@ -134,7 +137,7 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 	if command := os.Getenv("ROBOREV_TEST_CODEX_COMMAND"); command != "" {
 		cfg := config.DefaultConfig()
 		cfg.CodexCmd = command
-		tc.Pool.cfgGetter = NewStaticConfig(cfg)
+		tc.Pool.cfgGetter = daemontest.NewStaticConfig(cfg)
 	}
 	repoRoot := tc.TmpDir
 	base := testutil.GetHeadSHA(t, repoRoot)
@@ -146,7 +149,7 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 	loginDir := t.TempDir()
 	t.Setenv("CODEX_HOME", loginDir)
 	require.NoError(t, os.WriteFile(filepath.Join(loginDir, "auth.json"), []byte(`{"tokens":{"access_token":"checker-test-token"}}`), 0o600))
-	checkoutPattern := filepath.Join(ciWorktreeRepoDir(repoRoot), ciWorktreePrefix+"*")
+	checkoutPattern := filepath.Join(checkouts.CIWorktreeRepoDir(repoRoot), checkouts.CIWorktreePrefix+"*")
 	var checkouts []string
 	var checkerRepo string
 	var calls atomic.Int32
@@ -305,7 +308,7 @@ echo 'OK rewrite read-only'
 	rollouts, err := filepath.Glob(filepath.Join(logDir, "experiment", "run", ".codex-run-v1-*", "sessions", "*", "*", "*", "rollout-*.jsonl"))
 	require.NoError(t, err)
 	assert.Len(t, rollouts, 4)
-	log, err := os.ReadFile(JobLogPath(job.ID))
+	log, err := os.ReadFile(joblog.JobLogPath(job.ID))
 	require.NoError(t, err)
 	require.NotEmpty(t, checkouts, string(log))
 	for _, checkout := range checkouts {
@@ -429,7 +432,7 @@ func TestCICheckToolchainsSandboxIntegration(t *testing.T) {
 			repo := testutil.NewTestRepoWithCommit(t)
 			probe, want := "node", "runtime ready\n"
 			if name == "direct runtime" {
-				ciCheckMiseFixture(t)
+				daemontest.CICheckMiseFixture(t)
 			} else {
 				mise, err := exec.LookPath("mise")
 				if err != nil {

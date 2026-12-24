@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -61,7 +62,7 @@ func TestSuppliedPanelRequestSurvivesRestart(t *testing.T) {
 	reopened, err := storage.Open(filepath.Join(dir, "test.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
-	restarted := newServerWithLogs(reopened, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	restarted := newServerWithLogs(reopened, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { _ = restarted.Close() })
 	// A committed receipt must not require access to the old checkout.
 	repoPath := body["repo_path"].(string)

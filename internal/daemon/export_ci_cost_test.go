@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -18,7 +19,7 @@ import (
 
 func seedRouteCICostJob(t *testing.T, db *storage.DB, repoID int64, gitRef, finishedAt string) *storage.ReviewJob {
 	t.Helper()
-	panelRunUUID := testUUID("run-" + gitRef)
+	panelRunUUID := daemontest.UUID("run-" + gitRef)
 	job, err := db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: repoID, GitRef: gitRef, Agent: "test-agent",
 		Model: "test-model", Provider: "test-provider",
@@ -113,7 +114,7 @@ func TestHumaExportCICostsValidation(t *testing.T) {
 	}
 
 	foreign, err := json.Marshal(map[string]any{
-		"version": 1, "database_id": testUUID("foreign-database"),
+		"version": 1, "database_id": daemontest.UUID("foreign-database"),
 		"finished_at": "2026-08-02T12:00:00Z", "job_id": 1,
 	})
 	require.NoError(t, err)

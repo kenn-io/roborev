@@ -20,6 +20,10 @@ import (
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/cicheck"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/proctrack"
@@ -64,11 +68,11 @@ func (wp *WorkerPool) checkAndCompleteSynthesis(ctx context.Context, workerID st
 
 func (wp *WorkerPool) checkSynthesis(ctx context.Context, job *storage.ReviewJob, res synthesisResult, doc structuredreview.Document, check *ciCheckConfig) (synthesisResult, bool) {
 	if check != nil && !doc.Passed(job.MinSeverity) {
-		jobLog := newAppendingJobLogWriter(job.ID)
+		jobLog := joblog.NewAppendingJobLogWriter(job.ID)
 		defer jobLog.Close()
 		// Persist readable checker output because the job log keeps the synthesis provider.
 		outputWriter := wp.outputBuffers.Writer(job.ID, func(line string) *daemonapi.OutputLine {
-			normalized := NormalizeCodexOutput(line)
+			normalized := joblog.NormalizeCodexOutput(line)
 			if normalized != nil {
 				fmt.Fprintln(jobLog, normalized.Text)
 			}
@@ -238,7 +242,7 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 	}
 	if cfg.Rewrite {
 		step("rewrite", cfg.Model, cfg.Reasoning, func(ask ciAsk) (structuredreview.Document, error) {
-			return rewriteCIFindings(checked, job.MinSeverity, cfg.PullRequest, ask)
+			return cicheck.RewriteCIFindings(checked, job.MinSeverity, cfg.PullRequest, ask)
 		})
 	}
 	return checked, nil
@@ -250,7 +254,7 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 func (wp *WorkerPool) runCheckerCall(ctx context.Context, job *storage.ReviewJob, cfg ciCheckConfig, out io.Writer,
 	call func(io.Writer) (jsontext.Value, error),
 ) (jsontext.Value, error) {
-	if !hasSuppliedReviewSettings(job) {
+	if !events.HasSuppliedReviewSettings(job) {
 		return call(out)
 	}
 	checkerJob := *job
@@ -290,7 +294,7 @@ type ciCheckRun struct {
 // prepareCICheck checks out the committed input before warming can update metadata.
 // Its caller owns both checkouts until cleanup returns.
 func (wp *WorkerPool) prepareCICheck(ctx context.Context, job *storage.ReviewJob, command string, gitEnv []string, out io.Writer) (run ciCheckRun, err error) {
-	command, codexDir, err := resolveCICheckCodex(ctx, "/", command)
+	command, codexDir, err := cicheck.ResolveCICheckCodex(ctx, "/", command)
 	if err != nil {
 		return
 	}
@@ -331,7 +335,7 @@ func (wp *WorkerPool) prepareCICheck(ctx context.Context, job *storage.ReviewJob
 		return
 	}
 	readPaths = append(readPaths, goPaths...)
-	pythonBin := prepareCICheckPackages(ctx, run.Repo, root, toolPath, gitEnv, out)
+	pythonBin := cicheck.PrepareCICheckPackages(ctx, run.Repo, root, toolPath, gitEnv, out)
 	if err = validateCICheckReadPaths(readPaths); err != nil {
 		return
 	}
@@ -389,7 +393,7 @@ func cloneCICheckRepo(ctx context.Context, repoPath, checkout, dir string) (repo
 
 func ciCheckCleanup(checkout string, closeCheckout func()) func() {
 	return func() {
-		if err := makeCIWorktreeWritable(checkout); err != nil {
+		if err := checkouts.MakeCIWorktreeWritable(checkout); err != nil {
 			log.Printf("Warning: restore checker worktree permissions: %v", err)
 		}
 		closeCheckout()

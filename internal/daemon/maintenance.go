@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/roborev/internal/backfill"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
@@ -110,9 +111,9 @@ func (s *Server) humaScanTokenUsage(ctx context.Context, input *ScanTokenUsageIn
 		}
 		report.Total++
 		var logUsage *tokens.Usage
-		currentLog, logErr := JobLogIsCurrentAttempt(job.ID, job.StartedAt)
+		currentLog, logErr := joblog.JobLogIsCurrentAttempt(job.ID, job.StartedAt)
 		if logErr == nil && currentLog {
-			logUsage, logErr = parseJobLogUsage(job.ID, job.Agent)
+			logUsage, logErr = joblog.ParseJobLogUsage(job.ID, job.Agent)
 		}
 		if logErr != nil {
 			log.Printf("job %d: parse job log: %v", job.ID, logErr)
@@ -129,7 +130,7 @@ func (s *Server) humaScanTokenUsage(ctx context.Context, input *ScanTokenUsageIn
 		// row's sessions would replace that sum with their share, so this pass
 		// stores the log alone. A priced log is then complete; an unpriced one
 		// is priced once the row names every session.
-		logIsFuller := logUsageCoversSeveralSessions(logUsage) &&
+		logIsFuller := joblog.LogUsageCoversSeveralSessions(logUsage) &&
 			(logUsage.HasCost || logUsage.ExpectedProviderSessions > expectedProviderSessions)
 		if logIsFuller {
 			providerSessionIDs, expectedProviderSessions = nil, 0
@@ -421,6 +422,6 @@ func (s *Server) humaCleanJobLogs(ctx context.Context, input *CleanJobLogsInput)
 		return nil, err
 	}
 	out := &CleanJobLogsOutput{}
-	out.Body.Removed = CleanJobLogs(time.Duration(input.Body.Days) * 24 * time.Hour)
+	out.Body.Removed = joblog.CleanJobLogs(time.Duration(input.Body.Days) * 24 * time.Hour)
 	return out, nil
 }

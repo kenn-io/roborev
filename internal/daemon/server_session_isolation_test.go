@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/checkouts"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -56,7 +57,7 @@ func TestHandleEnqueueNeverReusesIsolatedSource(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, storage.JobStatusDone, completed.Status)
 			require.NotEmpty(t, completed.SessionID)
-			dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir())
+			dirs, err := checkouts.StaleCIWorktreeDirs(checkouts.CIWorktreeParentDir())
 			require.NoError(t, err)
 			assert.Empty(dirs, "the isolated source checkout has been removed")
 

@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
@@ -348,7 +349,7 @@ func TestGoalWorkerRecordsUsageAndFindings(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	c.Pool.processJob(testWorkerID, claimed)
-	logBytes, err := os.ReadFile(JobLogPath(job.ID))
+	logBytes, err := os.ReadFile(joblog.JobLogPath(job.ID))
 	require.NoError(t, err)
 	assert.Contains(t, string(logBytes), `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"x"}}`)
 	stored, err := c.DB.GetJobByID(job.ID)
@@ -366,7 +367,7 @@ func TestGoalWorkerRecordsUsageAndFindings(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, review.Job.FindingCounts)
 	assert.Equal(t, 1, review.Job.FindingCounts.High)
-	log, err := os.ReadFile(JobLogPath(job.ID))
+	log, err := os.ReadFile(joblog.JobLogPath(job.ID))
 	require.NoError(t, err)
 	assert.Contains(t, string(log), "Checking goal evidence")
 }

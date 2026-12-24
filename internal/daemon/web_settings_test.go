@@ -15,6 +15,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/browser"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -29,8 +31,8 @@ func settingsTestServer(t *testing.T) (*Server, string) {
 	cfg.ReviewGuidelines = "initial"
 	cfg.JobTimeoutMinutes = 37
 	require.NoError(t, config.SaveGlobalTo(path, cfg))
-	server.configWatcher.configPath = path
-	server.configWatcher.reloadConfig()
+	server.configWatcher.ConfigPath = path
+	server.configWatcher.ReloadConfig()
 	return server, path
 }
 
@@ -43,7 +45,7 @@ func putLocalWebSettings(t *testing.T, server *Server, update WebSettingsUpdate)
 		update.Overrides = []WebSettingsOverride{}
 	}
 	if update.Revision == "" {
-		cfg, err := config.LoadGlobalClientFrom(server.configWatcher.configPath)
+		cfg, err := config.LoadGlobalClientFrom(server.configWatcher.ConfigPath)
 		require.NoError(t, err)
 		update.Revision = webSettingsUpdateFromConfig(cfg).Revision
 	}
@@ -133,7 +135,7 @@ func TestWebSettingsLocalModelSuggestions(t *testing.T) {
 
 	read := func(local bool) WebSettings {
 		t.Helper()
-		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: local})
+		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, browser.BrowserPrincipal{Local: local})
 		response := serve(server, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/ui/settings", nil))
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var settings WebSettings
@@ -378,7 +380,7 @@ func TestWebSettingsApplyToNextReview(t *testing.T) {
 	server, _ := settingsTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFiles(map[string]string{"included.txt": "VISIBLE_CHANGE\n", "generated/output.txt": "EXCLUDED_CHANGE\n"}, "review input")
-	cfg, err := config.LoadGlobalClientFrom(server.configWatcher.configPath)
+	cfg, err := config.LoadGlobalClientFrom(server.configWatcher.ConfigPath)
 	require.NoError(t, err)
 	update := webSettingsUpdateFromConfig(cfg)
 	update.Review.Agent = "test"
@@ -427,9 +429,9 @@ func TestWebSettingsBrowserAccess(t *testing.T) {
 			request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "claude-code"}, ExcludePatterns: []string{}, Overrides: []WebSettingsOverride{}, Budget: WebBudgetSettings{AgentCosts: map[string]int{}}})
 			var handler http.Handler
 			if mode == "remote browser" {
-				var sessions *BrowserSessionManager
-				handler, sessions = newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, server.httpServer.Handler)
-				credentials, err := sessions.Login(testBrowserAuthToken)
+				var sessions *browser.BrowserSessionManager
+				handler, sessions = newBrowserHandlerFixtureWithCore(t, daemontest.BrowserAuthToken, server.httpServer.Handler)
+				credentials, err := sessions.Login(daemontest.BrowserAuthToken)
 				require.NoError(t, err)
 				request.AddCookie(sessions.Cookie(credentials.Ambient))
 				request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)

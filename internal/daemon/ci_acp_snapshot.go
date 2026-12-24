@@ -7,6 +7,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -67,7 +68,7 @@ func resolveConfiguredJobAgent(
 	cfg *config.Config,
 	backups ...string,
 ) (agent.Agent, error) {
-	if hasSuppliedReviewSettings(job) {
+	if events.HasSuppliedReviewSettings(job) {
 		return agent.GetPreferredOrBackupWithConfigFromConfig(nil, job.Agent, cfg, backups...)
 	}
 	repoCfg, snapshotted, err := ciACPRepoConfig(job)

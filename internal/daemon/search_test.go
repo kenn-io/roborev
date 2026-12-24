@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
@@ -97,7 +98,7 @@ func (r *countingSearchReconciler) counts() (int, int) {
 }
 
 type blockingSearchBroadcaster struct {
-	Broadcaster
+	events.Broadcaster
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
@@ -144,7 +145,7 @@ func newSearchHTTPServer(t *testing.T, search reviewSearcher) *Server {
 	t.Helper()
 	db := testutil.OpenTestDB(t)
 	server := newServerWithLogs(
-		db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog(),
+		db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog(),
 	)
 	server.search = search
 	t.Cleanup(func() { _ = server.Close() })
@@ -263,7 +264,7 @@ func TestSearchEndpointResolvesRepositoryAndKeepsGlobalScope(t *testing.T) {
 	require.NoError(t, err)
 	searcher := &recordingReviewSearcher{result: searchindex.SearchResult{Hits: []searchindex.SearchHit{}}}
 	server := newServerWithLogs(
-		db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog(),
+		db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog(),
 	)
 	server.search = searcher
 	t.Cleanup(func() { _ = server.Close() })
@@ -288,7 +289,7 @@ func TestResolveSearchRepoSentinelsPreserveLookupCause(t *testing.T) {
 	require := require.New(t)
 	db := testutil.OpenTestDB(t)
 	server := newServerWithLogs(
-		db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog(),
+		db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog(),
 	)
 	t.Cleanup(func() { _ = server.Close() })
 
@@ -317,7 +318,7 @@ func TestSearchEndpointMapsRepoLookupFailureToFixed500(t *testing.T) {
 	require := require.New(t)
 	db := testutil.OpenTestDB(t)
 	server := newServerWithLogs(
-		db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog(),
+		db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog(),
 	)
 	server.search = &recordingReviewSearcher{}
 	t.Cleanup(func() { _ = server.Close() })
@@ -573,7 +574,7 @@ func TestRerunWakesSearchReconcilerToDropTheDeletedReview(t *testing.T) {
 
 func TestSearchRejectsAmbiguousRepoName(t *testing.T) {
 	db := testutil.OpenTestDB(t)
-	server := newServerWithLogs(db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	searcher := &recordingReviewSearcher{}
 	server.search = searcher
 	t.Cleanup(func() { _ = server.Close() })

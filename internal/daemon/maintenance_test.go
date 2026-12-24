@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -143,7 +144,7 @@ func TestBackfillTokensRejectsLogFromPriorCanceledAttempt(t *testing.T) {
 	require.NotNil(t, claimed.StartedAt)
 	require.NoError(t, db.CancelJob(job.ID))
 
-	logPath := JobLogPath(job.ID)
+	logPath := joblog.JobLogPath(job.ID)
 	staleTime := claimed.StartedAt.Add(-time.Minute)
 	require.NoError(t, os.Chtimes(logPath, staleTime, staleTime))
 
@@ -296,9 +297,9 @@ func configurePlanUsageEndpoint(
 	}))
 	cfg := config.DefaultConfig()
 	cfg.Cost.Endpoint = usageServer.URL + "/usage/{session_id}"
-	server.configWatcher.cfgMu.Lock()
-	server.configWatcher.cfg = cfg
-	server.configWatcher.cfgMu.Unlock()
+	server.configWatcher.CfgMu.Lock()
+	server.configWatcher.Cfg = cfg
+	server.configWatcher.CfgMu.Unlock()
 	return &requested, usageServer
 }
 
@@ -326,7 +327,7 @@ func writeCodexUsageLog(
 	t *testing.T, job *storage.ReviewJob, threadID string, input, cached, output int64,
 ) {
 	t.Helper()
-	logPath := JobLogPath(job.ID)
+	logPath := joblog.JobLogPath(job.ID)
 	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
 	require.NoError(t, os.WriteFile(logPath, []byte(
 		`{"type":"thread.started","thread_id":"`+threadID+`"}`+"\n"+
@@ -473,7 +474,7 @@ func TestMaintenanceBackfillVerdicts(t *testing.T) {
 func TestMaintenanceCleanJobLogs(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	server, _, _ := newTestServer(t)
-	logPath := JobLogPath(7)
+	logPath := joblog.JobLogPath(7)
 	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
 	require.NoError(t, os.WriteFile(logPath, []byte("old log"), 0o600))
 	oldTime := time.Now().Add(-8 * 24 * time.Hour)
@@ -493,9 +494,9 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	cfg.Sync.Enabled = true
 	cfg.Sync.Interval = "7m"
 	cfg.Sync.MachineName = "test-machine"
-	server.configWatcher.cfgMu.Lock()
-	server.configWatcher.cfg = cfg
-	server.configWatcher.cfgMu.Unlock()
+	server.configWatcher.CfgMu.Lock()
+	server.configWatcher.Cfg = cfg
+	server.configWatcher.CfgMu.Unlock()
 	server.syncWorker = storage.NewSyncWorker(db, cfg.Sync)
 
 	repo, err := db.GetOrCreateRepo(filepath.Join(dir, "repo"))

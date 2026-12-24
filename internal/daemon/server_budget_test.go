@@ -10,13 +10,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestRerunRefreshesBudgetSpend(t *testing.T) {
-	setupTestEnv(t)
+	daemontest.SetupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 	cfg, now := configureUnpricedBudgetRouting(t, tc)
 	cfg.Budget.ReserveFloorCents = 20

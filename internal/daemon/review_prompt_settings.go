@@ -7,6 +7,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -17,10 +18,6 @@ import (
 type suppliedReviewSnapshot struct {
 	daemonapi.SuppliedReviewSettings
 	Execution experimentJobPlan `json:"execution"`
-}
-
-func hasSuppliedReviewSettings(job *storage.ReviewJob) bool {
-	return job.Source == storage.JobSourceReviewPrompt && job.PanelMemberConfigJSON != ""
 }
 
 func readSuppliedReviewSnapshot(job *storage.ReviewJob) (suppliedReviewSnapshot, error) {
@@ -55,7 +52,7 @@ func snapshotSuppliedReviewSettings(opts *storage.EnqueueOpts, settings daemonap
 // A panel rerun starts with its original choices, even after a member or
 // synthesis switched to a backup during the previous run.
 func restoreSuppliedPanelExecution(opts *storage.EnqueueOpts, job *storage.ReviewJob) error {
-	if !hasSuppliedReviewSettings(job) {
+	if !events.HasSuppliedReviewSettings(job) {
 		return nil
 	}
 	snapshot, err := readSuppliedReviewSnapshot(job)

@@ -12,6 +12,7 @@ import (
 	googlegithub "github.com/google/go-github/v93/github"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/checkouts"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/procutil"
 	reviewpkg "go.kenn.io/roborev/internal/review"
@@ -130,7 +131,7 @@ func landedCommits(ctx context.Context, repoPath, cursor, head string) ([]landed
 	// With --quiet, rev-parse exits 1 for a commit the clone does not have.
 	// Other failures, such as an unreadable repository, exit 128.
 	if _, err := gitText(ctx, repoPath, "rev-parse", "--verify", "--quiet", cursor+"^{commit}"); err != nil {
-		if ctx.Err() == nil && isGitExitCode(err, 1) {
+		if ctx.Err() == nil && checkouts.IsGitExitCode(err, 1) {
 			return nil, false, nil
 		}
 		return nil, false, err
@@ -513,6 +514,6 @@ func runGitEnv(ctx context.Context, repoPath string, env []string, args ...strin
 }
 
 func gitText(ctx context.Context, repoPath string, args ...string) (string, error) {
-	out, err := gitOutput(ctx, repoPath, args...)
+	out, err := checkouts.GitOutput(ctx, repoPath, args...)
 	return strings.TrimSpace(string(out)), err
 }

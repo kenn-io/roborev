@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -847,7 +848,7 @@ func TestProxyReviewIgnoresNativeSignOut(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	path := writeFakeBinary(t, name)
+	path := daemontest.WriteFakeBinary(t, name)
 	cfg := config.DefaultConfig()
 	cfg.ClaudeCodeCmd = path
 	cfg.DefaultAgent = "claude-code"
@@ -987,7 +988,7 @@ agent = "test"
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("PATH", filepath.Dir(writeFakeBinary(t, codex)))
+			t.Setenv("PATH", filepath.Dir(daemontest.WriteFakeBinary(t, codex)))
 			for _, name := range tt.signedOut {
 				agent.MarkSignInNeeded(name, "")
 				t.Cleanup(func() { agent.ClearSignInNeeded(name) })

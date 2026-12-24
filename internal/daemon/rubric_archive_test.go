@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katatest"
 	"go.kenn.io/roborev/internal/storage"
@@ -158,7 +159,7 @@ func TestProcessJobArchiveDoesNotDelayCompletion(t *testing.T) {
 	})
 	cfg := config.DefaultConfig()
 	cfg.KataRubrics.Mode = config.KataModeCurrent
-	tc.Pool.cfgGetter = NewStaticConfig(cfg)
+	tc.Pool.cfgGetter = daemontest.NewStaticConfig(cfg)
 	sha := tc.GitRepo.CommitFile("file.txt", "change", "change\n\nCloses: demo#abc4")
 	worktree := filepath.Join(t.TempDir(), "worktree")
 	tc.GitRepo.RunGit("worktree", "add", "--detach", worktree, sha)
@@ -261,7 +262,7 @@ func TestPanelMembersArchiveDistinctRubrics(t *testing.T) {
 	})
 	cfg := config.DefaultConfig()
 	cfg.KataRubrics.Mode = config.KataModeCurrent
-	tc.Pool.cfgGetter = NewStaticConfig(cfg)
+	tc.Pool.cfgGetter = daemontest.NewStaticConfig(cfg)
 	tc.GitRepo.CommitFile("file", "change", "change\n\nCloses: demo#abc4")
 	require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".roborev.toml"), []byte("[review.types.alpha]\ntemplate = 'alpha.md'\n[review.types.beta]\ntemplate = 'beta.md'\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, "alpha.md"), []byte("  alpha checks  \n"), 0o600))

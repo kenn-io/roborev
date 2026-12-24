@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -44,11 +45,11 @@ func TestApplyRetention(t *testing.T) {
 			oldJob := finishedJob(now.AddDate(0, 0, -45))
 			recentJob := finishedJob(now.AddDate(0, 0, -2))
 
-			require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
+			require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 			for id, age := range map[int64]time.Duration{oldJob: 45 * 24 * time.Hour, recentJob: time.Hour} {
-				require.NoError(t, os.WriteFile(JobLogPath(id), []byte("log"), 0o600))
+				require.NoError(t, os.WriteFile(joblog.JobLogPath(id), []byte("log"), 0o600))
 				stamp := time.Now().Add(-age)
-				require.NoError(t, os.Chtimes(JobLogPath(id), stamp, stamp))
+				require.NoError(t, os.Chtimes(joblog.JobLogPath(id), stamp, stamp))
 			}
 
 			server.applyRetention(t.Context(), now)
@@ -58,13 +59,13 @@ func TestApplyRetention(t *testing.T) {
 			recent, err := db.GetJobByID(recentJob)
 			require.NoError(t, err)
 			assert.Equal(t, "range prompt", recent.Prompt)
-			assert.FileExists(t, JobLogPath(recentJob))
+			assert.FileExists(t, joblog.JobLogPath(recentJob))
 			if tt.oldRemoved {
 				assert.Empty(t, old.Prompt)
-				assert.NoFileExists(t, JobLogPath(oldJob))
+				assert.NoFileExists(t, joblog.JobLogPath(oldJob))
 			} else {
 				assert.Equal(t, "range prompt", old.Prompt)
-				assert.FileExists(t, JobLogPath(oldJob))
+				assert.FileExists(t, joblog.JobLogPath(oldJob))
 			}
 		})
 	}

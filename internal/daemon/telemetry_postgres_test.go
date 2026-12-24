@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/testutil/setupclaim"
@@ -123,7 +124,7 @@ func TestIntegration_SetupFinishedAfterSyncPull(t *testing.T) { //nolint:paralle
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "", "No issues found."))
 	server.workerPool.captureSetupFinished()
 	require.NoError(t, server.Close())
-	restarted := newServerWithLogs(db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	restarted := newServerWithLogs(db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { _ = restarted.Close() })
 	restarted.SetTelemetry(client)
 	restarted.captureSetupFinishedTelemetry()

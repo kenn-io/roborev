@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/review/autotype"
@@ -209,7 +210,7 @@ func autoDesignEnabledForSource(repoPath, source string, cfg *config.Config) boo
 func autoDesignInput(ctx context.Context, job *storage.ReviewJob) (autotype.Input, error) {
 	in := autotype.Input{RepoPath: job.RepoPath, GitRef: job.GitRef}
 	if job.GitRef == "dirty" {
-		in.Diff = derefString(job.DiffContent)
+		in.Diff = events.DerefString(job.DiffContent)
 		in.ChangedFiles = job.DirtyFiles
 		return in, nil
 	}
@@ -231,7 +232,7 @@ func autoDesignInput(ctx context.Context, job *storage.ReviewJob) (autotype.Inpu
 func autoDesignOpts(parent *storage.ReviewJob) storage.EnqueueOpts {
 	opts := storage.EnqueueOpts{RepoID: parent.RepoID, CommitID: parent.CommitIDValue(), GitRef: parent.GitRef, Branch: parent.Branch, JobType: parent.JobType, ReviewType: "design", WorktreePath: parent.WorktreePath}
 	if parent.GitRef == "dirty" {
-		opts.DiffContent = derefString(parent.DiffContent)
+		opts.DiffContent = events.DerefString(parent.DiffContent)
 		opts.DirtyFiles = parent.DirtyFiles
 	}
 	return opts

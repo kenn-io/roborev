@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -255,9 +256,9 @@ func TestSuppliedReviewInvocationUsageDoesNotDependOnJobLog(t *testing.T) {
 	for _, recoverLog := range []bool{false, true} {
 		t.Run(fmt.Sprintf("recover=%t", recoverLog), func(t *testing.T) {
 			testenv.SetDataDir(t)
-			previousInterval := jobLogOpenRetryInterval
-			jobLogOpenRetryInterval = time.Hour
-			t.Cleanup(func() { jobLogOpenRetryInterval = previousInterval })
+			previousInterval := joblog.JobLogOpenRetryInterval
+			joblog.JobLogOpenRetryInterval = time.Hour
+			t.Cleanup(func() { joblog.JobLogOpenRetryInterval = previousInterval })
 			server, db, _ := newTestServer(t)
 			server.workerPool.retryBackoff = 0
 			server.workerPool.tokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) { return nil, tokens.ErrUsageProviderUnavailable }
@@ -280,7 +281,7 @@ func TestSuppliedReviewInvocationUsageDoesNotDependOnJobLog(t *testing.T) {
 				return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 			}})
 			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "codex", ReviewPrompt: "Review this.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
-			logPath = JobLogPath(job.ID)
+			logPath = joblog.JobLogPath(job.ID)
 			for attempt := range 2 {
 				claimed, err := db.ClaimJob(testWorkerID)
 				require.NoError(t, err)
@@ -375,7 +376,7 @@ func TestSuppliedReviewInvocationKeepsAdapterEvidence(t *testing.T) {
 			} else {
 				assert.Nil(t, reports[0].Usage, "session lookups and quoted examples are not invocation stream usage")
 			}
-			log, err := os.ReadFile(JobLogPath(job.ID))
+			log, err := os.ReadFile(joblog.JobLogPath(job.ID))
 			require.NoError(t, err)
 			assert.Contains(t, string(log), quoted, "the rendered review remains available in the job log")
 		})

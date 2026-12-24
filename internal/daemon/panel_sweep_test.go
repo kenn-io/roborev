@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -76,7 +77,7 @@ func TestPanelSweepRecoversOrphanedMember(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
 			tc := newWorkerTestContext(t, 1)
-			errorLog := newTestErrorLog()
+			errorLog := events.NewMemoryErrorLog()
 			tc.Pool.errorLog = errorLog
 			runUUID := uuid.Nil()
 			eventType := "review.failed"
@@ -329,7 +330,7 @@ func TestStopPanelSweepWaitsForInFlightSweep(t *testing.T) {
 		tc.Pool.broadcaster = b
 		server := &Server{
 			db: tc.DB, workerPool: tc.Pool, broadcaster: b,
-			configWatcher: NewConfigWatcher("", tc.Pool.cfgGetter.Config(), b, nil),
+			configWatcher: events.NewConfigWatcher("", tc.Pool.cfgGetter.Config(), b, nil),
 		}
 		server.startPanelSweep(t.Context())
 		time.Sleep(panelSweepInterval)

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -23,7 +24,7 @@ func newAuthTestServer(t *testing.T, key string) *Server {
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
 	cfg.AuthKey = key
-	s := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	s := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	return s
 }
@@ -75,7 +76,7 @@ func TestAuthResolvedStartupKey(t *testing.T) {
 	t.Setenv("ROBOREV_AUTH_KEY", strings.Repeat("b", 64))
 
 	db, _ := testutil.OpenTestDBWithDir(t)
-	s := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	s := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	for _, tc := range []struct {
 		header string
@@ -130,9 +131,9 @@ func TestAuthDisabledAndPinnedAcrossReload(t *testing.T) {
 	s.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/ping", nil))
 	assert.Equal(t, http.StatusOK, w.Code)
 	s = newAuthTestServer(t, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-	s.configWatcher.cfgMu.Lock()
-	s.configWatcher.cfg = config.DefaultConfig()
-	s.configWatcher.cfgMu.Unlock()
+	s.configWatcher.CfgMu.Lock()
+	s.configWatcher.Cfg = config.DefaultConfig()
+	s.configWatcher.CfgMu.Unlock()
 	w = httptest.NewRecorder()
 	s.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil))
 	assert.Equal(t, http.StatusUnauthorized, w.Code)

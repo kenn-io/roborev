@@ -19,6 +19,9 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -242,7 +245,7 @@ func TestBudgetRoutingRerunRestoresAgent(t *testing.T) {
 			cfg.DefaultModel = "primary-model"
 			cfg.DefaultBackupAgent = "gemini"
 			cfg.DefaultBackupModel = "backup-model"
-			activity, err := NewActivityLog(filepath.Join(t.TempDir(), "activity.log"))
+			activity, err := events.NewActivityLog(filepath.Join(t.TempDir(), "activity.log"))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, activity.Close()) })
 			tc.Pool.activityLog = activity
@@ -302,7 +305,7 @@ func TestBudgetRoutingRerunRestoresAgent(t *testing.T) {
 func TestBudgetRoutingStoredPromptIgnoresMalformedRepoConfig(t *testing.T) {
 	for _, price := range []string{"priced", "unpriced"} {
 		t.Run(price, func(t *testing.T) {
-			setupTestEnv(t)
+			daemontest.SetupTestEnv(t)
 			tc := newWorkerTestContext(t, 1)
 			cfg, _ := configureUnpricedBudgetRouting(t, tc)
 			if price == "unpriced" {
@@ -331,13 +334,13 @@ func TestBudgetRoutingStoredPromptIgnoresMalformedRepoConfig(t *testing.T) {
 func TestBudgetRoutingErrorsPreserveAgentAndIsolateLog(t *testing.T) {
 	for _, failure := range []string{"repo config", "persist selection"} {
 		t.Run(failure, func(t *testing.T) {
-			setupTestEnv(t)
+			daemontest.SetupTestEnv(t)
 			assert := assert.New(t)
 			tc := newWorkerTestContext(t, 1)
 			configureUnpricedBudgetRouting(t, tc)
 			job := tc.createAndClaimJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), testWorkerID, "codex")
-			require.NoError(t, os.MkdirAll(filepath.Dir(JobLogPath(job.ID)), 0o700))
-			require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte("previous attempt output\n"), 0o600))
+			require.NoError(t, os.MkdirAll(filepath.Dir(joblog.JobLogPath(job.ID)), 0o700))
+			require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte("previous attempt output\n"), 0o600))
 			if failure == "repo config" {
 				require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".roborev.toml"), []byte("invalid = ["), 0o600))
 			} else {
@@ -349,7 +352,7 @@ func TestBudgetRoutingErrorsPreserveAgentAndIsolateLog(t *testing.T) {
 			got := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
 			assert.Equal("codex", got.Agent)
 			assert.False(got.BudgetRoutingLocked)
-			data, err := os.ReadFile(JobLogPath(job.ID))
+			data, err := os.ReadFile(joblog.JobLogPath(job.ID))
 			require.NoError(t, err)
 			assert.NotContains(string(data), "previous attempt output")
 		})

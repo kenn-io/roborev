@@ -17,6 +17,8 @@ import (
 	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/hookrun"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/kata"
@@ -316,7 +318,7 @@ func postKataReply(
 		Project:    projectName,
 		CommentUID: posted.Comment.UID,
 		Author:     posted.Comment.Author,
-		Teammate:   derefString(posted.Comment.Teammate),
+		Teammate:   events.DerefString(posted.Comment.Teammate),
 		Kind:       string(kind),
 		Reason:     reason,
 		ReplyToUID: target.UID,
@@ -396,7 +398,7 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 	if repoName == "" && job.RepoPath != "" {
 		repoName = filepath.Base(job.RepoPath)
 	}
-	shortRef := gitpkg.ShortSHA(reviewedHead(job.GitRef))
+	shortRef := gitpkg.ShortSHA(hookrun.ReviewedHead(job.GitRef))
 	issueReq := kata.BuildPublicationIssue(reviewID, repoName, shortRef, policy, len(doc.Findings), hook.Labels, hook.Priority)
 	if err := kata.CheckRequestBodyLimit(issueReq); err != nil {
 		return daemonapi.KataDiscussionResponse{}, err
@@ -829,8 +831,8 @@ func (s *Server) resolveMatchingKataPublicationHook(job *storage.ReviewJob) (con
 		cfg = s.configWatcher.Config()
 	}
 	workdir := effectiveJobWorkdir(job)
-	hooks := collectConfiguredHooks(cfg, workdir, hasSuppliedReviewSettings(job))
-	chosen, ok, err := selectKataPublicationHook(hooks, job.HookBranch(), job.Source)
+	hooks := hookrun.CollectConfiguredHooks(cfg, workdir, events.HasSuppliedReviewSettings(job))
+	chosen, ok, err := hookrun.SelectKataPublicationHook(hooks, job.HookBranch(), job.Source)
 	if err != nil {
 		return config.HookConfig{}, "", mapKataHumaError(err)
 	}

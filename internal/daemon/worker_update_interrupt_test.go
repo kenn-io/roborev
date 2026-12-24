@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -275,7 +276,7 @@ func TestUpdateInterruptionPreemptsClassifierBackup(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.ClassifyAgent = primaryName
 	cfg.ClassifyBackupAgent = backupName
-	tc.Pool.cfgGetter = NewStaticConfig(cfg)
+	tc.Pool.cfgGetter = daemontest.NewStaticConfig(cfg)
 	jobID, err := tc.DB.EnqueueAutoDesignJob(storage.EnqueueOpts{
 		RepoID:      tc.Repo.ID,
 		GitRef:      "update-classifier-backup",
