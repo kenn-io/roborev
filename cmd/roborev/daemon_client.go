@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -142,7 +143,7 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	if !quiet {
 		cmd.Printf("Review (by %s)\n", review.Agent)
 		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(reviewText(review, all, ep))
+		cmd.Println(streamfmt.SanitizeBlock(reviewText(review, all, ep)))
 		if review.Job != nil && review.Job.IsReadableReview() {
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventReviewViewed)
 		}
