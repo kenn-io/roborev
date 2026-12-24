@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 func waitCmd() *cobra.Command {
@@ -264,6 +265,7 @@ func waitMultiple(
 	// goroutines; we display results serially after all complete.
 	type result struct {
 		jobID int64
+		job   *storage.ReviewJob
 		err   error
 	}
 	results := make([]result, len(jobIDs))
@@ -272,8 +274,8 @@ func waitMultiple(
 		wg.Add(1)
 		go func(idx int, jobID int64) {
 			defer wg.Done()
-			err := waitForJob(cmd, ep, jobID, true, false)
-			results[idx] = result{jobID: jobID, err: err}
+			job, err := waitForJobResult(cmd, ep, jobID, true, false)
+			results[idx] = result{jobID: jobID, job: job, err: err}
 		}(i, id)
 	}
 	wg.Wait()
@@ -282,6 +284,9 @@ func waitMultiple(
 	var hasErr bool
 	for _, r := range results {
 		if r.err == nil {
+			if !quiet && r.job.Status == storage.JobStatusSkipped {
+				cmd.Printf("Job %d: skipped: %s\n", r.jobID, r.job.SkipReason)
+			}
 			continue
 		}
 		hasErr = true

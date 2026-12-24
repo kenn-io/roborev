@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -672,7 +673,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	if err != nil {
 		return fmt.Errorf("review failed: %w", err)
 	}
-	fmt.Fprintln(out, result.Output)
+	fmt.Fprintln(out, streamfmt.SanitizeBlock(result.Output))
 
 	if !quiet {
 		fmt.Fprintln(out) // Final newline
