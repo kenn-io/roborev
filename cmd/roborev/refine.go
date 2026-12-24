@@ -836,7 +836,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			}
 			planCmd := &cobra.Command{}
 			planCtx, release := holdSignals(ctx)
-			planCmd.SetContext(planCtx)
+			planCmd.SetContext(ctx)
 			planCmd.SetOut(os.Stdout)
 			addressPrompt, planErr = planFixAtRevision(planCtx, planCmd, repoPath, before.head, addressAgent, planningPrompt, addressPrompt, []int64{currentFailedReview.JobID}, fixOptions{quiet: opts.quiet}, cfg, failover)
 			release()
