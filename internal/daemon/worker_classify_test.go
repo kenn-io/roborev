@@ -14,6 +14,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -55,7 +57,7 @@ func TestWorkerPoolResolveDesignFollowUpGenericDefaultAgentCanAutoDetect(t *test
 
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "claude-code"
-	wp := &WorkerPool{cfgGetter: NewStaticConfig(cfg)}
+	wp := &WorkerPool{cfgGetter: daemontest.NewStaticConfig(cfg)}
 
 	designAgent, designModel := wp.resolveDesignFollowUp(t.TempDir())
 
@@ -196,7 +198,7 @@ func TestResolveClassifyDiff_SkipsFetchForEmptyRef(t *testing.T) {
 }
 
 func TestProcessClassifyJob_WritesStandardLogAndCommandLine(t *testing.T) {
-	setupTestEnv(t)
+	daemontest.SetupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 
 	classifier := &fakeSchemaAgent{
@@ -210,7 +212,7 @@ func TestProcessClassifyJob_WritesStandardLogAndCommandLine(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.ClassifyAgent = "fake-schema"
 	cfg.ClassifyModel = "fake-model"
-	tc.Pool.cfgGetter = NewStaticConfig(cfg)
+	tc.Pool.cfgGetter = daemontest.NewStaticConfig(cfg)
 
 	_, err := tc.DB.GetOrCreateCommit(tc.Repo.ID, "classify-log", "Author", "s", time.Now())
 	require.NoError(t, err)
@@ -228,7 +230,7 @@ func TestProcessClassifyJob_WritesStandardLogAndCommandLine(t *testing.T) {
 
 	tc.Pool.processClassifyJob(t.Context(), "worker-classify-log", claimed)
 
-	data, err := os.ReadFile(JobLogPath(jobID))
+	data, err := os.ReadFile(joblog.JobLogPath(jobID))
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "classifier progress")
 
@@ -245,7 +247,7 @@ func TestProcessClassifyJob_WritesStandardLogAndCommandLine(t *testing.T) {
 }
 
 func TestProcessClassifyJobUsesStoredAgent(t *testing.T) {
-	setupTestEnv(t)
+	daemontest.SetupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 
 	var configuredCalls, selectedCalls int
@@ -268,7 +270,7 @@ func TestProcessClassifyJobUsesStoredAgent(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.ClassifyAgent = configured.Name()
-	tc.Pool.cfgGetter = NewStaticConfig(cfg)
+	tc.Pool.cfgGetter = daemontest.NewStaticConfig(cfg)
 
 	_, err := tc.DB.GetOrCreateCommit(tc.Repo.ID, "stored-agent", "Author", "s", time.Now())
 	require.NoError(t, err)
@@ -363,8 +365,8 @@ func TestApplyClassifyVerdict_PromoteDoesNotBroadcast(t *testing.T) {
 
 	_, ok := waitForEvent(t, ch, 200*time.Millisecond) //nolint:kennlint // deadlinetest: bounded absence check; promoting a job must emit no terminal event
 	assert.False(t, ok, "promote path must not broadcast a terminal event")
-	assert.True(t, consumeJobLogAppendMarker(jobID))
-	assert.False(t, consumeJobLogAppendMarker(jobID), "append marker must be one-shot")
+	assert.True(t, joblog.ConsumeJobLogAppendMarker(jobID))
+	assert.False(t, joblog.ConsumeJobLogAppendMarker(jobID), "append marker must be one-shot")
 }
 
 func TestCompleteClassifyAsSkip_BroadcastsTerminalEvent(t *testing.T) {
@@ -498,7 +500,7 @@ func TestClassifySkipMarkFailureMarksJobFailed(t *testing.T) {
 }
 
 func TestProcessClassifyJobLinkedWorktree(t *testing.T) {
-	setupTestEnv(t)
+	daemontest.SetupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 	classifier := &fakeSchemaAgent{name: "linked-classifier"}
 	agent.RegisterForTest(t, classifier)

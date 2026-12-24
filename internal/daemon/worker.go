@@ -25,6 +25,9 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
@@ -57,13 +60,13 @@ type runningJobCancellation struct {
 // WorkerPool manages a pool of review workers
 type WorkerPool struct {
 	db                   *storage.DB
-	cfgGetter            ConfigGetter
+	cfgGetter            events.ConfigGetter
 	ciGitEnv             func(string) []string
 	ciCheckUpstream      string
 	ciCheck              func(context.Context, *storage.ReviewJob, ciCheckConfig, structuredreview.Document, []string, io.Writer) (structuredreview.Document, error)
-	broadcaster          Broadcaster
-	errorLog             *ErrorLog
-	activityLog          *ActivityLog
+	broadcaster          events.Broadcaster
+	errorLog             *events.ErrorLog
+	activityLog          *events.ActivityLog
 	budgetRouter         *BudgetRouter
 	captureSetupFinished func()
 	// archiveClient is replaced by tests; nil uses the Kata CLI.
@@ -133,7 +136,7 @@ type WorkerPool struct {
 	tokenUsageLogPageSize        int
 
 	// Output capture for tail command
-	outputBuffers *OutputBuffer
+	outputBuffers *joblog.OutputBuffer
 
 	// retryBackoff is the delay applied to requeued jobs before they
 	// become claimable again. Stored on the job (via retry_not_before)
@@ -150,7 +153,7 @@ type WorkerPool struct {
 }
 
 // NewWorkerPool creates a new worker pool
-func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broadcaster Broadcaster, errorLog *ErrorLog, activityLog *ActivityLog) *WorkerPool {
+func NewWorkerPool(db *storage.DB, cfgGetter events.ConfigGetter, numWorkers int, broadcaster events.Broadcaster, errorLog *events.ErrorLog, activityLog *events.ActivityLog) *WorkerPool {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
 	pool := &WorkerPool{
 		db:                           db,
@@ -171,7 +174,7 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 		updateInterruptTargets:       make(map[int64]struct{}),
 		failedUpdateRequeues:         make(map[int64]string),
 		agentCooldowns:               make(map[string]time.Time),
-		outputBuffers:                NewOutputBuffer(512*1024, 4*1024*1024), // 512KB/job, 4MB total
+		outputBuffers:                joblog.NewOutputBuffer(512*1024, 4*1024*1024), // 512KB/job, 4MB total
 		classify:                     agent.ClassifyLimit,
 		retryBackoff:                 2 * time.Second,
 		tokenUsageIndexRetryWindow:   tokenUsageIndexRetryWindow,
@@ -195,7 +198,7 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 				log.Printf("read job metadata after usage update: %v", err)
 				return
 			}
-			event := eventForJob("review.updated", job, jobID)
+			event := events.EventForJob("review.updated", job, jobID)
 			event.SuppressHooks = true
 			event.StreamOnly = true
 			broadcaster.Broadcast(event)
@@ -1029,14 +1032,14 @@ func (wp *WorkerPool) createExactCheckout(
 	if err != nil {
 		return "", nil, fmt.Errorf("resolve review repository: %w", err)
 	}
-	parentDir := ciWorktreeRepoDir(job.RepoPath)
+	parentDir := checkouts.CIWorktreeRepoDir(job.RepoPath)
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {
 		return "", nil, fmt.Errorf("create review worktree parent: %w", err)
 	}
-	unlock := lockGitMetadata(job.RepoPath)
-	wt, createErr := createWorkerWorktree(ctx, job.RepoPath, headRef, gitworktree.Options{
+	unlock := checkouts.LockGitMetadata(job.RepoPath)
+	wt, createErr := checkouts.CreateWorkerWorktree(ctx, job.RepoPath, headRef, gitworktree.Options{
 		ParentDir:      parentDir,
-		Prefix:         fmt.Sprintf("%s%d-", ciWorktreePrefix, job.ID),
+		Prefix:         fmt.Sprintf("%s%d-", checkouts.CIWorktreePrefix, job.ID),
 		InitSubmodules: true,
 		PullLFS:        true,
 		Runner:         setupRunner,
@@ -1045,7 +1048,7 @@ func (wp *WorkerPool) createExactCheckout(
 		// Bare-backed repositories may be registered at a disposable checkout.
 		// Cleanup must still reach Git after that checkout has been removed.
 		wt.Repo = commonDir
-		createErr = writeCIWorktreeMarker(wt.Dir, commonDir)
+		createErr = checkouts.WriteCIWorktreeMarker(wt.Dir, commonDir)
 		if createErr != nil {
 			// Remove the checkout even when the job was canceled.
 			_ = wt.Close(context.WithoutCancel(ctx))
@@ -1059,7 +1062,7 @@ func (wp *WorkerPool) createExactCheckout(
 	log.Printf("[%s] Job %d: running agent in exact checkout %s (%s)",
 		workerID, job.ID, wt.Dir, gitpkg.ShortRef(headRef))
 	cleanup := func() {
-		unlock := lockGitMetadata(job.RepoPath)
+		unlock := checkouts.LockGitMetadata(job.RepoPath)
 		defer unlock()
 		// Cleanup runs after the job ends and must not inherit its cancellation.
 		if err := wt.Close(context.WithoutCancel(ctx)); err != nil {
@@ -1188,7 +1191,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// overlay any frozen panel-member timeout captured at enqueue time.
 	configRoot := daemonapi.GoalReviewConfigRepoPath(job)
 	var timeoutMinutes int
-	if hasSuppliedReviewSettings(job) {
+	if events.HasSuppliedReviewSettings(job) {
 		timeoutMinutes = config.ResolveJobTimeoutFromConfig(nil, cfg)
 	} else {
 		timeoutMinutes = config.ResolveJobTimeout(configRoot, cfg)
@@ -1314,12 +1317,12 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	appendJobLog := false
 	logTruncated := false
 	if job.JobType == storage.JobTypeClassify {
-		discardJobLogAppendMarker(job.ID)
+		joblog.DiscardJobLogAppendMarker(job.ID)
 	} else {
-		appendJobLog = consumeJobLogAppendMarker(job.ID)
+		appendJobLog = joblog.ConsumeJobLogAppendMarker(job.ID)
 	}
 	if !appendJobLog {
-		if err := truncateJobLog(job.ID); err != nil {
+		if err := joblog.TruncateJobLog(job.ID); err != nil {
 			log.Printf("[%s] Warning: truncate job log for job %d: %v", workerID, job.ID, err)
 		} else {
 			logTruncated = true
@@ -1343,7 +1346,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 
 	if logTruncated {
-		if err := RecordJobLogAgent(job.ID, job.Agent); err != nil {
+		if err := joblog.RecordJobLogAgent(job.ID, job.Agent); err != nil {
 			log.Printf("[%s] Warning: record agent for job log %d: %v", workerID, job.ID, err)
 		}
 	}
@@ -1407,7 +1410,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		job.ResumeSourceJobUUID = nil
 	}
 	checkout = wp.refreshIsolatedReviewConfigPath(workerID, checkout, job)
-	checkout.snapshotTarget.IgnoreRepoConfig = hasSuppliedReviewSettings(job)
+	checkout.snapshotTarget.IgnoreRepoConfig = events.HasSuppliedReviewSettings(job)
 	// Settings frozen at enqueue time decide this review's tools and evidence.
 	settings, err := reviewJobSettings(ctx, job, checkout.resolvedConfigRepoPath(), cfg)
 	if err != nil {
@@ -1418,7 +1421,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// Prompt-independent cleanup must not force a prebuilt CI job to reload
 	// repository review configuration that it no longer needs.
 	pb := wp.basePromptBuilderForJob(ctx, checkout, job, cfg).WithBinaryEvidence(settings.BinaryEvidence)
-	if !hasSuppliedReviewSettings(job) {
+	if !events.HasSuppliedReviewSettings(job) {
 		if err := cleanupStaleSnapshotsForJob(pb, checkout, job.RepoID); err != nil {
 			log.Printf("[%s] Warning: cleanup stale snapshots for job %d: %v", workerID, job.ID, err)
 		}
@@ -1483,7 +1486,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 		// CI jobs store their threshold at enqueue. A supplied prompt replaces
 		// only the prompt, so its threshold resolves like an ordinary review's.
-		if job.Source == storage.JobSourceReviewPrompt && !hasSuppliedReviewSettings(job) && effectiveMinSeverity == "" {
+		if job.Source == storage.JobSourceReviewPrompt && !events.HasSuppliedReviewSettings(job) && effectiveMinSeverity == "" {
 			resolved, resErr := config.ResolveReviewMinSeverity("", checkout.resolvedConfigRepoPath(), cfg)
 			if resErr != nil {
 				log.Printf("[%s] Error resolving min-severity: %v", workerID, resErr)
@@ -1731,13 +1734,13 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	eventWorktreePath := checkout.eventWorktreePath
 
 	// Broadcast started event
-	started := eventForJob("review.started", job, job.ID)
+	started := events.EventForJob("review.started", job, job.ID)
 	started.Agent = agentName
 	started.WorktreePath = eventWorktreePath
 	wp.broadcaster.Broadcast(started)
 
 	// Create output writer for tail command
-	normalizer := GetNormalizer(agentName)
+	normalizer := joblog.GetNormalizer(agentName)
 	outputWriter := wp.outputBuffers.Writer(job.ID, normalizer)
 	defer func() {
 		outputWriter.Flush()
@@ -1747,11 +1750,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// Store agent output in a per-job log file on disk. The writer retries
 	// transient filesystem failures so resource pressure does not permanently
 	// disable logging for the rest of the job.
-	var jobLog *jobLogWriter
+	var jobLog *joblog.JobLogWriter
 	if appendJobLog {
-		jobLog = newAppendingJobLogWriter(job.ID)
+		jobLog = joblog.NewAppendingJobLogWriter(job.ID)
 	} else {
-		jobLog = newAgentJobLogWriter(job.ID, agentName)
+		jobLog = joblog.NewAgentJobLogWriter(job.ID, agentName)
 	}
 	defer func() {
 		if err := jobLog.Close(); err != nil {
@@ -1764,7 +1767,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 	}()
 	displayOutput := io.MultiWriter(jobLog, outputWriter)
-	logOutput := newPiInvocationLogWriter(a.Name(), jobLog)
+	logOutput := joblog.NewPiInvocationLogWriter(a.Name(), jobLog)
 	agentOutput := io.MultiWriter(logOutput, outputWriter)
 	var planningUsageCapture *tokens.CodexUsageCaptureWriter
 	var implementationUsageCapture *tokens.CodexUsageCaptureWriter
@@ -1776,7 +1779,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		agentOutput = io.MultiWriter(logOutput, outputWriter, implementationUsageCapture)
 	}
 	var invocationStream invocationOutput
-	if hasSuppliedReviewSettings(job) {
+	if events.HasSuppliedReviewSettings(job) {
 		agentOutput = io.MultiWriter(&invocationStream, agentOutput)
 	}
 	// Keep the session writer outermost: adapters may report sessions directly.
@@ -1798,7 +1801,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	reviewRepoPath := checkout.agentRepoPath
 	var fixWorktree *gitworktree.Worktree
 	if job.IsFixJob() {
-		wt, wtErr := createWorkerWorktree(ctx, job.RepoPath, job.GitRef, gitworktree.Options{
+		wt, wtErr := checkouts.CreateWorkerWorktree(ctx, job.RepoPath, job.GitRef, gitworktree.Options{
 			Prefix:         "roborev-worktree-",
 			InitSubmodules: true,
 			PullLFS:        true,
@@ -1880,7 +1883,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		implementationRef, err = gitrepo.Resolve(ctx, reviewRepoPath, "HEAD")
 		if err == nil {
 			planningSessionWriter = agent.NewSessionCaptureWriter(
-				io.MultiWriter(newPiInvocationLogWriter(a.Name(), jobLog), outputWriter, planningUsageCapture), nil, nil,
+				io.MultiWriter(joblog.NewPiInvocationLogWriter(a.Name(), jobLog), outputWriter, planningUsageCapture), nil, nil,
 			)
 			fixPlan, reviewPrompt, err = wp.prepareFixPlan(
 				ctx, planningTimeout, workerID, a, job, reviewRepoPath,
@@ -1924,7 +1927,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 		defer toolCleanup()
 		a = preparedAgent
-		if hasSuppliedReviewSettings(job) {
+		if events.HasSuppliedReviewSettings(job) {
 			var record storage.ReviewInvocation
 			var recordErr error
 			if wp.runAttemptTransition(workerID, job, func() {
@@ -2167,7 +2170,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				if err != nil {
 					log.Printf("[%s] Load closed compact source job %d: %v", workerID, source.JobID, err)
 				}
-				event := eventForJob("review.closed", sourceJob, source.JobID)
+				event := events.EventForJob("review.closed", sourceJob, source.JobID)
 				event.SuppressHooks = true
 				wp.broadcaster.Broadcast(event)
 			}
@@ -2208,7 +2211,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		if job.IsTaskJob() || job.IsFixJob() || job.Source == storage.JobSourceRebuttal {
 			eventVerdict = ""
 		}
-		event := eventForJob("review.completed", job, job.ID)
+		event := events.EventForJob("review.completed", job, job.ID)
 		event.Agent = agentName
 		event.Verdict = eventVerdict
 		event.Findings = output
@@ -2282,7 +2285,7 @@ func (wp *WorkerPool) finishCanceledAttempt(workerID string, job *storage.Review
 	wp.runAttemptTransition(workerID, job, func() {
 		log.Printf("[%s] Job %d was canceled", workerID, job.ID)
 		if !wp.cancellationEventOwnedByCaller(job.ID) {
-			event := eventForJob(jobEventType(job, "canceled"), job, job.ID)
+			event := events.EventForJob(jobEventType(job, "canceled"), job, job.ID)
 			event.Agent = agentName
 			event.WorktreePath = eventWorktreePath
 			wp.broadcaster.Broadcast(event)
@@ -2347,7 +2350,7 @@ func (wp *WorkerPool) autoClosePassingReview(
 	}
 	cfg := wp.cfgGetter.Config()
 	autoClose := cfg.AutoClosePassingReviews
-	if !hasSuppliedReviewSettings(job) {
+	if !events.HasSuppliedReviewSettings(job) {
 		autoClose = config.ResolveAutoClosePassingReviews(daemonapi.GoalReviewConfigRepoPath(job), cfg)
 	}
 	if !autoClose {
@@ -2363,7 +2366,7 @@ func (wp *WorkerPool) autoClosePassingReview(
 func (wp *WorkerPool) broadcastReviewCompletion(job *storage.ReviewJob, event daemonapi.Event, closed bool) {
 	wp.broadcaster.Broadcast(event)
 	if closed {
-		closedEvent := eventForJob(jobEventType(job, "closed"), job, job.ID)
+		closedEvent := events.EventForJob(jobEventType(job, "closed"), job, job.ID)
 		closedEvent.Agent = event.Agent
 		closedEvent.WorktreePath = event.WorktreePath
 		wp.broadcaster.Broadcast(closedEvent)
@@ -2678,7 +2681,7 @@ func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
 	// value if the name is unknown so the override is never silently dropped.
 	// Note: agent.Get resolves from the registry, not PATH, so this does not
 	// require local installation.
-	if (job.FrozenExperimentPlan != nil || hasSuppliedReviewSettings(job)) && job.BackupAgent == "" {
+	if (job.FrozenExperimentPlan != nil || events.HasSuppliedReviewSettings(job)) && job.BackupAgent == "" {
 		return ""
 	}
 	if job.BackupAgent != "" {
@@ -2724,7 +2727,7 @@ func (wp *WorkerPool) resolveBackupModel(job *storage.ReviewJob) string {
 	// Stored backup agent present => use the stored model, even if empty. Never
 	// fall through to the workflow backup model, which is resolved for a
 	// different agent (the user's F7 guardrail).
-	if job.FrozenExperimentPlan != nil || hasSuppliedReviewSettings(job) {
+	if job.FrozenExperimentPlan != nil || events.HasSuppliedReviewSettings(job) {
 		return job.BackupModel
 	}
 	if job.BackupAgent != "" {
@@ -2764,7 +2767,7 @@ func (wp *WorkerPool) broadcastFailed(job *storage.ReviewJob, agentName, errorMs
 			wtPath = job.WorktreePath
 		}
 	}
-	event := eventForJob(jobEventType(job, "failed"), job, job.ID)
+	event := events.EventForJob(jobEventType(job, "failed"), job, job.ID)
 	event.Agent = agentName
 	event.Error = errorMsg
 	event.WorktreePath = wtPath
@@ -2884,7 +2887,7 @@ func (wp *WorkerPool) collectTokenUsageForSession(
 		capturedSession: capturedSession,
 		wasResumed:      job.SessionID != "" && capturedSession == job.SessionID,
 	}
-	logUsage, logErr := parseJobLogUsage(job.ID, job.Agent)
+	logUsage, logErr := joblog.ParseJobLogUsage(job.ID, job.Agent)
 	if logErr != nil {
 		log.Printf("[%s] Warning: parse token usage from job log for job %d: %v",
 			workerID, job.ID, logErr)
@@ -2893,7 +2896,7 @@ func (wp *WorkerPool) collectTokenUsageForSession(
 
 	// A log that sums several sessions is stored as it is. When it carries no
 	// cost, reconciliation prices every session it names.
-	if capturedSession != "" && !collected.wasResumed && !logUsageCoversSeveralSessions(logUsage) {
+	if capturedSession != "" && !collected.wasResumed && !joblog.LogUsageCoversSeveralSessions(logUsage) {
 		fetched, tokenErr := wp.fetchFreshSessionUsage(
 			ctx, wp.fetchTokenUsage, capturedSession,
 		)

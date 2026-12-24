@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -132,10 +132,10 @@ func TestLogCmdUsesDaemonMetadata(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
-	require.NoError(t, os.MkdirAll(daemon.JobLogDir(), 0o700))
+	require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 	const logContent = "custom database output\n"
 	require.NoError(t, os.WriteFile(
-		daemon.JobLogPath(job.ID), []byte(logContent), 0o600,
+		joblog.JobLogPath(job.ID), []byte(logContent), 0o600,
 	))
 
 	var out bytes.Buffer
@@ -189,10 +189,10 @@ func TestRenderJobLogUsesStoredIdentity(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, db.Close())
 
-			require.NoError(t, os.MkdirAll(daemon.JobLogDir(), 0o700))
-			require.NoError(t, os.WriteFile(daemon.JobLogPath(job.ID), []byte(tt.log), 0o600))
+			require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
+			require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte(tt.log), 0o600))
 			if tt.recordedAgent != "" {
-				require.NoError(t, daemon.RecordJobLogAgent(job.ID, tt.recordedAgent))
+				require.NoError(t, joblog.RecordJobLogAgent(job.ID, tt.recordedAgent))
 			}
 			var out bytes.Buffer
 			require.NoError(t, renderJobLog(
@@ -228,13 +228,13 @@ func TestRenderJobLogUsesPersistedLogIdentityAfterCanceledFailover(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
 
-	require.NoError(t, os.MkdirAll(daemon.JobLogDir(), 0o700))
+	require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 	require.NoError(t, os.WriteFile(
-		daemon.JobLogPath(job.ID),
+		joblog.JobLogPath(job.ID),
 		[]byte(`{"type":"item.completed","item":{"type":"agent_message","text":"prior provider output"}}`+"\n"),
 		0o600,
 	))
-	require.NoError(t, daemon.RecordJobLogAgent(job.ID, "codex"))
+	require.NoError(t, joblog.RecordJobLogAgent(job.ID, "codex"))
 	failedOver, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "grok", "", "", "")
 	require.NoError(t, err)
 	require.True(t, failedOver)
@@ -251,9 +251,9 @@ func TestRenderJobLogUsesPersistedLogIdentityAfterCanceledFailover(t *testing.T)
 
 func TestRenderJobLogOrphanSuggestsRaw(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	require.NoError(t, os.MkdirAll(daemon.JobLogDir(), 0o700))
+	require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 	require.NoError(t, os.WriteFile(
-		daemon.JobLogPath(42), []byte(`{"type":"assistant"}`+"\n"), 0o600,
+		joblog.JobLogPath(42), []byte(`{"type":"assistant"}`+"\n"), 0o600,
 	))
 
 	err := renderJobLog(t.Context(), 42, io.Discard, true, logTestAPI(t, nil))
@@ -268,7 +268,7 @@ func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/job/log": func(w http.ResponseWriter, r *http.Request) {
 		var id int64
 		_, _ = fmt.Sscan(r.URL.Query().Get("job_id"), &id)
-		w.Header().Set("X-Log-Path", daemon.JobLogPath(id))
+		w.Header().Set("X-Log-Path", joblog.JobLogPath(id))
 		if r.URL.Query().Get("path") == "true" {
 			return
 		}
@@ -277,7 +277,7 @@ func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 				http.NotFound(w, r)
 				return
 			}
-			identity, err := daemon.ResolveJobLogIdentity(job)
+			identity, err := joblog.ResolveJobLogIdentity(job)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -285,7 +285,7 @@ func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 			w.Header().Set("X-Job-Agent", identity.Agent)
 			w.Header().Set("X-Job-Source", identity.Source)
 		}
-		f, err := os.Open(daemon.JobLogPath(id))
+		f, err := os.Open(joblog.JobLogPath(id))
 		if err != nil {
 			http.NotFound(w, r)
 			return

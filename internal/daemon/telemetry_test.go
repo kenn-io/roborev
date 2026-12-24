@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -222,7 +223,7 @@ func TestSetupFinishedTelemetrySkipsLaterClaims(t *testing.T) {
 	assert.Equal(t, 1, claimAttempts())
 	require.NoError(t, server.Close())
 
-	restarted := newServerWithLogs(db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	restarted := newServerWithLogs(db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { _ = restarted.Close() })
 	restarted.SetTelemetry(client)
 	restarted.captureSetupFinishedTelemetry()

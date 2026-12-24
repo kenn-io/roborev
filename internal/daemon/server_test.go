@@ -24,6 +24,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -78,7 +80,7 @@ func (s *safeRecorder) wasFlushed() bool {
 }
 
 // Call from the bubble root so the subscription settles before inspection.
-func waitForSubscriberIncrease(b Broadcaster, initialCount int) bool {
+func waitForSubscriberIncrease(b events.Broadcaster, initialCount int) bool {
 	synctest.Wait()
 	return b.SubscriberCount() > initialCount
 }
@@ -147,7 +149,7 @@ func newTestServer(t *testing.T) (*Server, *storage.DB, string) {
 	t.Helper()
 	db, tmpDir := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	// Server construction spawns a HookRunner goroutine and worker-pool state. Without
 	// teardown, each test that calls newTestServer leaks them; on slow
 	// Windows runners the cumulative goroutine / channel work pushes the
@@ -183,22 +185,6 @@ func newHandlerAPIClient(t *testing.T, handler http.Handler) *roborevclient.Clie
 	})
 	require.NoError(t, err)
 	return api
-}
-
-func newTestErrorLog() *ErrorLog {
-	return &ErrorLog{
-		recent:    make([]ErrorEntry, MaxErrorLogEntries),
-		maxRecent: MaxErrorLogEntries,
-	}
-}
-
-func newTestActivityLog() *ActivityLog {
-	return &ActivityLog{
-		recent:        make([]daemonapi.ActivityEntry, activityLogCapacity),
-		maxRecent:     activityLogCapacity,
-		maxSize:       maxActivityLogSize,
-		checkInterval: rotateCheckInterval,
-	}
 }
 
 func startServerAndWaitForRuntime(t *testing.T, server *Server) (<-chan error, *daemonapi.RuntimeInfo) {
@@ -739,7 +725,7 @@ func TestServerStop_StopsCIPoller(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.CI.Enabled = true
 		cfg.CI.PollInterval = "1h"
-		poller := NewCIPoller(db, NewStaticConfig(cfg), server.Broadcaster())
+		poller := NewCIPoller(db, daemontest.NewStaticConfig(cfg), server.Broadcaster())
 		require.NoError(t, poller.Start())
 		synctest.Wait()
 		healthy, _ := poller.HealthCheck()

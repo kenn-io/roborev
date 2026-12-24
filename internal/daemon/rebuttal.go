@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/rebuttal"
@@ -141,7 +142,7 @@ User explanation: %q
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("save explanation: %v", err))
 	}
 	s.broadcaster.Broadcast(eventForMutationPrincipal(
-		ctx, eventForJob(jobEventType(parent, "commented"), parent, parent.ID),
+		ctx, events.EventForJob(jobEventType(parent, "commented"), parent, parent.ID),
 	))
 	job, err := s.db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: parent.RepoID, GitRef: parent.GitRef, Branch: parent.Branch, Agent: parent.Agent,
@@ -155,7 +156,7 @@ User explanation: %q
 	job.RepoPath = parent.RepoPath
 	job.RepoName = parent.RepoName
 	job.OriginalReviewUUID = review.UUID
-	s.broadcaster.Broadcast(eventForJob("review.enqueued", job, job.ID))
+	s.broadcaster.Broadcast(events.EventForJob("review.enqueued", job, job.ID))
 	s.workerPool.wake()
 	return &RebuttalOutput{Body: job}, nil
 }

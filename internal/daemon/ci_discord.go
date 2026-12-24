@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/hookrun"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	reviewpkg "go.kenn.io/roborev/internal/review"
@@ -115,7 +116,7 @@ func quotaCooldownAgentName(errorText string) string {
 }
 
 func postDiscordWebhook(ctx context.Context, webhookURL string, payload discordWebhookPayload, logf discordLogf) bool {
-	safeURL := redactWebhookURL(webhookURL)
+	safeURL := hookrun.RedactWebhookURL(webhookURL)
 
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -125,7 +126,7 @@ func postDiscordWebhook(ctx context.Context, webhookURL string, payload discordW
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))
 	if err != nil {
-		logf("Discord webhook error (url=%q): build request: %v", safeURL, redactURLError(err))
+		logf("Discord webhook error (url=%q): build request: %v", safeURL, hookrun.RedactURLError(err))
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -133,7 +134,7 @@ func postDiscordWebhook(ctx context.Context, webhookURL string, payload discordW
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		logf("Discord webhook error (url=%q): %v", safeURL, redactURLError(err))
+		logf("Discord webhook error (url=%q): %v", safeURL, hookrun.RedactURLError(err))
 		return false
 	}
 	defer resp.Body.Close()

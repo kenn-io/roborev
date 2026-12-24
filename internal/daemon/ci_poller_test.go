@@ -30,6 +30,9 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cicheck"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	ghpkg "go.kenn.io/roborev/internal/github"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/review"
@@ -80,7 +83,7 @@ func newCIPollerHarness(t testing.TB, identity string) *ciPollerHarness {
 	// an explicit override should use the in-process test agent, not probe real
 	// agent binaries from the developer environment.
 	cfg.CI.SynthesisAgent = "test"
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 	stubCIPollerGitHubSideEffects(p)
 	// Most tests never make this folder a Git repository. An empty .git folder
 	// and a known answer spare them the Git processes that would only fail.
@@ -417,16 +420,16 @@ func assertContainsAll(t *testing.T, s string, wantLabel string, subs ...string)
 }
 
 func TestGitHubTokenForRepo(t *testing.T) {
-	appTokens := func(tokens map[int64]string) *GitHubAppTokenProvider {
-		p := &GitHubAppTokenProvider{tokens: map[int64]*cachedToken{}}
+	appTokens := func(tokens map[int64]string) *cicheck.GitHubAppTokenProvider {
+		p := &cicheck.GitHubAppTokenProvider{Tokens: map[int64]*cicheck.CachedToken{}}
 		for id, token := range tokens {
-			p.tokens[id] = &cachedToken{token: token, expires: time.Now().Add(time.Hour)}
+			p.Tokens[id] = &cicheck.CachedToken{Token: token, Expires: time.Now().Add(time.Hour)}
 		}
 		return p
 	}
 	for _, tc := range []struct {
 		name          string
-		provider      *GitHubAppTokenProvider
+		provider      *cicheck.GitHubAppTokenProvider
 		installation  int64
 		installations map[string]int64
 		env           map[string]string
@@ -487,7 +490,7 @@ func TestGitHubTokenForRepo(t *testing.T) {
 			cfg := config.DefaultConfig()
 			cfg.CI.GitHubAppInstallationID = tc.installation
 			cfg.CI.GitHubAppInstallations = tc.installations
-			p := &CIPoller{tokenProvider: tc.provider, cfgGetter: NewStaticConfig(cfg)}
+			p := &CIPoller{tokenProvider: tc.provider, cfgGetter: daemontest.NewStaticConfig(cfg)}
 			assert.Equal(t, tc.want, p.githubTokenForRepo(tc.repo))
 		})
 	}
@@ -597,18 +600,18 @@ func TestGitHubClientForRepo_UsesEnterpriseBaseURL(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	provider := &GitHubAppTokenProvider{
-		baseURL: strings.TrimRight(srv.URL, "/") + "/api/v3",
-		tokens: map[int64]*cachedToken{
-			111111: {token: "ghs_enterprise_token", expires: time.Now().Add(1 * time.Hour)},
+	provider := &cicheck.GitHubAppTokenProvider{
+		BaseURL: strings.TrimRight(srv.URL, "/") + "/api/v3",
+		Tokens: map[int64]*cicheck.CachedToken{
+			111111: {Token: "ghs_enterprise_token", Expires: time.Now().Add(1 * time.Hour)},
 		},
 	}
 	cfg := config.DefaultConfig()
 	cfg.CI.GitHubAppInstallationID = 111111
 	p := &CIPoller{
 		tokenProvider: provider,
-		cfgGetter:     NewStaticConfig(cfg),
-		githubAPIURL:  provider.baseURL,
+		cfgGetter:     daemontest.NewStaticConfig(cfg),
+		githubAPIURL:  provider.BaseURL,
 	}
 
 	prs, err := p.listOpenPRs(t.Context(), "acme/api")
@@ -621,7 +624,7 @@ func TestGitHubClientForRepo_UsesEnterpriseBaseURL(t *testing.T) {
 }
 
 func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
-	_, pemData := testKey(t)
+	_, pemData := daemontest.RSAKey(t)
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
@@ -644,10 +647,10 @@ func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.CI.GitHubAPIURL = srv.URL + "/api/v3"
-	cfg.CI.GitHubAppID = testAppID
+	cfg.CI.GitHubAppID = daemontest.AppID
 	cfg.CI.GitHubAppPrivateKey = pemData
 	cfg.CI.GitHubAppInstallationID = 111111
-	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(nil, daemontest.NewStaticConfig(cfg), nil)
 	require.NoError(t, p.connectGitHub(cfg))
 	var reloadedRequests atomic.Int32
 	reloadedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -750,9 +753,9 @@ func TestCIPollerProcessPR_EnqueuesMatrix(t *testing.T) {
 	h.Cfg.CI.ReviewTypes = []string{"security", "review"}
 	h.Cfg.CI.Agents = []string{"codex", "gemini"}
 	h.Cfg.CI.Model = "gpt-test"
-	broadcaster := NewBroadcaster()
+	broadcaster := events.NewBroadcaster()
 	_, events := broadcaster.Subscribe("")
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), broadcaster)
+	h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), broadcaster)
 	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, ref1, ref2 string) (string, error) {
 		require.Equal(t, "origin/main", ref1, "merge-base ref1=%q, want origin/main", ref1)
@@ -798,7 +801,7 @@ func TestCIPollerPollRepo_UsesPRListAndProcessesEach(t *testing.T) {
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 	h.Cfg.CI.ReviewTypes = []string{"security"}
 	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+	h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), nil)
 	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
 		return []ghPR{
 			{Number: 7, HeadRefOid: "11111111aaaaaaaa", BaseRefName: "main"},
@@ -1240,7 +1243,7 @@ func TestRetrySweepReenqueuesAfterTransient(t *testing.T) {
 	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ReviewTypes = []string{"security"}
 	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+	h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), nil)
 	h.Poller.isPROpenFn = func(string, int) bool { return true }
 	h.Poller.prPostTargetFn = func(_ context.Context, ghRepo string, prNumber int) (panelPostTarget, error) {
 		return panelPostTarget{Open: h.Poller.isPROpenFn == nil || h.Poller.isPROpenFn(ghRepo, prNumber)}, nil
@@ -1313,7 +1316,7 @@ func TestCIPollerStartStopHealth(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.CI.Enabled = true
 		cfg.CI.PollInterval = "10s" // <30s should clamp to default
-		p := NewCIPoller(db, NewStaticConfig(cfg), NewBroadcaster())
+		p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), events.NewBroadcaster())
 		require.NoError(t, p.Start())
 		synctest.Wait()
 		healthy, msg := p.HealthCheck()
@@ -1335,7 +1338,7 @@ func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
 	cfg.CI.GitHubAppID = 1
 	cfg.CI.GitHubAppInstallationID = 2
 	cfg.CI.GitHubAppPrivateKey = keyFile
-	p := NewCIPoller(testutil.OpenTestDB(t), NewStaticConfig(cfg), nil)
+	p := NewCIPoller(testutil.OpenTestDB(t), daemontest.NewStaticConfig(cfg), nil)
 
 	require.ErrorContains(t, p.Start(), "GitHub App")
 	healthy, _ := p.HealthCheck()
@@ -1359,7 +1362,7 @@ func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
 func TestResolveGitHubTokenKeepsFallbackWhenAppAddedByReload(t *testing.T) {
 	t.Setenv("GH_TOKEN", "personal-token")
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(testutil.OpenTestDB(t), NewStaticConfig(cfg), nil)
+	p := NewCIPoller(testutil.OpenTestDB(t), daemontest.NewStaticConfig(cfg), nil)
 
 	// A live reload adds the App to a daemon that started without one.
 	cfg.CI.GitHubAppID = 1
@@ -1382,7 +1385,7 @@ func TestCIPollerStopDrainsQueuedEventsBeforeReturning(t *testing.T) {
 			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Finding B"}})
 		h.completeSynthesisWithReview(t, queuedSynth.ID, "## Combined findings\nVerified finding B.")
 
-		broadcaster := NewBroadcaster()
+		broadcaster := events.NewBroadcaster()
 		h.Poller.broadcaster = broadcaster
 		h.Poller.prPostTargetFn = func(_ context.Context, _ string, pr int) (panelPostTarget, error) {
 			if pr == 91 {
@@ -1430,7 +1433,7 @@ func TestServerStopKeepsCIEventListenerUntilWorkersFinish(t *testing.T) {
 			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Finding A"}})
 		h.completeSynthesisWithReview(t, synth.ID, "## Combined findings\nVerified finding A.")
 
-		server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+		server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 		baseSubscribers := server.Broadcaster().SubscriberCount()
 		h.Poller.broadcaster = server.Broadcaster()
 		h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
@@ -1471,13 +1474,13 @@ func TestCIPollerStartMakesTransientAttemptsDue(t *testing.T) {
 	created, err := db.ReserveReviewAttempt("acme/api", 42, "head-startup", now)
 	require.NoError(t, err)
 	require.True(t, created)
-	require.NoError(t, db.DeferReviewAttempt("acme/api", 42, "head-startup", "transient", "quota", testUUIDPtr("run"),
+	require.NoError(t, db.DeferReviewAttempt("acme/api", 42, "head-startup", "transient", "quota", daemontest.UUIDPtr("run"),
 		now.Add(time.Hour), false))
 
 	cfg := config.DefaultConfig()
 	cfg.CI.Enabled = true
 	cfg.CI.PollInterval = "5m"
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 	require.NoError(t, p.Start())
 	p.Stop()
@@ -1506,7 +1509,7 @@ func TestCIPollerFindLocalRepo_SkipsPlaceholders(t *testing.T) {
 	require.NoError(t, err)
 
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 	// With only a placeholder, should get errLocalRepoNotFound
 	_, err = p.findLocalRepo(t.Context(), "acme/api")
@@ -1709,7 +1712,7 @@ func TestCIPollerProcessPR_PromptIncludesPullRequest(t *testing.T) {
 	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ReviewTypes = []string{"review"}
 	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+	h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), nil)
 	h.stubProcessPRGit()
 
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
@@ -1744,7 +1747,7 @@ func TestCIPollerProcessPR_InvalidReviewType(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newCIPollerHarness(t, "git@github.com:acme/api.git")
 			h.Cfg.CI.ReviewTypes = tt.reviewTypes
-			h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+			h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), nil)
 			h.stubProcessPRGit()
 			h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
@@ -1770,7 +1773,7 @@ func TestCIPollerProcessPRReviewTypes(t *testing.T) {
 			h := newCIPollerHarness(t, "git@github.com:acme/api.git")
 			h.Cfg.CI.ReviewTypes = tc.reviewTypes
 			h.Cfg.CI.Agents = []string{"codex"}
-			h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+			h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), nil)
 			h.stubProcessPRGit()
 			h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
@@ -1805,7 +1808,7 @@ func TestCIPollerFindLocalRepo_AmbiguousRepoResolved(t *testing.T) {
 	require.NoError(t, err, "insert auto-clone")
 
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 	found, err := p.findLocalRepo(t.Context(), "acme/api")
 	require.NoError(t, err)
@@ -1826,7 +1829,7 @@ func TestCIPollerFindLocalRepo_AmbiguousRepoFallsBackToNewest(t *testing.T) {
 	require.NoError(t, err, "insert repo2")
 
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 	found, err := p.findLocalRepo(t.Context(), "acme/api")
 	require.NoError(t, err)
@@ -1854,7 +1857,7 @@ func TestCIPollerFindLocalRepo_PartialIdentitySameHostResolved(t *testing.T) {
 	require.NoError(t, err, "insert auto-clone (HTTPS)")
 
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 	found, err := p.findLocalRepo(t.Context(), "acme/widgets")
 	require.NoError(t, err)
@@ -1876,7 +1879,7 @@ func TestCIPollerFindLocalRepo_PartialIdentityCrossHostAmbiguity(t *testing.T) {
 	require.NoError(t, err)
 
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 	_, err = p.findLocalRepo(t.Context(), "acme/widgets")
 	require.Error(t, err)
@@ -1971,7 +1974,7 @@ func TestNormalizeIdentityKey(t *testing.T) {
 func TestCIPollerFindOrCloneRepo_AutoClones(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 	// Set up a temp data dir for clones
 	dataDir := t.TempDir()
@@ -2008,7 +2011,7 @@ func TestCIPollerFindOrCloneRepo_AutoClones(t *testing.T) {
 func TestCIPollerFindOrCloneRepo_ReusesExistingDir(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 	dataDir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
@@ -2047,7 +2050,7 @@ func TestCIPollerFindOrCloneRepo_ReusesExistingDir(t *testing.T) {
 func TestCIPollerFindOrCloneRepo_RewritesCredentialedOrigin(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 	dataDir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
@@ -2135,7 +2138,7 @@ func TestCIPollerFindOrCloneRepo_InvalidExistingDir(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			db := testutil.OpenTestDB(t)
 			cfg := config.DefaultConfig()
-			p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+			p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 			dataDir := t.TempDir()
 			t.Setenv("ROBOREV_DATA_DIR", dataDir)
@@ -2332,7 +2335,7 @@ func TestOwnerRepoFromURL(t *testing.T) {
 func TestCIPollerEnsureClone_RejectsMalformedRepo(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 
 	bad := []string{
@@ -2352,7 +2355,7 @@ func TestCIPollerEnsureClone_RejectsMalformedRepo(t *testing.T) {
 
 func TestCIPollerEnsureClone_CancellationKeepsExistingClone(t *testing.T) {
 	db := testutil.OpenTestDB(t)
-	p := NewCIPoller(db, NewStaticConfig(config.DefaultConfig()), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(config.DefaultConfig()), nil)
 	dataDir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
 
@@ -2398,7 +2401,7 @@ func TestEnsureCloneRemoteURL_RedactsCredentialedMismatch(t *testing.T) {
 func TestCIPollerFindOrCloneRepo_CloneFailure(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 	dataDir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
@@ -2436,7 +2439,7 @@ func TestCIPollerFindOrCloneRepo_ResolvesAmbiguity(t *testing.T) {
 	require.NoError(t, err)
 
 	cfg := config.DefaultConfig()
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 
 	// Should NOT attempt to clone — disambiguation resolves it
 	p.gitCloneFn = func(
@@ -2463,7 +2466,7 @@ func TestCIPollerProcessPR_AutoClonesUnknownRepo(t *testing.T) {
 	cfg.CI.Enabled = true
 	cfg.CI.ReviewTypes = []string{"security"}
 	cfg.CI.Agents = []string{"codex"}
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 	stubCIPollerGitHubSideEffects(p)
 
 	// Stub git operations
@@ -2500,7 +2503,7 @@ func TestCIPollerProcessPR_RepoOverrides(t *testing.T) {
 	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ReviewTypes = []string{"security", "review"}
 	h.Cfg.CI.Agents = []string{"codex", "gemini"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+	h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), nil)
 	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
@@ -2962,7 +2965,7 @@ func TestCIPollerProcessPR_ReviewsMapMatrix(t *testing.T) {
 	}
 	h.Cfg.CI.ThrottleInterval = "0"
 	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
+		h.DB, daemontest.NewStaticConfig(h.Cfg), nil,
 	)
 	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
@@ -3326,7 +3329,7 @@ func TestCIPollerProcessPR_RepoReviewsMapOverride(
 	h.Cfg.CI.Agents = []string{"codex", "gemini"}
 	h.Cfg.CI.ThrottleInterval = "0"
 	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
+		h.DB, daemontest.NewStaticConfig(h.Cfg), nil,
 	)
 	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
@@ -3400,7 +3403,7 @@ func TestCIPollerProcessPR_EmptyMatrixSkipsRun(t *testing.T) {
 	}
 	h.Cfg.CI.ThrottleInterval = "0"
 	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
+		h.DB, daemontest.NewStaticConfig(h.Cfg), nil,
 	)
 	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
@@ -3491,7 +3494,7 @@ func TestCIPollerProcessPR_ExperimentValidationFailureSetsConfigurationStatus(t 
 			},
 		},
 	}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+	h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), nil)
 	h.stubProcessPRGit()
 	statuses := h.CaptureCommitStatuses()
 
@@ -3565,7 +3568,7 @@ func TestCIPollerProcessPR_NoAgentStillSupersedes(t *testing.T) {
 	h.Cfg.CI.ReviewTypes = []string{"security"}
 	h.Cfg.CI.Agents = []string{"codex"}
 	h.Cfg.CI.ThrottleInterval = "0"
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+	h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), nil)
 	h.Poller.isPROpenFn = func(string, int) bool { return true }
 	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
@@ -3629,7 +3632,7 @@ func newCIPanelGitHarness(t *testing.T) (*CIPoller, *storage.DB, *storage.Repo, 
 	cfg.CI.ReviewTypes = []string{"security"}
 	cfg.CI.SynthesisAgent = "test"
 
-	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(db, daemontest.NewStaticConfig(cfg), nil)
 	p.gitFetchFn = func(context.Context, string, []string) error { return nil }
 	p.gitFetchPRHeadFn = func(context.Context, string, string, []string) error { return nil }
 	p.agentResolverFn = func(name string) (string, error) { return name, nil }
@@ -4418,7 +4421,7 @@ func TestRetryDueReviewAttemptDeletesAdvancedHead(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created, "attempt row reserved")
 	require.NoError(t, h.DB.DeferReviewAttempt("acme/api", prNum, oldSHA,
-		"transient", "provider unavailable", testUUIDPtr("old-run"), now.Add(-time.Minute), false))
+		"transient", "provider unavailable", daemontest.UUIDPtr("old-run"), now.Add(-time.Minute), false))
 
 	require.NoError(t, h.Poller.retryDueReviewAttempts(t.Context(), "acme/api",
 		[]ghPR{{Number: prNum, HeadRefOid: newSHA, BaseRefName: "main"}}, h.Cfg))
@@ -4441,7 +4444,7 @@ func TestRetryDueReviewAttemptFetchesPRMissingFromOpenPage(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created, "attempt row reserved")
 	require.NoError(t, h.DB.DeferReviewAttempt("acme/api", prNum, headSHA,
-		"transient", "provider unavailable", testUUIDPtr("old-run"), now.Add(-time.Minute), false))
+		"transient", "provider unavailable", daemontest.UUIDPtr("old-run"), now.Add(-time.Minute), false))
 
 	var lookedUp []int
 	h.Poller.prPostTargetFn = func(_ context.Context, ghRepo string, prNumber int) (panelPostTarget, error) {
@@ -4493,7 +4496,7 @@ func TestRetryDueReviewAttemptSkipsConfiguredLabel(t *testing.T) {
 	require.True(t, created)
 	require.NoError(t, h.DB.DeferReviewAttempt(
 		"acme/api", prNum, headSHA, "transient", "provider unavailable",
-		testUUIDPtr("old-run"), now.Add(-time.Minute), false))
+		daemontest.UUIDPtr("old-run"), now.Add(-time.Minute), false))
 
 	h.Poller.prPostTargetFn = func(
 		context.Context, string, int,
@@ -4562,7 +4565,7 @@ func TestRetryDueReviewAttemptAppliesPRFilters(t *testing.T) {
 			require.True(t, created)
 			require.NoError(t, h.DB.DeferReviewAttempt(
 				"acme/api", prNum, headSHA, "transient", "provider unavailable",
-				testUUIDPtr("old-run"), now.Add(-time.Minute), false))
+				daemontest.UUIDPtr("old-run"), now.Add(-time.Minute), false))
 
 			target := tt.target
 			target.Open = true
@@ -4949,7 +4952,7 @@ func TestCIPromptPrebuildNeverIncludesKataContext(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.KataContext.Mode = config.KataModeOpen
-	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(nil, daemontest.NewStaticConfig(cfg), nil)
 
 	out, err := p.callBuildReviewPromptResult(t.Context(), repo.Path(), sha, 0, 0, "test", "", "", "", prompt.PullRequest{}, nil, "", cfg)
 	require.NoError(t, err)
@@ -5049,10 +5052,10 @@ func TestCIPollerReloadFirstEnableUsesConfiguredGitHubAPIURL(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.CI.Enabled = false
 		path := filepath.Join(t.TempDir(), "config.toml")
-		server := newServerWithLogs(db, cfg, path, newTestErrorLog(), newTestActivityLog())
+		server := newServerWithLogs(db, cfg, path, events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 		t.Cleanup(func() { require.NoError(t, server.Close()) })
 		p := NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
-		p.repoResolver.canonicalRepoFn = nil
+		p.repoResolver.CanonicalRepoFn = nil
 		var requests []string
 		p.prListHTTP.Transport = handlerRoundTripper{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests = append(requests, r.URL.Host+r.URL.Path)
@@ -5060,12 +5063,12 @@ func TestCIPollerReloadFirstEnableUsesConfiguredGitHubAPIURL(t *testing.T) {
 		})}
 		server.SetCIPoller(p)
 
-		writeTestFile(t, path, `[ci]
+		daemontest.WriteTestFile(t, path, `[ci]
 enabled = true
 github_api_url = "https://github.example.com/api/v3"
 repos = ["acme/api"]
 `)
-		require.NoError(t, server.configWatcher.reloadConfig())
+		require.NoError(t, server.configWatcher.ReloadConfig())
 		synctest.Wait()
 		require.Equal(t, []string{"github.example.com/api/v3/repos/acme/api/pulls"}, requests)
 	})
@@ -5078,7 +5081,7 @@ func TestCIPollerNeverStartedUsesConfiguredGitHubAPIURL(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.CI.Enabled = false
 	cfg.CI.GitHubAPIURL = "https://github.example.com/api/v3"
-	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(nil, daemontest.NewStaticConfig(cfg), nil)
 
 	env := strings.Join(p.gitEnvForRepo("acme/api"), "\n")
 
@@ -5096,7 +5099,7 @@ func TestCIPollerDisabledBeforeFirstPollDoesNotPoll(t *testing.T) {
 		disabled := *h.Cfg
 		disabled.CI.Enabled = false
 		p := h.Poller
-		p.repoResolver.canonicalRepoFn = nil
+		p.repoResolver.CanonicalRepoFn = nil
 		// Only Start sees CI on: it goes off before the poll loop first looks.
 		var reads atomic.Int32
 		p.cfgGetter = configGetterFunc(func() *config.Config {
@@ -5124,13 +5127,13 @@ func TestCIPollerReloadEnabled(t *testing.T) {
 		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 		h.Cfg.CI.Enabled = false
 		path := filepath.Join(t.TempDir(), "config.toml")
-		server := newServerWithLogs(h.DB, h.Cfg, path, newTestErrorLog(), newTestActivityLog())
+		server := newServerWithLogs(h.DB, h.Cfg, path, events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 		t.Cleanup(func() { require.NoError(t, server.Close()) })
 		p := h.Poller
 		p.broadcaster = server.Broadcaster()
 		comments := h.CaptureComments()
 		p.cfgGetter = server.ConfigWatcher()
-		p.repoResolver.canonicalRepoFn = nil
+		p.repoResolver.CanonicalRepoFn = nil
 		var polls int
 		p.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
 			polls++
@@ -5138,12 +5141,12 @@ func TestCIPollerReloadEnabled(t *testing.T) {
 		}
 		server.SetCIPoller(p)
 		reload := func(enabled bool) {
-			writeTestFile(t, path, fmt.Sprintf(`[ci]
+			daemontest.WriteTestFile(t, path, fmt.Sprintf(`[ci]
 enabled = %t
 repos = ["acme/api"]
 poll_interval = "30s"
 `, enabled))
-			require.NoError(t, server.configWatcher.reloadConfig())
+			require.NoError(t, server.configWatcher.ReloadConfig())
 			synctest.Wait()
 		}
 

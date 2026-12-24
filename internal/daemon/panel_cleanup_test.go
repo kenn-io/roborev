@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/events"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -96,7 +97,7 @@ func (h *ciPollerHarness) backdateJobStartedAt(t *testing.T, jobID int64) {
 func TestSupersedePriorPanels(t *testing.T) {
 	assert := assert.New(t)
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	broadcaster := NewBroadcaster()
+	broadcaster := events.NewBroadcaster()
 	_, events := broadcaster.Subscribe("")
 	h.Poller.broadcaster = broadcaster
 
@@ -285,7 +286,7 @@ func TestCleanupClosedPRPanels(t *testing.T) {
 	assert := assert.New(t)
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 	h.Poller.isPROpenFn = func(string, int) bool { return false } // PR is closed
-	broadcaster := NewBroadcaster()
+	broadcaster := events.NewBroadcaster()
 	_, events := broadcaster.Subscribe("")
 	h.Poller.broadcaster = broadcaster
 

@@ -17,6 +17,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -88,7 +90,7 @@ func TestCICheckMemoryBreachKeepsReview(t *testing.T) {
 	assert.Equal(t, original.review.Verdict, stored.Verdict())
 	doc.Check = &structuredreview.Check{Status: structuredreview.CheckFailed}
 	assert.Equal(t, doc, checked)
-	log, err := os.ReadFile(JobLogPath(job.ID))
+	log, err := os.ReadFile(joblog.JobLogPath(job.ID))
 	require.NoError(t, err)
 	assert.Contains(t, string(log), "CI checker failed; keeping original review: agent processes' summed RSS reached")
 }
@@ -118,7 +120,7 @@ func TestClassifyMemoryBreachSkipsBackup(t *testing.T) {
 	cfg.AgentMemoryMaxMB = 64
 	cfg.ClassifyAgent = primaryName
 	cfg.ClassifyBackupAgent = backupName
-	tc.Pool.cfgGetter = NewStaticConfig(cfg)
+	tc.Pool.cfgGetter = daemontest.NewStaticConfig(cfg)
 	jobID, err := tc.DB.EnqueueAutoDesignJob(storage.EnqueueOpts{
 		RepoID:      tc.Repo.ID,
 		GitRef:      "memory-classifier",

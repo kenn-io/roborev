@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -67,7 +68,7 @@ func TestSingleSurvivorDisplayPolicyHandoff(t *testing.T) {
 					}
 					rows, err := tc.DB.GetPanelMemberReviews(runUUID)
 					require.NoError(t, err)
-					poller := &CIPoller{db: tc.DB, cfgGetter: NewStaticConfig(config.DefaultConfig())}
+					poller := &CIPoller{db: tc.DB, cfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
 					body, err := poller.panelCommentBody(&storage.CIPanel{
 						PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project",
 					}, rows)
@@ -86,7 +87,7 @@ func TestSingleSurvivorDisplayPolicyHandoff(t *testing.T) {
 					if mode == "fallback" && policy.name == "stricter override" {
 						cfg := config.DefaultConfig()
 						cfg.CI.CommentShowAll = true
-						poller.cfgGetter = NewStaticConfig(cfg)
+						poller.cfgGetter = daemontest.NewStaticConfig(cfg)
 						showAllBody, err := poller.panelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
 						require.NoError(t, err)
 						assert.Contains(showAllBody, "Minor naming issue.")
@@ -148,7 +149,7 @@ func TestSuccessfulPanelSynthesisInheritsThreshold(t *testing.T) {
 			assert.JSONEq(canonical, string(raw))
 			rows, err := tc.DB.GetPanelMemberReviews(runUUID)
 			require.NoError(t, err)
-			p := &CIPoller{db: tc.DB, cfgGetter: NewStaticConfig(config.DefaultConfig())}
+			p := &CIPoller{db: tc.DB, cfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
 			body, err := p.panelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
 			require.NoError(t, err)
 			if policy.verdict == storage.VerdictFail {
@@ -223,7 +224,7 @@ func TestPanelDisplayPolicyAcrossOutcomes(t *testing.T) {
 				}
 				rows, err := tc.DB.GetPanelMemberReviews(runUUID)
 				require.NoError(t, err)
-				p := &CIPoller{db: tc.DB, cfgGetter: NewStaticConfig(config.DefaultConfig())}
+				p := &CIPoller{db: tc.DB, cfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
 				body, err := p.panelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
 				require.NoError(t, err)
 				assert.Equal(outcome == "fallback", strings.Contains(body, "Synthesis unavailable."))

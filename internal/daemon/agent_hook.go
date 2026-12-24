@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -22,7 +23,7 @@ import (
 
 type daemonAgentHookSource struct {
 	db       *storage.DB
-	errorLog *ErrorLog
+	errorLog *events.ErrorLog
 }
 
 func (s daemonAgentHookSource) ResolveTrackedRepo(

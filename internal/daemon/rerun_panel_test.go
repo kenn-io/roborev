@@ -16,6 +16,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -200,7 +202,7 @@ func TestRerunPanelRequestIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	subscriberID, events := server.broadcaster.Subscribe("")
 	defer server.broadcaster.Unsubscribe(subscriberID)
-	requestID := testUUID("panel-request-one")
+	requestID := daemontest.UUID("panel-request-one")
 	input := &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{
 		JobID: synth.ID, RequestID: &requestID,
 	}}
@@ -240,7 +242,7 @@ func TestRerunPanelConcurrentRequestsShareSuccessor(t *testing.T) {
 	outputs := make(chan *daemonapi.RerunJobOutput, 2)
 	errors := make(chan error, 2)
 	var workers sync.WaitGroup
-	for _, requestID := range []uuid.UUID{testUUID("panel-request-one"), testUUID("panel-request-two")} {
+	for _, requestID := range []uuid.UUID{daemontest.UUID("panel-request-one"), daemontest.UUID("panel-request-two")} {
 		workers.Go(func() {
 			<-start
 			output, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
@@ -281,11 +283,11 @@ func TestRerunPanelCoalescedRequestRemainsIdempotent(t *testing.T) {
 	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
 
 	first, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
-		Body: daemonapi.RerunJobRequest{JobID: synth.ID, RequestID: testUUIDPtr("panel-request-one")},
+		Body: daemonapi.RerunJobRequest{JobID: synth.ID, RequestID: daemontest.UUIDPtr("panel-request-one")},
 	})
 	require.NoError(t, err)
 	coalescedInput := &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{
-		JobID: synth.ID, RequestID: testUUIDPtr("panel-request-two"),
+		JobID: synth.ID, RequestID: daemontest.UUIDPtr("panel-request-two"),
 	}}
 	coalesced, err := server.humaRerunJob(t.Context(), coalescedInput)
 	require.NoError(t, err)
@@ -313,7 +315,7 @@ func TestRerunPanelCompletedSuccessorAllowsFreshRequest(t *testing.T) {
 	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
 
 	firstInput := &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{
-		JobID: synth.ID, RequestID: testUUIDPtr("panel-request-one"),
+		JobID: synth.ID, RequestID: daemontest.UUIDPtr("panel-request-one"),
 	}}
 	first, err := server.humaRerunJob(t.Context(), firstInput)
 	require.NoError(t, err)
@@ -322,7 +324,7 @@ func TestRerunPanelCompletedSuccessorAllowsFreshRequest(t *testing.T) {
 	markJobStatus(t, db, first.Body.JobID, storage.JobStatusDone)
 
 	second, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
-		Body: daemonapi.RerunJobRequest{JobID: synth.ID, RequestID: testUUIDPtr("panel-request-two")},
+		Body: daemonapi.RerunJobRequest{JobID: synth.ID, RequestID: daemontest.UUIDPtr("panel-request-two")},
 	})
 	require.NoError(t, err)
 	assert.NotEqual(t, first.Body.JobID, second.Body.JobID)
@@ -664,7 +666,7 @@ func TestRerunCIPanelPreservesSynthesisACPSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, string(snapshot), newSynth.PanelMemberConfigJSON)
 
-	pool := NewWorkerPool(db, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(db, daemontest.NewStaticConfig(config.DefaultConfig()), 1, events.NewBroadcaster(), nil, nil)
 	configured, agentName, err := pool.configureSynthesisAgentContext(t.Context(), testWorkerID, newSynth)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.goose", agentName)

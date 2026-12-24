@@ -7,6 +7,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -34,7 +35,7 @@ func reviewJobSettings(ctx context.Context, job *storage.ReviewJob, configRepoPa
 		return settings, nil
 	}
 	if job.PanelMemberConfigJSON != "" {
-		if hasSuppliedReviewSettings(job) {
+		if events.HasSuppliedReviewSettings(job) {
 			var snapshot suppliedReviewSnapshot
 			if err := json.Unmarshal([]byte(job.PanelMemberConfigJSON), &snapshot); err != nil {
 				return settings, fmt.Errorf("decode supplied review settings: %w", err)
@@ -103,7 +104,7 @@ func validateMemberTools(members []config.ResolvedMember, repoCfg *config.RepoCo
 }
 
 func reviewJobExcludes(ctx context.Context, job *storage.ReviewJob, settings config.ReviewSettings, configRepoPath string, cfg *config.Config) []string {
-	if hasSuppliedReviewSettings(job) {
+	if events.HasSuppliedReviewSettings(job) {
 		return settings.ExcludePatterns
 	}
 	return config.ResolveExcludePatterns(ctx, configRepoPath, cfg, job.ReviewType)

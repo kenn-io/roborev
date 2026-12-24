@@ -32,6 +32,10 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
@@ -50,7 +54,7 @@ type workerTestContext struct {
 	GitRepo     *testutil.TestRepo
 	Repo        *storage.Repo
 	Pool        *WorkerPool
-	Broadcaster Broadcaster
+	Broadcaster events.Broadcaster
 }
 
 type structuredWorkerTestAgent struct {
@@ -109,8 +113,8 @@ func newWorkerTestContext(t *testing.T, workers int) *workerTestContext {
 	repo, err := db.GetOrCreateRepo(tmpDir)
 	require.NoError(t, err, "GetOrCreateRepo failed")
 
-	b := NewBroadcaster()
-	pool := NewWorkerPool(db, NewStaticConfig(cfg), cfg.MaxWorkers, b, nil, nil)
+	b := events.NewBroadcaster()
+	pool := NewWorkerPool(db, daemontest.NewStaticConfig(cfg), cfg.MaxWorkers, b, nil, nil)
 	pool.retryBackoff = 0 // keep retry-driven tests fast
 	pool.tokenUsageIndexRetryWindow = 20 * time.Millisecond
 	pool.tokenUsageIndexRetryInterval = time.Millisecond
@@ -192,7 +196,7 @@ func (c *workerTestContext) startPool() {
 // reconfigurePool replaces the pool with a new one using the given config
 // and 1 worker, preserving the existing DB and broadcaster.
 func (c *workerTestContext) reconfigurePool(cfg *config.Config) {
-	c.Pool = NewWorkerPool(c.DB, NewStaticConfig(cfg), 1, c.Broadcaster, nil, nil)
+	c.Pool = NewWorkerPool(c.DB, daemontest.NewStaticConfig(cfg), 1, c.Broadcaster, nil, nil)
 	c.Pool.retryBackoff = 0
 }
 
@@ -329,7 +333,7 @@ func TestWorkerStoresStructuredCustomReviewWithEveryFinding(t *testing.T) {
 	cfg.Review.Types = map[string]config.ReviewTypeSpec{
 		"custom-state": {Template: "custom-review.md"},
 	}
-	tc.Pool.cfgGetter = NewStaticConfig(cfg)
+	tc.Pool.cfgGetter = daemontest.NewStaticConfig(cfg)
 
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
 	job := tc.createJobWithAgent(t, sha, agentName)
@@ -428,7 +432,7 @@ func TestWorkerUsesConfiguredSeverityForStructuredVerdict(t *testing.T) {
 	cfg.Review.Types = map[string]config.ReviewTypeSpec{
 		"custom-state": {Template: "custom-review.md"},
 	}
-	tc.Pool.cfgGetter = NewStaticConfig(cfg)
+	tc.Pool.cfgGetter = daemontest.NewStaticConfig(cfg)
 	_, eventCh := tc.Broadcaster.Subscribe("")
 
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
@@ -510,8 +514,8 @@ func TestWorkerPoolCancelInvalidJob(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 
 	cfg := config.DefaultConfig()
-	broadcaster := NewBroadcaster()
-	pool := NewWorkerPool(db, NewStaticConfig(cfg), 1, broadcaster, nil, nil)
+	broadcaster := events.NewBroadcaster()
+	pool := NewWorkerPool(db, daemontest.NewStaticConfig(cfg), 1, broadcaster, nil, nil)
 
 	assert.False(t, pool.CancelJob(99999), "CancelJob should return false for non-existent job")
 
@@ -618,9 +622,9 @@ func TestWorkerCIPanelMemberRunsAgainstReviewedHeadWorktree(t *testing.T) {
 	require.True(t, created)
 	require.Len(t, members, 1)
 
-	broadcaster := NewBroadcaster()
+	broadcaster := events.NewBroadcaster()
 	_, eventCh := broadcaster.Subscribe("")
-	pool := NewWorkerPool(db, NewStaticConfig(config.DefaultConfig()), 1, broadcaster, nil, nil)
+	pool := NewWorkerPool(db, daemontest.NewStaticConfig(config.DefaultConfig()), 1, broadcaster, nil, nil)
 	claimed, err := db.ClaimJob(testWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
@@ -715,7 +719,7 @@ func TestWorkerCIPanelPromptSnapshotUsesTrustedConfigAndAgentCheckout(t *testing
 	require.True(t, created)
 	require.Len(t, members, 1)
 
-	pool := NewWorkerPool(db, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(db, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 	claimed, err := db.ClaimJob(testWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
@@ -743,7 +747,7 @@ func TestCleanupStaleCIWorktreesRemovesOrphanedDetachedWorktree(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	headSHA := repo.CommitFile("marker.txt", "head\n", "head")
 
-	pool := NewWorkerPool(nil, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(config.DefaultConfig()), 1, events.NewBroadcaster(), nil, nil)
 	worktreeDir, normalCleanup, err := pool.createExactCheckout(t.Context(), testWorkerID, &storage.ReviewJob{
 		ID:       42,
 		RepoPath: repo.Path(),
@@ -757,17 +761,17 @@ func TestCleanupStaleCIWorktreesRemovesOrphanedDetachedWorktree(t *testing.T) {
 			normalCleanup()
 		}
 	})
-	markerPath, err := ciWorktreeMarkerPath(worktreeDir)
+	markerPath, err := checkouts.CIWorktreeMarkerPath(worktreeDir)
 	require.NoError(t, err)
 	assert.FileExists(t, markerPath)
-	_, rootMarkerErr := os.Stat(filepath.Join(worktreeDir, ciWorktreeRepoMarker))
+	_, rootMarkerErr := os.Stat(filepath.Join(worktreeDir, checkouts.CIWorktreeRepoMarker))
 	require.ErrorIs(t, rootMarkerErr, os.ErrNotExist, "CI marker should not be agent-visible in the worktree")
 
 	normalizedWorktreeDir := normalizeGitListPath(t, worktreeDir)
 	listBefore := repo.Run("worktree", "list", "--porcelain")
 	require.Contains(t, normalizeGitListOutput(listBefore), normalizedWorktreeDir)
 
-	require.NoError(t, cleanupStaleCIWorktrees(t.Context()))
+	require.NoError(t, checkouts.CleanupStaleCIWorktrees(t.Context()))
 
 	_, statErr := os.Stat(worktreeDir)
 	require.ErrorIs(t, statErr, os.ErrNotExist, "stale CI worktree directory should be removed")
@@ -865,7 +869,7 @@ func TestWorkerCIPanelMembersAtDifferentHeadsRunConcurrentlyInSeparateWorktrees(
 	require.NotNil(t, claimedB)
 	require.Equal(t, memberB.ID, claimedB.ID)
 
-	pool := NewWorkerPool(db, NewStaticConfig(config.DefaultConfig()), 2, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(db, daemontest.NewStaticConfig(config.DefaultConfig()), 2, events.NewBroadcaster(), nil, nil)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -1241,7 +1245,7 @@ func TestCaptureTokenUsageForSessionUsesCodexJobLog(t *testing.T) {
 	t.Run("ordinary job without session", func(t *testing.T) {
 		job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
 		require.NoError(t, testutil.CompleteReviewFixture(tc.DB, job.ID, "codex", "prompt", "No issues found."))
-		require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(`{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":5}}`+"\n"), 0o600))
+		require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte(`{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":5}}`+"\n"), 0o600))
 		tc.Pool.captureTokenUsageForSession(t.Context(), testWorkerID, job, "")
 		updated, err := tc.DB.GetJobByID(job.ID)
 		require.NoError(t, err)
@@ -1818,7 +1822,7 @@ func TestProcessJob_BroadcastsCIBaseBranchOnLifecycleEvents(t *testing.T) {
 }
 
 func TestProcessJob_PromotedAutoDesignAppendsExistingClassifierLog(t *testing.T) {
-	setupTestEnv(t)
+	daemontest.SetupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 
 	reviewer := &agent.FakeAgent{
@@ -1848,31 +1852,31 @@ func TestProcessJob_PromotedAutoDesignAppendsExistingClassifierLog(t *testing.T)
 	_, err = tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET prompt_prebuilt = 1 WHERE id = ?", jobID)
 	require.NoError(t, err)
 	require.NoError(t, tc.DB.SaveJobPrompt(jobID, "prebuilt design review prompt"))
-	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
-	require.NoError(t, os.WriteFile(JobLogPath(jobID), []byte("classifier progress\n"), 0o600))
-	require.NoError(t, markJobLogForAppend(jobID))
+	require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
+	require.NoError(t, os.WriteFile(joblog.JobLogPath(jobID), []byte("classifier progress\n"), 0o600))
+	require.NoError(t, joblog.MarkJobLogForAppend(jobID))
 
 	claimed, err := tc.DB.ClaimJob("worker-promoted-log")
 	require.NoError(t, err)
 	assert.Equal(t, "auto_design", claimed.Source)
 	tc.Pool.processJob("worker-promoted-log", claimed)
 
-	data, err := os.ReadFile(JobLogPath(jobID))
+	data, err := os.ReadFile(joblog.JobLogPath(jobID))
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "classifier progress")
 	assert.Contains(t, string(data), "design review progress")
 }
 
 func TestProcessJob_RerunClearsLogBeforeSetupFailure(t *testing.T) {
-	setupTestEnv(t)
+	daemontest.SetupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 
 	job := tc.createAndClaimJob(t, "missing-ref", "worker-old-attempt")
 	failed, err := tc.DB.FailJob(job.ID, "worker-old-attempt", "old attempt failed")
 	require.NoError(t, err)
 	require.True(t, failed)
-	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
-	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte("old attempt output\n"), 0o600))
+	require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
+	require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte("old attempt output\n"), 0o600))
 	require.NoError(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
 
 	rerun, err := tc.DB.ClaimJob("worker-new-attempt")
@@ -1880,13 +1884,13 @@ func TestProcessJob_RerunClearsLogBeforeSetupFailure(t *testing.T) {
 	require.Equal(t, job.ID, rerun.ID)
 	tc.Pool.processJob("worker-new-attempt", rerun)
 
-	data, err := os.ReadFile(JobLogPath(job.ID))
+	data, err := os.ReadFile(joblog.JobLogPath(job.ID))
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), "old attempt output")
 }
 
 func TestProcessJob_RetriedAutoDesignTruncatesPreviousReviewLog(t *testing.T) {
-	setupTestEnv(t)
+	daemontest.SetupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 
 	reviewer := &agent.FakeAgent{
@@ -1915,9 +1919,9 @@ func TestProcessJob_RetriedAutoDesignTruncatesPreviousReviewLog(t *testing.T) {
 	_, err = tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET prompt_prebuilt = 1 WHERE id = ?", jobID)
 	require.NoError(t, err)
 	require.NoError(t, tc.DB.SaveJobPrompt(jobID, "prebuilt design review prompt"))
-	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
+	require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 	require.NoError(t, os.WriteFile(
-		JobLogPath(jobID),
+		joblog.JobLogPath(jobID),
 		[]byte("classifier progress\nstale failed review\n"),
 		0o600,
 	))
@@ -1937,7 +1941,7 @@ func TestProcessJob_RetriedAutoDesignTruncatesPreviousReviewLog(t *testing.T) {
 
 	tc.Pool.processJob("worker-retry-attempt", retryClaim)
 
-	data, err := os.ReadFile(JobLogPath(jobID))
+	data, err := os.ReadFile(joblog.JobLogPath(jobID))
 	require.NoError(t, err)
 	logText := string(data)
 	assert.NotContains(t, logText, "classifier progress")
@@ -2685,7 +2689,7 @@ func TestWorkerPoolCancelJobFinalCheckDeadlockSafe(t *testing.T) {
 
 func TestAgentCooldown(t *testing.T) {
 	cfg := config.DefaultConfig()
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 
 	// Not cooling down initially
 	assert.False(t, pool.isAgentCoolingDown("gemini"), "expected gemini not in cooldown initially")
@@ -2709,7 +2713,7 @@ func TestAgentCooldown(t *testing.T) {
 
 func TestAgentCooldown_ShorterCooldownReplacesExisting(t *testing.T) {
 	cfg := config.DefaultConfig()
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 
 	start := time.Now()
 	pool.cooldownAgent("codex", start.Add(30*time.Minute))
@@ -2725,7 +2729,7 @@ func TestAgentCooldown_ShorterCooldownReplacesExisting(t *testing.T) {
 func TestAgentCooldown_CheckClampsExistingCooldownToConfiguredCap(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.AgentQuotaCooldown = "5m"
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 
 	start := time.Now()
 	pool.agentCooldownsMu.Lock()
@@ -2744,7 +2748,7 @@ func TestAgentCooldown_CheckClampsExistingCooldownToConfiguredCap(t *testing.T) 
 func TestAgentCooldown_ExpiredEntryDeleted(t *testing.T) {
 	cfg := config.DefaultConfig()
 	pool := NewWorkerPool(
-		nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil,
+		nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil,
 	)
 
 	// Set an already-expired cooldown
@@ -2763,7 +2767,7 @@ func TestAgentCooldown_ExpiredEntryDeleted(t *testing.T) {
 func TestAgentCooldown_RefreshDuringUpgrade(t *testing.T) {
 	cfg := config.DefaultConfig()
 	pool := NewWorkerPool(
-		nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil,
+		nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil,
 	)
 
 	// Set an already-expired cooldown so RLock path enters upgrade
@@ -2854,7 +2858,7 @@ func TestResolveBackupAgent_AliasMatchesPrimary(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.DefaultBackupAgent = "claude-code"
 	pool := NewWorkerPool(
-		nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil,
+		nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil,
 	)
 	job := &storage.ReviewJob{
 		Agent:    "claude",
@@ -2881,7 +2885,7 @@ func TestResolveBackupIgnoresMalformedRepoConfig(t *testing.T) {
 	cfg.DefaultBackupModel = "backup-model"
 
 	pool := NewWorkerPool(
-		nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil,
+		nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil,
 	)
 	job := &storage.ReviewJob{
 		Agent:    "codex",
@@ -2910,7 +2914,7 @@ func TestResolveBackupPrefersStoredJobBackup(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.ReviewBackupAgent = "test"
 	cfg.ReviewBackupModel = "review-model"
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 	repoPath := t.TempDir()
 
 	// Stored backup agent present, stored model empty: stored agent wins and
@@ -2969,7 +2973,7 @@ func TestResolveBackupModelSkipsMispairedACPInheritedDefault(t *testing.T) {
 	cfg.ACP = config.ACPAgentConfigs{"agy-acp": {Model: "gemini-3.5-flash"}}
 	cfg.ReviewBackupAgent = "acp.agy-acp"
 	cfg.DefaultBackupModel = "gpt-5.4-mini"
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 	assert.Equal("gemini-3.5-flash", pool.resolveBackupModel(job))
 
 	// Same-layer pair: default_backup_agent IS the ACP agent, so the
@@ -2978,14 +2982,14 @@ func TestResolveBackupModelSkipsMispairedACPInheritedDefault(t *testing.T) {
 	cfgPaired.ACP = config.ACPAgentConfigs{"agy-acp": {Model: "gemini-3.5-flash"}}
 	cfgPaired.DefaultBackupAgent = "acp.agy-acp"
 	cfgPaired.DefaultBackupModel = "gemini-3.0-pro"
-	poolPaired := NewWorkerPool(nil, NewStaticConfig(cfgPaired), 1, NewBroadcaster(), nil, nil)
+	poolPaired := NewWorkerPool(nil, daemontest.NewStaticConfig(cfgPaired), 1, events.NewBroadcaster(), nil, nil)
 	assert.Equal("gemini-3.0-pro", poolPaired.resolveBackupModel(job))
 
 	// Non-ACP backup: inherited default_backup_model keeps legacy behavior.
 	cfgLegacy := config.DefaultConfig()
 	cfgLegacy.ReviewBackupAgent = "claude"
 	cfgLegacy.DefaultBackupModel = "claude-sonnet"
-	poolLegacy := NewWorkerPool(nil, NewStaticConfig(cfgLegacy), 1, NewBroadcaster(), nil, nil)
+	poolLegacy := NewWorkerPool(nil, daemontest.NewStaticConfig(cfgLegacy), 1, events.NewBroadcaster(), nil, nil)
 	assert.Equal("claude-sonnet", poolLegacy.resolveBackupModel(job))
 
 	// Cross-file mispair: a repo-layer review_backup_agent selects the ACP
@@ -3002,7 +3006,7 @@ func TestResolveBackupModelSkipsMispairedACPInheritedDefault(t *testing.T) {
 	cfgCross := config.DefaultConfig()
 	cfgCross.ACP = config.ACPAgentConfigs{"agy-acp": {Model: "gemini-3.5-flash"}}
 	cfgCross.ReviewBackupModel = "gpt-5.4"
-	poolCross := NewWorkerPool(nil, NewStaticConfig(cfgCross), 1, NewBroadcaster(), nil, nil)
+	poolCross := NewWorkerPool(nil, daemontest.NewStaticConfig(cfgCross), 1, events.NewBroadcaster(), nil, nil)
 	crossJob := &storage.ReviewJob{Agent: "codex", RepoPath: repoOverridePath}
 	assert.Equal("gemini-3.5-flash", poolCross.resolveBackupModel(crossJob))
 }
@@ -3060,7 +3064,7 @@ func TestResolveBackupAgentHonorsConfiguredCommands(t *testing.T) {
 			t.Setenv("PATH", filepath.Dir(binPath))
 			cfg := config.DefaultConfig()
 			tt.configure(cfg, binPath)
-			pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+			pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 
 			assert.Equal(t, tt.want, pool.resolveBackupAgent(&storage.ReviewJob{Agent: "codex", RepoPath: t.TempDir()}))
 		})
@@ -3804,7 +3808,7 @@ func TestResolveBackupAgent(t *testing.T) {
 			cfg.SecurityBackupAgent = tt.config.SecurityBackupAgent
 			cfg.DesignBackupAgent = tt.config.DesignBackupAgent
 
-			pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+			pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 			job := &storage.ReviewJob{
 				Agent:      tt.jobAgent,
 				RepoPath:   t.TempDir(),
@@ -3823,7 +3827,7 @@ func TestFailoverWorkflow_FixJob(t *testing.T) {
 	cfg.FixBackupAgent = "test"
 	cfg.FixBackupModel = "fix-model"
 
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 	job := &storage.ReviewJob{
 		Agent:    "codex",
 		RepoPath: t.TempDir(),
@@ -3844,7 +3848,7 @@ func TestFailoverWorkflow_FixJobDoesNotUseReviewBackup(t *testing.T) {
 	cfg.ReviewBackupAgent = "test"
 	cfg.ReviewBackupModel = "review-model"
 
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 	job := &storage.ReviewJob{
 		Agent:    "codex",
 		RepoPath: t.TempDir(),
@@ -3903,7 +3907,7 @@ func TestAutoClosePreservesReviewContext(t *testing.T) {
 	t.Parallel()
 	tc := newWorkerTestContext(t, 1)
 	job := &storage.ReviewJob{ID: 1, Agent: "requested"}
-	event := eventForJob("review.completed", job, job.ID)
+	event := events.EventForJob("review.completed", job, job.ID)
 	event.Agent = "fallback"
 	event.WorktreePath = t.TempDir()
 	_, events := tc.Broadcaster.Subscribe("")
@@ -4033,7 +4037,7 @@ func TestProcessJob_MinSeverityCascade(t *testing.T) {
 	// Set global config with ReviewMinSeverity
 	cfg := config.DefaultConfig()
 	cfg.ReviewMinSeverity = "medium"
-	tc.Pool = NewWorkerPool(tc.DB, NewStaticConfig(cfg), 1, tc.Broadcaster, nil, nil)
+	tc.Pool = NewWorkerPool(tc.DB, daemontest.NewStaticConfig(cfg), 1, tc.Broadcaster, nil, nil)
 
 	job := tc.createJobWithAgent(t, sha, agentName)
 	claimed, err := tc.DB.ClaimJob("test-worker")
@@ -4070,7 +4074,7 @@ func TestProcessJob_MinSeverityJobOverrideWins(t *testing.T) {
 	// Global says "medium" but job says "critical"
 	cfg := config.DefaultConfig()
 	cfg.ReviewMinSeverity = "medium"
-	tc.Pool = NewWorkerPool(tc.DB, NewStaticConfig(cfg), 1, tc.Broadcaster, nil, nil)
+	tc.Pool = NewWorkerPool(tc.DB, daemontest.NewStaticConfig(cfg), 1, tc.Broadcaster, nil, nil)
 
 	commit, err := tc.DB.GetOrCreateCommit(tc.Repo.ID, sha, "Author", "Subject", time.Now())
 	require.NoError(t, err)
@@ -4115,7 +4119,7 @@ func TestProcessJobExperimentPlanKeepsClearedExecutionSettings(t *testing.T) {
 	cfg.ReviewMinSeverity = "medium"
 	cfg.ReviewBackupAgent = "test"
 	cfg.ReviewBackupModel = "runtime-backup-model"
-	tc.Pool = NewWorkerPool(tc.DB, NewStaticConfig(cfg), 1, tc.Broadcaster, nil, nil)
+	tc.Pool = NewWorkerPool(tc.DB, daemontest.NewStaticConfig(cfg), 1, tc.Broadcaster, nil, nil)
 
 	commit, err := tc.DB.GetOrCreateCommit(tc.Repo.ID, sha, "Author", "Subject", time.Now())
 	require.NoError(t, err)
@@ -4220,7 +4224,7 @@ func TestWorkerPoolWakesIdleWorkersOnNewJob(t *testing.T) {
 				db.SetMaxOpenConns(1)
 				cfg := config.DefaultConfig()
 				cfg.MaxWorkers = 1
-				server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+				server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 				t.Cleanup(func() { _ = server.Close() })
 				repo := testutil.NewTestRepoWithCommit(t)
 				storedRepo, err := db.GetOrCreateRepo(repo.Path())
@@ -4362,7 +4366,7 @@ func TestServerWakesWorkerPoolWhenWorkBecomesClaimable(t *testing.T) {
 // Four workers sharing one SQLite file can deadlock a synctest bubble, so the
 // fan-out is checked on the wake channel alone.
 func TestWorkerPoolWakeReachesEveryIdleWorker(t *testing.T) {
-	pool := NewWorkerPool(nil, NewStaticConfig(config.DefaultConfig()), 4, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(config.DefaultConfig()), 4, events.NewBroadcaster(), nil, nil)
 	idle := make([]<-chan struct{}, 6)
 	for i := range idle {
 		idle[i] = pool.wakeSignal()
@@ -4385,7 +4389,7 @@ func isClosed(ch <-chan struct{}) bool {
 }
 
 func TestWorkerPoolNegativeWorkerCount(t *testing.T) {
-	pool := NewWorkerPool(nil, NewStaticConfig(config.DefaultConfig()), -1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(config.DefaultConfig()), -1, events.NewBroadcaster(), nil, nil)
 	pool.wake()
 }
 
@@ -4396,8 +4400,8 @@ func TestIdleWorkerPoolProbesQueueOncePerTick(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db := testutil.OpenTestDB(t)
 		db.SetMaxOpenConns(1) // see TestWorkerPoolWakesIdleWorkersOnNewJob
-		errorLog := newTestErrorLog()
-		pool := NewWorkerPool(db, NewStaticConfig(config.DefaultConfig()), 8, NewBroadcaster(), errorLog, nil)
+		errorLog := events.NewMemoryErrorLog()
+		pool := NewWorkerPool(db, daemontest.NewStaticConfig(config.DefaultConfig()), 8, events.NewBroadcaster(), errorLog, nil)
 		pool.Start()
 		defer pool.Stop()
 		synctest.Wait()

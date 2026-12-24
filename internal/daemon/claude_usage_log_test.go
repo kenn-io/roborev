@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
@@ -35,7 +36,7 @@ func writeClaudeUsageLog(t *testing.T, job *storage.ReviewJob, sessionIDs ...str
 				`"cacheReadInputTokens":1000,"cacheCreationInputTokens":500,"costUSD":0.25}}}`, sessionID),
 		)
 	}
-	logPath := JobLogPath(job.ID)
+	logPath := joblog.JobLogPath(job.ID)
 	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
 	require.NoError(t, os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
 	// Filesystem write timestamps can lag the nanosecond-precision job start.
@@ -127,7 +128,7 @@ func TestCaptureTokenUsageForSessionUsesClaudeJobLog(t *testing.T) {
 	t.Run("unpriced wrapper runs wait for every session's price", func(t *testing.T) {
 		assert := assert.New(t)
 		job := newJob(t, "claude-code")
-		logPath := JobLogPath(job.ID)
+		logPath := joblog.JobLogPath(job.ID)
 		require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
 		require.NoError(t, os.WriteFile(logPath, []byte(
 			`{"type":"result","session_id":"session-f","modelUsage":{"model-a":{"inputTokens":100,"outputTokens":10}}}`+"\n"+
@@ -153,7 +154,7 @@ func TestCaptureTokenUsageForSessionUsesClaudeJobLog(t *testing.T) {
 	t.Run("log written by a failover agent", func(t *testing.T) {
 		job := newJob(t, "codex")
 		writeClaudeUsageLog(t, job, "session-e")
-		require.NoError(t, RecordJobLogAgent(job.ID, "claude-code"))
+		require.NoError(t, joblog.RecordJobLogAgent(job.ID, "claude-code"))
 		tc.Pool.tokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) {
 			return nil, tokens.ErrUsageProviderUnavailable
 		}

@@ -22,6 +22,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -30,7 +31,7 @@ import (
 )
 
 type observingBroadcaster struct {
-	Broadcaster
+	events.Broadcaster
 	observe func(daemonapi.Event)
 }
 

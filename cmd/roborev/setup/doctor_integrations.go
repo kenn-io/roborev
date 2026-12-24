@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemon/hookrun"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -53,12 +54,12 @@ func checkDoctorIntegrations(env *doctorEnv) []doctorCheck {
 	var hookProblems []string
 	for i, h := range hooks {
 		label := fmt.Sprintf("hook %d (event %q)", i+1, h.Event)
-		if !daemon.HookEventFires(h.Event) {
-			hookProblems = append(hookProblems, fmt.Sprintf("%s: event never fires; use one of %s, or review.*", label, strings.Join(daemon.HookEvents, ", ")))
+		if !hookrun.HookEventFires(h.Event) {
+			hookProblems = append(hookProblems, fmt.Sprintf("%s: event never fires; use one of %s, or review.*", label, strings.Join(hookrun.HookEvents, ", ")))
 		}
 		for _, source := range h.Sources {
-			if !slices.Contains(daemon.HookSources, source) {
-				hookProblems = append(hookProblems, fmt.Sprintf("%s: source %q matches no review; use one of %s", label, source, strings.Join(daemon.HookSources, ", ")))
+			if !slices.Contains(hookrun.HookSources, source) {
+				hookProblems = append(hookProblems, fmt.Sprintf("%s: source %q matches no review; use one of %s", label, source, strings.Join(hookrun.HookSources, ", ")))
 			}
 		}
 		switch h.Type {

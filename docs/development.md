@@ -164,8 +164,9 @@ To add an agent:
     to `internal/config/config.go`, and document it in `docs/configuration.md`.
 1. Check the sites that switch on the agent name, and extend them if your agent
     shares an output format: `internal/streamfmt/decoder.go`,
-    `internal/streamfmt/decoder_legacy.go`, `internal/daemon/joblog.go`,
-    `internal/daemon/normalize.go`, `internal/daemon/review_invocations.go` and
+    `internal/streamfmt/decoder_legacy.go`, `internal/daemon/joblog/joblog.go`,
+    `internal/daemon/joblog/normalize.go`,
+    `internal/daemon/review_invocations.go` and
     `internal/tokens/schema_usage.go`.
 1. If the agent can run in GitHub Actions, add it to `allowedAgents` in
     `internal/ghaction/ghaction.go`, and to the `AgentInstallCmd` switch (and
@@ -205,7 +206,7 @@ Job states: `queued` -> `running` -> `done` | `failed` | `canceled` | `applied`
 
 ## Review Event Hooks
 
-Hook dispatch lives in `internal/daemon/hooks.go` (see
+Hook dispatch lives in `internal/daemon/hookrun/hooks.go` (see
 [Branch Filtering](guides/hooks.md#branch-filtering) for user configuration).
 
 - **Central branch allowlist**: Every hook accepts an optional `branches` glob

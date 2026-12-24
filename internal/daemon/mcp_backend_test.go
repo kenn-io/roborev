@@ -20,6 +20,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/searchindex"
@@ -32,7 +33,7 @@ func newMCPTestServer(t *testing.T, enabled bool) (*Server, *storage.DB) {
 	db := testutil.OpenTestDB(t)
 	cfg := config.DefaultConfig()
 	cfg.MCP.Enabled = enabled
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { _ = server.Close() })
 	return server, db
 }

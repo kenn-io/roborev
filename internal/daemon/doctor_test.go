@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/testutil"
@@ -248,9 +249,9 @@ func TestDoctorAgentsUsageProvider(t *testing.T) {
 			if tc.missingToken {
 				cfg.AgentsView.TokenFile = filepath.Join(t.TempDir(), "missing")
 			}
-			server.configWatcher.cfgMu.Lock()
-			server.configWatcher.cfg = cfg
-			server.configWatcher.cfgMu.Unlock()
+			server.configWatcher.CfgMu.Lock()
+			server.configWatcher.Cfg = cfg
+			server.configWatcher.CfgMu.Unlock()
 			w := httptest.NewRecorder()
 			server.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/doctor/agents", nil))
 			require.Equal(t, http.StatusOK, w.Code)
@@ -448,9 +449,9 @@ func TestDoctorRubricSetupDaemonProbe(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.KataRubrics.Mode = "current"
 	cfg.Hooks = []config.HookConfig{{Event: "review.*", Type: "kata"}}
-	server.configWatcher.cfgMu.Lock()
-	server.configWatcher.cfg = cfg
-	server.configWatcher.cfgMu.Unlock()
+	server.configWatcher.CfgMu.Lock()
+	server.configWatcher.Cfg = cfg
+	server.configWatcher.CfgMu.Unlock()
 	get := func() daemonapi.DoctorAgentsOutput {
 		w := httptest.NewRecorder()
 		query := url.Values{"repo": {repo}}
@@ -558,7 +559,7 @@ func TestDoctorPanelsIgnoreNativeSignOutForProxy(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	path := writeFakeBinary(t, name)
+	path := daemontest.WriteFakeBinary(t, name)
 	t.Setenv("PATH", filepath.Dir(path))
 	cfg := config.DefaultConfig()
 	cfg.ClaudeCodeCmd = path

@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	ghpkg "go.kenn.io/roborev/internal/github"
 	reviewpkg "go.kenn.io/roborev/internal/review"
@@ -208,7 +210,7 @@ func TestCIPanelSuppressedRerunCancellation(t *testing.T) {
 	// Successful suppression must clear stale attempt failures when rerunning.
 	_, err = h.DB.ExecContext(t.Context(), `UPDATE ci_pr_review_attempts SET last_error_class='genuine',last_error_excerpt='old error' WHERE github_repo='acme/api'`)
 	require.NoError(t, err)
-	server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 	require.NoError(t, err)
@@ -370,7 +372,7 @@ func TestCICommentRemembersID(t *testing.T) {
 			require.True(t, updated)
 			assert.Equal(t, []string{fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*perPage), fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*perPage)}, requests)
 			requests = nil
-			h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+			h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), nil)
 			h.Poller.githubAPIURL = api.URL
 			require.NoError(t, h.Poller.postPRComment(t.Context(), "acme/api", 7, "restart"))
 			require.Len(t, requests, pages+1)

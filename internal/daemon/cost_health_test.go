@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
@@ -107,9 +108,9 @@ func TestHealthReportsMissingCostSourceAndConfigChanges(t *testing.T) {
 		if provider == "endpoint" {
 			cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
 		}
-		server.configWatcher.cfgMu.Lock()
-		server.configWatcher.cfg = cfg
-		server.configWatcher.cfgMu.Unlock()
+		server.configWatcher.CfgMu.Lock()
+		server.configWatcher.Cfg = cfg
+		server.configWatcher.CfgMu.Unlock()
 		response := executeHealthCheck(t.Context(), server, http.MethodGet)
 		require.Equal(t, http.StatusOK, response.Code)
 		health := decodeHealthStatus(t, response)
@@ -136,9 +137,9 @@ func TestHealthMissingCostSourcePreservesCIRecovery(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	cfg := *server.configWatcher.Config()
 	cfg.Cost.Endpoint = ""
-	server.configWatcher.cfgMu.Lock()
-	server.configWatcher.cfg = &cfg
-	server.configWatcher.cfgMu.Unlock()
+	server.configWatcher.CfgMu.Lock()
+	server.configWatcher.Cfg = &cfg
+	server.configWatcher.CfgMu.Unlock()
 	server.agentHealth.run = func(_ context.Context, _ *config.Config) (storage.ComponentHealth, agentAvailability) {
 		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
 	}
@@ -171,7 +172,7 @@ func TestCostSourceStartupWarning(t *testing.T) {
 				log.SetOutput(original)
 				assert.Equal(t, tc.warnings, strings.Count(output.String(), "Warning: no usage source:"))
 			})
-			server := newServerWithLogs(testutil.OpenTestDB(t), cfg, "", newTestErrorLog(), newTestActivityLog())
+			server := newServerWithLogs(testutil.OpenTestDB(t), cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 			errCh, _ := startServerAndWaitForRuntime(t, server)
 			for range 2 {
 				executeHealthCheck(t.Context(), server, http.MethodGet)

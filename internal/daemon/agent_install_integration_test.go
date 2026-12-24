@@ -18,6 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/browser"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/storage"
@@ -32,7 +34,7 @@ func agentInstallFixture(t *testing.T) (*Server, string) {
 	require.NoError(t, err)
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "codex"
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { _ = server.Close() })
 	return server, repoDir
 }
@@ -105,7 +107,7 @@ func TestAgentInLoginPATH(t *testing.T) {
 			server, repoDir := agentInstallFixture(t)
 			recheck := func() daemonapi.RecheckAgentsOutput {
 				request := httptest.NewRequest(http.MethodPost, "/api/ui/agents/recheck", nil)
-				request = request.WithContext(context.WithValue(request.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true}))
+				request = request.WithContext(context.WithValue(request.Context(), browserPrincipalContextKey{}, browser.BrowserPrincipal{Local: true}))
 				response := httptest.NewRecorder()
 				server.httpServer.Handler.ServeHTTP(response, request)
 				require.Equal(t, http.StatusOK, response.Code, response.Body.String())

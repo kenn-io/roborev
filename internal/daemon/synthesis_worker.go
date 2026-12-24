@@ -12,6 +12,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -403,7 +405,7 @@ func (wp *WorkerPool) failSynthesisWithoutReviewLocked(
 			workerID, job.ID, errorMsg)
 		// No synthesis agent ran. Keep CI and streaming subscribers informed
 		// without attributing another agent failure or repeating member alerts.
-		event := eventForJob("review.failed", job, job.ID)
+		event := events.EventForJob("review.failed", job, job.ID)
 		event.Agent = ""
 		event.Error = errorMsg
 		event.WorktreePath = wp.synthesisEventWorktreePath(job)
@@ -504,7 +506,7 @@ func (wp *WorkerPool) completeSynthesisLocked(
 	log.Printf("[%s] Completed synthesis job %d %s panel=%s",
 		workerID, job.ID, job.RepoName, job.PanelName)
 
-	event := eventForJob("review.completed", job, job.ID)
+	event := events.EventForJob("review.completed", job, job.ID)
 	event.Agent = agentName
 	event.Verdict = string(verdict)
 	event.Findings = output
@@ -553,13 +555,13 @@ func (wp *WorkerPool) runSynthesisAgent(
 		return reviewpkg.SynthesisDocument{}, "", sessionTokenUsage{}, err
 	}
 
-	started := eventForJob("review.started", job, job.ID)
+	started := events.EventForJob("review.started", job, job.ID)
 	started.Agent = agentName
 	wp.broadcaster.Broadcast(started)
 
 	cfg := wp.cfgGetter.Config()
 	var tools *config.ReviewToolPolicy
-	if hasSuppliedReviewSettings(job) {
+	if events.HasSuppliedReviewSettings(job) {
 		snapshot, err := readSuppliedReviewSnapshot(job)
 		if err != nil {
 			wp.failOrRetryContext(ctx, workerID, job, agentName, err.Error())
@@ -571,18 +573,18 @@ func (wp *WorkerPool) runSynthesisAgent(
 	// log. Strict Claude also needs it for job usage: it saves no provider session.
 	sessionless := tools != nil && agentName == "claude-code"
 	var emitted invocationOutput
-	normalizer := GetNormalizer(agentName)
+	normalizer := joblog.GetNormalizer(agentName)
 	outputWriter := wp.outputBuffers.Writer(job.ID, normalizer)
 	defer outputWriter.Flush()
-	jobLog := newAgentJobLogWriter(job.ID, agentName)
+	jobLog := joblog.NewAgentJobLogWriter(job.ID, agentName)
 	defer func() {
 		if cErr := jobLog.Close(); cErr != nil {
 			log.Printf("[%s] Warning: close job log for job %d: %v", workerID, job.ID, cErr)
 		}
 	}()
-	logOutput := newPiInvocationLogWriter(a.Name(), jobLog)
+	logOutput := joblog.NewPiInvocationLogWriter(a.Name(), jobLog)
 	agentOutput := io.MultiWriter(logOutput, outputWriter)
-	if hasSuppliedReviewSettings(job) {
+	if events.HasSuppliedReviewSettings(job) {
 		agentOutput = io.MultiWriter(&emitted, agentOutput)
 	}
 	sessionWriter := agent.NewSessionCaptureWriter(agentOutput, func(sessionID string) {
@@ -601,12 +603,12 @@ func (wp *WorkerPool) runSynthesisAgent(
 	doc, rawOutput, err := reviewpkg.RunSynthesisAgent(ctx, a, reviews, prompt, job.MinSeverity, agentOutput, reviewpkg.SynthesisHooks{
 		ConfigRepoPath:   resolveEffectiveRepoPath(workerID, job),
 		GlobalConfig:     cfg,
-		IgnoreRepoConfig: hasSuppliedReviewSettings(job),
+		IgnoreRepoConfig: events.HasSuppliedReviewSettings(job),
 		Tools:            tools,
 		// Mark the agent invoked only once it is about to run, so a checkout
 		// failure below is never miscounted as an agent run.
 		BeforeInvoke: func(ctx context.Context) error {
-			if hasSuppliedReviewSettings(job) {
+			if events.HasSuppliedReviewSettings(job) {
 				// Keep execution evidence separate from the configuration retained for reruns.
 				invocationJob := *job
 				invocationJob.Model = synthesisSelectedModel(job, agentName)

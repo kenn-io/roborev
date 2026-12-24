@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/review/autotype"
@@ -181,7 +182,7 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 	// review) or JobType isn't a single-commit review, skip git
 	// entirely — the caller carries what we need and git-based
 	// file/diff lookup doesn't apply.
-	diff := derefString(parent.DiffContent)
+	diff := events.DerefString(parent.DiffContent)
 	var files []string
 	if diff == "" && parent.JobType == storage.JobTypeReview && parent.GitRef != "" && parent.GitRef != "dirty" {
 		inputsIncomplete := false

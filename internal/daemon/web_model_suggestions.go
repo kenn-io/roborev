@@ -15,7 +15,7 @@ import (
 
 func (s *Server) webSettingsWithSuggestions(ctx context.Context, cfg *config.Config) WebSettings {
 	settings := webSettingsFromConfig(cfg)
-	settings.PinnedMaxWorkers = s.configWatcher.pinnedMaxWorkers
+	settings.PinnedMaxWorkers = s.configWatcher.PinnedMaxWorkers
 	principal, ok := BrowserPrincipalFromContext(ctx)
 	if ok && principal.Local {
 		history, err := s.db.ListCompletedJobModels(ctx)

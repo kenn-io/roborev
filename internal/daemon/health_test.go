@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/searchdoc"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
@@ -96,7 +97,7 @@ func setupTestServer(t *testing.T) *Server {
 
 	cfg := config.DefaultConfig()
 	cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { server.Close() })
 	return server
 }
@@ -164,7 +165,7 @@ func TestHealthAllowsRunningJobsWithinTheirTimeout(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := setupTestServer(t)
-			server.configWatcher.cfg.JobTimeoutMinutes = tc.globalMinutes
+			server.configWatcher.Cfg.JobTimeoutMinutes = tc.globalMinutes
 			repoPath := t.TempDir()
 			testutil.InitTestGitRepo(t, repoPath)
 			if tc.repoConfig != "" {
@@ -209,10 +210,10 @@ func TestHealthAllowsRunningJobsWithinTheirTimeout(t *testing.T) {
 				time.Now().Add(-45*time.Minute).UTC().Format(time.RFC3339), job.ID)
 			require.NoError(t, err)
 			// Reloading config must not shorten the running attempt's deadline.
-			server.configWatcher.cfgMu.Lock()
-			server.configWatcher.cfg = config.DefaultConfig()
-			server.configWatcher.cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
-			server.configWatcher.cfgMu.Unlock()
+			server.configWatcher.CfgMu.Lock()
+			server.configWatcher.Cfg = config.DefaultConfig()
+			server.configWatcher.Cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
+			server.configWatcher.CfgMu.Unlock()
 
 			response := executeHealthCheck(t.Context(), server, http.MethodGet)
 			require.Equal(t, http.StatusOK, response.Code)
@@ -419,7 +420,7 @@ func TestHealthReportsUnavailableReviewAgent(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 	cfg := config.DefaultConfig()
 	cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { server.Close() })
 	agents := func(health storage.HealthStatus) storage.ComponentHealth {
 		for _, c := range health.Components {
