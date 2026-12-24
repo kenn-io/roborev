@@ -1645,11 +1645,18 @@ func (db *DB) completeJob(
 func copySourceComments(ctx context.Context, conn *sql.Conn, jobID int64, machineID uuid.UUID, sources []CompactSourceIdentity) error {
 	copied := make(map[int64]bool)
 	for _, source := range sources {
+		var job ReviewJob
+		if err := conn.QueryRowContext(ctx,
+			`SELECT repo_id, commit_id, git_ref, COALESCE(job_type, 'review') FROM review_jobs WHERE id = ?`, source.JobID,
+		).Scan(&job.RepoID, &job.CommitID, &job.GitRef, &job.JobType); err != nil {
+			return fmt.Errorf("read compact source %d: %w", source.JobID, err)
+		}
+		commitID, sha := job.LegacyCommentLookupTarget()
 		rows, err := conn.QueryContext(ctx, `
 			SELECT id, responder, response, source, created_at FROM responses
-			WHERE (job_id = ? OR commit_id = (SELECT commit_id FROM review_jobs WHERE id = ?))
+			WHERE (job_id = ? OR commit_id = ? OR commit_id = (SELECT id FROM commits WHERE repo_id = ? AND sha = ?))
 			AND responder NOT LIKE 'roborev-%'
-			ORDER BY created_at, id`, source.JobID, source.JobID)
+			ORDER BY created_at, id`, source.JobID, commitID, job.RepoID, sha)
 		if err != nil {
 			return fmt.Errorf("read comments of compact source %d: %w", source.JobID, err)
 		}

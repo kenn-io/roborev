@@ -105,6 +105,51 @@ func TestCompactCompletionKeepsUserComments(t *testing.T) {
 	}, got)
 }
 
+func TestCompactCompletionCopiesOnlyCommentsOfTheReviewedCommit(t *testing.T) {
+	t.Parallel()
+	result := ReviewCompletion{StructuredOutput: jsontext.Value(`{"schema_version":3,"summary":"review","verdict":"fail","findings":[{"severity":"low","problem":"issue","fix":"fix"}]}`)}
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, tt := range []struct {
+		name, jobType, gitRef string
+		keepCommitID          bool
+		want                  int
+	}{
+		{"uncommitted changes on top of the commit", JobTypeDirty, "dirty", true, 0},
+		{"older job that knows only the SHA", JobTypeReview, sha, false, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			repo := createRepo(t, db, "/tmp/compact-commit-comments")
+			commit := createCommit(t, db, repo.ID, sha)
+			_, err := db.AddComment(commit.ID, "alice", "a comment on the commit")
+			require.NoError(t, err)
+			job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Agent: "test"})
+			require.NoError(t, err)
+			claimJob(t, db, "worker")
+			require.NoError(t, db.CompleteJobResult(job.ID, "test", result))
+			_, err = db.ExecContext(t.Context(),
+				`UPDATE review_jobs SET job_type = ?, git_ref = ?, commit_id = CASE WHEN ? THEN commit_id END WHERE id = ?`,
+				tt.jobType, tt.gitRef, tt.keepCommitID, job.ID)
+			require.NoError(t, err)
+			row, err := db.GetReviewByJobID(job.ID)
+			require.NoError(t, err)
+			digest, err := StructuredOutputDigest(row.StructuredOutput)
+			require.NoError(t, err)
+			compact, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "compact", Agent: "test", JobType: JobTypeCompact})
+			require.NoError(t, err)
+			claimJob(t, db, "worker")
+
+			require.NoError(t, db.CompleteCompactJobResult(t.Context(), compact.ID, "test", result,
+				[]CompactSourceIdentity{{JobID: job.ID, ReviewUUID: *row.UUID, ContentDigest: digest}}))
+
+			comments, err := db.GetCommentsForJob(compact.ID)
+			require.NoError(t, err)
+			assert.Len(t, comments, tt.want)
+		})
+	}
+}
+
 func TestCompactCompletionRejectsStaleAndClosedSources(t *testing.T) {
 	t.Parallel()
 	t.Run("stale and closed", func(t *testing.T) {

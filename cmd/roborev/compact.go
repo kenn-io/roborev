@@ -569,11 +569,32 @@ func compactSourceFor(jr jobReview) (review.CompactSource, error) {
 // compactComments returns the user's comments on a source review, which closes
 // once it is compacted.
 func compactComments(ctx context.Context, jr jobReview) ([]review.CompactComment, error) {
-	commitID, gitRef := jr.job.LegacyCommentLookupTarget()
-	responses, err := fetchComments(ctx, getDaemonEndpoint().BaseURL(), jr.jobID, commitID, gitRef)
+	api := getDaemonEndpoint().APIClient(30 * time.Second)
+	list := func(query generated.ListCommentsQuery, ok ...int) ([]storage.Response, error) {
+		resp, err := api.ListCommentsRaw(ctx, &generated.ListCommentsRequestOptions{Query: &query})
+		if err != nil {
+			return nil, err
+		}
+		result, err := decodeDaemonResponse[commentsResponse](resp, "list comments failed", ok...)
+		return result.Responses, err
+	}
+	responses, err := list(generated.ListCommentsQuery{JobID: &jr.jobID})
 	if err != nil {
 		return nil, err
 	}
+	// fetchComments ignores a failed commit lookup. Compact must not, because
+	// it closes the source.
+	var onCommit []storage.Response
+	if commitID, sha := jr.job.LegacyCommentLookupTarget(); commitID > 0 {
+		onCommit, err = list(generated.ListCommentsQuery{CommitID: &commitID})
+	} else if sha != "" {
+		// The daemon answers 404 for a commit it does not know.
+		onCommit, err = list(generated.ListCommentsQuery{Sha: &sha}, http.StatusOK, http.StatusNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("comments on its commit: %w", err)
+	}
+	responses = storage.MergeResponses(responses, onCommit)
 	_, comments, _ := prompt.SplitResponses(responses)
 	var result []review.CompactComment
 	for _, comment := range comments {
