@@ -8,6 +8,8 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -58,11 +60,11 @@ func printOutsideRepoHint(ctx context.Context, cmd *cobra.Command, roots current
 	if roots.inRepo {
 		return
 	}
-	_, stats := queryHintJobs(ctx, generated.ListJobsQuery{
+	_, stats := session.QueryHintJobs(ctx, generated.ListJobsQuery{
 		IncludeTotals: new(generated.ListJobsQueryIncludeTotalsTrue),
 		Status:        new("done"), Closed: new(generated.ListJobsQueryClosedFalse),
 	})
 	if stats.RepoCount != nil && *stats.RepoCount > 0 {
-		fmt.Fprintf(cmd.ErrOrStderr(), "hint: no open jobs for repository path %s; the daemon has completed, unclosed jobs in %s; see roborev repo list, then roborev job list --repo <path> --all-branches\n", roots.mainRepoRoot, plural(int(*stats.RepoCount), "repo"))
+		fmt.Fprintf(cmd.ErrOrStderr(), "hint: no open jobs for repository path %s; the daemon has completed, unclosed jobs in %s; see roborev repo list, then roborev job list --repo <path> --all-branches\n", roots.mainRepoRoot, cli.Plural(int(*stats.RepoCount), "repo"))
 	}
 }

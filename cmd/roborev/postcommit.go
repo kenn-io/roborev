@@ -34,9 +34,6 @@ var hookHTTPClient = func(endpoint daemon.DaemonEndpoint, timeout time.Duration)
 	return endpoint.HTTPClient(timeout)
 }
 
-// hookLogPath can be overridden in tests.
-var hookLogPath = ""
-
 // testHookAfterBatchPlan runs after batch planning and before the enqueue
 // request is built. Tests use it to simulate concurrent git activity.
 var testHookAfterBatchPlan = func() {}
@@ -276,13 +273,13 @@ func postCommitCmd() *cobra.Command {
 			if batch.Head != "" {
 				headRef = batch.Head
 			}
-			if ref, ok := tryBranchReviewForRef(
+			if ref, ok := postcommit.BranchReviewRange(
 				ctx, root, baseBranch, headRef, branchName,
 			); ok {
 				gitRef = ref
 			}
 			// A retry of a failed branch review drains the recorded range
-			// through tryBranchReviewForRef, so it keeps the branch scope.
+			// through BranchReviewRange, so it keeps the branch scope.
 			singleCommit := !batch.Enabled
 			reqBody, err := session.EncodeEnqueueRequest(daemon.EnqueueRequest{
 				RepoPath: root,
@@ -450,14 +447,6 @@ func enqueueCmd() *cobra.Command {
 	return cmd
 }
 
-// postCommitLogPath returns the JSONL file hookLog appends to.
-func postCommitLogPath() string {
-	if hookLogPath != "" {
-		return hookLogPath
-	}
-	return filepath.Join(config.DataDir(), "post-commit.log")
-}
-
 // warnNotQueued tells the committer that this commit will not be reviewed.
 // Without it the failure would only reach the hook log.
 // retry, when set, says how the commit will still get a review.
@@ -486,7 +475,7 @@ func daemonErrorMessage(status int, body []byte) string {
 // Best-effort: errors are silently ignored so the hook never
 // blocks a commit.
 func hookLog(repo, outcome, message string) {
-	logPath := postCommitLogPath()
+	logPath := postcommit.LogPath()
 
 	entry := struct {
 		TS      string `json:"ts"`

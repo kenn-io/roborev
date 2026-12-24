@@ -83,7 +83,7 @@ Examples:
 					continue
 				}
 
-				a = applyCodexReviewSettings(a, repoPath, cfg)
+				a = cli.ApplyCodexReviewSettings(a, repoPath, cfg)
 
 				cmdName := ""
 				if ca, ok := a.(agent.CommandAgent); ok {

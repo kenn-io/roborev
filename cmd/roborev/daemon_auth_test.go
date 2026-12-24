@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -138,7 +139,7 @@ func TestAuthCloseAndCancelMapUnauthorized(t *testing.T) {
 		call func(string) error
 	}{
 		{"close", func(serverAddr string) error { return markJobClosed(t.Context(), serverAddr, 23) }},
-		{"cancel", func(serverAddr string) error { return cancelJob(serverAddr, 23) }},
+		{"cancel", func(serverAddr string) error { return session.CancelJob(serverAddr, 23) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

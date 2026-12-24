@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/version"
@@ -91,7 +92,7 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 	if health.ErrorCount24H > 0 {
 		c := doctorCheck{
 			ID: "daemon.errors", Category: "daemon", Status: doctorInfo,
-			Summary: fmt.Sprintf("daemon logged %s in the last 24 hours", plural(int(health.ErrorCount24H), "error")),
+			Summary: fmt.Sprintf("daemon logged %s in the last 24 hours", cli.Plural(int(health.ErrorCount24H), "error")),
 			Fix:     "run 'roborev log' or read errors.log in the roborev data directory",
 		}
 		for i, e := range health.RecentErrors {

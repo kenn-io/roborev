@@ -1,9 +1,7 @@
 package main
 
 import (
-	"context"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,7 +20,6 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -286,95 +283,9 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 
 	// If --wait, poll until job completes and show result
 	if opts.wait {
-		return waitForPromptJob(cmd, ep, job.ID, opts.quiet, promptPollInterval)
+		return session.WaitForPromptJob(cmd, ep, job.ID, opts.quiet, session.PromptPollInterval)
 	}
 
-	return nil
-}
-
-// promptPollInterval is the initial poll interval for waiting on prompt jobs.
-// Can be overridden in tests to speed them up.
-var promptPollInterval = 500 * time.Millisecond
-
-// waitForPromptJob waits for a prompt job to complete and displays the result.
-// Unlike WaitForJob, this doesn't apply verdict-based exit codes since prompt
-// jobs don't have PASS/FAIL verdicts.
-func waitForPromptJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet bool, pollInterval time.Duration) error {
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	api := session.NewDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second))
-
-	if pollInterval <= 0 {
-		pollInterval = promptPollInterval
-	}
-
-	if !quiet {
-		cmd.Printf("Waiting for task to complete...")
-	}
-
-	job, err := session.PollJobStatus(ctx, cmd, quiet, pollInterval, 5*time.Second, func() (*storage.ReviewJob, error) {
-		job, err := api.GetJob(ctx, jobID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to check job status: %w", err)
-		}
-		return job, nil
-	})
-	if err != nil {
-		return err
-	}
-
-	switch job.Status {
-	case storage.JobStatusDone:
-		// Pass done message to showPromptResult - it prints after successful fetch
-		return showPromptResult(cmd, ep.BaseURL(), jobID, quiet, " done!\n\n")
-	case storage.JobStatusFailed:
-		if !quiet {
-			cmd.Printf(" failed!\n")
-		}
-		return fmt.Errorf("prompt failed: %s", job.Error)
-	case storage.JobStatusCanceled:
-		if !quiet {
-			cmd.Printf(" canceled!\n")
-		}
-		return fmt.Errorf("prompt was canceled")
-	default: // storage.JobStatusSkipped
-		if !quiet {
-			cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
-		}
-		return nil
-	}
-}
-
-// showPromptResult fetches and displays the result of a prompt job.
-// Unlike ShowReview, this doesn't apply verdict-based exit codes.
-// The doneMsg parameter is printed before the result on success (used for "done!" message).
-func showPromptResult(cmd *cobra.Command, addr string, jobID int64, quiet bool, doneMsg string) error {
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	api := session.NewDaemonReviewAPI(addr, lifecycle.GetDaemonHTTPClientForURL(addr, 5*time.Second))
-	review, err := api.GetReview(ctx, jobID, "result")
-	if errors.Is(err, session.ErrReviewNotFound) {
-		return fmt.Errorf("no result found for job %d", jobID)
-	}
-	if err != nil {
-		return err
-	}
-
-	// Only print after successful fetch to avoid "done!" followed by error
-	if !quiet {
-		if doneMsg != "" {
-			cmd.Print(doneMsg)
-		}
-		cmd.Printf("Result (by %s)\n", review.Agent)
-		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(streamfmt.SanitizeBlock(review.Output))
-	}
-
-	// Prompt jobs always exit 0 on success (no verdict-based exit codes)
 	return nil
 }
 

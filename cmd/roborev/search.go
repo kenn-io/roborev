@@ -16,7 +16,6 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -173,7 +172,7 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 		printSearchResults(cmd, *response.JSON200)
 	}
 	for _, hint := range response.JSON200.Hints {
-		cmd.PrintErrln("Hint: " + sanitizeSearchSingleLine(hint.Message))
+		cmd.PrintErrln("Hint: " + cli.SanitizeLine(hint.Message))
 	}
 	return nil
 }
@@ -195,12 +194,12 @@ func searchResponseError(response *generated.SearchReviewsResp) error {
 	}
 	parts := make([]string, 0, 2)
 	if problem.Title != nil {
-		if title := sanitizeSearchSingleLine(*problem.Title); title != "" {
+		if title := cli.SanitizeLine(*problem.Title); title != "" {
 			parts = append(parts, title)
 		}
 	}
 	if problem.Detail != nil {
-		if detail := sanitizeSearchSingleLine(*problem.Detail); detail != "" {
+		if detail := cli.SanitizeLine(*problem.Detail); detail != "" {
 			parts = append(parts, detail)
 		}
 	}
@@ -269,7 +268,7 @@ func printSearchAgentResults(cmd *cobra.Command, response generated.SearchRespon
 }
 
 func searchAgentValue(value string) string {
-	value = sanitizeSearchExcerpt(value)
+	value = cli.SanitizeExcerpt(value)
 	if value == "" || strings.IndexFunc(value, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r) || r == '"' || r == '\\'
 	}) >= 0 {
@@ -279,12 +278,12 @@ func searchAgentValue(value string) string {
 }
 
 func printSearchResults(cmd *cobra.Command, response generated.SearchResponse) {
-	cmd.Printf("Mode: %s\n", sanitizeSearchSingleLine(response.Mode))
+	cmd.Printf("Mode: %s\n", cli.SanitizeLine(response.Mode))
 	if response.Degraded {
-		cmd.Printf("Degraded: %s\n", sanitizeSearchSingleLine(pointerText(response.DegradedReason, "reason unavailable")))
+		cmd.Printf("Degraded: %s\n", cli.SanitizeLine(pointerText(response.DegradedReason, "reason unavailable")))
 	}
 	if response.Bounded {
-		cmd.Printf("Bounded: %s\n", sanitizeSearchSingleLine(pointerText(response.BoundedReason, "candidate limit reached")))
+		cmd.Printf("Bounded: %s\n", cli.SanitizeLine(pointerText(response.BoundedReason, "candidate limit reached")))
 	}
 	if response.Partial {
 		cmd.Println("Search may not include every review.")
@@ -305,20 +304,20 @@ func printSearchResults(cmd *cobra.Command, response generated.SearchResponse) {
 		if hit.Closed {
 			state = "closed"
 		}
-		verdict := sanitizeSearchSingleLine(pointerText(hit.Verdict, "unknown"))
+		verdict := cli.SanitizeLine(pointerText(hit.Verdict, "unknown"))
 		matchedIn := make([]string, 0, len(hit.MatchedIn))
 		for _, leg := range hit.MatchedIn {
-			matchedIn = append(matchedIn, sanitizeSearchSingleLine(leg))
+			matchedIn = append(matchedIn, cli.SanitizeLine(leg))
 		}
 		matched := strings.Join(matchedIn, ", ")
 		if matched == "" {
 			matched = "none"
 		}
 		cmd.Printf("Job %d / Review %d | %s | %s | %s/%s\n",
-			hit.JobID, hit.ReviewID, sanitizeSearchSingleLine(hit.RepoName),
-			sanitizeSearchSingleLine(hit.GitRef), verdict, state)
+			hit.JobID, hit.ReviewID, cli.SanitizeLine(hit.RepoName),
+			cli.SanitizeLine(hit.GitRef), verdict, state)
 		cmd.Printf("Score: %g | Matched: %s\n", hit.Score, matched)
-		cmd.Println(sanitizeSearchExcerpt(hit.Excerpt))
+		cmd.Println(cli.SanitizeExcerpt(hit.Excerpt))
 	}
 }
 
@@ -341,20 +340,12 @@ func formatSearchCoverage(coverage generated.SearchCoverage) string {
 		if coverage.Skipped > 0 {
 			details = append(details, fmt.Sprintf("%d skipped", coverage.Skipped))
 		}
-		vectors = "semantic search " + sanitizeSearchSingleLine(coverage.VectorState)
+		vectors = "semantic search " + cli.SanitizeLine(coverage.VectorState)
 		if len(details) > 0 {
 			vectors += " (" + strings.Join(details, ", ") + ")"
 		}
 	}
 	return mirror + "; " + vectors
-}
-
-func sanitizeSearchSingleLine(value string) string {
-	return streamfmt.SanitizeCell(value)
-}
-
-func sanitizeSearchExcerpt(value string) string {
-	return streamfmt.SanitizeBlock(value)
 }
 
 func pointerText(value *string, fallback string) string {

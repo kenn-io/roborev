@@ -356,7 +356,7 @@ func formatAgentLimitMessage(cls agent.LimitClassification, now time.Time) strin
 				"Original error: %s",
 			cls.Agent,
 			label,
-			truncateString(flat, 200),
+			cli.Truncate(flat, 200),
 		)
 	}
 }
@@ -1252,7 +1252,7 @@ func runFixList(
 			cmd.Printf("  Branch:   %s\n", job.Branch)
 		}
 		if job.CommitSubject != "" {
-			cmd.Printf("  Subject:  %s\n", truncateString(sanitizeSearchSingleLine(job.CommitSubject), 60))
+			cmd.Printf("  Subject:  %s\n", cli.Truncate(cli.SanitizeLine(job.CommitSubject), 60))
 		}
 		cmd.Printf("  Agent:    %s\n", job.Agent)
 		if job.Model != "" {
@@ -1272,7 +1272,7 @@ func runFixList(
 		}
 		summary := firstLine(output)
 		if summary != "" {
-			cmd.Printf("  Summary:  %s\n", sanitizeSearchSingleLine(summary))
+			cmd.Printf("  Summary:  %s\n", cli.SanitizeLine(summary))
 		}
 		cmd.Println()
 	}
@@ -1299,32 +1299,16 @@ func isConnectionError(err error) bool {
 	return errors.As(err, &netErr)
 }
 
-// truncateString truncates s to maxLen characters, adding "..." if truncated.
-// It operates on Unicode runes to avoid cutting multi-byte characters.
-func truncateString(s string, maxLen int) string {
-	if maxLen <= 0 {
-		return ""
-	}
-	runes := []rune(s)
-	if len(runes) <= maxLen {
-		return s
-	}
-	if maxLen <= 3 {
-		return string(runes[:maxLen])
-	}
-	return string(runes[:maxLen-3]) + "..."
-}
-
 // firstLine returns the first non-empty line of s, truncated to 80 chars.
 func firstLine(s string) string {
 	s = streamfmt.SanitizeBlock(s)
 	for line := range strings.SplitSeq(s, "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" && !strings.HasPrefix(line, "#") {
-			return truncateString(line, 80)
+			return cli.Truncate(line, 80)
 		}
 	}
-	return truncateString(s, 80)
+	return cli.Truncate(s, 80)
 }
 
 func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOptions, tracker *fixSessionTracker) error {
@@ -1564,7 +1548,7 @@ func runFixStep(
 				cmd.PrintErrf(
 					"warning: unclassified agent error from %s: %s\n",
 					agentName,
-					truncateString(flat, 200),
+					cli.Truncate(flat, 200),
 				)
 			}
 		}

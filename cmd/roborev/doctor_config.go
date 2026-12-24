@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -77,7 +78,7 @@ func checkDoctorDaemonTLS(env *doctorEnv) []doctorCheck {
 func unknownKeysCheck(id, path string, keys []string) doctorCheck {
 	return doctorCheck{
 		ID: id, Category: "config", Status: doctorWarn,
-		Summary: fmt.Sprintf("%s in %s %s ignored", plural(len(keys), "unknown key"), path,
+		Summary: fmt.Sprintf("%s in %s %s ignored", cli.Plural(len(keys), "unknown key"), path,
 			map[bool]string{true: "is", false: "are"}[len(keys) == 1]),
 		Details: keys,
 		Fix:     "check the spelling against the configuration docs; roborev silently ignores keys it does not know",

@@ -241,7 +241,7 @@ func renderDoctorReport(w io.Writer, report doctorReport) {
 		fmt.Fprintln(w, ok.Styled("No problems found."))
 		return
 	}
-	failures, warnings := plural(s.Fail, "failure"), plural(s.Warn, "warning")
+	failures, warnings := cli.Plural(s.Fail, "failure"), cli.Plural(s.Warn, "warning")
 	if s.Fail > 0 {
 		failures = fail.Styled(failures)
 	}
@@ -256,13 +256,6 @@ func renderDoctorReport(w io.Writer, report doctorReport) {
 func doctorDisplay(s string) string {
 	s = strings.TrimSpace(streamfmt.SanitizeControlKeepNewlines(s))
 	return strings.ReplaceAll(s, "\n", "\n           ")
-}
-
-func plural(n int, noun string) string {
-	if n == 1 {
-		return fmt.Sprintf("1 %s", noun)
-	}
-	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 // liveDoctorDaemon reads the daemon through the generated API client. Unlike
