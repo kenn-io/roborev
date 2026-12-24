@@ -16,7 +16,7 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-type RepairHookOptions struct {
+type repairHookOptions struct {
 	Current    bool
 	Registered bool
 	GitDirOnly bool
@@ -25,7 +25,7 @@ type RepairHookOptions struct {
 }
 
 func installHookRepairCmd() *cobra.Command {
-	opts := RepairHookOptions{out: os.Stdout}
+	opts := repairHookOptions{out: os.Stdout}
 
 	cmd := &cobra.Command{
 		Use:   "repair",
@@ -49,7 +49,7 @@ func installHookRepairCmd() *cobra.Command {
 	return cmd
 }
 
-func repairHooks(ctx context.Context, opts RepairHookOptions) error {
+func repairHooks(ctx context.Context, opts repairHookOptions) error {
 	out := opts.out
 	if out == nil {
 		out = io.Discard
@@ -108,7 +108,7 @@ func repairHooks(ctx context.Context, opts RepairHookOptions) error {
 	return nil
 }
 
-func hookRepairRoots(ctx context.Context, opts RepairHookOptions) ([]string, error) {
+func hookRepairRoots(ctx context.Context, opts repairHookOptions) ([]string, error) {
 	seen := map[string]struct{}{}
 	var roots []string
 	add := func(root string) {

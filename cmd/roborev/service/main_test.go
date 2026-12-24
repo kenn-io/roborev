@@ -20,7 +20,6 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/cmd/roborev/setup"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/skills"
 )
@@ -58,9 +57,10 @@ func TestInstalledSkillsNeedUpdateForAgentOnlyInstall(t *testing.T) {
 }
 
 func TestRepairHooksAfterUpdateUsesRegisteredRepos(t *testing.T) {
-	var gotOpts setup.RepairHookOptions
-	err := repairHooksAfterUpdateResult(t.Context(), "/tmp/bin", func(opts setup.RepairHookOptions) error {
-		gotOpts = opts
+	var gotBinary string
+	var gotArgs []string
+	err := repairHooksAfterUpdateResult(t.Context(), "/tmp/bin", func(binary string, args ...string) error {
+		gotBinary, gotArgs = binary, args
 		return nil
 	})
 	require.NoError(t, err)
@@ -69,11 +69,8 @@ func TestRepairHooksAfterUpdateUsesRegisteredRepos(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		wantBinary += ".exe"
 	}
-	assert := assert.New(t)
-	assert.False(gotOpts.Current)
-	assert.True(gotOpts.Registered)
-	assert.True(gotOpts.GitDirOnly)
-	assert.Equal(wantBinary, gotOpts.Binary)
+	assert.Equal(t, wantBinary, gotBinary)
+	assert.Equal(t, []string{"install-hook", "repair", "--registered", "--git-dir-only"}, gotArgs)
 }
 
 func TestRepairHooksAfterUpdateUsesNewBinary(t *testing.T) {
