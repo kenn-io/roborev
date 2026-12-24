@@ -1626,3 +1626,11 @@ func TestExpandAndReadFilesLinkedSubdir(t *testing.T) {
 	require.NoError(t, os.RemoveAll(filepath.Join(root, "src", "pkg")))
 	assert.Equal(t, "src/pkg/app.go", cli.NormalizeRepoFile(root, path))
 }
+
+func TestExpandAndReadFilesRejectsEmptyPattern(t *testing.T) {
+	root := clitest.WriteTestFiles(t, map[string]string{"main.go": "package main\n"})
+	for _, patterns := range [][]string{{""}, {"main.go", ""}} {
+		_, err := expandAndReadFiles(t.Context(), root, root, patterns)
+		require.ErrorContains(t, err, `no files match pattern ""`)
+	}
+}
