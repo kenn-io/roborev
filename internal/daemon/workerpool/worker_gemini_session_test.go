@@ -16,7 +16,7 @@ import (
 
 func TestWorkerPassesOnlyMatchingGeminiSession(t *testing.T) {
 	t.Parallel()
-	geminiStream, err := os.ReadFile(filepath.Join("..", "agent", "testdata", "gemini-stream.jsonl"))
+	geminiStream, err := os.ReadFile(filepath.Join("..", "..", "agent", "testdata", "gemini-stream.jsonl"))
 	require.NoError(t, err)
 	geminiInit, _, found := strings.Cut(string(geminiStream), "\n")
 	require.True(t, found)

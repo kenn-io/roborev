@@ -783,7 +783,7 @@ func TestSynthesisCapturesReplacementSessionAndTokenUsage(t *testing.T) {
 	jobtest.RegisterPassingAgent(t, memberAgent)
 
 	const synthAgentName = "panel-synthesis-token"
-	geminiStream, err := os.ReadFile(filepath.Join("..", "agent", "testdata", "gemini-stream.jsonl"))
+	geminiStream, err := os.ReadFile(filepath.Join("..", "..", "agent", "testdata", "gemini-stream.jsonl"))
 	require.NoError(t, err)
 	geminiInit, _, found := strings.Cut(string(geminiStream), "\n")
 	require.True(t, found)
