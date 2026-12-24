@@ -288,6 +288,11 @@ roborev review --branch --panel branch_final  # Run a named review panel
 roborev review --branch --panel none          # Force single-agent review
 ```
 
+If every uncommitted file is excluded from review, `--dirty` stops with an error
+that says how many files were excluded, unless one is a dependency file such as
+`package-lock.json`. See
+[Exclude Patterns](/docs/configuration/#exclude-patterns).
+
 | Flag | Description |
 |------|-------------|
 | `--all` | Show low-severity and unlikely findings with `--wait` (local reviews always show all findings) |
@@ -682,9 +687,9 @@ Finished review jobs with a verdict and historical legacy reviews are exported.
 Legacy reviews without a recorded verdict use `"unknown"`, including panel
 members. Their original Markdown remains available in the content profile. Task,
 fix, insights, compact, queued, running, failed, and canceled jobs are excluded.
-Panel reviews export as one top-level synthesis review with completed member
-reviews nested under `subagents`; member reviews do not appear as separate
-top-level rows.
+Goal reviews are exported with a `null` `commit_sha`. Panel reviews export as
+one top-level synthesis review with completed member reviews nested under
+`subagents`; member reviews do not appear as separate top-level rows.
 
 The export window filters on `completed_at`. Date-only bounds are interpreted as
 UTC days, so `--since 2026-06-01 --until 2026-06-30` includes reviews from the
@@ -772,9 +777,15 @@ by more than your sync delay so those changes are not missed.
 
 After upgrading, run one full export without `--cursor` or `--updated-since` to
 correct reviews exported by older releases: `source_machine_id` on any review,
-`repo`, which held the raw remote address, and `commit_sha`, which was `null` on
-panel reviews of a single commit. Reviews already stamped with the local machine
-remain indistinguishable from local reviews.
+`repo`, which held the raw remote address, `commit_sha`, which was `null` on
+panel reviews of a single commit, and `agent` and `model`, which named the
+unused synthesis agent and its model on panel reviews copied from a single
+reviewer. Reviews already stamped with the local machine remain
+indistinguishable from local reviews.
+
+That full export also adds goal reviews, which older releases left out. Resuming
+from a saved `next_cursor` skips any goal review that completed before the
+cursor's position.
 
 !!! warning "Review content may be sensitive"
 
@@ -1169,7 +1180,7 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 | `--agent <name>` | Agent for verification |
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
-| `--timeout <duration>` | Timeout per job for `--wait` mode (default: 10m) |
+| `--timeout <duration>` | How long `--wait` waits for each job (default: 10m). A job that takes longer keeps running in the background. |
 | `--quiet` | Suppress progress output |
 
 Compact discovers open completed reviews, including earlier compact reviews, and
@@ -1312,7 +1323,10 @@ A review panel counts once, by its combined verdict, in **Verdicts** and in the
 pass, fail, and addressed counts under **Repos**. **Agent breakdown** counts
 each job's own verdict, so its passes and failures can differ from those totals.
 For example, a panel whose combined verdict is fail adds one failure to
-**Verdicts**, while a member that passed still adds a pass for its agent.
+**Verdicts**, while a member that passed still adds a pass for its agent. When
+only one voting member's review succeeds and the panel has no synthesis
+instructions, the combined review copies that review. **Agent breakdown** leaves
+out the copy because it already counts the member.
 
 ### CI run health
 
@@ -1953,6 +1967,15 @@ roborev run "Find simplification opportunities in src/utils/"
 roborev run --agentic "Add input validation to all endpoints"
 roborev run --json "Explain the architecture"
 cat review-checklist.txt | roborev run --wait
+git diff | roborev run --wait "Summarize this change"  # Task first, then the piped diff
+```
+
+When stdin is not a terminal, `run` reads it to the end (EOF) before starting,
+even if you give a task. In scripts and loops with no input to send, add
+`</dev/null` so `run` doesn't wait for input or consume the loop's:
+
+```bash
+roborev run "Explain the architecture" </dev/null
 ```
 
 | Flag | Description |

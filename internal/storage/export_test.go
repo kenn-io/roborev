@@ -1400,3 +1400,28 @@ func TestExportReviewsIncompletePanel(t *testing.T) {
 	assert.Contains(t, content, "A required reviewer failed.")
 	assert.NotContains(t, content, "No issues found.")
 }
+
+func TestExportReviewsGoalReview(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, t.TempDir())
+	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, Agent: "test", GitRef: "snapshot-digest", JobType: JobTypeGoalReview})
+	require.NoError(t, err)
+	markExportJobRunning(t, db, job.ID)
+	require.NoError(t, db.CompleteJobResult(job.ID, "test", ReviewCompletion{StructuredOutput: []byte(goalReviewDocument)}))
+
+	opts := ExportReviewsOptions{Profile: ExportProfileContent}
+	page, err := db.ExportReviews(opts)
+	require.NoError(t, err)
+	require.Len(t, page.Reviews, 1)
+	review := page.Reviews[0]
+	assert.Nil(t, review.CommitSHA)
+	assert.Equal(t, "fail", review.Verdict)
+	require.NotNil(t, review.Document)
+	assert.Equal(t, "Goal review complete.", review.Document.Summary)
+	require.NotNil(t, page.NextCursor)
+	opts.Cursor = *page.NextCursor
+	next, err := db.ExportReviews(opts)
+	require.NoError(t, err)
+	assert.Empty(t, next.Reviews)
+}

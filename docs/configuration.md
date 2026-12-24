@@ -1011,6 +1011,7 @@ hook_review_panel = "quick"
 agent = "codex"
 review_type = "default"
 instructions = "Focus on correctness, regressions, and missing tests."
+fallbacks = [{ agent = "codex", model = "gpt-5.4" }, { agent = "claude-code" }]
 
 [review.subagents.security]
 agent = "claude-code"
@@ -1024,7 +1025,14 @@ members = ["bug"]
 [review.panels.branch_final]
 members = ["bug", "security"]
 synthesis_agent = "codex"
+synthesis_fallbacks = [{ agent = "claude-code" }]
 ```
+
+If a member or synthesis fails, roborev tries its fallbacks in order before the
+configured backup. Each entry requires an `agent` and can set a `model` and
+`provider`. A quota error can switch to another model on the same agent. A
+successful attempt ends the list. Rerunning the panel starts with the original
+agent and the full list.
 
 `default_panel` applies to manual daemon reviews when `--panel` is not set.
 `hook_review_panel` applies to automatic post-commit reviews. CI reviews can
@@ -1662,7 +1670,7 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `post_commit_quiet_period` | string | - | Time without a new commit before reviewing a pending batch, as a Go duration such as `5m`. Empty or `0` disables the timer. A repo `.roborev.toml` value overrides it. See [Post-commit review batching](#post-commit-review-batching) | Yes |
 | `prompt_retention_days` | int | `0` | Delete the stored prompts of review and range jobs this many days after they finish, except prompts supplied through the API. Zero or negative keeps prompts forever. See [Stored prompts and retention](#stored-prompts-and-retention) | Yes |
 | `job_log_retention_days` | int | `0` | Delete job log files older than this many days. Zero or negative keeps logs forever. See [Stored prompts and retention](#stored-prompts-and-retention) | Yes |
-| `agent_quota_cooldown` | string | `30m0s` | Maximum daemon-wide cooldown after an agent quota or session-limit error, as a Go duration such as `10m`, `30m`, or `1h` | Yes |
+| `agent_quota_cooldown` | string | `30m0s` | Maximum daemon-wide cooldown after an agent quota or session-limit error, as a Go duration such as `10m`, `30m`, or `1h`. Panel reviews and synthesis steps with a fallback list ignore this cooldown, because a quota may cover only one model. Synthesis also ignores the cooldown without a list when it switches to a backup model on the same agent | Yes |
 | `allow_unsafe_agents` | bool | false | Enable agentic mode globally | Yes |
 | `anthropic_api_key` | string | - | Anthropic API key for Claude Code | Yes |
 | `review_context_count` | int | 3 | Earlier reviews to include as context; `0` turns context off, but a range review still includes reviews of the commits inside it. A repo `.roborev.toml` value overrides it | Yes |

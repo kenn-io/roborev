@@ -630,7 +630,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		cmd.Printf(" done!\n\n")
 		cmd.Println("Analysis result:")
 		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(review.Output)
+		cmd.Println(streamfmt.SanitizeBlock(review.Output))
 		cmd.Println(strings.Repeat("-", 60))
 		cmd.Println()
 	}
@@ -935,6 +935,9 @@ func analysisFileRel(root, path string) (string, error) {
 
 // Shell-expanded paths can still contain glob characters like [id].
 func matchPattern(ctx context.Context, workDir, pattern string, cache map[string]map[string]bool) ([]string, error) {
+	if pattern == "" {
+		return nil, fmt.Errorf("no files match pattern %q", pattern)
+	}
 	path := pattern
 	if !filepath.IsAbs(pattern) {
 		path = filepath.Join(workDir, pattern)

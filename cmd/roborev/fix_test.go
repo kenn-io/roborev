@@ -36,6 +36,11 @@ import (
 	"go.kenn.io/roborev/internal/version"
 )
 
+func TestFirstLineStripsColorBeforeTruncation(t *testing.T) {
+	output := strings.Repeat("\x1b[31m", 20) + "Missing error check\x1b[0m\nDetails"
+	assert.Equal(t, "Missing error check", firstLine(output))
+}
+
 func patchFixDaemonRetryForTest(t *testing.T, ensure func() error) {
 	t.Helper()
 
@@ -2817,7 +2822,7 @@ func TestRunFixList(t *testing.T) {
 				RepoPath:      repo.Dir,
 				GitRef:        repo.HeadSHA(),
 				Branch:        "feature-branch",
-				CommitSubject: "Fix the widget",
+				CommitSubject: "Fix the \u202ewidget",
 				Agent:         "claude-code",
 				Model:         "claude-3-opus",
 				Status:        storage.JobStatusDone,
@@ -2825,7 +2830,7 @@ func TestRunFixList(t *testing.T) {
 				FinishedAt:    &finishedAt,
 				Verdict:       &verdict,
 			}}).
-			WithReview(42, "Found 3 issues:\n- Missing error handling\n- Unused variable").
+			WithReview(42, "Found \u202e3 issues:\n- Missing error handling\n- Unused variable").
 			Build()
 			// serverAddr is patched by daemonFromHandler called inside Build()
 
@@ -4755,4 +4760,27 @@ func TestFixBackupAgent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFixPanelCommitComment(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+	failed := "F"
+	newMockDaemonBuilder(t).
+		WithReview(99, "Finding").
+		WithJobs([]storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed, JobType: storage.JobTypeSynthesis, GitRef: "abc1234", CommitID: new(int64(42))}}).
+		WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
+			var responses []storage.Response
+			if r.URL.Query().Get("commit_id") == "42" {
+				responses = append(responses, storage.Response{Responder: "alice", Response: "Keep the helper intact"})
+			}
+			writeJSON(w, map[string]any{"responses": responses})
+		}).Build()
+	var prompt string
+	fixAgent := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, input string, _ io.Writer) (string, error) {
+		prompt = input
+		return "No changes", nil
+	}}
+	cmd, _ := newTestCmd(t)
+	require.NoError(t, fixSingleJob(cmd, repo.Dir, 99, fixOptions{agentName: "test"}, &fixSessionTracker{base: fixAgent, out: io.Discard}))
+	assert.Contains(t, prompt, "Keep the helper intact")
 }

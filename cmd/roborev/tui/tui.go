@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"uuid"
 
 	tea "charm.land/bubbletea/v2"
@@ -109,24 +108,9 @@ func convertAndReflowHelpRows(rows [][]helplayout.HelpItem, width int) [][]helpl
 // fullSHAPattern matches a 40-character hex git SHA (not ranges or branch names)
 var fullSHAPattern = regexp.MustCompile(`(?i)^[0-9a-f]{40}$`)
 
-// ansiEscapePattern matches ANSI escape sequences (colors, cursor movement, etc.)
-// Handles CSI sequences (\x1b[...X) and OSC sequences terminated by BEL (\x07) or ST (\x1b\\)
-var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\]([^\x07\x1b]|\x1b[^\\])*(\x07|\x1b\\)`)
-
-// sanitizeForDisplay strips ANSI escape sequences and control characters from text
-// to prevent terminal injection when displaying untrusted content (e.g., commit messages).
+// sanitizeForDisplay prepares untrusted multiline text for the terminal.
 func sanitizeForDisplay(s string) string {
-	// Strip ANSI escape sequences
-	s = ansiEscapePattern.ReplaceAllString(s, "")
-	// Strip control characters except newline (\n) and tab (\t)
-	var result strings.Builder
-	result.Grow(len(s))
-	for _, r := range s {
-		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
-			result.WriteRune(r)
-		}
-	}
-	return result.String()
+	return streamfmt.SanitizeBlock(s)
 }
 
 type model struct {
@@ -367,6 +351,8 @@ type model struct {
 
 	worktreeConfirmJobID  int64  // Job ID pending worktree-apply confirmation
 	worktreeConfirmBranch string // Branch name for worktree confirmation prompt
+	worktreeConfirmDir    string // Folder the patch would be applied in
+	worktreeConfirmTemp   bool   // Applying needs a temporary worktree
 
 	// Column options modal
 	colOptionsIdx        int            // Cursor in modal

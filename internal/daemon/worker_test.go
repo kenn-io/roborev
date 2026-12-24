@@ -2487,46 +2487,62 @@ func TestProcessJob_FixRemovedWorktree(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(tc.TmpDir, "fixed.txt"))
 }
 
-func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
+func TestProcessJob_AllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	t.Parallel()
-	const agentName = "task-free-form"
-	agent.RegisterForTest(t, &agent.FakeAgent{
-		NameStr: agentName,
-		ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-			return "Task completed successfully.", nil
-		},
-	})
+	for _, jobType := range []string{storage.JobTypeTask, storage.JobTypeFix} {
+		t.Run(jobType, func(t *testing.T) {
+			t.Parallel()
+			agentName := jobType + "-free-form"
+			agent.RegisterForTest(t, &agent.FakeAgent{
+				NameStr: agentName,
+				ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+					if jobType == storage.JobTypeFix {
+						require.NoError(t, os.WriteFile(filepath.Join(path, "fixed.txt"), []byte("fixed"), 0o600))
+					}
+					return "Task completed successfully.", nil
+				},
+			})
 
-	tc := newWorkerTestContext(t, 1)
-	_, eventCh := tc.Broadcaster.Subscribe("")
-	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
-		RepoID: tc.Repo.ID, GitRef: "run:free-form", Agent: agentName,
-		Prompt: "Do the task", JobType: storage.JobTypeTask,
-	})
-	require.NoError(t, err)
-	claimed, err := tc.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
+			tc := newWorkerTestContext(t, 1)
+			opts := storage.EnqueueOpts{
+				RepoID: tc.Repo.ID, GitRef: "run:free-form", Agent: agentName,
+				Prompt: "Do the task", JobType: jobType,
+			}
+			if jobType == storage.JobTypeFix {
+				parent := tc.createAndClaimJob(t, testutil.GetHeadSHA(t, tc.TmpDir), "parent-worker")
+				require.NoError(t, testutil.CompleteReviewFixture(tc.DB, parent.ID, "test", "review prompt", "High: missing check"))
+				opts.GitRef, opts.ParentJobID, opts.Agentic = parent.GitRef, parent.ID, true
+			}
+			_, eventCh := tc.Broadcaster.Subscribe("")
+			job, err := tc.DB.EnqueueJob(opts)
+			require.NoError(t, err)
+			claimed, err := tc.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			require.Equal(t, job.ID, claimed.ID)
 
-	tc.Pool.processJob(testWorkerID, claimed)
-	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
-	reviewRow, err := tc.DB.GetReviewByJobID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "Task completed successfully.", reviewRow.Output)
+			tc.Pool.processJob(testWorkerID, claimed)
+			tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
+			reviewRow, err := tc.DB.GetReviewByJobID(job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "Task completed successfully.", reviewRow.Output)
 
-	_, ok := waitForEvent(t, eventCh, time.Second)
-	require.True(t, ok, "expected review.started event")
-	completed, ok := waitForEvent(t, eventCh, time.Second)
-	require.True(t, ok)
-	require.Equal(t, "review.completed", completed.Type)
-	assert.Empty(t, completed.Verdict)
-	assert.Equal(t, reviewRow.Output, completed.Findings)
+			_, ok := waitForEvent(t, eventCh, time.Second)
+			require.True(t, ok, "expected review.started event")
+			completed, ok := waitForEvent(t, eventCh, time.Second)
+			require.True(t, ok)
+			require.Equal(t, "review.completed", completed.Type)
+			assert.Empty(t, completed.Verdict)
+			assert.Equal(t, reviewRow.Output, completed.Findings)
 
-	var verdict sql.NullInt64
-	require.NoError(t, tc.DB.QueryRowContext(t.Context(),
-		`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID,
-	).Scan(&verdict))
-	assert.False(t, verdict.Valid)
+			if jobType == storage.JobTypeTask {
+				var verdict sql.NullInt64
+				require.NoError(t, tc.DB.QueryRowContext(t.Context(),
+					`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID,
+				).Scan(&verdict))
+				assert.False(t, verdict.Valid)
+			}
+		})
+	}
 }
 
 func TestProcessJob_NonzeroAgentExitFailsPromptly(t *testing.T) {
@@ -3135,9 +3151,7 @@ func TestCIMemberFailoverUsesSnapshottedACPBackup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
 
-	failedOver, err := tc.DB.FailoverJob(
-		job.ID, testWorkerID, "acp.goose", "backup-model",
-	)
+	failedOver, err := tc.DB.FailoverJobToTarget(t.Context(), job.ID, testWorkerID, "acp.goose", "backup-model", "", "")
 	require.NoError(t, err)
 	require.True(t, failedOver)
 	failedOverJob, err := tc.DB.GetJobByID(job.ID)

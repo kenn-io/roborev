@@ -285,7 +285,7 @@ func TestFindJobForCommit(t *testing.T) {
 					if normalizedReceived == mainRepo {
 						writeTestJSON(t, w, map[string]any{
 							"jobs": []storage.ReviewJob{
-								{ID: 1, GitRef: sha, RepoPath: mainRepo, Status: storage.JobStatusDone},
+								{ID: 1, JobType: storage.JobTypeReview, GitRef: sha, RepoPath: mainRepo, Status: storage.JobStatusDone},
 							},
 						})
 						return
@@ -311,7 +311,7 @@ func TestFindJobForCommit(t *testing.T) {
 					if normalizedReceived == mainRepo {
 						writeTestJSON(t, w, map[string]any{
 							"jobs": []storage.ReviewJob{
-								{ID: 1, GitRef: sha, RepoPath: mainRepo, Status: storage.JobStatusDone},
+								{ID: 1, JobType: storage.JobTypeReview, GitRef: sha, RepoPath: mainRepo, Status: storage.JobStatusDone},
 							},
 						})
 						return
@@ -322,7 +322,7 @@ func TestFindJobForCommit(t *testing.T) {
 			expectedJobID: 1,
 		},
 		{
-			name:      "fallback when primary query returns no results",
+			name:      "fallback when primary query returns only a fix",
 			queryRepo: mainRepo,
 			setupMock: func(t *testing.T) func(t *testing.T, w http.ResponseWriter, r *http.Request) {
 				var calls int
@@ -337,7 +337,7 @@ func TestFindJobForCommit(t *testing.T) {
 					if calls == 1 {
 						assert.NotEmpty(t, repo, "expected first call to have non-empty repo")
 
-						writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{}})
+						writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 3, JobType: storage.JobTypeFix}}})
 						return
 					}
 
@@ -346,7 +346,8 @@ func TestFindJobForCommit(t *testing.T) {
 
 						writeTestJSON(t, w, map[string]any{
 							"jobs": []storage.ReviewJob{
-								{ID: 1, GitRef: sha, RepoPath: mainRepo, Status: storage.JobStatusDone},
+								{ID: 2, JobType: storage.JobTypeTask, RepoPath: mainRepo},
+								{ID: 1, JobType: storage.JobTypeReview, GitRef: sha, RepoPath: mainRepo, Status: storage.JobStatusDone},
 							},
 						})
 						return
@@ -393,6 +394,7 @@ func TestFindPendingJobForRef(t *testing.T) {
 		{
 			name: "returns running job",
 			mockResponses: map[string][]storage.ReviewJob{
+				"queued":  {{ID: 2, JobType: storage.JobTypeGoalReview, Status: storage.JobStatusQueued}},
 				"running": {{ID: 1, GitRef: "abc123..def456", Status: storage.JobStatusRunning}},
 			},
 			expectJobID:          1,
