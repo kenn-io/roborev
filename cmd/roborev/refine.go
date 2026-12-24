@@ -21,6 +21,7 @@ import (
 	gitworktree "go.kenn.io/kit/git/worktree"
 	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
@@ -396,7 +397,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		return err
 	}
 
-	cfg, err := loadClientConfig()
+	cfg, err := cli.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}

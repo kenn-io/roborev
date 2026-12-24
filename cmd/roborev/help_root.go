@@ -5,6 +5,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"go.kenn.io/roborev/cmd/roborev/cli"
 )
 
 // applyRootHelp configures documentation after the entire command tree exists.
@@ -52,7 +54,7 @@ func applyRootHelp(root *cobra.Command) {
 		}
 		help, ok := roborevCommandHelp[strings.TrimPrefix(cmd.CommandPath(), "roborev ")]
 		if !ok {
-			help, ok = roborevCommandHelp[strings.TrimPrefix(stableCommandPath(cmd), "roborev ")]
+			help, ok = roborevCommandHelp[strings.TrimPrefix(cli.StableCommandPath(cmd), "roborev ")]
 		}
 		if ok {
 			if help.long != "" {
@@ -66,10 +68,10 @@ func applyRootHelp(root *cobra.Command) {
 				cmd.Example = help.example
 			}
 		}
-		if stableCommandPath(cmd) == "roborev list" {
+		if cli.StableCommandPath(cmd) == "roborev list" {
 			cmd.Aliases = append(cmd.Aliases, "ls")
 		}
-		if stableCommandPath(cmd) == "roborev close" {
+		if cli.StableCommandPath(cmd) == "roborev close" {
 			cmd.Aliases = append(cmd.Aliases, "resolve")
 		}
 		cmd.Long = canonicalCommandText(cmd.Long)

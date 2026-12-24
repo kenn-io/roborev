@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -64,7 +65,7 @@ Legacy cursors cannot be resumed against a regular export, or vice versa.`),
 			}
 			limitSet := cmd.Flags().Changed("limit")
 			if err := validateExportCICostOpts(opts, limitSet); err != nil {
-				return usageErr(cmd, err)
+				return cli.UsageError(cmd, err)
 			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
@@ -90,10 +91,10 @@ Legacy cursors cannot be resumed against a regular export, or vice versa.`),
 
 func validateExportCICostOpts(opts exportCICostOpts, limitSet bool) error {
 	if opts.format != "json" {
-		return invalidValue(fmt.Errorf("unsupported export format %q", opts.format))
+		return cli.InvalidValue(fmt.Errorf("unsupported export format %q", opts.format))
 	}
 	if limitSet && opts.limit <= 0 {
-		return invalidValue(errors.New("--limit must be greater than 0"))
+		return cli.InvalidValue(errors.New("--limit must be greater than 0"))
 	}
 	if opts.cursor != "" && (opts.since != "" || opts.until != "") {
 		return errors.New("--cursor cannot be used with --since or --until; cursor already defines the export window")

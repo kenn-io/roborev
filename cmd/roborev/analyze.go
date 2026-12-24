@@ -24,6 +24,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -169,10 +170,10 @@ To fix an existing analysis job, use: roborev fix <job_id>
 				return showAnalysisPrompt(cmd, args[0])
 			}
 			if jsonOutput && wait {
-				return usageErr(cmd, fmt.Errorf("--json cannot be combined with --wait"))
+				return cli.UsageError(cmd, fmt.Errorf("--json cannot be combined with --wait"))
 			}
 			if jsonOutput && fix {
-				return usageErr(cmd, fmt.Errorf("--json cannot be combined with --fix"))
+				return cli.UsageError(cmd, fmt.Errorf("--json cannot be combined with --fix"))
 			}
 			opts := analyzeOptions{
 				agentName:  agentName,
@@ -270,7 +271,7 @@ func listAnalysisTypes(cmd *cobra.Command) error {
 func showAnalysisPrompt(cmd *cobra.Command, typeName string) error {
 	analysisType := analyze.GetType(typeName)
 	if analysisType == nil {
-		return validationErr(cmd, fmt.Errorf("unknown analysis type %q (use --list to see available types)", typeName))
+		return cli.ValidationError(cmd, fmt.Errorf("unknown analysis type %q (use --list to see available types)", typeName))
 	}
 
 	prompt, err := analysisType.GetPrompt()
@@ -292,7 +293,7 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	// Validate analysis type
 	analysisType := analyze.GetType(typeName)
 	if analysisType == nil {
-		return validationErr(cmd, fmt.Errorf("unknown analysis type %q (use --list to see available types)", typeName))
+		return cli.ValidationError(cmd, fmt.Errorf("unknown analysis type %q (use --list to see available types)", typeName))
 	}
 
 	// Get working directory and repo root
@@ -333,7 +334,7 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	}
 
 	// Load config and resolve max prompt size once for all analysis modes
-	cfg, _ := loadClientConfig()
+	cfg, _ := cli.LoadConfig()
 	maxPromptSize := config.ResolveMaxPromptSize(repoRoot, cfg)
 
 	ep := getDaemonEndpoint()
@@ -551,7 +552,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 	}
 
 	reviewType := analyze.ReviewType(label)
-	cfg, err := loadClientConfig()
+	cfg, err := cli.LoadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
@@ -635,7 +636,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		cmd.Println()
 	}
 
-	cfg, _ := loadClientConfig()
+	cfg, _ := cli.LoadConfig()
 	metadata, err := config.ResolveFixCommitMetadata(repoRoot, cfg)
 	if err != nil {
 		return fmt.Errorf("resolve fix commit metadata: %w", err)

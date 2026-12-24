@@ -5,6 +5,8 @@ import (
 	"strconv"
 
 	"github.com/spf13/cobra"
+
+	"go.kenn.io/roborev/cmd/roborev/cli"
 )
 
 func cancelCmd() *cobra.Command {
@@ -19,7 +21,7 @@ already finished (done, failed, canceled, etc.) cannot.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jobID, err := strconv.ParseInt(args[0], 10, 64)
 			if err != nil || jobID <= 0 {
-				return withHint(invalidValue(fmt.Errorf("invalid job_id: %s", args[0])), "use a positive job ID from 'roborev list'")
+				return cli.WithHint(cli.InvalidValue(fmt.Errorf("invalid job_id: %s", args[0])), "use a positive job ID from 'roborev list'")
 			}
 
 			if err := ensureDaemon(); err != nil {

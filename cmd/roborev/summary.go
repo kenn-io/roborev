@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -25,7 +26,7 @@ func validateReportSince(cmd *cobra.Command, since string) error {
 		return nil
 	}
 	if _, err := daemon.ParseReportDuration(since); err != nil {
-		return validationErr(cmd, fmt.Errorf("invalid --since: %w", err))
+		return cli.ValidationError(cmd, fmt.Errorf("invalid --since: %w", err))
 	}
 	return nil
 }
@@ -61,13 +62,13 @@ Examples:
   roborev summary --findings          # Finding outcomes by severity`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !findings && (cmd.Flags().Changed("by") || cmd.Flags().Changed("min-samples")) {
-				return usageErr(cmd, fmt.Errorf("--by and --min-samples require --findings"))
+				return cli.UsageError(cmd, fmt.Errorf("--by and --min-samples require --findings"))
 			}
 			if err := storage.ValidateFindingOptions(findings, groupBy, 0); err != nil {
-				return validationErr(cmd, err)
+				return cli.ValidationError(cmd, err)
 			}
 			if minSamples < 1 {
-				return validationErr(cmd, fmt.Errorf("--min-samples must be a positive integer"))
+				return cli.ValidationError(cmd, fmt.Errorf("--min-samples must be a positive integer"))
 			}
 			ctx := cmd.Context()
 			if err := validateReportSince(cmd, since); err != nil {
@@ -700,9 +701,9 @@ func reportNoArgs(cmd *cobra.Command, args []string) error {
 	if len(args) == 0 {
 		return nil
 	}
-	return &exitError{
-		code: 2, kind: "usage",
-		cause: fmt.Errorf("%s takes no positional arguments", cmd.CommandPath()),
-		hint:  "use --repo <path> to select a repository",
+	return &cli.ExitError{
+		Code: 2, Kind: "usage",
+		Cause: fmt.Errorf("%s takes no positional arguments", cmd.CommandPath()),
+		Hint:  "use --repo <path> to select a repository",
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/prompt"
@@ -169,14 +170,14 @@ func hasGitDirMetadata(gitPath string) (bool, error) {
 }
 
 func globalConfigLoadError(err error) error {
-	return withHint(fmt.Errorf("load global config: %w", err), "fix "+config.GlobalConfigPath()+" and try again")
+	return cli.WithHint(fmt.Errorf("load global config: %w", err), "fix "+config.GlobalConfigPath()+" and try again")
 }
 
 // getValueForScope retrieves a single config key value from the appropriate scope.
 func getValueForScope(ctx context.Context, resolver RepoResolver, key string, scope configScope) (string, error) {
 	switch scope {
 	case scopeGlobal:
-		cfg, err := loadClientConfig()
+		cfg, err := cli.LoadConfig()
 		if err != nil {
 			return "", fmt.Errorf("load global config: %w", err)
 		}
@@ -262,7 +263,7 @@ func configValidateCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			scope, err := determineScope(globalFlag, localFlag)
 			if err != nil {
-				return usageErr(cmd, err)
+				return cli.UsageError(cmd, err)
 			}
 			if err := validateConfigForScope(cmd.Context(),
 				defaultRepoResolver{ctx: cmd.Context()}, scope, cmd.ErrOrStderr(),
@@ -447,10 +448,10 @@ func configGetCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			scope, err := determineScope(globalFlag, localFlag)
 			if err != nil {
-				return usageErr(cmd, err)
+				return cli.UsageError(cmd, err)
 			}
 			if !config.IsValidKey(args[0]) {
-				return withHint(invalidValue(fmt.Errorf("unknown config key: %q", args[0])), "inspect configured keys with 'roborev config list'; see 'roborev config set --help' for key examples")
+				return cli.WithHint(cli.InvalidValue(fmt.Errorf("unknown config key: %q", args[0])), "inspect configured keys with 'roborev config list'; see 'roborev config set --help' for key examples")
 			}
 			val, err := getValueForScope(cmd.Context(), defaultRepoResolver{ctx: cmd.Context()}, args[0], scope)
 			if err != nil {
@@ -479,12 +480,12 @@ func configSetCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key, value := args[0], args[1]
 			if !config.IsValidKey(key) {
-				return withHint(invalidValue(fmt.Errorf("unknown config key: %q", key)), "inspect configured keys with 'roborev config list'; see 'roborev config set --help' for key examples")
+				return cli.WithHint(cli.InvalidValue(fmt.Errorf("unknown config key: %q", key)), "inspect configured keys with 'roborev config list'; see 'roborev config set --help' for key examples")
 			}
 
 			scope, err := determineScope(globalFlag, localFlag)
 			if err != nil {
-				return usageErr(cmd, err)
+				return cli.UsageError(cmd, err)
 			}
 
 			if scope == scopeGlobal {
@@ -519,7 +520,7 @@ func configListCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			scope, err := determineScope(globalFlag, localFlag)
 			if err != nil {
-				return usageErr(cmd, err)
+				return cli.UsageError(cmd, err)
 			}
 
 			switch scope {
@@ -540,7 +541,7 @@ func configListCmd() *cobra.Command {
 }
 
 func listGlobalConfig(showOrigin bool) error {
-	cfg, err := loadClientConfig()
+	cfg, err := cli.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("load global config: %w", err)
 	}
@@ -584,7 +585,7 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([
 		}
 	}
 
-	cfg, err := loadClientConfig()
+	cfg, err := cli.LoadConfig()
 	if err != nil {
 		return nil, nil, fmt.Errorf("load global config: %w", err)
 	}
@@ -664,20 +665,20 @@ func printConfigRows(rows []config.KeyValueOrigin, showOrigin bool) error {
 func setConfigKey(path, key, value string, isGlobal bool) error {
 	err := validateKeyForScope(key, value, isGlobal)
 	if err != nil {
-		return withHint(invalidValue(err), "run 'roborev config list' for keys; use --global for global settings")
+		return cli.WithHint(cli.InvalidValue(err), "run 'roborev config list' for keys; use --global for global settings")
 	}
 
 	if isGlobal {
 		cfg, err := config.LoadGlobalClientFrom(path)
 		if err != nil {
-			return withHint(fmt.Errorf("parse %s: %w", path, err), "fix "+path+" and try again")
+			return cli.WithHint(fmt.Errorf("parse %s: %w", path, err), "fix "+path+" and try again")
 		}
 		if err := config.SetConfigValue(cfg, key, value); err != nil {
 			return err
 		}
 		if key == "auth_key" || key == "auth_key_file" {
 			if err := cfg.ResolveAuthKey(); err != nil {
-				return invalidValue(fmt.Errorf("%s: %w", key, err))
+				return cli.InvalidValue(fmt.Errorf("%s: %w", key, err))
 			}
 		}
 		if err := checkReviewReference(cfg, nil, key, value); err != nil {
@@ -699,10 +700,10 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 	if key == "snapshot_dir" {
 		dir, err := repoCfg.ResolveSnapshotDir(repoDir)
 		if err != nil {
-			return invalidValue(err)
+			return cli.InvalidValue(err)
 		}
 		if err := prompt.ValidateSnapshotRoot(repoDir, dir); err != nil {
-			return invalidValue(fmt.Errorf("snapshot_dir: %w", err))
+			return cli.InvalidValue(fmt.Errorf("snapshot_dir: %w", err))
 		}
 	}
 
@@ -711,7 +712,7 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 	}
 	err = config.UpdateRepoField(path, repoCfg, key)
 	if config.IsConfigValidationError(err) {
-		return invalidValue(err)
+		return cli.InvalidValue(err)
 	}
 	return err
 }
@@ -744,7 +745,7 @@ func checkReviewReference(global *config.Config, repo *config.RepoConfig, key, v
 		_, _, err = config.ResolveCIPanel(value, repo, global)
 	}
 	if err != nil {
-		return invalidValue(fmt.Errorf("%s: %w", key, err))
+		return cli.InvalidValue(fmt.Errorf("%s: %w", key, err))
 	}
 	return nil
 }

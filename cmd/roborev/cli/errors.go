@@ -1,4 +1,6 @@
-package main
+// Package cli holds what every roborev command shares: exit errors and how they
+// are shown, command identity, and client config loading.
+package cli
 
 import (
 	"bytes"
@@ -6,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 
@@ -15,7 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 )
 
-const helpOnlyAnnotation = "roborev.help-only"
+const HelpOnlyAnnotation = "roborev.help-only"
 
 func helpHint(cmd *cobra.Command) string {
 	return fmt.Sprintf("run '%s --help' for usage and examples", cmd.CommandPath())
@@ -25,58 +28,58 @@ func commandError(cmd *cobra.Command, err error, code int, kind string) error {
 	if err == nil {
 		return nil
 	}
-	if exit, ok := errors.AsType[*exitError](err); ok {
-		if exit.cause == nil || exit.silent || exit.hint != "" {
+	if exit, ok := errors.AsType[*ExitError](err); ok {
+		if exit.Cause == nil || exit.Silent || exit.Hint != "" {
 			return err
 		}
-		return &exitError{code: exit.code, cause: err, kind: exit.kind, hint: helpHint(cmd)}
+		return &ExitError{Code: exit.Code, Cause: err, Kind: exit.Kind, Hint: helpHint(cmd)}
 	}
-	return &exitError{code: code, cause: err, kind: kind, hint: helpHint(cmd)}
+	return &ExitError{Code: code, Cause: err, Kind: kind, Hint: helpHint(cmd)}
 }
 
-func validationErr(cmd *cobra.Command, err error) error {
+func ValidationError(cmd *cobra.Command, err error) error {
 	return commandError(cmd, err, 4, "validation")
 }
 
-func invalidValue(err error) error {
-	return &exitError{code: 4, cause: err, kind: "validation"}
+func InvalidValue(err error) error {
+	return &ExitError{Code: 4, Cause: err, Kind: "validation"}
 }
 
-func withHint(err error, hint string) error {
+func WithHint(err error, hint string) error {
 	if err == nil {
 		return nil
 	}
-	result := &exitError{code: 1, cause: err, kind: "runtime", hint: hint}
-	if exit, ok := errors.AsType[*exitError](err); ok {
-		if exit.cause == nil || exit.silent || exit.hint != "" {
+	result := &ExitError{Code: 1, Cause: err, Kind: "runtime", Hint: hint}
+	if exit, ok := errors.AsType[*ExitError](err); ok {
+		if exit.Cause == nil || exit.Silent || exit.Hint != "" {
 			return err
 		}
-		result.code, result.kind = exit.code, exit.kind
+		result.Code, result.Kind = exit.Code, exit.Kind
 	}
 	return result
 }
 
-func isCLIHook(cmd *cobra.Command) bool {
-	switch stableCommandPath(cmd) {
+func IsHook(cmd *cobra.Command) bool {
+	switch StableCommandPath(cmd) {
 	case "roborev post-commit", "roborev agent-hook run", "roborev agent-hook fix-done":
 		return true
 	}
 	return false
 }
 
-// configureCLIErrors wraps invocation validation, not command implementations.
+// ConfigureErrors wraps invocation validation, not command implementations.
 // Runtime errors are given a fallback hint by the single renderer below.
-func configureCLIErrors(root *cobra.Command) {
+func ConfigureErrors(root *cobra.Command) {
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		if isCLIHook(cmd) {
+		if IsHook(cmd) {
 			return err
 		}
-		return usageErr(cmd, err)
+		return UsageError(cmd, err)
 	})
 	helpGroups := make(map[*cobra.Command]bool)
 	var walk func(*cobra.Command)
 	walk = func(cmd *cobra.Command) {
-		if !isCLIHook(cmd) {
+		if !IsHook(cmd) {
 			if cmd.Parent() == root && cmd.Name() == "help" {
 				cmd.Run = nil
 				cmd.RunE = func(cmd *cobra.Command, args []string) error {
@@ -85,10 +88,10 @@ func configureCLIErrors(root *cobra.Command) {
 						target = root
 					}
 					if err != nil {
-						return usageErr(target, err)
+						return UsageError(target, err)
 					}
 					if len(rest) != 0 {
-						return usageErr(target, fmt.Errorf("unknown command %q for %q", rest[0], target.CommandPath()))
+						return UsageError(target, fmt.Errorf("unknown command %q for %q", rest[0], target.CommandPath()))
 					}
 					target.InitDefaultHelpFlag()
 					return target.Help()
@@ -102,7 +105,7 @@ func configureCLIErrors(root *cobra.Command) {
 				if cmd.Annotations == nil {
 					cmd.Annotations = make(map[string]string)
 				}
-				cmd.Annotations[helpOnlyAnnotation] = "true"
+				cmd.Annotations[HelpOnlyAnnotation] = "true"
 				cmd.Args = func(cmd *cobra.Command, args []string) error {
 					if len(args) != 0 {
 						return fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())
@@ -113,7 +116,7 @@ func configureCLIErrors(root *cobra.Command) {
 			}
 			validate := cmd.Args
 			if validate != nil {
-				cmd.Args = func(cmd *cobra.Command, args []string) error { return usageErr(cmd, validate(cmd, args)) }
+				cmd.Args = func(cmd *cobra.Command, args []string) error { return UsageError(cmd, validate(cmd, args)) }
 			}
 		}
 		for _, child := range cmd.Commands() {
@@ -126,12 +129,12 @@ func configureCLIErrors(root *cobra.Command) {
 		if helpGroups[cmd] {
 			return nil
 		}
-		if !isCLIHook(cmd) {
+		if !IsHook(cmd) {
 			if err := cmd.ValidateRequiredFlags(); err != nil {
-				return usageErr(cmd, err)
+				return UsageError(cmd, err)
 			}
 			if err := cmd.ValidateFlagGroups(); err != nil {
-				return usageErr(cmd, err)
+				return UsageError(cmd, err)
 			}
 		}
 		if original != nil {
@@ -141,69 +144,69 @@ func configureCLIErrors(root *cobra.Command) {
 	}
 }
 
-// executeCLI is also the integration-test entry point, including real Cobra
+// Execute is also the integration-test entry point, including real Cobra
 // parsing, output routing and the exit status used by main.
-func executeCLI(root *cobra.Command, args []string) int {
+func Execute(root *cobra.Command, args []string) int {
 	root.SetArgs(args)
 	selected, _, findErr := root.Find(args)
 	if selected == nil {
 		selected = root
 	}
 	var diagnostics bytes.Buffer
-	if cliBoolFlag(selected, args, "json") {
-		oldLifecycle, oldWarning := lifecycleOut, cliWarningOut
-		lifecycleOut, cliWarningOut = &diagnostics, &diagnostics
-		defer func() { lifecycleOut, cliWarningOut = oldLifecycle, oldWarning }()
+	if BoolFlag(selected, args, "json") {
+		oldLifecycle, oldWarning := LifecycleOut, WarningOut
+		LifecycleOut, WarningOut = &diagnostics, &diagnostics
+		defer func() { LifecycleOut, WarningOut = oldLifecycle, oldWarning }()
 	}
 	cmd, err := root.ExecuteC()
 	if cmd == nil {
 		cmd = selected
 	}
 	if err == nil {
-		legacyCommandWarning(cmd, args)
+		LegacyCommandWarning(cmd, args)
 		_, _ = io.Copy(root.ErrOrStderr(), &diagnostics)
 		return 0
 	}
 	if findErr != nil {
 		// Cobra registers its hidden shell-completion command during ExecuteC,
 		// so an initial Find failure must not prevent successful completion.
-		err = usageErr(cmd, err)
+		err = UsageError(cmd, err)
 	}
-	return renderCLIError(cmd, args, err)
+	return RenderError(cmd, args, err)
 }
 
-func renderCLIError(cmd *cobra.Command, args []string, err error) int {
+func RenderError(cmd *cobra.Command, args []string, err error) int {
 	if err == nil {
 		return 0
 	}
 	code, kind, hint := 1, "runtime", helpHint(cmd)
-	if exit, ok := errors.AsType[*exitError](err); ok {
-		code = exit.code
-		if exit.cause == nil || exit.silent {
+	if exit, ok := errors.AsType[*ExitError](err); ok {
+		code = exit.Code
+		if exit.Cause == nil || exit.Silent {
 			return code
 		}
-		if exit.kind != "" {
-			kind = exit.kind
+		if exit.Kind != "" {
+			kind = exit.Kind
 		}
-		if exit.hint != "" {
-			hint = exit.hint
-		} else if exit.noHelp {
+		if exit.Hint != "" {
+			hint = exit.Hint
+		} else if exit.NoHelp {
 			hint = ""
 		}
 	}
-	if isCLIHook(cmd) {
+	if IsHook(cmd) {
 		// These hook failures were brief Cobra diagnostics before shared
 		// rendering. Only post-commit suppresses its returned errors.
-		if stableCommandPath(cmd) != "roborev post-commit" {
+		if StableCommandPath(cmd) != "roborev post-commit" {
 			fmt.Fprintln(cmd.ErrOrStderr(), "Error:", err)
 		}
 		return code
 	}
-	quiet := cliBoolFlag(cmd, args, "quiet")
+	quiet := BoolFlag(cmd, args, "quiet")
 	if quiet || (hint == helpHint(cmd) && errors.Is(err, daemon.ErrDaemonAccessDenied)) {
 		hint = ""
 	}
-	if cliBoolFlag(cmd, args, "json") {
+	if BoolFlag(cmd, args, "json") {
 		envelope := struct {
 			Error struct {
 				Code     string `json:"code"`
@@ -221,7 +224,7 @@ func renderCLIError(cmd *cobra.Command, args []string, err error) int {
 	fmt.Fprintln(cmd.ErrOrStderr(), "Error:", err)
 	if hint != "" {
 		label := "hint:"
-		if cliBoolFlag(cmd, args, "agent") {
+		if BoolFlag(cmd, args, "agent") {
 			label = "Hint:"
 		}
 		fmt.Fprintln(cmd.ErrOrStderr(), label, hint)
@@ -229,10 +232,10 @@ func renderCLIError(cmd *cobra.Command, args []string, err error) int {
 	return code
 }
 
-// cliBoolFlag also reads selectors after a flag-parse failure. Only flags
+// BoolFlag also reads selectors after a flag-parse failure. Only flags
 // actually owned by this command count: provider --agent strings are not modes.
 // Respect -- and values of other flags so a prompt "--json" is still a prompt.
-func cliBoolFlag(cmd *cobra.Command, args []string, name string) bool {
+func BoolFlag(cmd *cobra.Command, args []string, name string) bool {
 	lookup := func(name string) *pflag.Flag {
 		if flag := cmd.Flags().Lookup(name); flag != nil {
 			return flag
@@ -295,4 +298,86 @@ func cliBoolFlag(cmd *cobra.Command, args []string, name string) bool {
 		}
 	}
 	return value
+}
+
+// LifecycleOut keeps daemon diagnostics separate from command and protocol output.
+var LifecycleOut io.Writer = os.Stderr
+
+// WarningOut follows lifecycle diagnostics when JSON errors are buffered.
+var WarningOut io.Writer
+
+// WarningWriter returns WarningOut when set, otherwise fallback.
+func WarningWriter(fallback io.Writer) io.Writer {
+	if WarningOut != nil {
+		return WarningOut
+	}
+	return fallback
+}
+
+// ExitError carries a process status and optional CLI recovery metadata.
+// A cause-less result or an explicitly silent result has already been displayed.
+type ExitError struct {
+	Code   int
+	Cause  error
+	Hint   string
+	Kind   string
+	Silent bool
+	NoHelp bool
+}
+
+func (e *ExitError) Error() string {
+	if e.Cause != nil {
+		return e.Cause.Error()
+	}
+	return fmt.Sprintf("exit code %d", e.Code)
+}
+
+func (e *ExitError) Unwrap() error { return e.Cause }
+
+// SilentExit returns an ExitError and silences cobra's error output for
+// the given command. Use when the caller has already printed any user-
+// facing message and just needs the process to exit with a specific code.
+// Must only be called from a single-threaded context (RunE, post-join code),
+// not from goroutines that share cmd.
+func SilentExit(cmd *cobra.Command, code int) error {
+	cmd.SilenceErrors = true
+	return &ExitError{Code: code, Silent: true}
+}
+
+// SilenceIfExit silences cobra's error output for cmd when err is an
+// *ExitError, then returns err unchanged. Use at top-level RunE return
+// points whose error may have originated in concurrent code that could
+// not safely mutate cmd itself.
+func SilenceIfExit(cmd *cobra.Command, err error) error {
+	if exit, ok := errors.AsType[*ExitError](err); ok && (exit.Cause == nil || exit.Silent) {
+		cmd.SilenceErrors = true
+	}
+	return err
+}
+
+// UsageError marks missing arguments and conflicting options as invocation errors.
+// Typed validation failures keep their own status when passed through this helper.
+func UsageError(cmd *cobra.Command, err error) error {
+	cmd.SilenceUsage = true
+	return commandError(cmd, err, 2, "usage")
+}
+
+// QuietExit prepares a --quiet command's error for return. It silences
+// the usage block (so an upstream UsageError doesn't print a help wall
+// in quiet mode) and wraps plain errors in *ExitError{code: 1} so the
+// process exits non-zero, but it does NOT silence cobra's "Error: ..."
+// line — runtime failures (daemon down, bad git ref, polling errors)
+// should still tell the user what went wrong. Verdict-based exits use
+// the bare *ExitError sentinel; their callers silence cobra separately
+// via SilenceIfExit because that path has already shown the review
+// output (or chose not to in quiet mode).
+func QuietExit(cmd *cobra.Command, err error) error {
+	if err == nil {
+		return nil
+	}
+	cmd.SilenceUsage = true
+	if _, ok := errors.AsType[*ExitError](err); ok {
+		return err
+	}
+	return &ExitError{Code: 1, Cause: err}
 }

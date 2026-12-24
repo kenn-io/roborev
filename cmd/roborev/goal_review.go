@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -54,11 +55,11 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 			cmd.Println(describeEnqueue(job, 0, false))
 		}
 		if wait {
-			return silenceIfExit(cmd, waitForJob(cmd, ep, job.ID, quiet, all))
+			return cli.SilenceIfExit(cmd, waitForJob(cmd, ep, job.ID, quiet, all))
 		}
 		return nil
 	}
-	cfg, err := loadClientConfig()
+	cfg, err := cli.LoadConfig()
 	if err != nil {
 		return err
 	}
@@ -97,7 +98,7 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 		cmd.Println(streamfmt.SanitizeBlock(goalreview.Render(findings)))
 	}
 	if len(findings) > 0 {
-		return silenceIfExit(cmd, &exitError{code: 1})
+		return cli.SilenceIfExit(cmd, &cli.ExitError{Code: 1})
 	}
 	return nil
 }

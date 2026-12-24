@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
@@ -94,7 +95,7 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Validate flags
 			if branch != "" && allBranches {
-				return usageErr(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
+				return cli.UsageError(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
 			}
 
 			return runCompact(cmd, compactOptions{
@@ -219,7 +220,7 @@ func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot stri
 	// Resolve agent/model/reasoning using "fix" workflow so compact
 	// uses the same config as `roborev fix`.  Pass the resolved values
 	// to the daemon so it doesn't re-resolve under the "review" workflow.
-	cfg, err := loadClientConfig()
+	cfg, err := cli.LoadConfig()
 	if err != nil {
 		return 0, fmt.Errorf("load config: %w", err)
 	}

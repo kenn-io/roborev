@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/kit/safefileio"
 	"go.kenn.io/kit/secretref"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/procutil"
@@ -91,12 +92,12 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 				stubServiceRecovery(t)
 				service = ownedDaemonService(t)
 			}
-			oldDiscovery, oldStatus, oldOut := getAnyRunningDaemonForStart, fetchStatusForEnsure, lifecycleOut
+			oldDiscovery, oldStatus, oldOut := getAnyRunningDaemonForStart, fetchStatusForEnsure, cli.LifecycleOut
 			t.Cleanup(func() {
-				getAnyRunningDaemonForStart, fetchStatusForEnsure, lifecycleOut = oldDiscovery, oldStatus, oldOut
+				getAnyRunningDaemonForStart, fetchStatusForEnsure, cli.LifecycleOut = oldDiscovery, oldStatus, oldOut
 			})
 			var out bytes.Buffer
-			lifecycleOut = &out
+			cli.LifecycleOut = &out
 			current := &daemon.RuntimeInfo{PID: os.Getpid(), Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
 			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return current, nil }
 			getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return current, nil }
@@ -136,11 +137,11 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 			if tc.managed {
 				var managed *managedRecoveryError
 				require.ErrorAs(t, err, &managed)
-				var exit *exitError
+				var exit *cli.ExitError
 				require.ErrorAs(t, err, &exit)
-				assert.Empty(t, exit.hint)
-				assert.Equal(t, 1, exit.code)
-				assert.Equal(t, "daemon_unreachable", exit.kind)
+				assert.Empty(t, exit.Hint)
+				assert.Equal(t, 1, exit.Code)
+				assert.Equal(t, "daemon_unreachable", exit.Kind)
 				assert.Zero(t, starts)
 			} else if tc.accessDenied {
 				require.True(t, daemon.IsDaemonAccessError(err))
@@ -282,15 +283,15 @@ func TestStartDaemonReportsStartupProgress(t *testing.T) {
 			logPath := filepath.Join(dataDir, "logs", "daemon.stderr.log")
 			require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
 			require.NoError(t, os.WriteFile(logPath, []byte("Error: previous startup failure\n"), 0o600))
-			origGet, origStart, origOut := getAnyRunningDaemonForStart, startDaemonDetached, lifecycleOut
+			origGet, origStart, origOut := getAnyRunningDaemonForStart, startDaemonDetached, cli.LifecycleOut
 			t.Cleanup(func() {
-				getAnyRunningDaemonForStart, startDaemonDetached, lifecycleOut = origGet, origStart, origOut
+				getAnyRunningDaemonForStart, startDaemonDetached, cli.LifecycleOut = origGet, origStart, origOut
 			})
 
 			synctest.Test(t, func(t *testing.T) {
 				assert := assert.New(t)
 				var progress bytes.Buffer
-				lifecycleOut = &progress
+				cli.LifecycleOut = &progress
 				var readyAt time.Time
 				getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
 					if readyAt.IsZero() || time.Now().Before(readyAt) {
@@ -572,11 +573,11 @@ func TestStartDaemonChildExitRecovery(t *testing.T) {
 	for _, takeover := range []bool{false, true} {
 		t.Run(fmt.Sprint(takeover), func(t *testing.T) {
 			testenv.SetDataDir(t)
-			oldGet, oldStart, oldOut := getAnyRunningDaemonForStart, startDaemonDetached, lifecycleOut
-			t.Cleanup(func() { getAnyRunningDaemonForStart, startDaemonDetached, lifecycleOut = oldGet, oldStart, oldOut })
+			oldGet, oldStart, oldOut := getAnyRunningDaemonForStart, startDaemonDetached, cli.LifecycleOut
+			t.Cleanup(func() { getAnyRunningDaemonForStart, startDaemonDetached, cli.LifecycleOut = oldGet, oldStart, oldOut })
 			synctest.Test(t, func(t *testing.T) {
 				var output bytes.Buffer
-				lifecycleOut = &output
+				cli.LifecycleOut = &output
 				var exited atomic.Bool
 				failure := errors.New("synthetic child failure")
 				getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
@@ -603,9 +604,9 @@ func TestStartDaemonChildExitRecovery(t *testing.T) {
 					require.ErrorIs(t, err, failure)
 					assert.Contains(t, err.Error(), "synthetic startup failure")
 					assert.Contains(t, err.Error(), "Startup log:")
-					var exit *exitError
+					var exit *cli.ExitError
 					require.ErrorAs(t, err, &exit)
-					assert.Contains(t, exit.hint, "roborev doctor")
+					assert.Contains(t, exit.Hint, "roborev doctor")
 				}
 				assert.Empty(t, output.String(), "child exit completes before a progress report")
 			})

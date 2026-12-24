@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -79,7 +80,7 @@ func searchCmd() *cobra.Command {
 }
 
 func searchUsageError(cmd *cobra.Command, err error) error {
-	return usageErr(cmd, err)
+	return cli.UsageError(cmd, err)
 }
 
 func validateSearchOpts(query string, opts searchOpts) error {
@@ -87,19 +88,19 @@ func validateSearchOpts(query string, opts searchOpts) error {
 		return errors.New("--agent and --json are mutually exclusive")
 	}
 	if query == "" {
-		return invalidValue(errors.New("query must not be blank"))
+		return cli.InvalidValue(errors.New("query must not be blank"))
 	}
 	if utf8.RuneCountInString(query) > searchMaxQueryRunes {
-		return invalidValue(fmt.Errorf("query must be at most %d UTF-8 runes", searchMaxQueryRunes))
+		return cli.InvalidValue(fmt.Errorf("query must be at most %d UTF-8 runes", searchMaxQueryRunes))
 	}
 	if opts.verdict != "" && opts.verdict != "pass" && opts.verdict != "fail" {
-		return invalidValue(errors.New("--verdict must be pass or fail"))
+		return cli.InvalidValue(errors.New("--verdict must be pass or fail"))
 	}
 	if err := validateSearchSince(opts.since); err != nil {
-		return invalidValue(err)
+		return cli.InvalidValue(err)
 	}
 	if opts.limit < 1 || opts.limit > searchMaxLimit {
-		return invalidValue(fmt.Errorf("--limit must be between 1 and %d", searchMaxLimit))
+		return cli.InvalidValue(fmt.Errorf("--limit must be between 1 and %d", searchMaxLimit))
 	}
 	if boolCount(opts.open, opts.closed) > 1 {
 		return errors.New("--open and --closed are mutually exclusive")

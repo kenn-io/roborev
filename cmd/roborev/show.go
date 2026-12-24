@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -171,29 +172,29 @@ Examples:
 			ep := getDaemonEndpoint()
 			if forceJobID {
 				if len(args) == 0 {
-					return usageErr(cmd, fmt.Errorf("--job requires a job ID argument"))
+					return cli.UsageError(cmd, fmt.Errorf("--job requires a job ID argument"))
 				}
 				id, err := strconv.ParseInt(args[0], 10, 64)
 				if err != nil || id <= 0 {
 					if ep.IsRemote() {
-						return validationErr(cmd, fmt.Errorf("remote show requires a positive numeric job ID"))
+						return cli.ValidationError(cmd, fmt.Errorf("remote show requires a positive numeric job ID"))
 					}
-					return validationErr(cmd, fmt.Errorf("invalid job ID: %s", args[0]))
+					return cli.ValidationError(cmd, fmt.Errorf("invalid job ID: %s", args[0]))
 				}
 			}
 			if len(args) == 0 && !ep.IsRemote() {
 				if _, err := gitrepo.Root(ctx, "."); err != nil {
-					return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev show 42)")),
+					return cli.WithHint(cli.InvalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev show 42)")),
 						"change into a git repository, or use a job ID: roborev show --job 42")
 				}
 			}
 			if ep.IsRemote() {
 				if !forceJobID || len(args) != 1 {
-					return usageErr(cmd, fmt.Errorf("remote show requires --job with a numeric job ID"))
+					return cli.UsageError(cmd, fmt.Errorf("remote show requires --job with a numeric job ID"))
 				}
 				id, err := strconv.ParseInt(args[0], 10, 64)
 				if err != nil || id <= 0 {
-					return usageErr(cmd, fmt.Errorf("remote show requires a positive numeric job ID"))
+					return cli.UsageError(cmd, fmt.Errorf("remote show requires a positive numeric job ID"))
 				}
 			}
 			// Ensure daemon is running (and restart if version mismatch).
@@ -219,7 +220,7 @@ Examples:
 
 			if len(args) == 0 {
 				if forceJobID {
-					return usageErr(cmd, fmt.Errorf("--job requires a job ID argument"))
+					return cli.UsageError(cmd, fmt.Errorf("--job requires a job ID argument"))
 				}
 				// Default to HEAD
 				sha := "HEAD"
@@ -295,7 +296,7 @@ Examples:
 				// the job error below) knows the commit was tried first.
 				// Under --json the note is held back, so a failure leaves the
 				// JSON error alone on stderr.
-				fmt.Fprintf(cliWarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
+				fmt.Fprintf(cli.WarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
 				query.Del("sha")
 				query.Del("repo")
 				query.Set("job_id", numericRefArg)
@@ -522,7 +523,7 @@ func jobHasStoredPrompt(job *storage.ReviewJob) bool {
 func jobWithoutReviewError(job *storage.ReviewJob, command string) error {
 	switch job.Status {
 	case storage.JobStatusQueued, storage.JobStatusRunning:
-		return withHint(fmt.Errorf("job %d has no review yet: it is %s", job.ID, job.Status),
+		return cli.WithHint(fmt.Errorf("job %d has no review yet: it is %s", job.ID, job.Status),
 			fmt.Sprintf("wait for the review: %s job wait --job %d", command, job.ID))
 	case storage.JobStatusCanceled:
 		return fmt.Errorf("job %d has no review: it was canceled", job.ID)

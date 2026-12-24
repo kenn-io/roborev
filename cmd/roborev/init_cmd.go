@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
@@ -39,9 +40,9 @@ func initCmd() *cobra.Command {
 			root, err := gitrepo.Root(ctx, ".")
 			if err != nil {
 				if unavailable := git.GitUnavailable(ctx, err); unavailable != nil {
-					return withHint(unavailable, "then run 'roborev init' again")
+					return cli.WithHint(unavailable, "then run 'roborev init' again")
 				}
-				return withHint(invalidValue(fmt.Errorf("not a git repository - run this from inside a git repo")), "run 'git init' first, or change into an existing repository")
+				return cli.WithHint(cli.InvalidValue(fmt.Errorf("not a git repository - run this from inside a git repo")), "run 'git init' first, or change into an existing repository")
 			}
 
 			fmt.Println("Initializing roborev...")
@@ -235,13 +236,13 @@ func ensureSnapshotDirIgnored(root string) error {
 
 func printInitWarning(err error, noDaemon bool) {
 	if errors.Is(err, daemon.ErrClientConfig) {
-		err = withHint(err, clientConfigHint())
+		err = cli.WithHint(err, clientConfigHint())
 	} else if noDaemon && (isTransportError(err) || errors.Is(err, ErrDaemonNotRunning)) {
 		fmt.Println("  Daemon not running (use 'roborev daemon start' or systemctl)")
 		return
 	}
 	fmt.Printf("  Warning: %v\n", err)
-	if exit, ok := errors.AsType[*exitError](err); ok && exit.hint != "" {
-		fmt.Printf("  Hint: %s\n", exit.hint)
+	if exit, ok := errors.AsType[*cli.ExitError](err); ok && exit.Hint != "" {
+		fmt.Printf("  Hint: %s\n", exit.Hint)
 	}
 }

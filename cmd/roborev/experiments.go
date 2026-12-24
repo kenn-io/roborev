@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -55,7 +56,7 @@ func checkStoredExperiments(ctx context.Context, global *config.Config, repo *co
 			}
 			report, err := decodeDaemonResponse[storage.ExperimentReport](resp, "read experiment definition")
 			if err == nil && report.DefinitionHash != "" && report.DefinitionHash != arm.DefinitionHash {
-				return &exitError{code: 1, cause: storage.ExperimentDefinitionConflict(id), noHelp: true}
+				return &cli.ExitError{Code: 1, Cause: storage.ExperimentDefinitionConflict(id), NoHelp: true}
 			}
 		}
 	}
@@ -107,7 +108,7 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 					}
 				}
 				if resp.StatusCode == http.StatusBadRequest {
-					return validationErr(cmd, err)
+					return cli.ValidationError(cmd, err)
 				}
 				return err
 			}

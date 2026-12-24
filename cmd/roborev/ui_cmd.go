@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -109,7 +110,7 @@ func validateUIArgs(_ *cobra.Command, args []string) error {
 	if len(args) == 1 {
 		jobID, err := strconv.ParseInt(args[0], 10, 64)
 		if err != nil || jobID <= 0 {
-			return invalidValue(fmt.Errorf("job ID must be a positive integer"))
+			return cli.InvalidValue(fmt.Errorf("job ID must be a positive integer"))
 		}
 	}
 	return nil

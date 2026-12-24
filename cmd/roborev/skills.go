@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/skills"
 )
 
@@ -337,5 +338,5 @@ func keptSkillsError(err error, kept []string, retry string, mode *bool) error {
 	}
 	fmt.Println()
 	err = errors.Join(err, errors.New("kept skills that differ from this release (edited or older)"))
-	return withHint(err, fmt.Sprintf("kept %s; replace all of them with %s --replace", strings.Join(kept, ", "), retry))
+	return cli.WithHint(err, fmt.Sprintf("kept %s; replace all of them with %s --replace", strings.Join(kept, ", "), retry))
 }

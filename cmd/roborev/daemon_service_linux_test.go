@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -68,7 +69,7 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 		t.Run(tc.outcome, func(t *testing.T) {
 			stubServiceRecovery(t)
 			var progress bytes.Buffer
-			lifecycleOut, verbose = &progress, false
+			cli.LifecycleOut, verbose = &progress, false
 			original := &daemon.RuntimeInfo{PID: os.Getpid(), Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
 			if tc.skipVersionCheck {
 				t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "1")
@@ -267,7 +268,7 @@ func TestRecoverDaemonLeavesUnrelatedWrapperChildUnmanaged(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)
 			var progress bytes.Buffer
-			lifecycleOut, verbose = &progress, false
+			cli.LifecycleOut, verbose = &progress, false
 			original := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
 			oldList := listAllRuntimes
 			t.Cleanup(func() { listAllRuntimes = oldList })
@@ -374,7 +375,7 @@ func TestManagedRecoveryBlocksCompetingColdStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stubServiceRecovery(t)
 		var progress bytes.Buffer
-		lifecycleOut, verbose = &progress, false
+		cli.LifecycleOut, verbose = &progress, false
 		old := &daemon.RuntimeInfo{PID: os.Getpid(), Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
 		var current atomic.Pointer[daemon.RuntimeInfo]
 		current.Store(old)
@@ -474,7 +475,7 @@ func TestEnsureDaemonReadsOwnershipBeforeProbe(t *testing.T) {
 func TestRecoverDaemonKeepsUnreplaceableServiceWithoutLock(t *testing.T) {
 	stubServiceRecovery(t)
 	var progress bytes.Buffer
-	lifecycleOut = &progress
+	cli.LifecycleOut = &progress
 	release, err := daemon.RuntimeStore().AcquireStartLock(t.Context())
 	require.NoError(t, err)
 	defer release()

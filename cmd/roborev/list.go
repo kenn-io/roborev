@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -54,20 +55,20 @@ Examples:
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if branch != "" && allBranches {
-				return usageErr(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
+				return cli.UsageError(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
 			}
 			if status.count > 1 {
-				return usageErr(cmd, fmt.Errorf("--status accepts one status; pass it once"))
+				return cli.UsageError(cmd, fmt.Errorf("--status accepts one status; pass it once"))
 			}
 			if status.count > 0 && !storage.JobStatus(status.value).Valid() {
-				return validationErr(cmd, fmt.Errorf("unknown --status %q; use one of %s",
+				return cli.ValidationError(cmd, fmt.Errorf("unknown --status %q; use one of %s",
 					status.value, strings.Join(storage.JobStatusNames(), ", ")))
 			}
 
 			ctx := cmd.Context()
 			ep := getDaemonEndpoint()
 			if ep.IsRemote() && (repoPath != "" || len(analysisFiles) > 0) {
-				return usageErr(cmd, fmt.Errorf("remote list uses server repository grants; local path filters are unavailable"))
+				return cli.UsageError(cmd, fmt.Errorf("remote list uses server repository grants; local path filters are unavailable"))
 			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)

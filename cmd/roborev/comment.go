@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -49,7 +50,7 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			if err := rebuttalOpts.validate(); err != nil {
-				return usageErr(cmd, err)
+				return cli.UsageError(cmd, err)
 			}
 			ref := args[0]
 
@@ -61,21 +62,21 @@ Examples:
 				id, err := strconv.ParseInt(ref, 10, 64)
 				if err != nil {
 					if rebuttalOpts.enabled {
-						return validationErr(cmd, fmt.Errorf("--rebuttal requires a numeric review job ID, got %q", ref))
+						return cli.ValidationError(cmd, fmt.Errorf("--rebuttal requires a numeric review job ID, got %q", ref))
 					}
 					if rebuttalOpts.close {
-						return validationErr(cmd, fmt.Errorf("--close requires a numeric review job ID, got %q", ref))
+						return cli.ValidationError(cmd, fmt.Errorf("--close requires a numeric review job ID, got %q", ref))
 					}
-					return validationErr(cmd, fmt.Errorf("--job requires numeric job ID, got %q", ref))
+					return cli.ValidationError(cmd, fmt.Errorf("--job requires numeric job ID, got %q", ref))
 				}
 				if id <= 0 {
 					if rebuttalOpts.enabled {
-						return validationErr(cmd, fmt.Errorf("--rebuttal requires a positive job ID"))
+						return cli.ValidationError(cmd, fmt.Errorf("--rebuttal requires a positive job ID"))
 					}
 					if rebuttalOpts.close {
-						return validationErr(cmd, fmt.Errorf("--close requires a positive job ID"))
+						return cli.ValidationError(cmd, fmt.Errorf("--close requires a positive job ID"))
 					}
-					return validationErr(cmd, fmt.Errorf("--job requires a positive job ID"))
+					return cli.ValidationError(cmd, fmt.Errorf("--job requires a positive job ID"))
 				}
 				jobID = id
 			} else {
@@ -90,7 +91,7 @@ Examples:
 					if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
 						jobID = id
 					} else if !utf8.ValidString(ref) {
-						return validationErr(cmd, fmt.Errorf("encode comment request: invalid UTF-8 in ref"))
+						return cli.ValidationError(cmd, fmt.Errorf("encode comment request: invalid UTF-8 in ref"))
 					} else {
 						sha = ref
 					}
@@ -242,7 +243,7 @@ func closeCmd() *cobra.Command {
 			// Ensure daemon is running
 			jobID, err := strconv.ParseInt(args[0], 10, 64)
 			if err != nil || jobID <= 0 {
-				return withHint(invalidValue(fmt.Errorf("invalid job_id: %s", args[0])), "use a positive job ID from 'roborev list'")
+				return cli.WithHint(cli.InvalidValue(fmt.Errorf("invalid job_id: %s", args[0])), "use a positive job ID from 'roborev list'")
 			}
 
 			if err := ensureDaemon(); err != nil {

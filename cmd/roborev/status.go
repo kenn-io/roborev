@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -85,7 +86,7 @@ func statusCmd() *cobra.Command {
 			}
 			if err != nil {
 				if errors.Is(err, daemon.ErrClientConfig) {
-					return withHint(err, clientConfigHint())
+					return cli.WithHint(err, clientConfigHint())
 				}
 				if serverAddr == "" && errors.Is(err, ErrDaemonNotRunning) {
 					if result := managedRecoveryStatus(err); result.Running {

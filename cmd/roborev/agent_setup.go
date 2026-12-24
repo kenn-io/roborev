@@ -18,6 +18,7 @@ import (
 	kitagenthook "go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentsetup"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
@@ -80,7 +81,7 @@ func agentSetupCmd() *cobra.Command {
 		}
 		err = runSetupKeepingCodexFlags(cmd, args, setup, executable, approveCodexHooks)
 		if errors.Is(err, agentsetup.ErrNotReady) {
-			return &exitError{code: 1, cause: err, silent: true}
+			return &cli.ExitError{Code: 1, Cause: err, Silent: true}
 		}
 		return err
 	}

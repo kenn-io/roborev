@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/update"
 	"go.kenn.io/roborev/internal/version"
@@ -803,7 +804,7 @@ func TestUpdateCancellationWhileWaitingForRecovery(t *testing.T) {
 	}()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	lifecycleOut = streamOutputFunc(func(p []byte) (int, error) {
+	cli.LifecycleOut = streamOutputFunc(func(p []byte) (int, error) {
 		if bytes.Contains(p, []byte("Waiting for daemon recovery lock")) {
 			cancel()
 		}

@@ -14,6 +14,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/cmd/roborev/cli"
 )
 
 func TestSearchCmdUsesGlobalDefaults(t *testing.T) {
@@ -540,8 +542,8 @@ func executeSearchCmd(t *testing.T, args ...string) (string, *cobra.Command, err
 }
 
 func commandExitCode(err error) int {
-	if exitErr, ok := errors.AsType[*exitError](err); ok {
-		return exitErr.code
+	if exitErr, ok := errors.AsType[*cli.ExitError](err); ok {
+		return exitErr.Code
 	}
 	return 1
 }
