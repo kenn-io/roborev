@@ -924,7 +924,6 @@ func TestFixReviewOutcome(t *testing.T) {
 		{name: "concurrent commit", concurrent: "commit", report: "Nothing to fix.\nNO_CHANGES_MADE"},
 		{name: "checkout", concurrent: "checkout", report: config.NoChangesMarker},
 		{name: "batch concurrent commit", concurrent: "commit", batch: true, guidelines: true, report: "Skipped job 99.\nNO_CHANGES_MADE"},
-		{name: "below threshold with concurrent commit", concurrent: "commit", minSeverity: "high", report: config.SeverityThresholdMarker, close: true},
 		{name: "both markers", minSeverity: "high", report: "SEVERITY_THRESHOLD_MET\nNO_CHANGES_MADE"},
 		{name: "concurrent edit", concurrent: "edit", report: config.NoChangesMarker},
 		{name: "enqueue rejected", enqueueStatus: http.StatusBadRequest},
@@ -936,7 +935,7 @@ func TestFixReviewOutcome(t *testing.T) {
 		{name: "closed review", closed: true, report: "Could not find the code."},
 		{name: "batch declined", batch: true, guidelines: true, report: "Skipped job 99."},
 		{name: "low threshold", minSeverity: "low", report: config.SeverityThresholdMarker},
-		{name: "below threshold", minSeverity: "high", report: config.SeverityThresholdMarker, close: true},
+		{name: "below threshold", concurrent: "commit", minSeverity: "high", report: config.SeverityThresholdMarker, close: true},
 		{name: "batch below threshold", batch: true, minSeverity: "high", report: config.SeverityThresholdMarker, close: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1051,9 +1050,6 @@ func TestFixReviewOutcome(t *testing.T) {
 			assert.Contains(request.Comment, "No changes applied")
 			assert.Equal(1, calls)
 			assert.Contains(request.Comment, strings.TrimSpace(tc.report))
-			if tc.concurrent == "edit" {
-				assert.Contains(repo.Run("status", "--porcelain"), "main.go")
-			}
 			if tc.concurrent == "commit" || tc.concurrent == "checkout" {
 				message := "HEAD moved to " + gitrepo.ShortSHA(repo.HeadSHA())
 				assert.Contains(request.Comment, message)

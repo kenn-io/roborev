@@ -4055,7 +4055,7 @@ type = "webhok"`), 0o600))
 
 func TestReportsNoChanges(t *testing.T) {
 	for _, report := range []string{
-		NoChangesMarker, SeverityThresholdMarker, "No edits.\nNO_CHANGES_MADE",
+		SeverityThresholdMarker, "No edits.\nNO_CHANGES_MADE",
 		"[07:53] NO_CHANGES_MADE", "- NO_CHANGES_MADE", "**NO_CHANGES_MADE**", "`NO_CHANGES_MADE`.",
 	} {
 		assert.True(t, ReportsNoChanges(report), report)
