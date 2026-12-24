@@ -669,7 +669,7 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 	assert.Equal("synthesis-model", parent.Model)
 
 	server := &Server{db: tc.DB}
-	lookup, err := server.humaListJobs(t.Context(), &ListJobsInput{ID: synth.ID})
+	lookup, err := server.humaListJobs(t.Context(), &daemonapi.ListJobsInput{ID: synth.ID})
 	require.NoError(t, err)
 	require.Len(t, lookup.Body.Jobs, 1)
 	assert.Equal(memberAgent, lookup.Body.Jobs[0].Agent)
