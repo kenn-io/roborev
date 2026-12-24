@@ -344,8 +344,8 @@ The window can't add a checkout whose Git hooks folder is outside its `.git`
 folder, such as one set by a hook manager or shared by several checkouts, or one
 with a `post-commit`, `post-rewrite`, `post-applypatch`, or `pre-push` hook that
 isn't a shell script. Run `roborev init` in those checkouts instead. As with the
-other settings, these changes need a direct session on the daemon's own computer.
-`web.auth_token` and proxy sessions are always read-only, even there.
+other settings, these changes need a direct session on the daemon's own
+computer. `web.auth_token` and proxy sessions are always read-only, even there.
 
 ## Private Network Access
 
