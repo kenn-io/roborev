@@ -11,18 +11,28 @@ import (
 	"time"
 )
 
+// FallbackTarget names an ordered failover target for a panel member or
+// synthesis job. Empty fields inherit no defaults from the primary target;
+// each entry specifies its own concrete agent, optional provider, and model.
+type FallbackTarget struct {
+	Agent    string `toml:"agent" json:"agent"`
+	Model    string `toml:"model" json:"model,omitempty"`
+	Provider string `toml:"provider" json:"provider,omitempty"`
+}
+
 // SubagentSpec is a named reviewer spec referenced by panels. Empty scalar
 // fields fall back to the existing workflow resolution at resolve time, so a
 // subagent may omit model/reasoning and inherit the workflow default.
 type SubagentSpec struct {
-	Agent        string `toml:"agent"`
-	Model        string `toml:"model"`
-	Provider     string `toml:"provider"`
-	Reasoning    string `toml:"reasoning"`
-	ReviewType   string `toml:"review_type"`
-	Instructions string `toml:"instructions"`
-	AllowFailure bool   `toml:"allow_failure"`
-	Timeout      string `toml:"timeout"`
+	Agent        string           `toml:"agent"`
+	Model        string           `toml:"model"`
+	Provider     string           `toml:"provider"`
+	Reasoning    string           `toml:"reasoning"`
+	ReviewType   string           `toml:"review_type"`
+	Instructions string           `toml:"instructions"`
+	AllowFailure bool             `toml:"allow_failure"`
+	Timeout      string           `toml:"timeout"`
+	Fallbacks    []FallbackTarget `toml:"fallbacks"`
 }
 
 // PanelSpec is a named set of subagent members plus an optional synthesis
@@ -31,11 +41,12 @@ type SubagentSpec struct {
 // through to the synthesis job's stored failover backup, with no resolution or
 // fallback.
 type PanelSpec struct {
-	Members              []string `toml:"members"`
-	SynthesisAgent       string   `toml:"synthesis_agent"`
-	SynthesisModel       string   `toml:"synthesis_model"`
-	SynthesisBackupAgent string   `toml:"synthesis_backup_agent"`
-	SynthesisBackupModel string   `toml:"synthesis_backup_model"`
+	Members              []string         `toml:"members"`
+	SynthesisAgent       string           `toml:"synthesis_agent"`
+	SynthesisModel       string           `toml:"synthesis_model"`
+	SynthesisBackupAgent string           `toml:"synthesis_backup_agent"`
+	SynthesisBackupModel string           `toml:"synthesis_backup_model"`
+	SynthesisFallbacks   []FallbackTarget `toml:"synthesis_fallbacks"`
 }
 
 // ReviewConfig holds the [review] table: panel selection defaults plus the
@@ -204,21 +215,23 @@ type ResolvedMember struct {
 	Reasoning     string `json:"reasoning"`
 	ReviewType    string `json:"review_type"`
 	Instructions  string `json:"instructions"`
-	AllowFailure  bool   `json:"allow_failure,omitempty"`
-	Timeout       string `json:"timeout,omitempty"`
-	BackupAgent   string `json:"backup_agent,omitempty"`
-	BackupModel   string `json:"backup_model,omitempty"`
+	AllowFailure  bool             `json:"allow_failure,omitempty"`
+	Timeout       string           `json:"timeout,omitempty"`
+	BackupAgent   string           `json:"backup_agent,omitempty"`
+	BackupModel   string           `json:"backup_model,omitempty"`
+	Fallbacks     []FallbackTarget `json:"fallbacks,omitempty"`
 }
 
 // SynthesisSpec is the resolved agent/model/reasoning for a panel's synthesis
 // job. BackupAgent/BackupModel are the explicit synthesis failover backup,
 // passed through verbatim from the panel spec (no resolution or fallback).
 type SynthesisSpec struct {
-	Agent       string `json:"agent"`
-	Model       string `json:"model"`
-	Reasoning   string `json:"reasoning"`
-	BackupAgent string `json:"backup_agent"`
-	BackupModel string `json:"backup_model"`
+	Agent       string           `json:"agent"`
+	Model       string           `json:"model"`
+	Reasoning   string           `json:"reasoning"`
+	BackupAgent string           `json:"backup_agent"`
+	BackupModel string           `json:"backup_model"`
+	Fallbacks   []FallbackTarget `json:"fallbacks,omitempty"`
 }
 
 // ResolvePanel resolves a named panel into ordered members and a synthesis
@@ -385,6 +398,7 @@ func resolveMemberFromConfig(
 		Instructions:  spec.Instructions,
 		AllowFailure:  spec.AllowFailure,
 		Timeout:       spec.Timeout,
+		Fallbacks:     slices.Clone(spec.Fallbacks),
 	}, nil
 }
 
@@ -444,6 +458,7 @@ func resolveSynthesisFromConfig(
 		Agent: agent, Model: model, Reasoning: reasoning,
 		BackupAgent: panel.SynthesisBackupAgent,
 		BackupModel: panel.SynthesisBackupModel,
+		Fallbacks:   slices.Clone(panel.SynthesisFallbacks),
 	}, nil
 }
 

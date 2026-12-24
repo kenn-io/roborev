@@ -1514,8 +1514,11 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 		log.Printf("[%s] Job %d %s queued for retry (%d/%d)",
 			workerID, job.ID, job.RepoName, retryCount, maxRetries)
 	} else {
-		// Retries exhausted -- attempt failover to backup agent if this is an agent error
+		// Retries exhausted -- attempt failover to ordered ladder or backup agent if this is an agent error
 		if agentError {
+			if wp.tryFallbackLadderLocked(workerID, job, fmt.Sprintf("after %d retries", maxRetries), errorMsg) {
+				return
+			}
 			backupAgent := wp.resolveBackupAgent(job)
 			if backupAgent != "" && !wp.isAgentCoolingDown(backupAgent) {
 				backupModel := wp.resolveBackupModel(job)
@@ -1561,6 +1564,9 @@ func (wp *WorkerPool) failoverOrFailNonRetryableAgentContext(
 func (wp *WorkerPool) failoverOrFailNonRetryableAgentLocked(
 	workerID string, job *storage.ReviewJob, agentName, errorMsg string,
 ) {
+	if wp.tryFallbackLadderLocked(workerID, job, "non-retryable", errorMsg) {
+		return
+	}
 	backupAgent := wp.resolveBackupAgent(job)
 	if backupAgent != "" && !wp.isAgentCoolingDown(backupAgent) {
 		backupModel := wp.resolveBackupModel(job)
@@ -2000,6 +2006,9 @@ func (wp *WorkerPool) failoverOrFailWithPrefixLocked(
 	workerID string, job *storage.ReviewJob,
 	agentName, errorMsg, prefix, label string,
 ) {
+	if wp.tryFallbackLadderLocked(workerID, job, label, errorMsg) {
+		return
+	}
 	backupAgent := ""
 	if !job.IsCIReview() {
 		backupAgent = wp.resolveBackupAgent(job)
@@ -2021,6 +2030,95 @@ func (wp *WorkerPool) failoverOrFailWithPrefixLocked(
 	}
 
 	wp.failJobWithPrefixLocked(workerID, job, agentName, errorMsg, prefix, label)
+}
+
+// tryFallbackLadderLocked pops the next available target from the job's
+// ordered fallback ladder stored in PanelMemberConfigJSON and requeues the job
+// onto it. Returns true if failover succeeded.
+func (wp *WorkerPool) tryFallbackLadderLocked(
+	workerID string,
+	job *storage.ReviewJob,
+	reason, errorMsg string,
+) bool {
+	if strings.TrimSpace(job.PanelMemberConfigJSON) == "" {
+		return false
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(job.PanelMemberConfigJSON), &payload); err != nil {
+		return false
+	}
+	rawFallbacks, ok := payload["fallbacks"]
+	if !ok || len(rawFallbacks) == 0 {
+		return false
+	}
+	var fallbacks []config.FallbackTarget
+	if err := json.Unmarshal(rawFallbacks, &fallbacks); err != nil || len(fallbacks) == 0 {
+		return false
+	}
+
+	currentAgent := agent.CanonicalName(job.Agent)
+	currentProvider := strings.TrimSpace(job.Provider)
+	currentModel := strings.TrimSpace(job.Model)
+
+	selectedIdx := -1
+	var selectedAgent, selectedProvider, selectedModel string
+	for i, candidate := range fallbacks {
+		rawAgent := strings.TrimSpace(candidate.Agent)
+		if rawAgent == "" {
+			continue
+		}
+		resolvedAgent := rawAgent
+		if a, err := agent.Get(rawAgent); err == nil {
+			resolvedAgent = a.Name()
+		}
+		canonical := agent.CanonicalName(resolvedAgent)
+		candProvider := strings.TrimSpace(candidate.Provider)
+		candModel := strings.TrimSpace(candidate.Model)
+		if canonical == currentAgent && candProvider == currentProvider && candModel == currentModel {
+			continue
+		}
+		if wp.isAgentCoolingDown(canonical) {
+			continue
+		}
+		selectedIdx = i
+		selectedAgent = resolvedAgent
+		selectedProvider = candProvider
+		selectedModel = candModel
+		break
+	}
+	if selectedIdx == -1 {
+		return false
+	}
+
+	remaining := fallbacks[selectedIdx+1:]
+	if len(remaining) == 0 {
+		delete(payload, "fallbacks")
+	} else {
+		encoded, err := json.Marshal(remaining)
+		if err != nil {
+			return false
+		}
+		payload["fallbacks"] = encoded
+	}
+	nextConfigBytes, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+
+	failedOver, err := wp.db.FailoverJobToFallback(
+		job.ID, workerID, selectedAgent, selectedProvider, selectedModel, string(nextConfigBytes),
+	)
+	if err != nil {
+		log.Printf("[%s] Error attempting ladder failover for job %d: %v",
+			workerID, job.ID, err)
+		return false
+	}
+	if failedOver {
+		log.Printf("[%s] Job %d failing over via ladder from %s/%s to %s/%s (%s, %d remaining): %s",
+			workerID, job.ID, job.Agent, job.Model, selectedAgent, selectedModel, reason, len(remaining), errorMsg)
+		return true
+	}
+	return false
 }
 
 func (wp *WorkerPool) failJobWithPrefixLocked(

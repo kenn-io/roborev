@@ -1664,6 +1664,47 @@ func (db *DB) FailoverJob(jobID int64, workerID, backupAgent, backupModel string
 	return rows > 0, err
 }
 
+// FailoverJobToFallback transitions a running job to the next target on its
+// ordered fallback ladder, updating agent, provider, model, and the remaining
+// serialized member config JSON so each step strictly consumes the ladder.
+func (db *DB) FailoverJobToFallback(
+	jobID int64,
+	workerID, nextAgent, nextProvider, nextModel, nextMemberConfigJSON string,
+) (bool, error) {
+	if nextAgent == "" {
+		return false, nil
+	}
+	result, err := db.Exec(`
+		UPDATE review_jobs
+		SET agent = ?,
+		    provider = ?,
+		    model = ?,
+		    panel_member_config_json = ?,
+		    retry_count = 0,
+		    status = 'queued',
+		    worker_id = NULL,
+		    started_at = NULL,
+		    finished_at = NULL,
+		    error = NULL,
+		    session_id = NULL,
+		    session_resumed = 0,
+		    resume_source_job_uuid = NULL,
+		    token_usage = NULL,
+		    command_line = NULL,
+		    agent_invoked = 0,
+		    synced_at = NULL,
+		    retry_not_before = NULL
+		WHERE id = ?
+		  AND status = 'running'
+		  AND worker_id = ?
+	`, nextAgent, nullString(nextProvider), nullString(nextModel), nextMemberConfigJSON, jobID, workerID)
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	return rows > 0, err
+}
+
 // GetJobRetryCount returns the retry count for a job
 func (db *DB) GetJobRetryCount(jobID int64) (int, error) {
 	var count int
