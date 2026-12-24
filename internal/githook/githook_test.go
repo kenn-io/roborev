@@ -908,6 +908,20 @@ func TestInstallSharedApplypatch(t *testing.T) {
 	}
 }
 
+func TestInstallPreservesUnreadableHook(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hookPostCommit)
+	require.NoError(t, os.WriteFile(path, []byte("custom hook"), 0o200))
+	if _, err := os.ReadFile(path); !errors.Is(err, fs.ErrPermission) {
+		t.Skip("cannot enforce write-only permissions")
+	}
+	assert.ErrorIs(t, InstallWithOptions(dir, hookPostCommit, InstallOptions{}), fs.ErrPermission)
+	require.NoError(t, os.Chmod(path, 0o600))
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "custom hook", string(content))
+}
+
 func TestInstallWithOptionsUpdatesCurrentHookBinary(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {

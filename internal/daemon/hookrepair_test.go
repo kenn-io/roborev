@@ -191,6 +191,21 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 		assert.Contains(t, postCommitWarnings[0], "outdated")
 	})
 
+	t.Run("non-executable post-applypatch warns", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("requires executable bits")
+		}
+		repo, hooksDir := setupWorktreeHooks(t)
+		binary := writeFakeBinary(t, "roborev")
+		require.NoError(t, githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{BinaryPath: binary}))
+		require.NoError(t, os.Chmod(filepath.Join(hooksDir, "post-applypatch"), 0o644))
+
+		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, binary)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "post-applypatch")
+	})
+
 	t.Run("missing post-rewrite warns", func(t *testing.T) {
 		t.Parallel()
 		repo, hooksDir := setupWorktreeHooks(t)

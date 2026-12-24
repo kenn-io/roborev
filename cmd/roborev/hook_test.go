@@ -489,6 +489,15 @@ func TestInitNoDaemon(t *testing.T) {
 			expectNot: []string{"Setup incomplete"},
 		},
 		{
+			name:          "Python post-applypatch",
+			serverHandler: okHandler,
+			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
+				require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo.HooksDir, "post-applypatch"), []byte("#!/usr/bin/env python3\nprint('hello')\n"), 0o755))
+			},
+			expectContains: []string{"Ready! Automatic review is enabled for git commit."},
+		},
+		{
 			name:          "Installs PostRewrite Hook On Upgrade",
 			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {

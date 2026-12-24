@@ -611,23 +611,9 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 				existingStr,
 				generateEmbeddableWithBinary(hookName, resolution.Path),
 			)
-		} else if strings.Contains(existingStr, versionMarker) {
-			if !hookUsesBinary(existingStr, resolution.Path) {
-				hookContent, err = renderUpdatedHookContent(
-					hookPath,
-					hookName,
-					resolution.Path,
-				)
-				if err != nil {
-					return err
-				}
-			} else {
-				fmt.Printf(
-					"%s hook already installed (current)\n",
-					hookName,
-				)
-				return nil
-			}
+		} else if strings.Contains(existingStr, versionMarker) && hookUsesBinary(existingStr, resolution.Path) {
+			fmt.Printf("%s hook already installed (current)\n", hookName)
+			return nil
 		} else {
 			hookContent, err = renderUpdatedHookContent(
 				hookPath,
@@ -638,6 +624,8 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 				return err
 			}
 		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("read %s hook: %w", hookName, err)
 	}
 
 	if err := os.WriteFile(
