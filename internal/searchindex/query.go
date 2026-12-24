@@ -74,7 +74,7 @@ func candidateTarget(limit int) int {
 // literalFTSQuery quotes every word so FTS5 syntax in the query stays literal.
 // A query with no letter or digit has no unicode61 token and returns "".
 func literalFTSQuery(query string) string {
-	if !containsSearchToken(query) {
+	if LiteralWordCount(query) == 0 {
 		return ""
 	}
 	prepared, err := lexical.Literal().PrepareLiteral(query)
@@ -223,7 +223,7 @@ func unspacedExcerpt(word string) sqlquery.Predicate {
 		around = `COALESCE(CASE WHEN instr(lower(mates.content), lower(?)) = 0 THEN (
     SELECT snippet(review_fts, 1, '', '', ' … ', 32) FROM review_fts
      WHERE rowid = mates.rid AND review_fts MATCH ?) END, ` + around + `)`
-		args = append([]any{word, "{content} : (" + fold + ")"}, args...)
+		args = append([]any{word, fold}, args...)
 	}
 	return sqlquery.Predicate{SQL: around, Args: args}
 }
@@ -261,10 +261,10 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 		excerpt, hits.Args = around.SQL, append(around.Args, hits.Args...)
 	}
 	hit := `SELECT d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key,
-                ` + score + ` AS score
-           FROM ` + source + `
-          WHERE (SELECT n FROM idg) < ? AND ` + win.SQL + ` AND (` + predicate.SQL + `)
-          ORDER BY score DESC, finished_key DESC, d.job_id DESC, d.doc_key ASC`
+	               ` + score + ` AS score
+	          FROM ` + source + `
+	         WHERE (SELECT n FROM idg) < ? AND ` + win.SQL + ` AND (` + predicate.SQL + `)
+	         ORDER BY score DESC, finished_key DESC, d.job_id DESC, d.doc_key ASC`
 	var args []any
 	statement := `
 	WITH ident AS MATERIALIZED (
