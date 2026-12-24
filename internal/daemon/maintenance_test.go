@@ -511,6 +511,27 @@ func TestSyncStatusReportsIntervalInEffect(t *testing.T) {
 	}
 }
 
+func TestSyncStatusKeepsWorkerIntervalAfterConfigChange(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	cfg := config.DefaultConfig()
+	cfg.Sync.Enabled = true
+	cfg.Sync.Interval = "5m"
+	server.syncWorker = storage.NewSyncWorker(db, cfg.Sync)
+
+	reloaded := config.DefaultConfig()
+	reloaded.Sync.Enabled = true
+	server.configWatcher.cfgMu.Lock()
+	server.configWatcher.cfg = reloaded
+	server.configWatcher.cfgMu.Unlock()
+
+	response := serveHuma(t, server, http.MethodGet, "/api/sync/status", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var result SyncStatusOutput
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result.Body))
+	assert.True(t, result.Body.Enabled)
+	assert.Equal(t, "5m", result.Body.Interval)
+}
+
 func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	server, db, dir := newTestServer(t)
 	cfg := config.DefaultConfig()
