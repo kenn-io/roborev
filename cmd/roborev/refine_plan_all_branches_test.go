@@ -142,6 +142,17 @@ func TestRefineAllBranchesPreservesCallerChangesDuringPlanning(t *testing.T) {
 	}
 }
 
+func completeRefineReview(t *testing.T, db *storage.DB, opts storage.EnqueueOpts, output string) int64 {
+	t.Helper()
+	opts.Agent = "test"
+	job, err := db.EnqueueJob(opts)
+	require.NoError(t, err)
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", output))
+	return job.ID
+}
+
 func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	repo.Run("branch", "-M", "main")
@@ -155,22 +166,13 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	require.NoError(t, err)
 	fork, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/fork/project.git", "remote")
 	require.NoError(t, err)
-	complete := func(owner int64, ref, branch, reviewType, output string) int64 {
-		t.Helper()
-		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner, GitRef: ref, Branch: branch, ReviewType: reviewType, JobType: storage.JobTypeReview, Agent: "test"})
-		require.NoError(t, err)
-		_, err = db.ClaimJob("worker")
-		require.NoError(t, err)
-		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", output))
-		return job.ID
-	}
 	fail := func(owner int64, ref, branch string) int64 {
 		t.Helper()
-		return complete(owner, ref, branch, "", "High: missing cancellation check")
+		return completeRefineReview(t, db, storage.EnqueueOpts{RepoID: owner, GitRef: ref, Branch: branch, JobType: storage.JobTypeReview}, "High: missing cancellation check")
 	}
 	fail(fork.ID, head, "feature")
 	want := fail(other.ID, head, "feature")
-	complete(other.ID, head, "feature", "security", "No issues found.")
+	completeRefineReview(t, db, storage.EnqueueOpts{RepoID: other.ID, GitRef: head, Branch: "feature", JobType: storage.JobTypeReview, ReviewType: "security"}, "No issues found.")
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
 	daemonFromHandler(t, server.Handler())
@@ -252,16 +254,12 @@ func TestRefineReusesOpenRangeFailureAcrossClones(t *testing.T) {
 		{"pass", "No issues found.", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: other.ID, GitRef: base + ".." + head, Branch: "feature", JobType: storage.JobTypeRange, Agent: "test"})
-			require.NoError(t, err)
-			_, err = db.ClaimJob("worker")
-			require.NoError(t, err)
-			require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", tc.output))
+			jobID := completeRefineReview(t, db, storage.EnqueueOpts{RepoID: other.ID, GitRef: base + ".." + head, Branch: "feature", JobType: storage.JobTypeRange}, tc.output)
 			if tc.closed {
-				require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
+				require.NoError(t, db.MarkReviewClosedByJobID(jobID, true))
 			}
 			fixes := 0
-			err = runRefineHistoryTest(t, repo, base, 2, &agent.FakeAgent{
+			err := runRefineHistoryTest(t, repo, base, 2, &agent.FakeAgent{
 				NameStr: "refine-range-test",
 				ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 					fixes++
@@ -295,23 +293,21 @@ func TestRefineIgnoresCIReviews(t *testing.T) {
 		return job.ID
 	}
 	ref := base + ".." + head
-	ci := enqueue(ref, storage.JobSourceCI)
-	_, err = db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.NoError(t, testutil.CompleteReviewFixture(db, ci, "worker", "", "No issues found."))
+	opts := storage.EnqueueOpts{RepoID: owner.ID, GitRef: ref, JobType: storage.JobTypeReview, Source: storage.JobSourceCI}
+	completeRefineReview(t, db, opts, "No issues found.")
 	review, _, err := resolvePendingReviewRef(t.Context(), client, repo.Dir, ref)
 	require.NoError(t, err)
 	assert.Nil(t, review)
-	localRange := enqueue(ref, "")
-	_, err = db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.NoError(t, testutil.CompleteReviewFixture(db, localRange, "worker", "", "High: missing cancellation check"))
+	opts.Source = ""
+	localRange := completeRefineReview(t, db, opts, "High: missing cancellation check")
 	_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: owner.ID, GitRef: ref, JobType: storage.JobTypeSynthesis, PanelRole: storage.PanelRoleSynthesis, Agent: "test", Source: storage.JobSourceCI})
 	require.NoError(t, err)
 	pending, err := client.FindPendingJobForRef(t.Context(), repo.Dir, ref)
 	require.NoError(t, err)
 	assert.Nil(t, pending)
-	review, _, err = resolvePendingReviewRef(t.Context(), client, repo.Dir, ref)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	review, _, err = resolvePendingReviewRef(ctx, client, repo.Dir, ref)
 	require.NoError(t, err)
 	require.NotNil(t, review)
 	assert.Equal(t, localRange, review.JobID)
@@ -338,18 +334,12 @@ func TestRefineBranchReviewWithNewerCI(t *testing.T) {
 			db := testutil.OpenTestDB(t)
 			owner, err := db.GetOrCreateRepo(repo.Dir, "", "")
 			require.NoError(t, err)
-			complete := func(source, output string) {
-				t.Helper()
-				job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner.ID, GitRef: ref, JobType: storage.JobTypeRange, Agent: "test", Source: source})
-				require.NoError(t, err)
-				_, err = db.ClaimJob("worker")
-				require.NoError(t, err)
-				require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", output))
-			}
+			opts := storage.EnqueueOpts{RepoID: owner.ID, GitRef: ref, JobType: storage.JobTypeRange}
 			if tc.local {
-				complete("", "High: missing cancellation check")
+				completeRefineReview(t, db, opts, "High: missing cancellation check")
 			}
-			complete(storage.JobSourceCI, "High: CI-only finding")
+			opts.Source = storage.JobSourceCI
+			completeRefineReview(t, db, opts, "High: CI-only finding")
 			server := daemon.NewServer(db, config.DefaultConfig(), "")
 			t.Cleanup(func() { _ = server.Close() })
 			handler := server.Handler()
