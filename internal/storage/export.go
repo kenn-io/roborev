@@ -42,7 +42,7 @@ const exportReviewHasVerdictExpr = "(rv.verdict_bool IS NOT NULL OR json_extract
 
 // exportableReviewExpr defines the review rows included in exports and counts.
 const exportableReviewExpr = `j.status = 'done'
- AND COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis')
+ AND COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis','goal_review')
  AND COALESCE(j.panel_role, '') != 'member'
  AND ` + exportReviewHasVerdictExpr
 
@@ -493,7 +493,7 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor, ids 
 	query := `
 		SELECT rv.uuid, NULLIF(j.source_machine_id, ''), j.uuid, rv.verdict_bool, rv.created_at,
 		       COALESCE(rv.closed, 0), rv.updated_at, ` + outputExpr + `,
-		       j.status, j.enqueued_at, j.started_at, j.finished_at, j.agent, j.model,
+		       j.status, j.enqueued_at, j.started_at, j.finished_at, ` + resultAgentExpr + `, ` + resultModelExpr + `,
 		       j.git_ref, COALESCE(j.job_type, 'review'), j.branch, j.ci_base_branch,
 		       j.panel_run_uuid, j.panel_role, j.token_usage,
 		       rp.name, COALESCE(rp.identity, ''), rp.identity_source, c.sha,
