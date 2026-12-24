@@ -4795,6 +4795,15 @@ func TestFixOpenSkipsNewlyClosedReview(t *testing.T) {
 }
 
 func TestFixBatchSkipsReviewClosedDuringEarlierBatch(t *testing.T) {
+	testFixBatchRefresh(t, false)
+}
+
+func TestFixBatchSkipsFailedRefresh(t *testing.T) {
+	testFixBatchRefresh(t, true)
+}
+
+func testFixBatchRefresh(t *testing.T, failRefresh bool) {
+	t.Helper()
 	repo := createTestRepo(t, map[string]string{"f": "x"})
 	tester := agent.NewTestAgent()
 	var reads atomic.Int32
@@ -4810,6 +4819,10 @@ func TestFixBatchSkipsReviewClosedDuringEarlierBatch(t *testing.T) {
 				review.Output = "original batch findings"
 			}
 			if r.URL.Query().Get("job_id") == "20" && len(tester.Calls()) > 0 {
+				if failRefresh {
+					http.Error(w, "review unavailable", http.StatusNotFound)
+					return
+				}
 				review.Closed = true
 			}
 			writeJSON(w, review)
@@ -4826,6 +4839,10 @@ func TestFixBatchSkipsReviewClosedDuringEarlierBatch(t *testing.T) {
 	out := run()
 	require.Len(t, tester.Calls(), 1)
 	assert.Contains(t, tester.Calls()[0].Prompt, "original batch findings")
+	if failRefresh {
+		assert.Contains(t, out, "Warning: skipping job 20")
+		return
+	}
 	assert.Contains(t, out, "Skipping job 20 (review closed)")
 	assert.NotContains(t, out, "Batch 2/2")
 
