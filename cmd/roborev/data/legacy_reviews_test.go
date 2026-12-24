@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -33,7 +34,7 @@ func TestLegacyReviewCommands(t *testing.T) {
 			assert.NoError(t, json.UnmarshalRead(r.Body, &target))
 			assert.Empty(t, target.DB)
 			assert.Empty(t, target.PostgresURL)
-			assert.NoError(t, json.MarshalWrite(w, map[string]any{"sqlite_records": []storage.LegacyReview{{ID: 7, Output: "Archived prose"}}, "postgres_records": []storage.PostgresLegacyReview{}}))
+			assert.NoError(t, json.MarshalWrite(w, map[string]any{"sqlite_records": []storage.LegacyReview{{ID: 7, Output: "Archived prose"}}, "postgres_records": []pgsync.PostgresLegacyReview{}}))
 		case "/api/maintenance/legacy/convert":
 			var request daemonapi.ConvertLegacyReviewsInput
 			assert.NoError(t, json.UnmarshalRead(r.Body, &request.Body))

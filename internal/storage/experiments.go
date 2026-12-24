@@ -62,7 +62,7 @@ type experimentStore interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func validateExperimentAssignment(
+func ValidateExperimentAssignment(
 	kind string, unitUUID uuid.UUID, experimentID, arm, subjectHash,
 	effectiveConfigHash, effectiveConfigJSON string,
 ) error {
@@ -99,7 +99,7 @@ func InsertExperimentAssignmentTx(
 	if assignment.DefinitionHash == "" || assignment.DefinitionJSON == "" {
 		return errors.New("incomplete experiment assignment")
 	}
-	if err := validateExperimentAssignment(
+	if err := ValidateExperimentAssignment(
 		kind, unitUUID, assignment.ExperimentID, assignment.Arm,
 		assignment.SubjectHash, assignment.EffectiveConfigHash,
 		assignment.EffectiveConfigJSON,
@@ -471,44 +471,4 @@ func (db *DB) UpsertPulledExperimentDefinition(ctx context.Context, definition S
 		return fmt.Errorf("experiment definition conflict for %q", definition.ExperimentID)
 	}
 	return nil
-}
-
-func (s *pullSession) upsertPulledExperimentAssignment(ctx context.Context, assignment SyncableExperimentAssignment) error {
-	if err := validateExperimentAssignment(
-		assignment.ReviewUnitKind, assignment.ReviewUnitUUID,
-		assignment.ExperimentID, assignment.Arm, assignment.SubjectHash,
-		assignment.EffectiveConfigHash, assignment.EffectiveConfigJSON,
-	); err != nil {
-		return err
-	}
-	var existingID, existingArm, existingSubject, existingConfig, existingConfigJSON string
-	err := s.queryRow(ctx, `
-		SELECT experiment_id, arm, subject_hash, effective_config_hash,
-		       effective_config_json
-		FROM experiment_assignments
-		WHERE review_unit_kind = ? AND review_unit_uuid = ?
-		LIMIT 1`, assignment.ReviewUnitKind, assignment.ReviewUnitUUID).Scan(
-		&existingID, &existingArm, &existingSubject, &existingConfig,
-		&existingConfigJSON)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if err == nil && (existingID != assignment.ExperimentID ||
-		existingArm != assignment.Arm || existingSubject != assignment.SubjectHash ||
-		existingConfig != assignment.EffectiveConfigHash ||
-		existingConfigJSON != assignment.EffectiveConfigJSON) {
-		return fmt.Errorf("conflicting experiment assignment for %s/%s",
-			assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
-	}
-	_, err = s.exec(ctx, `
-		INSERT INTO experiment_assignments (
-			review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
-			effective_config_hash, effective_config_json, assigned_at, source_machine_id, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(review_unit_kind, review_unit_uuid, experiment_id) DO NOTHING`,
-		assignment.ReviewUnitKind, assignment.ReviewUnitUUID, assignment.ExperimentID,
-		assignment.Arm, assignment.SubjectHash, assignment.EffectiveConfigHash,
-		assignment.EffectiveConfigJSON, assignment.AssignedAt.Format(time.RFC3339), assignment.SourceMachineID,
-		time.Now().UTC().Format(time.RFC3339))
-	return err
 }

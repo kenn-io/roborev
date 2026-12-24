@@ -237,7 +237,7 @@ CREATE INDEX IF NOT EXISTS idx_commits_sha ON commits(sha);
 
 type DB struct {
 	*sql.DB
-	attempts      jobAttempts
+	Attempts      jobAttempts
 	onUsageStored func(int64)
 
 	machineIDMu sync.Mutex
@@ -274,7 +274,7 @@ func Open(dbPath string) (*DB, error) {
 
 	wrapped := &DB{DB: db}
 
-	if err := wrapped.runSchemaMigrations(context.Background(), schemaMigrations); err != nil {
+	if err := wrapped.RunSchemaMigrations(context.Background(), SchemaMigrations); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}

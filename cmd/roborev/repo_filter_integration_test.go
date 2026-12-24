@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -40,7 +41,7 @@ func TestExplicitRepoFilters(t *testing.T) {
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "review"))
 	t.Chdir(linked)
 	const synced = "github.com/org/synced"
-	_, err = db.GetOrCreateRepoByIdentity(synced, "")
+	_, err = pgsync.GetOrCreateRepoByIdentity(db, synced, "")
 	require.NoError(t, err)
 	gone := t.TempDir()
 	for _, path := range []string{gone, "C:/archives/project"} {

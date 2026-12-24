@@ -303,13 +303,13 @@ func (db *DB) CreateCIPanelRun(githubRepo string, prNumber int, headSHA string,
 		return false, nil, nil, err
 	}
 	defer conn.Close()
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return false, nil, nil, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("CreateCIPanelRun: rollback failed: %v", err)
 			}
 		}
@@ -849,13 +849,13 @@ func (db *DB) SplitPanelMemberJob(
 		return false, nil, err
 	}
 	defer conn.Close()
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return false, nil, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("SplitPanelMemberJob: rollback failed: %v", err)
 			}
 		}

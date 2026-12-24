@@ -44,7 +44,7 @@ const searchFeedSelect = `
 
 // Unary + lets paging seek by review ID without ANALYZE statistics,
 // excluding the status index at no cost to keyed lookups.
-const searchFeedEligibility = `
+const SearchFeedEligibility = `
 	AND +j.status IN ('done', 'applied', 'rebased')
 	AND (COALESCE(rv.output, '') != '' OR COALESCE(rv.structured_output, '') != '')
 	AND (
@@ -60,7 +60,7 @@ const searchFeedEligibility = `
 
 const listSearchDocumentsQuery = searchFeedSelect + `
 	WHERE rv.id > ?
-	` + searchFeedEligibility + `
+	` + SearchFeedEligibility + `
 	ORDER BY rv.id ASC
 	LIMIT ?`
 
@@ -116,7 +116,7 @@ func (db *DB) ListSearchDocuments(ctx context.Context, afterReviewID int64, limi
 // when its review has been deleted or is no longer eligible for search.
 func (db *DB) GetSearchDocumentForJob(ctx context.Context, jobID int64) (*SearchReviewSource, error) {
 	source, job, verdict, err := scanSearchReviewSource(db.QueryRowContext(ctx,
-		searchFeedSelect+` WHERE j.id = ? `+searchFeedEligibility, jobID))
+		searchFeedSelect+` WHERE j.id = ? `+SearchFeedEligibility, jobID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -169,7 +169,7 @@ func (db *DB) GetSearchReviews(ctx context.Context, docKeys []string) (map[strin
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(lookup.values)), ",")
 		rows, err := db.QueryContext(ctx, searchFeedSelect+`
 			WHERE `+lookup.column+` IN (`+placeholders+`)
-			`+searchFeedEligibility, lookup.values...)
+			`+SearchFeedEligibility, lookup.values...)
 		if err != nil {
 			return nil, err
 		}

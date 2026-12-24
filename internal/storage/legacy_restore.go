@@ -29,7 +29,7 @@ func (db *DB) RestoreLegacyReviews() error {
 		return err
 	}
 	for {
-		records, err := db.unresolvedLegacyReviews(after, legacyReviewBatchSize, true)
+		records, err := db.unresolvedLegacyReviews(after, LegacyReviewBatchSize, true)
 		if err != nil {
 			return err
 		}
@@ -71,7 +71,7 @@ func restoreLegacyPage(tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) 
 		if active {
 			continue
 		}
-		raw, refusal := convertLegacyRecord(legacyMarkdown{Markdown: record.Output, JobType: record.JobType, MinSeverity: record.minSeverity, StoredVerdict: record.storedVerdict, SourceLabels: legacySourceLabels(record.Sources)}, record.StructuredOutput)
+		raw, refusal := ConvertLegacyRecord(LegacyMarkdown{Markdown: record.Output, JobType: record.JobType, MinSeverity: record.minSeverity, StoredVerdict: record.storedVerdict, SourceLabels: LegacySourceLabels(record.Sources)}, record.StructuredOutput)
 		if refusal == nil {
 			if err := resolveLegacyReview(tx, record.ID, raw, machineID); err != nil {
 				return restored, unstructured, err
@@ -145,7 +145,7 @@ func migrateReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uuid.UUID
 		if err != nil {
 			return err
 		}
-		doc.SourceLabels = legacySourceLabels(sources)
+		doc.SourceLabels = LegacySourceLabels(sources)
 		if err := doc.RequireSources(len(doc.SourceLabels)); err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidReviewDocument, err)
 		}

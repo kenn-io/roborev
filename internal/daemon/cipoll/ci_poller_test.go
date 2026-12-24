@@ -39,6 +39,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -1427,9 +1428,9 @@ func TestCIPollerFindLocalRepo_SkipsPlaceholders(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 
 	identity := "git@github.com:acme/api.git"
-	_, err := db.GetOrCreateRepoByIdentity(identity, "remote")
+	_, err := pgsync.GetOrCreateRepoByIdentity(db, identity, "remote")
 	require.NoError(t, err)
-	_, err = db.GetOrCreateRepoByIdentity(identity, "explicit")
+	_, err = pgsync.GetOrCreateRepoByIdentity(db, identity, "explicit")
 	require.NoError(t, err)
 
 	cfg := config.DefaultConfig()

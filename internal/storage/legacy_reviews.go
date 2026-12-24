@@ -19,7 +19,7 @@ const LegacyReviewMigrationNotice = "Some reviews could not be converted to JSON
 
 var ErrLegacyReviewMigration = errors.New("review requires legacy JSON migration")
 
-func requiresReviewDocument(jobType string) bool {
+func RequiresReviewDocument(jobType string) bool {
 	switch jobType {
 	case "", JobTypeReview, JobTypeRange, JobTypeDirty, JobTypeSynthesis, JobTypeCompact, JobTypeGoalReview:
 		return true
@@ -28,13 +28,13 @@ func requiresReviewDocument(jobType string) bool {
 	}
 }
 
-const legacyReviewColumns = `id, job_id, agent, output, created_at, closed,
+const LegacyReviewColumns = `id, job_id, agent, output, created_at, closed,
  reviewed_file_count, excluded_file_count, verdict_bool, structured_output,
  uuid, updated_by_machine_id, updated_at, synced_at`
 
-// legacyReviewBatchSize is the requested 100-review work unit for upgrades.
+// LegacyReviewBatchSize is the requested 100-review work unit for upgrades.
 // It bounds retained review bodies and transaction size, not document size.
-const legacyReviewBatchSize = 100
+const LegacyReviewBatchSize = 100
 
 // MigrateLegacyReviews retires prose records without inventing findings. A
 // Markdown review that roborev wrote in a format it can read back exactly is
@@ -87,7 +87,7 @@ func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64
 	rows, err := tx.Query(`SELECT rv.id, rv.job_id, rv.output, rv.structured_output, COALESCE(j.min_severity, ''), j.job_type, rv.verdict_bool
  FROM reviews rv JOIN review_jobs j ON j.id = rv.job_id
  WHERE j.job_type IN ('review','range','dirty','synthesis','compact')
- AND rv.id > ? ORDER BY rv.id LIMIT ?`, after, legacyReviewBatchSize)
+ AND rv.id > ? ORDER BY rv.id LIMIT ?`, after, LegacyReviewBatchSize)
 	if err != nil {
 		return after, scanned, err
 	}
@@ -98,7 +98,7 @@ func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64
 		reason  string
 		// markdown is set when the row has no usable JSON. Conversion waits
 		// until the row cursor is closed because it may query panel members.
-		markdown *legacyMarkdown
+		markdown *LegacyMarkdown
 		jobID    int64
 	}
 	var updates []pending
@@ -128,7 +128,7 @@ func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64
 		if decodeErr != nil {
 			item.reason = "No valid review JSON document; AI conversion required: " + decodeErr.Error()
 			item.jobID = jobID
-			item.markdown = &legacyMarkdown{Markdown: output, JobType: jobType, MinSeverity: threshold}
+			item.markdown = &LegacyMarkdown{Markdown: output, JobType: jobType, MinSeverity: threshold}
 			if oldVerdict.Valid {
 				item.markdown.StoredVerdict = new(oldVerdict.Int64 != 0)
 			}
@@ -157,9 +157,9 @@ func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64
 			if err != nil {
 				return after, scanned, err
 			}
-			item.markdown.SourceLabels = legacySourceLabels(sources)
+			item.markdown.SourceLabels = LegacySourceLabels(sources)
 		}
-		raw, refusal := convertLegacyMarkdown(*item.markdown)
+		raw, refusal := ConvertLegacyMarkdown(*item.markdown)
 		if refusal != nil {
 			item.reason += "; automatic conversion refused (" + refusal.Reason + "): " + refusal.Detail
 			continue
@@ -171,8 +171,8 @@ func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64
 		}
 	}
 	for _, item := range updates {
-		if _, err := tx.Exec(`INSERT INTO legacy_reviews (`+legacyReviewColumns+`, migration_error, resolved_at)
-   SELECT `+legacyReviewColumns+`, ?, CASE WHEN ? = '' THEN datetime('now') ELSE NULL END
+		if _, err := tx.Exec(`INSERT INTO legacy_reviews (`+LegacyReviewColumns+`, migration_error, resolved_at)
+   SELECT `+LegacyReviewColumns+`, ?, CASE WHEN ? = '' THEN datetime('now') ELSE NULL END
    FROM reviews WHERE id = ? ON CONFLICT(uuid) DO NOTHING`, item.reason, item.reason, item.id); err != nil {
 			return after, scanned, err
 		}
@@ -376,7 +376,7 @@ func legacySynthesisSources(q Querier, jobID int64) ([]LegacyReviewSource, error
 		if err := rows.Scan(&agent, &reviewType, &raw, &markdown); err != nil {
 			return nil, err
 		}
-		if source, ok := legacySource(agent, reviewType, jsontext.Value(raw), markdown); ok {
+		if source, ok := LegacySource(agent, reviewType, jsontext.Value(raw), markdown); ok {
 			source.Number = len(sources) + 1
 			sources = append(sources, source)
 		}
@@ -384,7 +384,7 @@ func legacySynthesisSources(q Querier, jobID int64) ([]LegacyReviewSource, error
 	return sources, rows.Err()
 }
 
-func legacySource(agent, reviewType string, raw jsontext.Value, markdown string) (LegacyReviewSource, bool) {
+func LegacySource(agent, reviewType string, raw jsontext.Value, markdown string) (LegacyReviewSource, bool) {
 	doc, err := structuredreview.Decode(raw)
 	if err == nil {
 		if doc.UnableToReview() || (doc.Legacy != nil && ClassifyOutput(doc.Legacy.Markdown) != OutputReviewed) {

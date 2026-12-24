@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -313,7 +314,7 @@ func TestAgentHookListJobsForCommitsShowsReviewCanceledBeforeFirstLook(t *testin
 	rerun := enqueue("aaa")
 	// Sync assigns a higher local ID to this earlier attempt.
 	older := rerun.EnqueuedAt.Add(-time.Hour)
-	require.NoError(t, db.UpsertPulledJob(storage.PulledJob{
+	require.NoError(t, pgsync.UpsertPulledJob(db, pgsync.PulledJob{
 		UUID: uuid.New(), SourceMachineID: uuid.New(), GitRef: "aaa", Branch: "main",
 		Agent: "test", JobType: storage.JobTypeRange, Status: "canceled", EnqueuedAt: older, UpdatedAt: older,
 	}, repo.ID, nil))

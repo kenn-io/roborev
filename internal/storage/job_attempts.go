@@ -12,8 +12,8 @@ import (
 // transitions hold the read lock through persistence and completion effects.
 // Running agents hold no lock, so a newer pull can cancel them immediately.
 type jobAttempts struct {
-	mu     attemptLock
-	active map[int64]*activeJobAttempt
+	Mu     attemptLock
+	Active map[int64]*activeJobAttempt
 }
 
 // attemptLock is a reader/writer lock whose writers can stop waiting when
@@ -103,7 +103,7 @@ func (l *attemptLock) Unlock() {
 }
 
 type activeJobAttempt struct {
-	cancel context.CancelFunc
+	Cancel context.CancelFunc
 	done   chan struct{}
 }
 
@@ -113,11 +113,11 @@ type activeJobAttempt struct {
 // A retry may already be claimed; it waits for that cleanup before starting.
 func (db *DB) StartJobAttempt(ctx context.Context, job *ReviewJob, workerID string, cancel context.CancelFunc) (func(), error) {
 	for {
-		if err := db.attempts.mu.LockContext(ctx); err != nil {
+		if err := db.Attempts.Mu.LockContext(ctx); err != nil {
 			return nil, err
 		}
-		if previous := db.attempts.active[job.ID]; previous != nil {
-			db.attempts.mu.Unlock()
+		if previous := db.Attempts.Active[job.ID]; previous != nil {
+			db.Attempts.Mu.Unlock()
 			select {
 			case <-previous.done:
 				continue
@@ -127,7 +127,7 @@ func (db *DB) StartJobAttempt(ctx context.Context, job *ReviewJob, workerID stri
 		}
 		status, err := db.jobAttemptStatus(job, workerID)
 		if err != nil || status == "" {
-			db.attempts.mu.Unlock()
+			db.Attempts.Mu.Unlock()
 			if err != nil {
 				return nil, err
 			}
@@ -136,16 +136,16 @@ func (db *DB) StartJobAttempt(ctx context.Context, job *ReviewJob, workerID stri
 		if status == JobStatusCanceled {
 			cancel()
 		}
-		attempt := &activeJobAttempt{cancel: cancel, done: make(chan struct{})}
-		if db.attempts.active == nil {
-			db.attempts.active = make(map[int64]*activeJobAttempt)
+		attempt := &activeJobAttempt{Cancel: cancel, done: make(chan struct{})}
+		if db.Attempts.Active == nil {
+			db.Attempts.Active = make(map[int64]*activeJobAttempt)
 		}
-		db.attempts.active[job.ID] = attempt
-		db.attempts.mu.Unlock()
+		db.Attempts.Active[job.ID] = attempt
+		db.Attempts.Mu.Unlock()
 		return func() {
-			db.attempts.mu.Lock()
-			defer db.attempts.mu.Unlock()
-			delete(db.attempts.active, job.ID)
+			db.Attempts.Mu.Lock()
+			defer db.Attempts.Mu.Unlock()
+			delete(db.Attempts.Active, job.ID)
 			close(attempt.done)
 		}, nil
 	}
@@ -175,8 +175,8 @@ func (db *DB) jobAttemptStatus(job *ReviewJob, workerID string) (JobStatus, erro
 // Sync cannot replace that attempt until transition and its side effects return.
 // The callback must not pull jobs, rerun jobs, or call RunJobAttempt recursively.
 func (db *DB) RunJobAttempt(job *ReviewJob, workerID string, transition func()) (bool, error) {
-	db.attempts.mu.RLock()
-	defer db.attempts.mu.RUnlock()
+	db.Attempts.Mu.RLock()
+	defer db.Attempts.Mu.RUnlock()
 	status, err := db.jobAttemptStatus(job, workerID)
 	if err != nil || status == "" {
 		return false, err

@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/testutil/setupclaim"
@@ -186,7 +187,7 @@ func TestSetupFinishedTelemetryClaimAndDelivery(t *testing.T) {
 			if tc.wantClaim != "" {
 				waitSetupFinished(t, tc.client)
 			}
-			state, err := db.GetSyncState(storage.SyncStateSetupFinished)
+			state, err := db.GetSyncState(pgsync.SyncStateSetupFinished)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantClaim, state)
 			if tc.client != nil {
@@ -263,7 +264,7 @@ func TestSetupFinishedTelemetryBusyWriterRetries(t *testing.T) {
 	// Wall-clock wait: the SQLite marker write must report actual contention.
 	require.Eventually(t, func() bool { return len(connector.busy) == 1 }, time.Second, time.Millisecond)
 	assert.Empty(t, client.recordedEvents())
-	marker, err := db.GetSyncState(storage.SyncStateSetupFinished)
+	marker, err := db.GetSyncState(pgsync.SyncStateSetupFinished)
 	require.NoError(t, err)
 	assert.Empty(t, marker)
 	require.NoError(t, writer.Rollback())

@@ -2,8 +2,6 @@ package storage
 
 import (
 	"testing"
-	"time"
-	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -94,34 +92,6 @@ func TestAnalysisMetadata(t *testing.T) {
 		_, statsErr := db.CountJobStats("", "", WithAnalysisFile("pkg/a.go"))
 		require.NoError(t, statsErr, value)
 	}
-}
-
-func TestAnalysisMetadataLocalOnlySyncBoundary(t *testing.T) {
-	t.Parallel()
-	db, repo := setupDBAndRepo(t, "analysis-metadata-sync")
-
-	pulledUUID := uuid.New()
-	pulledMachine := uuid.New()
-	now := time.Now().UTC()
-	require.NoError(t, db.UpsertPulledJob(PulledJob{
-		UUID:            pulledUUID,
-		GitRef:          "remote-refactor",
-		Agent:           "test",
-		Reasoning:       "thorough",
-		JobType:         JobTypeTask,
-		Status:          string(JobStatusDone),
-		EnqueuedAt:      now,
-		UpdatedAt:       now,
-		SourceMachineID: pulledMachine,
-	}, repo.ID, nil))
-
-	var id int64
-	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT id FROM review_jobs WHERE uuid = ?", pulledUUID).Scan(&id))
-	pulled, err := db.GetJobByID(id)
-	require.NoError(t, err)
-	assert.Empty(t, pulled.AnalysisType)
-	assert.Nil(t, pulled.AnalysisFiles)
-	assert.Empty(t, pulled.AnalysisCommitSHA)
 }
 
 func TestAnalysisMetadataSurvivesClaimAndRetry(t *testing.T) {

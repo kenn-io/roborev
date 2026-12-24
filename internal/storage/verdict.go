@@ -80,7 +80,7 @@ func (r Review) Verdict() Verdict {
 // non-empty review output exists; callers that skip hydrating the output for
 // rows with a stored verdict pass the existence flag from SQL instead.
 func applyJobVerdict(job *ReviewJob, verdictBool sql.NullInt64, output string, hasReview bool) {
-	if !hasReview || job.Error != "" || job.IsTaskJob() || job.IsFixJob() || (requiresReviewDocument(job.JobType) && !verdictBool.Valid) {
+	if !hasReview || job.Error != "" || job.IsTaskJob() || job.IsFixJob() || (RequiresReviewDocument(job.JobType) && !verdictBool.Valid) {
 		return
 	}
 	verdict := verdictFromBoolOrParse(verdictBool, output)
@@ -158,16 +158,16 @@ func ClassifyOutput(output string) OutputKind {
 	return OutputReviewed
 }
 
-// isFreeFormJobType reports whether a job's output is free-form prose that
+// IsFreeFormJobType reports whether a job's output is free-form prose that
 // never carries a verdict (task, insights, and fix jobs).
-func isFreeFormJobType(jobType string) bool {
+func IsFreeFormJobType(jobType string) bool {
 	return jobType == JobTypeFix || jobType == JobTypeTask || jobType == JobTypeInsights
 }
 
-// verdictBoolFromOutput returns the verdict_bool column value for review
+// VerdictBoolFromOutput returns the verdict_bool column value for review
 // output: 1 or 0 for a parsed verdict, nil (SQL NULL) when the output carries
 // no verdict.
-func verdictBoolFromOutput(output string) any {
+func VerdictBoolFromOutput(output string) any {
 	verdict := ParseVerdict(output)
 	if verdict == VerdictUnknown {
 		return nil
@@ -527,7 +527,7 @@ func (db *DB) BackfillVerdictBool() (int, error) {
  WHERE r.verdict_bool IS NOT NULL AND j.job_type IN ('task', 'insights') ORDER BY r.id LIMIT ?)`,
 	} {
 		for {
-			result, err := db.Exec(query, legacyReviewBatchSize)
+			result, err := db.Exec(query, LegacyReviewBatchSize)
 			if err != nil {
 				return int(clearedCount), err
 			}
@@ -566,7 +566,7 @@ func (db *DB) backfillVerdictBatch(after int64) (int64, int, int, error) {
 		WHERE rv.structured_output IS NOT NULL AND ((rv.verdict_bool IS NULL AND json_extract(rv.structured_output, '$.verdict') IS NOT 'unable_to_review') OR (rv.verdict_bool IS NOT NULL AND j.job_type != 'synthesis' AND json_extract(rv.structured_output, '$.verdict') = 'unable_to_review'))
 		  AND j.job_type NOT IN (?, ?)
  AND rv.id > ? ORDER BY rv.id LIMIT ?
-	`, JobTypeTask, JobTypeInsights, after, legacyReviewBatchSize)
+	`, JobTypeTask, JobTypeInsights, after, LegacyReviewBatchSize)
 	if err != nil {
 		return after, scanned, 0, err
 	}
