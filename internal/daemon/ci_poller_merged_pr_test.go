@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,10 +59,11 @@ func TestMergedPanelDelivery(t *testing.T) {
 
 func TestMergedPanelRetry(t *testing.T) {
 	for _, tc := range []struct {
-		name                                                  string
-		enabled, merged, advanced, missing, listed, wantRetry bool
+		name                                                              string
+		enabled, merged, advanced, missing, listed, retargeted, wantRetry bool
 	}{
 		{name: "merged", enabled: true, merged: true, wantRetry: true},
+		{name: "retargeted open PR", enabled: true, listed: true, retargeted: true, wantRetry: true},
 		{name: "merged after listing", enabled: true, listed: true, wantRetry: true},
 		{name: "default", merged: true},
 		{name: "closed", enabled: true},
@@ -81,9 +84,15 @@ func TestMergedPanelRetry(t *testing.T) {
 			git := testutil.InitTestGitRepo(t, h.RepoPath)
 			base := git.HeadSHA()
 			git.CheckoutNewBranch("feature")
+			wantBase := base
+			if tc.retargeted {
+				wantBase = git.CommitFile("shared", "shared", "shared commit")
+			}
 			head := git.CommitFile("main.go", "package main\n", "feature")
-			git.CheckoutNewBranch("target", base)
-			git.RunGit("merge", "--no-ff", "feature", "-m", "merge feature")
+			git.CheckoutNewBranch("target", wantBase)
+			if !tc.retargeted {
+				git.RunGit("merge", "--no-ff", "feature", "-m", "merge feature")
+			}
 			git.RunGit("update-ref", "refs/remotes/origin/target", "HEAD")
 			h.Poller.mergeBaseFn = nil
 			h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
@@ -122,7 +131,7 @@ func TestMergedPanelRetry(t *testing.T) {
 			require.NotNil(t, attempt)
 			assert.Equal(t, 2, attempt.Attempt)
 			members := h.panelMembers(t, repo, 7, head)
-			assert.Equal(t, base+".."+head, members[0].GitRef)
+			assert.Equal(t, wantBase+".."+head, members[0].GitRef)
 		})
 	}
 }
@@ -147,4 +156,11 @@ func TestMergedPanelCleanup(t *testing.T) {
 	assert.Nil(t, attempt)
 	assert.Equal(t, storage.JobStatusCanceled, h.jobStatus(t, old[0].ID))
 	assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, current[0].ID))
+
+	var output bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(original) })
+	require.NoError(t, h.Poller.cleanupClosedPRPanels(t.Context(), repo, nil))
+	assert.NotContains(t, output.String(), "canceled panel run for closed PR")
 }

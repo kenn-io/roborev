@@ -830,6 +830,22 @@ func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *c
 	return nil
 }
 
+func (p *CIPoller) panelMergeBase(repoPath string, pr ghPR, saved string) (string, error) {
+	if pr.Merged && saved != "" {
+		return saved, nil
+	}
+	baseRef := "origin/" + pr.BaseRefName
+	base, err := p.callMergeBase(repoPath, baseRef, pr.HeadRefOid)
+	if err != nil {
+		return "", fmt.Errorf("merge-base %s %s: %w", baseRef, pr.HeadRefOid, err)
+	}
+	// The PR may have merged between listing and fetching.
+	if base == pr.HeadRefOid && saved != "" {
+		return saved, nil
+	}
+	return base, nil
+}
+
 // enqueuePanelRun runs the post-gate panel enqueue for a PR HEAD: find/clone the
 // repo, fetch, compute the frozen merge-base range, supersede older runs,
 // resolve members + synthesis, build the panel opts, create the run, and set the
@@ -838,7 +854,7 @@ func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *c
 // deferred attempt), so the two paths build identical runs. The attempt row is
 // reserved atomically inside CreateCIPanelRun; the sweep's already-claimed
 // (pending) attempt is left intact by that idempotent reserve.
-func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, cfg *config.Config, mergeBase string) (bool, error) {
+func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, cfg *config.Config, savedBase string) (bool, error) {
 	// Find local repo matching this GitHub repo (auto-clones if needed).
 	repo, err := p.findOrCloneRepo(ctx, ghRepo)
 	if err != nil {
@@ -853,12 +869,9 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 		return false, &ciPRHeadError{prNumber: pr.Number, headSHA: pr.HeadRefOid, err: err}
 	}
 
-	if mergeBase == "" {
-		baseRef := "origin/" + pr.BaseRefName
-		mergeBase, err = p.callMergeBase(repo.RootPath, baseRef, pr.HeadRefOid)
-		if err != nil {
-			return false, fmt.Errorf("merge-base %s %s: %w", baseRef, pr.HeadRefOid, err)
-		}
+	mergeBase, err := p.panelMergeBase(repo.RootPath, pr, savedBase)
+	if err != nil {
+		return false, err
 	}
 	gitRef := mergeBase + ".." + pr.HeadRefOid // frozen range for the whole run
 
@@ -3759,9 +3772,9 @@ func (p *CIPoller) cleanupClosedPR(ctx context.Context, ghRepo string, prNumber 
 		p.broadcastCanceledJobs(canceled)
 		if err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("cancel run %s: %w", row.PanelRunUUID, err))
-			continue
+		} else if len(canceled) > 0 {
+			log.Printf("CI poller: canceled panel run for closed PR %s#%d", ghRepo, prNumber)
 		}
-		log.Printf("CI poller: canceled panel run for closed PR %s#%d", ghRepo, prNumber)
 	}
 	if kept || len(cleanupErrors) > 0 {
 		return errors.Join(cleanupErrors...)
