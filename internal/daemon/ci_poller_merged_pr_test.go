@@ -53,6 +53,24 @@ func TestMergedPanelDelivery(t *testing.T) {
 	}
 }
 
+func TestMergedPanelSupersededCleanup(t *testing.T) {
+	const repo = "acme/api"
+	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	h.Cfg.CI.CompleteMergedReviews = true
+	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
+		return panelPostTarget{Merged: true, HeadSHA: "new"}, nil
+	}
+	specs := []jobSpec{{Agent: "test", ReviewType: "review"}}
+	old, synth, members := h.seedBlockedPanelRun(t, repo, 1, "old", "base..old", specs)
+	require.NoError(t, h.DB.MarkPanelRetired(old.ID, storage.PanelRetireReasonSuperseded))
+	_, _, current := h.seedBlockedPanelRun(t, repo, 1, "new", "base..new", specs)
+
+	require.NoError(t, h.Poller.cleanupClosedPRPanels(t.Context(), repo, nil))
+	assert.Equal(t, storage.JobStatusCanceled, h.jobStatus(t, synth.ID))
+	assert.Equal(t, storage.JobStatusCanceled, h.jobStatus(t, members[0].ID))
+	assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, current[0].ID))
+}
+
 func TestMergedPanelRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                     string

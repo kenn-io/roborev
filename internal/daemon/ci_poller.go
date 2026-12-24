@@ -3654,18 +3654,29 @@ func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 		if target.Open {
 			continue
 		}
-		if p.keepPanelTarget(target) && unfinished {
-			continue
-		}
-		if err := p.cancelClosedPRPanelRuns(ctx, ghRepo, prNumber); err != nil {
-			cleanupErrors = append(cleanupErrors, fmt.Errorf("cancel closed PR #%d panels: %w", prNumber, err))
-			continue
-		}
-		if err := p.deleteClosedPRAttempts(ghRepo, prNumber); err != nil {
+		if err := p.cleanupClosedPR(ctx, ghRepo, prNumber, p.keepPanelTarget(target) && unfinished); err != nil {
 			cleanupErrors = append(cleanupErrors, err)
 		}
 	}
 	return errors.Join(cleanupErrors...)
+}
+
+func (p *CIPoller) cleanupClosedPR(ctx context.Context, ghRepo string, prNumber int, keepReviews bool) error {
+	list := p.db.GetUnpostedPanelsForPR
+	if keepReviews {
+		list = p.db.GetSupersededPanelsForPR
+	}
+	rows, err := list(ghRepo, prNumber)
+	if err != nil {
+		return fmt.Errorf("list unposted panels for PR #%d: %w", prNumber, err)
+	}
+	if err := p.cancelClosedPRPanelRuns(ctx, rows); err != nil {
+		return fmt.Errorf("cancel closed PR #%d panels: %w", prNumber, err)
+	}
+	if keepReviews {
+		return nil
+	}
+	return p.deleteClosedPRAttempts(ghRepo, prNumber)
 }
 
 // closedPRCleanupCandidates maps each PR needing cleanup to whether it
@@ -3719,14 +3730,8 @@ func (p *CIPoller) deleteClosedPRAttempts(ghRepo string, prNumber int) error {
 	return nil
 }
 
-// cancelClosedPRPanelRuns cancels (parent-first) and retires every unposted
-// panel run for a confirmed-closed PR, including retired runs awaiting cleanup.
-// Keep delivery mappings so an explicit rerun can still target the same PR.
-func (p *CIPoller) cancelClosedPRPanelRuns(ctx context.Context, ghRepo string, prNumber int) error {
-	rows, err := p.db.GetUnpostedPanelsForPR(ghRepo, prNumber)
-	if err != nil {
-		return fmt.Errorf("list unposted panels: %w", err)
-	}
+// cancelClosedPRPanelRuns keeps delivery mappings for explicit reruns.
+func (p *CIPoller) cancelClosedPRPanelRuns(ctx context.Context, rows []storage.CIPanel) error {
 	var cleanupErrors []error
 	for i := range rows {
 		row := &rows[i]
@@ -3748,7 +3753,7 @@ func (p *CIPoller) cancelClosedPRPanelRuns(ctx context.Context, ghRepo string, p
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("cancel run %s: %w", row.PanelRunUUID, err))
 			continue
 		}
-		log.Printf("CI poller: canceled panel run for closed PR %s#%d", ghRepo, prNumber)
+		log.Printf("CI poller: canceled panel run for closed PR %s#%d", row.GithubRepo, row.PRNumber)
 	}
 	return errors.Join(cleanupErrors...)
 }

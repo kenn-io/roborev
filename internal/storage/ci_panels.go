@@ -690,8 +690,16 @@ const getUnpostedPanelsForPRQuery = `SELECT ` + ciPanelColumns + `
 // GetUnpostedPanelsForPR includes retired runs so cleanup can retry failed
 // cancellations after retirement.
 func (db *DB) GetUnpostedPanelsForPR(githubRepo string, prNumber int) ([]CIPanel, error) {
-	rows, err := db.Query(getUnpostedPanelsForPRQuery,
-		githubRepo, prNumber)
+	return db.queryPRPanels(getUnpostedPanelsForPRQuery, githubRepo, prNumber)
+}
+
+// GetSupersededPanelsForPR excludes deferred retries even when the PR head advanced.
+func (db *DB) GetSupersededPanelsForPR(githubRepo string, prNumber int) ([]CIPanel, error) {
+	return db.queryPRPanels(getUnpostedPanelsForPRQuery+" AND retire_reason = ?", githubRepo, prNumber, PanelRetireReasonSuperseded)
+}
+
+func (db *DB) queryPRPanels(query string, args ...any) ([]CIPanel, error) {
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
