@@ -21,8 +21,10 @@ func TestInstallGoDirectory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := bashPath(t, t.TempDir())
 			gopath := home + "/first:" + home + "/second"
+			binary := "roborev"
 			if tc.system == "MINGW64_NT" {
 				gopath = `C:\first;D:\second`
+				binary += ".exe"
 			}
 			gobin := tc.gobin
 			if gobin != "" {
@@ -41,7 +43,8 @@ go() {
     case "$*" in
         install\ *)
             local dir=` + shellQuote(want) + `
-            mkdir -p "$dir" && touch "$dir/roborev" && chmod +x "$dir/roborev" ;;
+            local program="$dir/` + binary + `"
+            mkdir -p "$dir" && touch "$program" && chmod +x "$program" ;;
         "env GOBIN") echo ` + shellQuote(gobin) + ` ;;
         "env GOPATH") echo ` + shellQuote(gopath) + ` ;;
         *) return 1 ;;
@@ -57,11 +60,11 @@ go() {
 			}
 			require.NoError(t, err, string(out))
 
-			cmd = exec.CommandContext(t.Context(), "bash", "-c", `PATH=/usr/bin:/bin; source "$HOME/.bashrc" && command -v roborev`)
+			cmd = exec.CommandContext(t.Context(), "bash", "-c", `PATH=/usr/bin:/bin; source "$HOME/.bashrc" && command -v `+binary)
 			cmd.Env = append(cmd.Environ(), "HOME="+home)
 			out, err = cmd.CombinedOutput()
 			require.NoError(t, err, string(out))
-			require.Equal(t, want+"/roborev", strings.TrimSpace(string(out)))
+			require.Equal(t, want+"/"+binary, strings.TrimSpace(string(out)))
 		})
 	}
 }

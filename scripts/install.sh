@@ -123,7 +123,7 @@ install_release() {
     fi
     [ -f "$program" ] || return 1
     chmod +x "$program" || return 1
-    if ! mkdir -p "$install_dir" 2>/dev/null && ! sudo mkdir -p "$install_dir"; then
+    if ! mkdir -p "$install_dir" 2>/dev/null; then
         echo "Cannot create $install_dir" >&2
         return 1
     fi
@@ -234,14 +234,14 @@ Install Go from https://go.dev/dl/ and try again.
 INSTALL_FAILURE
         exit 1
     fi
+    dest="$install_dir/$binary"
+    [ -f "$dest" ] && [ -x "$dest" ] || fail "Missing or not executable: $dest"
     printf 'Installed roborev in %s\n' "$install_dir"
     configure_path
-    cat <<'INSTALL_NEXT'
-Next steps:
-  cd your-repo
-  roborev init
-  roborev agent setup
-INSTALL_NEXT
+    printf '%s\n' 'Next steps:'
+    printf '%s\n' '  cd your-repo'
+    printf '%s\n' '  roborev init'
+    printf '%s\n' '  roborev agent setup'
 }
 
 main "$@"
