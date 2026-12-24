@@ -1249,7 +1249,7 @@ func runFixList(
 			cmd.Printf("  Branch:   %s\n", job.Branch)
 		}
 		if job.CommitSubject != "" {
-			cmd.Printf("  Subject:  %s\n", truncateString(job.CommitSubject, 60))
+			cmd.Printf("  Subject:  %s\n", truncateString(sanitizeSearchSingleLine(job.CommitSubject), 60))
 		}
 		cmd.Printf("  Agent:    %s\n", job.Agent)
 		if job.Model != "" {
@@ -1269,7 +1269,7 @@ func runFixList(
 		}
 		summary := firstLine(output)
 		if summary != "" {
-			cmd.Printf("  Summary:  %s\n", summary)
+			cmd.Printf("  Summary:  %s\n", sanitizeSearchSingleLine(summary))
 		}
 		cmd.Println()
 	}
@@ -1314,6 +1314,7 @@ func truncateString(s string, maxLen int) string {
 
 // firstLine returns the first non-empty line of s, truncated to 80 chars.
 func firstLine(s string) string {
+	s = streamfmt.SanitizeBlock(s)
 	for line := range strings.SplitSeq(s, "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" && !strings.HasPrefix(line, "#") {

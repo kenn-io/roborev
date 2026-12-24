@@ -1297,19 +1297,9 @@ func commandLineForJob(job *storage.ReviewJob) string {
 	return stripControlChars(cmd)
 }
 
-// stripControlChars removes all control characters including C0 (\x00-\x1f),
-// DEL (\x7f), and C1 (\x80-\x9f) from a string to prevent terminal escape
-// injection and line/tab spoofing in single-line display contexts.
+// stripControlChars keeps table cells on one line without tabs.
 func stripControlChars(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return streamfmt.SanitizeCell(s)
 }
 
 // migrateColumnConfig resets stale column_order and hidden_columns
