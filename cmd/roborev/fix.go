@@ -883,10 +883,16 @@ func dropMissingHereAndReport(
 	before := countDefaultBranchReviews(jobs)
 	kept, err := dropOtherCloneJobsMissingHere(ctx, roots, jobs)
 	skipped := before - countDefaultBranchReviews(kept)
-	if err == nil && skipped > 0 && len(seen) == 0 {
-		fmt.Fprintf(out, "Skipped %d default-branch review(s) of commits not on your local branch; pull to include them.\n", skipped)
+	if err == nil && len(seen) == 0 {
+		reportSkippedDefaultBranchReviews(out, skipped)
 	}
 	return kept, err
+}
+
+func reportSkippedDefaultBranchReviews(out io.Writer, skipped int) {
+	if skipped > 0 {
+		fmt.Fprintf(out, "Skipped %d default-branch review(s) of commits not on your local branch; pull to include them.\n", skipped)
+	}
 }
 
 func countDefaultBranchReviews(jobs []storage.ReviewJob) int {
@@ -906,7 +912,7 @@ func countDefaultBranchReviews(jobs []storage.ReviewJob) int {
 func dropOtherCloneJobsMissingHere(
 	ctx context.Context, roots currentRepoRoots, jobs []storage.ReviewJob,
 ) ([]storage.ReviewJob, error) {
-	here, branches := filepath.ToSlash(filepath.Clean(roots.mainRepoRoot)), newBranchAncestry(jobs)
+	here := filepath.ToSlash(filepath.Clean(roots.mainRepoRoot))
 	var status *generated.DaemonStatus
 	var checkErr error
 	jobs = slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
@@ -929,7 +935,7 @@ func dropOtherCloneJobsMissingHere(
 				return false
 			}
 		}
-		applies, err := otherCloneJobApplies(ctx, roots.worktreeRoot, job, branches)
+		applies, err := otherCloneJobApplies(ctx, roots.worktreeRoot, job)
 		checkErr = err
 		return !applies
 	})
@@ -941,13 +947,14 @@ func dropOtherCloneJobsMissingHere(
 // committed review that names a branch must be on that local branch; fetching
 // its commit is not enough.
 func otherCloneJobApplies(
-	ctx context.Context, worktreeRoot string, job storage.ReviewJob, branches *branchAncestry,
+	ctx context.Context, worktreeRoot string, job storage.ReviewJob,
 ) (bool, error) {
 	if job.JobType == storage.JobTypeCompact {
 		return false, nil
 	}
 	if job.Branch != "" {
-		return branches.contains(ctx, worktreeRoot, job)
+		target, err := refineBranchTarget(ctx, worktreeRoot, job)
+		return target != "", err
 	}
 	ref, ok := refinePlanReviewEndpoint(job.GitRef)
 	if !ok {
@@ -955,60 +962,6 @@ func otherCloneJobApplies(
 	}
 	_, err := git.ResolveCommitCtx(ctx, worktreeRoot, ref)
 	return err == nil, nil
-}
-
-// branchAncestry answers refineBranchTarget's question for many reviews,
-// reading each local branch once and resolving its review endpoints together.
-type branchAncestry struct {
-	endpoints map[string][]string
-	matchers  map[string]*git.BranchLineageMatcher
-}
-
-func newBranchAncestry(jobs []storage.ReviewJob) *branchAncestry {
-	a := &branchAncestry{
-		endpoints: make(map[string][]string),
-		matchers:  make(map[string]*git.BranchLineageMatcher),
-	}
-	for _, job := range jobs {
-		if endpoint, ok := refinePlanReviewEndpoint(job.GitRef); ok {
-			a.endpoints[job.Branch] = append(a.endpoints[job.Branch], endpoint)
-		}
-	}
-	return a
-}
-
-// contains reports whether the job's local branch holds its reviewed commit.
-func (a *branchAncestry) contains(ctx context.Context, repoPath string, job storage.ReviewJob) (bool, error) {
-	endpoint, ok := refinePlanReviewEndpoint(job.GitRef)
-	if !ok {
-		return false, nil
-	}
-	matcher, loaded := a.matchers[job.Branch]
-	if !loaded {
-		var err error
-		matcher, err = branchTipMatcher(ctx, repoPath, job.Branch, a.endpoints[job.Branch])
-		if err != nil {
-			return false, err
-		}
-		a.matchers[job.Branch] = matcher
-	}
-	return matcher.Matches(endpoint), nil
-}
-
-// branchTipMatcher matches refs against a local branch's history. It returns a
-// nil matcher, which matches nothing, when this clone has no such branch.
-func branchTipMatcher(
-	ctx context.Context, repoPath, branch string, endpoints []string,
-) (*git.BranchLineageMatcher, error) {
-	tip, err := gitrepo.Resolve(ctx, repoPath, "refs/heads/"+branch)
-	if err != nil {
-		return nil, nil
-	}
-	matcher, err := git.NewHeadAncestryMatcherCtx(ctx, repoPath, tip)
-	if err != nil {
-		return nil, err
-	}
-	return matcher, matcher.ResolveRefs(ctx, endpoints)
 }
 
 // filterReachableJobs returns only those jobs relevant to the current worktree

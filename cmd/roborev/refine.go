@@ -1230,11 +1230,12 @@ func queryRefineFailures(ctx context.Context, root, branch string) ([]storage.Re
 
 // A branch recorded by a review may be absent or point to unrelated work
 // here. Preview and branch discovery must agree before attempting checkout.
-func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
+func queryRefineBranchFailures(ctx context.Context, root, branch string, stderr io.Writer) ([]storage.ReviewJob, error) {
 	jobs, err := queryRefineFailures(ctx, root, branch)
 	if err != nil {
 		return nil, err
 	}
+	skipped := 0
 	eligible := jobs[:0]
 	for _, job := range jobs {
 		if job.Branch != "" && !job.IsDirtyJob() {
@@ -1243,11 +1244,15 @@ func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]stor
 				return nil, err
 			}
 			if target == "" {
+				if job.Source == storage.JobSourceCIBranch {
+					skipped++
+				}
 				continue
 			}
 		}
 		eligible = append(eligible, job)
 	}
+	reportSkippedDefaultBranchReviews(stderr, skipped)
 	return eligible, nil
 }
 
@@ -1276,7 +1281,7 @@ func runRefineList(
 	} else if branch == "" {
 		branch = gitrepo.CurrentBranch(ctx, worktreeRoot)
 	}
-	failed, err := queryRefineBranchFailures(ctx, worktreeRoot, branch)
+	failed, err := queryRefineBranchFailures(ctx, worktreeRoot, branch, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -1335,7 +1340,7 @@ func runRefineList(
 		cmd.Println()
 	}
 
-	cmd.Println("To refine: roborev refine (on the default branch, add --since <commit>)")
+	cmd.Println("To refine: roborev refine")
 	return nil
 }
 
@@ -1386,7 +1391,7 @@ func runRefineAllBranches(
 	}
 
 	// Query all open jobs (no branch filter)
-	jobs, err := queryRefineBranchFailures(ctx, repoPath, "")
+	jobs, err := queryRefineBranchFailures(ctx, repoPath, "", cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}

@@ -4487,11 +4487,11 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 
 func TestOtherCloneJobAppliesRequiresEndpoint(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"file": "text"})
-	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: "HEAD...HEAD"}, newBranchAncestry(nil))
+	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: "HEAD...HEAD"})
 	require.NoError(t, err)
 	assert.True(t, applies)
 	for _, ref := range []string{"", "dirty", "task"} {
-		applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: ref}, newBranchAncestry(nil))
+		applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: ref})
 		require.NoError(t, err)
 		assert.False(t, applies, ref)
 	}
@@ -4500,11 +4500,11 @@ func TestOtherCloneJobAppliesRequiresEndpoint(t *testing.T) {
 func TestOtherCloneJobAppliesSkipsCompact(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"file": "text"})
 	job := storage.ReviewJob{GitRef: repo.HeadSHA(), JobType: storage.JobTypeReview}
-	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, job, newBranchAncestry(nil))
+	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, job)
 	require.NoError(t, err)
 	assert.True(t, applies)
 	job.JobType = storage.JobTypeCompact
-	applies, err = otherCloneJobApplies(t.Context(), repo.Dir, job, newBranchAncestry(nil))
+	applies, err = otherCloneJobApplies(t.Context(), repo.Dir, job)
 	require.NoError(t, err)
 	assert.False(t, applies)
 }
@@ -4780,10 +4780,13 @@ func TestDefaultBranchReviewLists(t *testing.T) {
 	assert.Contains(t, strings.ToLower(out), "pull")
 	assert.NotContains(t, out, "Missing bounds check")
 
+	var stderr bytes.Buffer
 	out, err = runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		cmd.SetErr(&stderr)
 		return runRefineList(cmd, refineOptions{})
 	})
 	require.NoError(t, err)
 	assert.Contains(t, out, base[:7]+".."+head[:7])
+	assert.Contains(t, stderr.String(), "Skipped 1 default-branch review")
 	assert.NotContains(t, out, "Missing bounds check")
 }
