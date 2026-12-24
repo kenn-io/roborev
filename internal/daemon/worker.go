@@ -2521,7 +2521,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 		(classification.SignIn || agent.IsSignInError(errorMsg)) {
 		if separateCodexProvider(agentName, job.Provider, cfg) {
 			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName,
-				fmt.Sprintf("Codex provider %q authentication failed; check the daemon credential\n\nDetails: %s", strings.TrimSpace(job.Provider), errorMsg))
+				fmt.Sprintf("Codex provider %q authentication failed; check the daemon's Codex login or the provider's API key\n\nDetails: %s", strings.TrimSpace(job.Provider), errorMsg))
 			return
 		}
 		// Retrying cannot help until the person signs in.

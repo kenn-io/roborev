@@ -3482,7 +3482,7 @@ func TestOpenRouterAuthenticationFailureDoesNotMarkOpenAISignedOut(t *testing.T)
 	)
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.NotContains(t, updated.Error, "sk-or-secret")
-	assert.Contains(t, updated.Error, `provider "openrouter" authentication failed`)
+	assert.Contains(t, updated.Error, `provider "openrouter" authentication failed; check the daemon's Codex login or the provider's API key`)
 	assert.Contains(t, updated.Error, "401 Unauthorized: Missing bearer or basic authentication")
 	assert.False(t, agent.SignInNeeded("codex"))
 }
