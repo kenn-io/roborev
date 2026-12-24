@@ -186,3 +186,48 @@ func TestMergedPanelRetryEnqueueFailureExpires(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenPRRangeAfterBaseAdvances(t *testing.T) {
+	const repo = "acme/api"
+	h := newProcessPRHarness(t, "https://github.com/acme/api.git")
+	h.Cfg.CI.CompleteMergedReviews = true
+	h.CaptureCommitStatuses()
+	h.Poller.mergeBaseFn = nil
+	git := testutil.InitTestGitRepo(t, h.RepoPath)
+	base := git.HeadSHA()
+	git.CheckoutNewBranch("parent")
+	parent := git.CommitFile("parent", "parent", "parent")
+	git.CheckoutNewBranch("child")
+	head := git.CommitFile("child", "child", "child")
+	git.CheckoutNewBranch("target", base)
+	git.RunGit("merge", "--no-ff", "parent", "-m", "merge parent")
+	git.RunGit("update-ref", "refs/remotes/origin/target", "HEAD")
+	pr := ghPR{Number: 7, HeadRefOid: head, BaseRefName: "target", BaseRefOid: base}
+	require.NoError(t, h.Poller.processPR(t.Context(), repo, pr, h.Cfg))
+	assert.Equal(t, parent+".."+head, h.panelMembers(t, repo, 7, head)[0].GitRef)
+}
+
+func TestMergedRetryCodeownersFailureExpires(t *testing.T) {
+	const repo = "acme/api"
+	h := newProcessPRHarness(t, "https://github.com/acme/api.git")
+	h.Cfg.CI.CompleteMergedReviews = true
+	h.Cfg.CI.AllowedAuthors = []string{"bob"}
+	h.Cfg.CI.AllowCodeowners = true
+	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
+		return panelPostTarget{Merged: true, AuthorLogin: "alice", HeadSHA: "head", BaseSHA: "base", BaseRefName: "main"}, nil
+	}
+	h.Poller.codeownersFn = func(context.Context, string, string) (map[string]struct{}, error) {
+		return nil, errors.New("403 Forbidden")
+	}
+	statuses := h.CaptureCommitStatuses()
+	now := time.Now()
+	_, err := h.DB.ReserveReviewAttempt(repo, 7, "head", now.Add(-73*time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, h.DB.DeferReviewAttempt(repo, 7, "head", "transient", "unavailable", nil, now.Add(-time.Minute), false))
+	require.NoError(t, h.Poller.retryDueReviewAttempts(t.Context(), repo, nil, h.Cfg))
+	attempt, err := h.DB.GetReviewAttempt(repo, 7, "head")
+	require.NoError(t, err)
+	assert.Nil(t, attempt)
+	require.Len(t, *statuses, 1)
+	assert.Equal(t, "error", (*statuses)[0].State)
+}
