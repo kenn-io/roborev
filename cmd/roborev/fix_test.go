@@ -4633,7 +4633,7 @@ func (a *resumableFixPrimary) WithSessionID(id string) agent.Agent {
 }
 
 func TestFixBackupAgent(t *testing.T) {
-	for _, mode := range []string{"missing backup", "rewrite config", "primary committed", "backup declined", "backup declined after edits", "commit during backup", "batch", "commit retry fails", "partial retry", "partial commit", "both commit", "both fail", "resume session", "cancel", "plan", "dirty plan"} {
+	for _, mode := range []string{"missing backup", "rewrite config", "primary committed", "commit during backup", "first commit during backup", "batch", "commit retry fails", "partial retry", "partial commit", "both commit", "both fail", "resume session", "cancel", "plan", "dirty plan"} {
 		t.Run(mode, func(t *testing.T) {
 			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			var queued []string
@@ -4670,9 +4670,7 @@ func TestFixBackupAgent(t *testing.T) {
 				switch mode {
 				case "rewrite config":
 					repo.WriteFiles(map[string]string{".roborev.toml": `fix_backup_agent = "missing-backup"`})
-				case "backup declined after edits":
-					repo.WriteFiles(map[string]string{"pending": "primary edit"})
-				case "primary committed", "backup declined":
+				case "primary committed":
 					repo.Run("commit", "--allow-empty", "-m", "Completed fix")
 				case "partial commit", "both commit":
 					repo.Run("commit", "--allow-empty", "-m", "Partial fix")
@@ -4704,11 +4702,8 @@ func TestFixBackupAgent(t *testing.T) {
 			}
 			b := &modelRecordingBackup{FakeAgent: &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 				backup = append(backup, prompt)
-				if mode == "commit during backup" {
+				if mode == "commit during backup" || mode == "first commit during backup" {
 					repo.Run("commit", "--allow-empty", "-m", "unrelated")
-					return config.NoChangesMarker, nil
-				}
-				if (mode == "backup declined" || mode == "backup declined after edits") && len(backup) == 1 {
 					return config.NoChangesMarker, nil
 				}
 				if mode == "both fail" {
@@ -4740,6 +4735,9 @@ func TestFixBackupAgent(t *testing.T) {
 				tracker.last = opts.resumeSession
 			}
 			before := repo.HeadSHA()
+			if mode == "first commit during backup" {
+				repo.Run("switch", "--orphan", "unborn")
+			}
 			if mode == "batch" {
 				roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
 				require.NoError(t, processFixBatch(ctx, cmd, roots, []int64{7, 8}, 1, opts, tracker))
@@ -4749,7 +4747,7 @@ func TestFixBackupAgent(t *testing.T) {
 			}
 			err := fixSingleJob(cmd, repo.Dir, 7, opts, tracker)
 			switch mode {
-			case "commit during backup":
+			case "commit during backup", "first commit during backup":
 				require.NoError(t, err)
 				assert.Len(t, backup, 1)
 				assert.Empty(t, queued)
@@ -4778,15 +4776,6 @@ func TestFixBackupAgent(t *testing.T) {
 				assert.Contains(t, out.String(), "switching to backup agent test")
 				if mode == "rewrite config" {
 					assert.Empty(t, b.model)
-				}
-				if mode == "backup declined" || mode == "backup declined after edits" {
-					assert.Equal(t, []string{repo.HeadSHA()}, queued)
-					if mode == "backup declined after edits" {
-						require.Len(t, backup, 2)
-						assert.Equal(t, "primary edit", repo.Run("show", "HEAD:pending"))
-					} else {
-						assert.Len(t, backup, 1)
-					}
 				}
 				if mode == "primary committed" {
 					require.Len(t, backup, 1)

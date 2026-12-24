@@ -498,22 +498,14 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 
 	var switchHead string
-	var primaryWorked bool
 	run := func(a agent.Agent, objective, prompt string) (string, error) {
 		result, err := params.runAgent(ctx, a, objective, prompt, out)
 		if err != nil && params.Failover != nil {
 			if backup, writer := params.Failover(err); backup != nil {
-				primaryWorked = true
 				params.Agent, out, params.Failover = backup, writer, nil
-				head, err := gitrepo.Resolve(ctx, params.RepoRoot, "HEAD")
-				if err == nil && head != headBefore {
-					switchHead = head
+				switchHead, _ = detectNewCommit(ctx, params.RepoRoot, headBefore)
+				if switchHead != "" {
 					params.Enqueue(switchHead)
-				} else if err == nil {
-					if current, err := git.SnapshotDirtyFiles(ctx, params.RepoRoot); err == nil {
-						unchanged, err := git.DirtyFilesUnchanged(ctx, params.RepoRoot, before, current)
-						primaryWorked = err != nil || !unchanged
-					}
 				}
 				return params.runAgent(ctx, backup, objective, prompt, out)
 			}
@@ -526,8 +518,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return nil, fmt.Errorf("fix agent failed: %w", agentErr)
 	}
 
-	// A backup can only report its own work. The primary may have edited or committed.
-	if !primaryWorked && config.ReportsNoChanges(agentOutput) {
+	if config.ReportsNoChanges(agentOutput) {
 		sha, _ := detectNewCommit(ctx, params.RepoRoot, headBefore)
 		return &fixJobResult{NoChanges: true, OtherCommit: sha, AgentOutput: agentOutput}, nil
 	}
