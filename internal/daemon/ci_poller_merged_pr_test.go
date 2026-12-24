@@ -55,9 +55,11 @@ func TestMergedPanelDelivery(t *testing.T) {
 func TestMergedPanelRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                     string
+		deletedBase                                              bool
 		enabled, merged, advanced, listed, retargeted, wantRetry bool
 	}{
 		{name: "merged", enabled: true, merged: true, wantRetry: true},
+		{name: "deleted base branch", enabled: true, merged: true, deletedBase: true, wantRetry: true},
 		{name: "retargeted open PR", enabled: true, listed: true, retargeted: true, wantRetry: true},
 		{name: "merged after listing", enabled: true, listed: true, retargeted: true, merged: true, wantRetry: true},
 		{name: "retargeted merged PR", enabled: true, merged: true, retargeted: true, wantRetry: true},
@@ -85,6 +87,16 @@ func TestMergedPanelRetry(t *testing.T) {
 			}
 			git.RunGit("update-ref", "refs/remotes/origin/target", "HEAD")
 			h.Poller.mergeBaseFn = nil
+			if tc.deletedBase {
+				h.Cfg.CI.AllowedAuthors = []string{"bob"}
+				h.Cfg.CI.AllowCodeowners = true
+				h.Poller.codeownersFn = func(_ context.Context, _, ref string) (map[string]struct{}, error) {
+					if ref == baseSHA {
+						return map[string]struct{}{"alice": {}}, nil
+					}
+					return nil, nil
+				}
+			}
 			h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
 				target := panelPostTarget{Merged: tc.merged, HeadSHA: head, BaseSHA: baseSHA, AuthorLogin: "alice", BaseRefName: "target"}
 				if tc.advanced {

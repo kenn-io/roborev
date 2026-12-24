@@ -1118,9 +1118,13 @@ func (p *CIPoller) ciPRSkip(ctx context.Context, ghRepo string, pr ghPR, ci *con
 	}
 	allowed := ci.IsPRAuthorAllowed(pr.Author.Login, pr.AuthorAssociation)
 	if !allowed && ci.AllowCodeowners && pr.Author.Login != "" {
-		owners, err := p.codeownerLogins(ctx, ghRepo, pr.BaseRefName)
+		ref := pr.BaseRefName
+		if pr.Merged {
+			ref = pr.BaseRefOid
+		}
+		owners, err := p.codeownerLogins(ctx, ghRepo, ref)
 		if err != nil {
-			return ciSkip{}, false, fmt.Errorf("read CODEOWNERS for %s@%s: %w", ghRepo, pr.BaseRefName, err)
+			return ciSkip{}, false, fmt.Errorf("read CODEOWNERS for %s@%s: %w", ghRepo, ref, err)
 		}
 		_, allowed = owners[strings.ToLower(pr.Author.Login)]
 	}
