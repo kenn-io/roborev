@@ -21,6 +21,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/hookrun"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -40,10 +42,10 @@ func TestSuppliedPanelKeepsInputsThroughExecutionAndRerun(t *testing.T) {
 	cfg := config.DefaultConfig()
 	repoHooks := ""
 	for _, event := range []string{"started", "completed"} {
-		cfg.Hooks = append(cfg.Hooks, config.HookConfig{Event: "review." + event, Command: touchCmd(filepath.Join(hookDir, "global-{job_id}-"+event))})
-		repoHooks += fmt.Sprintf("\n[[hooks]]\nevent = %q\ncommand = %q\n", "review."+event, touchCmd(filepath.Join(hookDir, "repo-{job_id}-"+event)))
+		cfg.Hooks = append(cfg.Hooks, config.HookConfig{Event: "review." + event, Command: daemontest.TouchCmd(filepath.Join(hookDir, "global-{job_id}-"+event))})
+		repoHooks += fmt.Sprintf("\n[[hooks]]\nevent = %q\ncommand = %q\n", "review."+event, daemontest.TouchCmd(filepath.Join(hookDir, "repo-{job_id}-"+event)))
 	}
-	runner := NewHookRunner(NewStaticConfig(cfg), server.workerPool.broadcaster, nil)
+	runner := hookrun.NewHookRunner(daemontest.NewStaticConfig(cfg), server.workerPool.broadcaster, nil)
 	t.Cleanup(runner.Stop)
 	var executed []int64
 	repoPolicy := "exclude_patterns = ['file.txt']\nreview_min_severity = 'high'\nmodel = 'checkout-model'\nmax_prompt_size = 1\nsnapshot_dir = 'checkout-snapshots'\n" + repoHooks

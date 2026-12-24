@@ -15,6 +15,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -577,7 +579,7 @@ func TestAutoDesignLinkedWorktreeBackup(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`design_backup_agent = "test"
 design_backup_model = "linked-backup"
 `), 0o644))
-	pool := NewWorkerPool(nil, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(config.DefaultConfig()), 1, events.NewBroadcaster(), nil, nil)
 	job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: linked, Source: "auto_design", ReviewType: "design", Agent: "codex"}
 	assert.Equal(t, "test", pool.resolveBackupAgent(job))
 	assert.Equal(t, "linked-backup", pool.resolveBackupModel(job))

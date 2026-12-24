@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -26,7 +27,7 @@ func TestAuthBrowserRequiresLoginAndAllowsAuthenticatedAPI(t *testing.T) {
 		local, forwarded                                         bool
 	}{
 		{"shared key", "", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "", true, false},
-		{"explicit browser token", testBrowserAuthToken, testBrowserAuthToken, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "", false, false},
+		{"explicit browser token", daemontest.BrowserAuthToken, daemontest.BrowserAuthToken, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "", false, false},
 		{"forwarded shared key", "", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "", false, true},
 		{"public origin shared key", "", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "https://reviews.example.com", false, true},
 	} {
@@ -39,7 +40,7 @@ func TestAuthBrowserRequiresLoginAndAllowsAuthenticatedAPI(t *testing.T) {
 			require.NoError(t, err)
 			s := newAuthTestServer(t, cfg.AuthKey)
 			marker := filepath.Join(t.TempDir(), "comment-hook")
-			s.configWatcher.Config().Hooks = []config.HookConfig{{Event: "review.commented", Command: touchCmd(marker)}}
+			s.configWatcher.Config().Hooks = []config.HookConfig{{Event: "review.commented", Command: daemontest.TouchCmd(marker)}}
 			s.allowWebCompilationStub = true
 			runtime, err := s.startBrowserServer(t.Context(), cfg.Web)
 			require.NoError(t, err)
@@ -180,7 +181,7 @@ func TestAuthBrowserAllowedOrigins(t *testing.T) {
 	for _, tc := range []struct {
 		name, token, authKey, first, second string
 	}{
-		{"browser token", testBrowserAuthToken, "", plain, secure},
+		{"browser token", daemontest.BrowserAuthToken, "", plain, secure},
 		{"shared key", "", key, secure, plain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

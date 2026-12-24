@@ -17,6 +17,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/prompt"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/sandbox"
@@ -199,7 +201,7 @@ func TestCICheckCompletionFailure(t *testing.T) {
 	var invoked bool
 	require.NoError(t, tc.DB.QueryRowContext(t.Context(), "SELECT agent_invoked FROM review_jobs WHERE id = ?", job.ID).Scan(&invoked))
 	assert.False(t, invoked)
-	log, err := os.ReadFile(JobLogPath(job.ID))
+	log, err := os.ReadFile(joblog.JobLogPath(job.ID))
 	require.NoError(t, err)
 	assert.Contains(t, string(log), "CI checker failed; keeping original review: get checker codex")
 	assert.Contains(t, string(log), "custom-codex")
@@ -374,7 +376,7 @@ func TestCICheckCompletionOutputForwarding(t *testing.T) {
 	for line := range updates {
 		lines = append(lines, line.Text)
 	}
-	log, err := os.ReadFile(JobLogPath(job.ID))
+	log, err := os.ReadFile(joblog.JobLogPath(job.ID))
 	require.NoError(t, err)
 	for _, want := range []string{"[Command: go test ./example]", "Checker progress"} {
 		assert.Contains(t, lines, want)
@@ -512,7 +514,7 @@ func TestCICheckUsesRepositoryAuthForDefaultBranchReviews(t *testing.T) {
 }
 
 func TestCICheckSandbox(t *testing.T) {
-	wp := &WorkerPool{cfgGetter: NewStaticConfig(config.DefaultConfig())}
+	wp := &WorkerPool{cfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
 	got := wp.ciCheckSandbox(&storage.ReviewJob{ID: 42}, sandbox.Job{})
 	assert.Equal(t, "job-42", got.Label)
 }

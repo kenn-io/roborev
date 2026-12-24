@@ -18,6 +18,8 @@ import (
 	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/browser"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katafake"
@@ -113,7 +115,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 		return false
 	}
 
-	ev := eventForJob("review.completed", job, job.ID)
+	ev := events.EventForJob("review.completed", job, job.ID)
 	ev.Verdict = "F"
 	server.broadcaster.Broadcast(ev)
 	server.hookRunner.WaitUntilIdle()
@@ -648,5 +650,5 @@ func TestKataCommentRefuteReasonEndToEnd(t *testing.T) {
 }
 
 func withRemoteBrowserPrincipal(ctx context.Context) context.Context {
-	return context.WithValue(ctx, browserPrincipalContextKey{}, BrowserPrincipal{Local: false})
+	return context.WithValue(ctx, browserPrincipalContextKey{}, browser.BrowserPrincipal{Local: false})
 }

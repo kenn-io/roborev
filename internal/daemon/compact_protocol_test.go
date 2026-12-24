@@ -18,6 +18,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -59,7 +61,7 @@ func compactProtocolSource(t *testing.T, tc *workerTestContext) (*storage.Review
 }
 
 func TestCompactWorkerAtomicResult(t *testing.T) {
-	setupTestEnv(t)
+	daemontest.SetupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 	source, m := compactProtocolSource(t, tc)
 	sha := tc.GitRepo.CommitFile("guard.txt", "guard\n", "fixture")
@@ -88,7 +90,7 @@ func TestCompactWorkerAtomicResult(t *testing.T) {
 	assert.Contains(t, saved.Output, "retained low")
 	assert.Equal(t, storage.VerdictFail, saved.Verdict())
 	assert.Nil(t, saved.FileCoverage)
-	jobLogBytes, err := os.ReadFile(JobLogPath(job.ID))
+	jobLogBytes, err := os.ReadFile(joblog.JobLogPath(job.ID))
 	require.NoError(t, err)
 	assert.Contains(t, string(jobLogBytes), "retained low")
 	sourceReview, err := tc.DB.GetReviewByJobID(source.ID)
@@ -113,7 +115,7 @@ func TestCompactWorkerAtomicResult(t *testing.T) {
 }
 
 func TestCompactWorkerRejectsNewProtocolWithoutInvocation(t *testing.T) {
-	setupTestEnv(t)
+	daemontest.SetupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 	called := false
 	const name = "compact-version-fixture"
@@ -148,7 +150,7 @@ func TestCompactWorkerRejectsUnavailableLinkedCheckout(t *testing.T) {
 	agent.SetAllowUnsafeAgents(true)
 	for _, invalid := range []bool{false, true} {
 		t.Run(fmt.Sprintf("invalid=%t", invalid), func(t *testing.T) {
-			setupTestEnv(t)
+			daemontest.SetupTestEnv(t)
 			tc := newWorkerTestContext(t, 1)
 			tc.GitRepo.CommitFile("guard.txt", "guard\n", "fixture")
 			source1, manifest := compactProtocolSource(t, tc)

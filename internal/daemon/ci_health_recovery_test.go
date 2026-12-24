@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -82,8 +83,8 @@ func TestCIHealthRestoresRecoveryAfterRestart(t *testing.T) {
 		_, before := readCIHealth(t, server)
 		require.NotNil(t, before.Recovery)
 		h.Poller.running = false
-		h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-		h.Poller.repoResolver.canonicalRepoFn = nil
+		h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), nil)
+		h.Poller.repoResolver.CanonicalRepoFn = nil
 		h.stubProcessPRGit()
 		h.Poller.isPROpenFn = func(string, int) bool { return true }
 		h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return []ghPR{pr}, nil }

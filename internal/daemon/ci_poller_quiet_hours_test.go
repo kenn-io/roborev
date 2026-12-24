@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -55,7 +56,7 @@ func newQuietHoursHarness(t *testing.T, baseThrottle string, bypass []string, no
 	h.Cfg.CI.Agents = []string{"codex"}
 	h.Cfg.CI.ThrottleInterval = baseThrottle
 	h.Cfg.CI.ThrottleBypassUsers = bypass
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+	h.Poller = NewCIPoller(h.DB, daemontest.NewStaticConfig(h.Cfg), nil)
 	h.Poller.nowFn = func() time.Time { return now }
 	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {

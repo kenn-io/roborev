@@ -24,6 +24,10 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cicheck"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/hookrun"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katatest"
@@ -50,7 +54,7 @@ type branchReviewHarness struct {
 	poller *CIPoller
 	pool   *WorkerPool
 	// broadcaster carries the worker's review events, as hooks receive them.
-	broadcaster Broadcaster
+	broadcaster events.Broadcaster
 	mu          sync.Mutex
 	statuses    []branchStatus
 	findings    bool
@@ -135,7 +139,7 @@ func startBranchReviewHarness(t *testing.T, origin *testutil.TestRepo, clone str
 	h.cfg.CI.Agents = []string{"branch-reviewer"}
 	h.cfg.CI.ReviewTypes = []string{"default"}
 	h.cfg.CI.SynthesisAgent = "branch-reviewer"
-	h.poller = NewCIPoller(h.db, NewStaticConfig(h.cfg), nil)
+	h.poller = NewCIPoller(h.db, daemontest.NewStaticConfig(h.cfg), nil)
 	stubCIPollerGitHubSideEffects(h.poller)
 	h.poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
 	h.poller.agentResolverFn = func(name string) (string, error) { return name, nil }
@@ -148,8 +152,8 @@ func startBranchReviewHarness(t *testing.T, origin *testutil.TestRepo, clone str
 		h.statuses = append(h.statuses, branchStatus{SHA: sha, State: state, Description: description})
 		return nil
 	}
-	h.broadcaster = NewBroadcaster()
-	h.pool = NewWorkerPool(h.db, NewStaticConfig(h.cfg), 1, h.broadcaster, nil, nil)
+	h.broadcaster = events.NewBroadcaster()
+	h.pool = NewWorkerPool(h.db, daemontest.NewStaticConfig(h.cfg), 1, h.broadcaster, nil, nil)
 	h.pool.retryBackoff = 0
 	return h
 }
@@ -593,10 +597,10 @@ func TestCIDefaultBranchReviewFilesOneKataIssueWhenEveryReviewerFails(t *testing
 	h.cfg.Hooks = []config.HookConfig{{
 		Event: "review.*", Type: "kata", Project: "p", Sources: []string{storage.JobSourceCIBranch},
 	}}
-	hooks := NewHookRunner(NewStaticConfig(h.cfg), h.broadcaster, nil)
+	hooks := hookrun.NewHookRunner(daemontest.NewStaticConfig(h.cfg), h.broadcaster, nil)
 	t.Cleanup(hooks.Stop)
 	fake := &katatest.FakeClient{CreateResult: kata.CreateResult{ShortID: "new1"}}
-	hooks.newKataClient = func(string) kata.Client { return fake }
+	hooks.NewKataClient = func(string) kata.Client { return fake }
 
 	h.poll(t)
 	h.origin.CommitFile("app.txt", "changed\n", "change")
@@ -907,13 +911,13 @@ func TestCIDefaultBranchStatusWaitsForGitHubAppTokenRecovery(t *testing.T) {
 				}
 			}))
 			t.Cleanup(api.Close)
-			_, pemData := testKey(t)
-			provider, err := NewGitHubAppTokenProvider(testAppID, pemData)
+			_, pemData := daemontest.RSAKey(t)
+			provider, err := cicheck.NewGitHubAppTokenProvider(daemontest.AppID, pemData)
 			require.NoError(t, err)
-			provider.baseURL = api.URL
+			provider.BaseURL = api.URL
 			h.poller.tokenProvider = provider
 			h.poller.githubAPIURL = api.URL
-			h.cfg.CI.GitHubAppInstallationID = testInstallationID
+			h.cfg.CI.GitHubAppInstallationID = daemontest.InstallationID
 			h.poller.setBranchStatusFn = nil
 
 			h.origin.CommitFile("app.txt", "changed\n", "change")

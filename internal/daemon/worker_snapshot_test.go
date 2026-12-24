@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	promptpkg "go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -214,7 +215,7 @@ func TestSnapshotFlow_ExcludePatternsAppliedToSnapshot(t *testing.T) {
 	// Configure exclude patterns via global config
 	cfg := tc.Pool.cfgGetter.Config()
 	cfg.ExcludePatterns = []string{"generated.dat"}
-	tc.Pool.cfgGetter = NewStaticConfig(cfg)
+	tc.Pool.cfgGetter = daemontest.NewStaticConfig(cfg)
 
 	var fileContent string
 	registerFakeAgent(t, "test", func(_ context.Context, repoPath, _, p string, _ io.Writer) (string, error) {

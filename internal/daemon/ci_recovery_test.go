@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -36,10 +38,10 @@ func TestCIPanelRerunPublishesReview(t *testing.T) {
 				h.markJobFailed(t, synth.ID, "no member output")
 			}
 			require.NoError(t, h.DB.MarkPanelPosted(panel.ID, outcome, "", ""))
-			server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+			server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 			t.Cleanup(func() { require.NoError(t, server.Close()) })
 
-			request := []byte(fmt.Sprintf(`{"job_id":%d,"request_id":%q}`, synth.ID, testUUID("ci-rerun")))
+			request := []byte(fmt.Sprintf(`{"job_id":%d,"request_id":%q}`, synth.ID, daemontest.UUID("ci-rerun")))
 			response := serveHuma(t, server, http.MethodPost, "/api/job/rerun", request)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			var rerun daemonapi.RerunJobOutput
@@ -163,7 +165,7 @@ func TestCIPollerHealthWaitsForInitialPoll(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 		h.Cfg.CI.Repos = []string{"acme/api"}
-		h.Poller.repoResolver.canonicalRepoFn = nil
+		h.Poller.repoResolver.CanonicalRepoFn = nil
 		release := make(chan struct{})
 		h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
 			<-release
@@ -192,7 +194,7 @@ func TestCIPanelRerunDoesNotPostToAdvancedHead(t *testing.T) {
 		[]jobSpec{{Agent: "test", Status: "failed", Error: "model unavailable"}})
 	h.markJobFailed(t, synth.ID, "no member output")
 	require.NoError(t, h.DB.MarkPanelPosted(panel.ID, storage.PanelOutcomeNoReviewPosted, "", ""))
-	server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 	require.NoError(t, err)
@@ -256,7 +258,7 @@ func TestCIPanelRerunIgnoresCanceledPredecessor(t *testing.T) {
 			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 7, "head-a", "base..head-a",
 				[]jobSpec{{Agent: "test", Status: "failed", Error: "model unavailable"}})
 			h.markJobCanceled(t, synth.ID, "canceled by user")
-			server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+			server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 			t.Cleanup(func() { require.NoError(t, server.Close()) })
 			rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 			require.NoError(t, err)
@@ -298,7 +300,7 @@ func TestCIPanelCanceledRerunKeepsPostedReview(t *testing.T) {
 			if posted {
 				h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
 			}
-			server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+			server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 			t.Cleanup(func() { require.NoError(t, server.Close()) })
 			rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 			require.NoError(t, err)
@@ -385,7 +387,7 @@ func TestCIPanelRerunAfterClosedPRCleanup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, candidates, "finished cleanup must not keep checking a closed PR")
 	h.Poller.isPROpenFn = func(string, int) bool { return true }
-	server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 	require.NoError(t, err)
@@ -411,7 +413,7 @@ func TestCIPanelRerunRejectsMissingDeliveryTarget(t *testing.T) {
 	require.NoError(t, err)
 	_, err = h.DB.ExecContext(t.Context(), `DELETE FROM ci_pr_panels WHERE id = ?`, panel.ID)
 	require.NoError(t, err)
-	server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	response := serveHuma(t, server, http.MethodPost, "/api/job/rerun",
 		[]byte(fmt.Sprintf(`{"job_id":%d}`, synth.ID)))

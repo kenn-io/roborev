@@ -21,6 +21,9 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/browser"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -33,7 +36,7 @@ func repositoriesTestServer(t *testing.T) (*Server, context.Context) {
 	binary := filepath.Join(t.TempDir(), "roborev")
 	require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o755))
 	server.hookBinary = func() (string, error) { return binary, nil }
-	ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
+	ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, browser.BrowserPrincipal{Local: true})
 	return server, ctx
 }
 
@@ -807,8 +810,8 @@ func TestWebRepositoriesRequireLocalBrowser(t *testing.T) {
 	_, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
 	before := checkoutFiles(t, repo.Path())
-	handler, sessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, server.httpServer.Handler)
-	credentials, err := sessions.Login(testBrowserAuthToken)
+	handler, sessions := newBrowserHandlerFixtureWithCore(t, daemontest.BrowserAuthToken, server.httpServer.Handler)
+	credentials, err := sessions.Login(daemontest.BrowserAuthToken)
 	require.NoError(t, err)
 	for _, request := range []struct {
 		path string
@@ -1322,7 +1325,7 @@ func BenchmarkIdleStatus(b *testing.B) {
 	}
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "test"
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	b.Cleanup(func() { _ = server.Close() })
 	server.agentHealth.start(cfg)
 	server.agentHealth.wait()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -40,7 +41,7 @@ func (wp *WorkerPool) failPromptTooLarge(
 				log.Printf("[%s] Job %d %s split into jobs %d and %d: %s",
 					workerID, job.ID, job.RepoName, jobs[0].ID, jobs[1].ID, errorMsg)
 				wp.invalidateBudgetSpend()
-				wp.broadcaster.Broadcast(eventForJob("review.completed", job, job.ID))
+				wp.broadcaster.Broadcast(events.EventForJob("review.completed", job, job.ID))
 				wp.wake()
 				return
 			}

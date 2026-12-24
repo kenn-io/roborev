@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	gitcmd "go.kenn.io/kit/git/cmd"
 
+	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -24,8 +25,8 @@ func TestCICheckPreparation(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires shell fixtures and symlinks")
 	}
-	miseTools, miseShims, miseData := ciCheckMiseFixture(t)
-	_, pythonScript := ciCheckPackagePythonFixture(t)
+	miseTools, miseShims, miseData := daemontest.CICheckMiseFixture(t)
+	_, pythonScript := daemontest.CICheckPackagePythonFixture(t)
 	require.NoError(t, os.WriteFile(filepath.Join(miseTools, "bin", "python3"), []byte(pythonScript), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(miseTools, "bin", "node"), []byte("#!/bin/sh\nprintf false\n"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(miseTools, "bin", "npm"), []byte("#!/bin/sh\nexit 1\n"), 0o700))
@@ -133,7 +134,7 @@ func TestCICheckRecovery(t *testing.T) {
 	require.NoError(t, os.Chmod(external, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(external, 0o700) })
 	require.NoError(t, os.Symlink(external, filepath.Join(root, "external")))
-	require.NoError(t, cleanupStaleCIWorktrees(t.Context()))
+	require.NoError(t, checkouts.CleanupStaleCIWorktrees(t.Context()))
 	assert.NoDirExists(t, root)
 	assert.NoDirExists(t, checkout)
 	info, err := os.Stat(external)
@@ -213,37 +214,8 @@ func TestCICheckCredentialOverlap(t *testing.T) {
 	require.ErrorContains(t, validateCICheckReadPaths([]string{tools}), "read grant contains host")
 }
 
-// The inherited shims fail under a disposable HOME; discovery must select the real tools.
-func ciCheckMiseFixture(t *testing.T) (string, string, string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("requires shell fixtures")
-	}
-	tools, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	shims := t.TempDir()
-	data, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	bin := filepath.Join(tools, "bin")
-	require.NoError(t, os.Mkdir(bin, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(tools, "runtime.txt"), []byte("runtime ready\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(shims, "node"), []byte("#!/bin/sh\nexit 126\n"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "node"), []byte("#!/bin/sh\ncat \"${0%/*}/../runtime.txt\"\n"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("\x7fELFnative fixture"), 0o700))
-	selected := filepath.Join(data, "installs", "node", "1.2.3")
-	require.NoError(t, os.MkdirAll(filepath.Dir(selected), 0o700))
-	require.NoError(t, os.Symlink(tools, selected))
-	inventory := fmt.Sprintf(`{"node":[{"install_path":%q}]}`, selected)
-	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n'which codex') [ \"$(pwd -P)\" = '/' ] || exit 4; printf '%%s\\n' '%s';;\n'ls --current --installed --json') printf '%%s' '%s';;\n'bin-paths') printf '%%s\\n' '%s';;\n'doctor --json') printf '%%s' '{\"dirs\":{\"data\":%q}}';;\n*) exit 3;;\nesac\n", filepath.Join(bin, "codex"), inventory, filepath.Join(selected, "bin"), data)
-	mise := filepath.Join(t.TempDir(), "mise")
-	require.NoError(t, os.WriteFile(mise, []byte(script), 0o700))
-	require.NoError(t, os.Symlink(mise, filepath.Join(shims, "mise")))
-	t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return tools, shims, data
-}
-
 func TestCICheckMiseDiscovery(t *testing.T) {
-	tools, _, data := ciCheckMiseFixture(t)
+	tools, _, data := daemontest.CICheckMiseFixture(t)
 	selected := filepath.Join(data, "installs", "node", "1.2.3")
 	missing := filepath.Join(tools, "installs", "python", "system")
 	require.NoError(t, os.MkdirAll(filepath.Dir(missing), 0o700))
@@ -296,169 +268,4 @@ esac
 			}
 		})
 	}
-}
-
-func ciCheckPackagePythonFixture(t *testing.T) (string, string) {
-	t.Helper()
-	tools := t.TempDir()
-	script := `#!/bin/sh
-[ ! -e .npmrc ] && [ ! -e sitecustomize.py ] || exit 7
-[ -z "$GIT_CONFIG_COUNT" ] || exit 10
-case "$2:$3:$5" in
--c:*)
- shift 4
- printf '['
- separator=''
- for arg do
-  escaped=$(printf '%s' "$arg" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g')
-  printf '%s"%s"' "$separator" "$escaped"
-  separator=','
- done
- printf ']'
- ;;
--m:pip:download)
- printf 'download\n' >> download-calls
- for arg do [ "$arg" != source-only ] || exit 2; done
- exit 0;;
--m:venv:*)
- for arg do dest="$arg"; done
- /bin/mkdir -p "$dest/bin"
- /bin/cp "$0" "$dest/bin/python"
- ;;
--m:pip:install)
- /bin/mkdir -p "${0%/bin/python}/lib"
- printf '%s\n' "$@" > "${0%/bin/python}/lib/installed"
- ;;
-*) exit 9;;
-esac
-`
-	require.NoError(t, os.WriteFile(filepath.Join(tools, "python3"), []byte(script), 0o700))
-	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return tools, script
-}
-
-// Package preparation routes each installer through its trusted tools and environment.
-func TestCICheckPackagesPreparation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires shell fixtures")
-	}
-	selected, shims, _ := ciCheckMiseFixture(t)
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	tools, _ := ciCheckPackagePythonFixture(t)
-	t.Setenv("PATH", strings.Join([]string{tools, shims, "/usr/bin", "/bin"}, string(os.PathListSeparator)))
-	bunScript := `#!/bin/sh
-[ "$GIT_CONFIG_VALUE_0" = "AUTHORIZATION: synthetic" ] || exit 10
-[ ! -e .npmrc ] || exit 7
-case "$*" in
-*--eval*) /bin/cat;;
-*) [ "$npm_config_ignore_scripts" = true ] || exit 8
- /bin/mkdir -p node_modules/test-package
- printf 'package ready' > node_modules/test-package/index.js;;
-esac
-`
-	require.NoError(t, os.WriteFile(filepath.Join(tools, "bun"), []byte(strings.ReplaceAll(bunScript, "package ready", "system package")), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(selected, "bin", "bun"), []byte(bunScript), 0o700))
-	require.NoError(t, os.Rename(filepath.Join(tools, "python3"), filepath.Join(selected, "bin", "python3")))
-	require.NoError(t, os.WriteFile(filepath.Join(selected, "bin", "npm"), []byte("#!/bin/sh\n[ -z \"$GIT_CONFIG_COUNT\" ] || exit 10\n/bin/mkdir -p node_modules/test-package\nprintf 'package ready' > node_modules/test-package/index.js\n"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(selected, "bin", "node"), []byte("#!/bin/sh\nprintf false\n"), 0o700))
-	repo := testutil.NewTestRepoWithCommit(t)
-	repo.CommitFile("web/package.json", `{"dependencies":{"test-package":"1"}}`, "javascript dependencies")
-	repo.CommitFile("web/bun.lock", `{"packages":{"test-package":["test-package@1"]}}`, "bun lock")
-	repo.CommitFile("npm-project/package.json", `{"dependencies":{"test-package":"1"}}`, "npm dependencies")
-	repo.CommitFile("web/.npmrc", "onload-script=./untrusted.js", "repository settings")
-	repo.CommitFile("sitecustomize.py", "raise RuntimeError('untrusted')", "repository module")
-	repo.CommitFile("pyproject.toml", "[project]\ndependencies = ['test-package']\n", "python dependencies")
-	var log bytes.Buffer
-	prepareCICheckPackages(t.Context(), repo.Root, t.TempDir(), filepath.Join(selected, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"), []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_0=AUTHORIZATION: synthetic"}, &log)
-	installed, err := os.ReadFile(filepath.Join(repo.Root, "web", "node_modules", "test-package", "index.js"))
-	require.NoError(t, err, log.String())
-	assert.Equal(t, "package ready", string(installed))
-	assert.FileExists(t, filepath.Join(repo.Root, "npm-project", "node_modules", "test-package", "index.js"), log.String())
-	assert.FileExists(t, filepath.Join(repo.Root, ".venv", "lib", "installed"), log.String())
-}
-
-func TestCICheckPackagesPythonPreparation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires shell fixtures")
-	}
-	tools, script := ciCheckPackagePythonFixture(t)
-	t.Run("source-only fallback", func(t *testing.T) {
-		project, stage := t.TempDir(), t.TempDir()
-		var log bytes.Buffer
-		data := []byte("[project]\ndependencies = ['test-package>=1', 'source-only']\n")
-		prepared := prepareCICheckPython(t.Context(), project, stage, data, ciCheckPackageEnv(stage, os.Getenv("PATH"), nil), &log)
-		require.True(t, prepared, log.String())
-		requirements, err := os.ReadFile(filepath.Join(project, ".venv", "lib", "installed"))
-		require.NoError(t, err, log.String())
-		assert.Contains(t, string(requirements), "test-package>=1")
-		assert.NotContains(t, strings.Split(string(requirements), "\n"), "source-only")
-	})
-	t.Run("compatible batch", func(t *testing.T) {
-		project, stage := t.TempDir(), t.TempDir()
-		var preparationLog bytes.Buffer
-		prepared := prepareCICheckPython(t.Context(), project, stage, []byte("[project]\ndependencies = ['test-package>=1']\n[project.optional-dependencies]\ntest = ['optional-fixture==2']\n[dependency-groups]\ndev = ['group-fixture; python_version >= \"3.10\"']\n"), ciCheckPackageEnv(stage, os.Getenv("PATH"), nil), &preparationLog)
-		require.True(t, prepared, preparationLog.String())
-		requirements, err := os.ReadFile(filepath.Join(project, ".venv", "lib", "installed"))
-		require.NoError(t, err)
-		assert.Contains(t, string(requirements), "test-package>=1")
-		assert.Contains(t, string(requirements), "optional-fixture==2")
-		assert.Contains(t, string(requirements), `group-fixture; python_version >= "3.10"`)
-		calls, err := os.ReadFile(filepath.Join(stage, "download-calls"))
-		require.NoError(t, err)
-		assert.Equal(t, "download\n", string(calls))
-	})
-
-	for _, tc := range []struct{ name, line string }{
-		{"venv creation fails", ` /bin/cp "$0" "$dest/bin/python"`},
-		{"package install fails", ` printf '%s\n' "$@" > "${0%/bin/python}/lib/installed"`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			failingScript := strings.Replace(script, tc.line, tc.line+"\n exit 1", 1)
-			require.NoError(t, os.WriteFile(filepath.Join(tools, "python3"), []byte(failingScript), 0o700))
-			project, stage := t.TempDir(), t.TempDir()
-			var failureLog bytes.Buffer
-			prepared := prepareCICheckPython(t.Context(), project, stage, []byte("[project]\ndependencies = ['test-package']\n"), ciCheckPackageEnv(stage, os.Getenv("PATH"), nil), &failureLog)
-			assert.False(t, prepared)
-			assert.NoDirExists(t, filepath.Join(project, ".venv"), failureLog.String())
-		})
-	}
-}
-
-func TestCICheckPackagesSkipped(t *testing.T) {
-	t.Run("existing venv", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("requires shell fixtures")
-		}
-		project := t.TempDir()
-		require.NoError(t, os.Mkdir(filepath.Join(project, ".venv"), 0o700))
-		tools := t.TempDir()
-		marker := filepath.Join(tools, "python-ran")
-		require.NoError(t, os.WriteFile(filepath.Join(tools, "python3"), []byte(fmt.Sprintf("#!/bin/sh\nprintf 'ran' > '%s'\n", marker)), 0o700))
-		t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
-		var log bytes.Buffer
-		prepared := prepareCICheckPython(t.Context(), project, t.TempDir(), []byte("[project]\ndependencies=['fixture']\n"), ciCheckPackageEnv(tools, os.Getenv("PATH"), nil), &log)
-		assert.False(t, prepared, log.String())
-		assert.Contains(t, log.String(), "skips existing .venv")
-		assert.NoFileExists(t, marker)
-	})
-	t.Run("unavailable", func(t *testing.T) {
-		commands := t.TempDir()
-		var log bytes.Buffer
-		prepareCICheckJS(t.Context(), t.TempDir(), t.TempDir(), map[string][]byte{"package.json": []byte(`{}`)}, nil, ciCheckPackageEnv(commands, commands, nil), &log)
-		assert.Contains(t, log.String(), "package tool unavailable: npm")
-	})
-}
-
-func TestCICheckPackagesGitAuthentication(t *testing.T) {
-	t.Setenv("CHECKER_SECRET", "synthetic")
-	t.Setenv("NODE_OPTIONS", "--require=/untrusted/module")
-	env := ciCheckPackageEnv(t.TempDir(), "/trusted/bin", []string{"CHECKER_SECRET=secret", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_0=AUTHORIZATION: synthetic"})
-	command := exec.CommandContext(t.Context(), "git", "config", "--get", "http.https://github.com/.extraheader")
-	command.Env = env
-	output, err := command.Output()
-	require.NoError(t, err)
-	assert.Equal(t, "AUTHORIZATION: synthetic\n", string(output))
-	assert.NotContains(t, env, "CHECKER_SECRET=secret")
-	assert.NotContains(t, env, "CHECKER_SECRET=synthetic")
-	assert.NotContains(t, env, "NODE_OPTIONS=--require=/untrusted/module")
 }

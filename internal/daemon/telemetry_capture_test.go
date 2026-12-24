@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/telemetry"
 )
@@ -160,8 +161,8 @@ func TestBrowserHandlerTelemetryCaptureRoute(t *testing.T) {
 	reporter, err := telemetry.NewReporter(telemetry.Options{})
 	require.NoError(t, err)
 	server.SetTelemetry(reporter)
-	handler, sessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, server.httpServer.Handler)
-	credentials, err := sessions.Login(testBrowserAuthToken)
+	handler, sessions := newBrowserHandlerFixtureWithCore(t, daemontest.BrowserAuthToken, server.httpServer.Handler)
+	credentials, err := sessions.Login(daemontest.BrowserAuthToken)
 	require.NoError(t, err)
 
 	appOpened := map[string]string{"event": "app_opened"}

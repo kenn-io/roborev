@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -75,7 +77,7 @@ func seedHumaExportReviews(t *testing.T, db *storage.DB, repoID int64, count int
 			`INSERT INTO review_jobs
 			 (repo_id, commit_id, uuid, git_ref, agent, status, enqueued_at, started_at, finished_at, job_type)
 			 VALUES (?, ?, ?, ?, 'test-agent', 'done', ?, ?, ?, 'review')`,
-			repoID, commitID, testUUID("job-"+sha), sha, createdAt, createdAt, createdAt,
+			repoID, commitID, daemontest.UUID("job-"+sha), sha, createdAt, createdAt, createdAt,
 		)
 		require.NoError(t, err)
 		jobID, err := res.LastInsertId()
@@ -84,7 +86,7 @@ func seedHumaExportReviews(t *testing.T, db *storage.DB, repoID int64, count int
 			`INSERT INTO reviews
 			 (job_id, uuid, agent, output, created_at, updated_at, verdict_bool)
 			 VALUES (?, ?, 'test-agent', 'No issues found.', ?, ?, 1)`,
-			jobID, testUUID("review-"+sha), createdAt, createdAt,
+			jobID, daemontest.UUID("review-"+sha), createdAt, createdAt,
 		)
 		require.NoError(t, err)
 	}
@@ -513,7 +515,7 @@ func TestHumaExportReviewsRejectsCursorAfterDatabaseRecreation(t *testing.T) {
 
 	firstDB, err := storage.Open(dbPath)
 	require.NoError(t, err)
-	firstServer := newServerWithLogs(firstDB, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	firstServer := newServerWithLogs(firstDB, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	firstRepo := testutil.CreateTestRepo(t, firstDB)
 	firstJob := testutil.CreateCompletedReview(
 		t, firstDB, firstRepo.ID, "export-before-reset", "test-agent", "No issues found.",
@@ -538,7 +540,7 @@ func TestHumaExportReviewsRejectsCursorAfterDatabaseRecreation(t *testing.T) {
 	secondDB, err := storage.Open(dbPath)
 	require.NoError(t, err)
 	defer secondDB.Close()
-	secondServer := newServerWithLogs(secondDB, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	secondServer := newServerWithLogs(secondDB, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	defer secondServer.Close()
 	secondRepo := testutil.CreateTestRepo(t, secondDB)
 	secondJob := testutil.CreateCompletedReview(
@@ -676,7 +678,7 @@ func TestHumaExportCIMetrics(t *testing.T) {
 
 	// Cursor from a different database → 409.
 	foreign, err := json.Marshal(map[string]any{
-		"version": 1, "database_id": testUUID("other-database"),
+		"version": 1, "database_id": daemontest.UUID("other-database"),
 		"posted_at": "2026-07-01T00:00:00Z", "panel_id": 1,
 	})
 	require.NoError(t, err)

@@ -1,0 +1,476 @@
+package joblog
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+)
+
+func TestJobLogDir(t *testing.T) {
+	tmpDir := daemontest.SetupTestEnv(t)
+	got := JobLogDir()
+	want := filepath.Join(tmpDir, "logs", "jobs")
+	assert.Equal(t, want, got)
+}
+
+func TestJobLogPath(t *testing.T) {
+	tmpDir := daemontest.SetupTestEnv(t)
+	got := JobLogPath(42)
+	want := filepath.Join(tmpDir, "logs", "jobs", "42.log")
+	assert.Equal(t, want, got)
+}
+
+func assertStrictPerms(t *testing.T, path string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	info, err := os.Stat(path)
+	require.NoError(t, err, "stat")
+	assert.Zero(t, info.Mode().Perm()&0o077, "permissions for %s should be strict", path)
+}
+
+func TestJobLogWriterPermissions(t *testing.T) {
+	t.Run("new log and directory are private", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		require.NoError(t, NewJobLogWriter(99).Close())
+
+		assertStrictPerms(t, JobLogPath(99))
+		assertStrictPerms(t, JobLogDir())
+	})
+
+	t.Run("permissive log and directory from an older install are tightened", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX permissions not applicable on Windows")
+		}
+		daemontest.SetupTestEnv(t)
+		dir := JobLogDir()
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		path := JobLogPath(500)
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0o644))
+
+		require.NoError(t, NewJobLogWriter(500).Close())
+
+		assertStrictPerms(t, dir)
+		assertStrictPerms(t, path)
+	})
+}
+
+func createLogFile(t *testing.T, path, content string, mtime time.Time) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	require.NoError(t, os.Chtimes(path, mtime, mtime))
+}
+
+func TestCleanJobLogs(t *testing.T) {
+	t.Run("keeps_logs_with_open_writers", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
+		old := time.Now().Add(-8 * 24 * time.Hour)
+		createLogFile(t, JobLogPath(5), "classifier output\n", old)
+
+		// An appending attempt opens the old log without changing its mtime.
+		w := NewAppendingJobLogWriter(5)
+		assert.Zero(t, CleanJobLogs(7*24*time.Hour))
+		assert.FileExists(t, JobLogPath(5))
+
+		require.NoError(t, w.Close())
+		require.NoError(t, os.Chtimes(JobLogPath(5), old, old))
+		assert.Equal(t, 1, CleanJobLogs(7*24*time.Hour))
+		assert.NoFileExists(t, JobLogPath(5))
+	})
+
+	t.Run("removes_old_keeps_new", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+
+		daemontest.SetupTestEnv(t)
+
+		dir := JobLogDir()
+		require.NoError(os.MkdirAll(dir, 0o755))
+
+		// Create an "old" log file by writing and then back-dating its mtime
+		oldPath := filepath.Join(dir, "1.log")
+		createLogFile(t, oldPath, "old", time.Now().Add(-8*24*time.Hour))
+		require.NoError(RecordJobLogAgent(1, "codex"))
+
+		// Create a "new" log file (default mtime = now)
+		newPath := filepath.Join(dir, "2.log")
+		createLogFile(t, newPath, "new", time.Now())
+
+		// Create a non-log file (should be ignored)
+		txtPath := filepath.Join(dir, "notes.txt")
+		createLogFile(t, txtPath, "ignore", time.Now())
+
+		removed := CleanJobLogs(7 * 24 * time.Hour)
+		assert.Equal(1, removed)
+
+		// Old file should be gone
+		_, err := os.Stat(oldPath)
+		assert.True(os.IsNotExist(err), "old log file should be removed")
+		_, err = os.Stat(jobLogAgentPath(1))
+		assert.True(os.IsNotExist(err), "old log agent should be removed")
+
+		// New file should remain
+		_, err = os.Stat(newPath)
+		require.NoError(err, "new log file should still exist")
+
+		// Non-log file should remain
+		_, err = os.Stat(txtPath)
+		require.NoError(err, "non-log file should still exist")
+	})
+
+	t.Run("no_dir", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		// No logs/jobs directory exists — should return 0 without error
+		removed := CleanJobLogs(7 * 24 * time.Hour)
+		assert.Zero(t, removed)
+	})
+}
+
+func TestJobLogWriter(t *testing.T) {
+	t.Run("records_agent_for_truncated_log", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		w := NewAgentJobLogWriter(199, "codex")
+		require.NoError(t, w.Close())
+
+		agent, err := JobLogAgent(199)
+		require.NoError(t, err)
+		assert.Equal(t, "codex", agent)
+	})
+
+	t.Run("writes_immediately", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		w := NewJobLogWriter(200)
+		defer w.Close()
+
+		n, err := w.Write([]byte("line 1\n"))
+		require.NoError(t, err, "Write error")
+		assert.Equal(t, 7, n, "Write returned %d, want 7", n)
+
+		n, err = w.Write([]byte("line 2\n"))
+		require.NoError(t, err, "Write error")
+		assert.Equal(t, 7, n, "Write returned %d, want 7", n)
+
+		require.NoError(t, w.Close())
+		data, _ := os.ReadFile(JobLogPath(200))
+		assert.Equal(t, "line 1\nline 2\n", string(data), "contents = %q", data)
+	})
+
+	t.Run("append_mode_preserves_existing_log", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
+		require.NoError(t, os.WriteFile(JobLogPath(205), []byte("classifier\n"), 0o600))
+
+		w := NewAppendingJobLogWriter(205)
+		_, err := w.Write([]byte("review\n"))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+
+		data, err := os.ReadFile(JobLogPath(205))
+		require.NoError(t, err)
+		assert.Equal(t, "classifier\nreview\n", string(data))
+	})
+
+	t.Run("default_mode_truncates_existing_log", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
+		require.NoError(t, os.WriteFile(JobLogPath(206), []byte("old\n"), 0o600))
+
+		w := NewJobLogWriter(206)
+		_, err := w.Write([]byte("new\n"))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+
+		data, err := os.ReadFile(JobLogPath(206))
+		require.NoError(t, err)
+		assert.Equal(t, "new\n", string(data))
+	})
+
+	t.Run("truncate_mode_survives_initial_open_failure", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		previousRetry := JobLogOpenRetryInterval
+		JobLogOpenRetryInterval = time.Hour
+		t.Cleanup(func() {
+			JobLogOpenRetryInterval = previousRetry
+		})
+
+		require.NoError(t, os.MkdirAll(JobLogPath(207), 0o700))
+		w := NewJobLogWriter(207)
+		_, err := w.Write([]byte("buffered\n"))
+		require.NoError(t, err)
+
+		require.NoError(t, os.Remove(JobLogPath(207)))
+		require.NoError(t, os.WriteFile(JobLogPath(207), []byte("stale\n"), 0o600))
+		JobLogOpenRetryInterval = 0
+		_, err = w.Write([]byte("current\n"))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+
+		data, err := os.ReadFile(JobLogPath(207))
+		require.NoError(t, err)
+		assert.Equal(t, "buffered\ncurrent\n", string(data))
+	})
+
+	t.Run("truncate_mode_waits_for_agent_identity", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		previousRetry := JobLogOpenRetryInterval
+		JobLogOpenRetryInterval = time.Hour
+		t.Cleanup(func() {
+			JobLogOpenRetryInterval = previousRetry
+		})
+
+		require.NoError(t, os.MkdirAll(jobLogAgentPath(208), 0o700))
+		blocker := filepath.Join(jobLogAgentPath(208), "blocker")
+		require.NoError(t, os.WriteFile(blocker, []byte("blocked"), 0o600))
+		w := NewAgentJobLogWriter(208, "grok")
+		_, err := w.Write([]byte("buffered\n"))
+		require.NoError(t, err)
+
+		data, err := os.ReadFile(JobLogPath(208))
+		require.NoError(t, err)
+		assert.Empty(t, data)
+
+		require.NoError(t, os.Remove(blocker))
+		require.NoError(t, os.Remove(jobLogAgentPath(208)))
+		JobLogOpenRetryInterval = 0
+		_, err = w.Write([]byte("current\n"))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+
+		data, err = os.ReadFile(JobLogPath(208))
+		require.NoError(t, err)
+		assert.Equal(t, "buffered\ncurrent\n", string(data))
+		agent, err := JobLogAgent(208)
+		require.NoError(t, err)
+		assert.Equal(t, "grok", agent)
+	})
+
+	t.Run("retries_after_initial_open_failure", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		prevRetry := JobLogOpenRetryInterval
+		JobLogOpenRetryInterval = 0
+		t.Cleanup(func() {
+			JobLogOpenRetryInterval = prevRetry
+		})
+
+		logsDir := filepath.Join(filepath.Dir(JobLogDir()))
+		require.NoError(t, os.MkdirAll(logsDir, 0o700))
+		require.NoError(t, os.WriteFile(JobLogDir(), []byte("blocked"), 0o600))
+
+		w := NewJobLogWriter(201)
+		_, err := w.Write([]byte("line 1\n"))
+		require.NoError(t, err)
+
+		require.NoError(t, os.Remove(JobLogDir()))
+
+		_, err = w.Write([]byte("line 2\n"))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+
+		data, err := os.ReadFile(JobLogPath(201))
+		require.NoError(t, err, "ReadFile")
+		assert.Equal(t, "line 1\nline 2\n", string(data), "contents = %q, want %q", data, "line 1\nline 2\n")
+	})
+
+	t.Run("flushes_buffer_on_close_after_recovery", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		prevRetry := JobLogOpenRetryInterval
+		JobLogOpenRetryInterval = 0
+		t.Cleanup(func() {
+			JobLogOpenRetryInterval = prevRetry
+		})
+
+		logsDir := filepath.Join(filepath.Dir(JobLogDir()))
+		require.NoError(t, os.MkdirAll(logsDir, 0o700))
+		require.NoError(t, os.WriteFile(JobLogDir(), []byte("blocked"), 0o600))
+
+		w := NewJobLogWriter(202)
+		_, err := w.Write([]byte("buffered\n"))
+		require.NoError(t, err)
+
+		require.NoError(t, os.Remove(JobLogDir()))
+		require.NoError(t, w.Close())
+
+		data, err := os.ReadFile(JobLogPath(202))
+		require.NoError(t, err, "ReadFile")
+		assert.Equal(t, "buffered\n", string(data), "contents = %q, want %q", data, "buffered\n")
+	})
+
+	t.Run("writes_log_before_companion_failure", func(t *testing.T) {
+		daemontest.SetupTestEnv(t)
+		w := NewJobLogWriter(203)
+		defer w.Close()
+
+		mw := io.MultiWriter(w, failingWriter{})
+		_, err := mw.Write([]byte("persist me\n"))
+		require.Error(t, err, "expected companion writer failure")
+		require.NoError(t, w.Close())
+
+		data, err := os.ReadFile(JobLogPath(203))
+		require.NoError(t, err, "ReadFile")
+		assert.Equal(t, "persist me\n", string(data), "contents = %q, want %q", data, "persist me\n")
+	})
+
+	t.Run("partial_direct_write_buffers_only_suffix", func(t *testing.T) {
+		pw := &partialErrorWriteCloser{partial: 3}
+		w := &JobLogWriter{jobID: 204, f: pw}
+
+		_, err := w.Write([]byte("abcdef"))
+		require.NoError(t, err)
+		require.Equal(t, "abc", pw.String())
+		require.Equal(t, "def", w.buf.String())
+
+		w.f = pw
+		require.NoError(t, w.Close())
+		require.Equal(t, "abcdef", pw.String())
+	})
+
+	t.Run("partial_flush_trims_written_prefix", func(t *testing.T) {
+		pw := &partialErrorWriteCloser{partial: 3}
+		w := &JobLogWriter{jobID: 205, f: pw}
+		w.buf.WriteString("abcdef")
+
+		err := w.flushBufferedLocked()
+		require.Error(t, err)
+		require.Equal(t, "abc", pw.String())
+		require.Equal(t, "def", w.buf.String())
+
+		require.NoError(t, w.flushBufferedLocked())
+		require.Equal(t, "abcdef", pw.String())
+	})
+
+	t.Run("partial_notice_flush_preserves_order_before_buffer", func(t *testing.T) {
+		pw := &partialErrorWriteCloser{partial: 3}
+		w := &JobLogWriter{jobID: 206, f: pw, dropped: 5, noticed: 5}
+		w.notice.WriteString("NOTICE")
+		w.buf.WriteString("tail")
+
+		err := w.flushBufferedLocked()
+		require.Error(t, err)
+		require.Equal(t, "NOT", pw.String())
+		require.Equal(t, "ICE", w.notice.String())
+		require.Equal(t, "tail", w.buf.String(), "buffer should remain queued until notice completes")
+
+		require.NoError(t, w.flushBufferedLocked())
+		require.Equal(t, "NOTICEtail", pw.String())
+	})
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write(_ []byte) (int, error) {
+	return 0, errors.New("boom")
+}
+
+type partialErrorWriteCloser struct {
+	buf     bytes.Buffer
+	partial int
+	failed  bool
+}
+
+func (w *partialErrorWriteCloser) Write(p []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		n := min(w.partial, len(p))
+		if n > 0 {
+			_, _ = w.buf.Write(p[:n])
+		}
+		return n, errors.New("short write")
+	}
+	return w.buf.Write(p)
+}
+
+func (w *partialErrorWriteCloser) Close() error { return nil }
+
+func (w *partialErrorWriteCloser) String() string { return w.buf.String() }
+
+// countingPiLogWriter records writes to the persistent sink.
+type countingPiLogWriter struct {
+	bytes.Buffer
+	writes int
+}
+
+func (w *countingPiLogWriter) Write(p []byte) (int, error) {
+	w.writes++
+	return w.Buffer.Write(p)
+}
+
+func TestPiJobLogSink(t *testing.T) {
+	start := `{"type":"message_start","message":{"role":"assistant"}}` + "\n"
+	delta := func(kind, usage string) string {
+		return `{"type":"message_update","usage":` + usage + `,"assistantMessageEvent":{"type":"` + kind + `","delta":"x"}}` + "\r\n"
+	}
+	a := `{"input":12345678901234567890,"cost":{"total":0.000001},"extra":7}`
+	b := `{"input":2,"cost":{"total":0.000002},"extra":7}`
+	first := delta("text_delta", a)
+	repeated := delta("thinking_delta", a)
+	withoutUsage := `{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"x"}}` + "\r\n"
+	changed := delta("toolcall_delta", b)
+	reverted := delta("text_delta", a)
+	nondelta := delta("text_end", b)
+	end := `{"type":"message_end","message":{"role":"assistant","usage":` + a + `}}` + "\n"
+	older := `{"type":"message_update","message":{"usage":{"input":1}}}` + "\n"
+	cases := []struct {
+		name, input, want string
+	}{
+		{"repeat change revert", start + first + repeated + changed + reverted + nondelta + first, start + first + withoutUsage + changed + reverted + nondelta + first},
+		{"message end resets", start + first + end + start + repeated, start + first + end + start + repeated},
+		{"malformed resets", start + first + "not json\n" + repeated, start + first + "not json\n" + repeated},
+		{"older shape", start + first + older + repeated, start + first + older + repeated},
+		{"first member", start + `{"usage":` + a + `,"type":"message_update","assistantMessageEvent":{"type":"text_delta"}}` + "\n" + `{"usage":` + a + `,"type":"message_update","assistantMessageEvent":{"type":"text_delta"}}` + "\n", start + `{"usage":` + a + `,"type":"message_update","assistantMessageEvent":{"type":"text_delta"}}` + "\n" + `{"type":"message_update","assistantMessageEvent":{"type":"text_delta"}}` + "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stored countingPiLogWriter
+			sink := &piJobLogSink{out: &stored}
+			_, err := io.WriteString(sink, tc.input)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, stored.String())
+			assert.Equal(t, 1, stored.writes)
+		})
+	}
+	t.Run("split records are durable and unchanged", func(t *testing.T) {
+		var stored countingPiLogWriter
+		sink := &piJobLogSink{out: &stored}
+		partial := repeated[:17]
+		_, err := io.WriteString(sink, start+first+partial)
+		require.NoError(t, err)
+		assert.Equal(t, start+first+partial, stored.String())
+		_, err = io.WriteString(sink, repeated[17:]+repeated+`{"type":"unfinished"`)
+		require.NoError(t, err)
+		assert.Equal(t, start+first+repeated+withoutUsage+`{"type":"unfinished"`, stored.String())
+		assert.Equal(t, 2, stored.writes)
+	})
+	t.Run("invocation log writer compacts pi and omp only", func(t *testing.T) {
+		input := start + first + repeated
+		for _, tc := range []struct {
+			agent string
+			want  string
+		}{
+			{"pi", start + first + withoutUsage},
+			{"omp", start + first + withoutUsage},
+			{"codex", input},
+			{"claude-code", input},
+			{"cursor", input},
+		} {
+			t.Run(tc.agent, func(t *testing.T) {
+				var stored bytes.Buffer
+				w := NewPiInvocationLogWriter(tc.agent, &stored)
+				_, err := io.WriteString(w, input)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, stored.String())
+			})
+		}
+	})
+}

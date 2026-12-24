@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -231,7 +232,7 @@ func TestRunningJobCancellationBroadcastsOnce(t *testing.T) {
 	testutil.InitTestGitRepo(t, tempDir)
 	markerFile := filepath.Join(tempDir, "local-running-cancel-hook")
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
-		Event: "review.canceled", Command: touchCmd(markerFile),
+		Event: "review.canceled", Command: daemontest.TouchCmd(markerFile),
 	}}
 
 	started := make(chan struct{})
@@ -397,7 +398,7 @@ func TestHandleRerunJob(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, db.CancelJob(job.ID))
 
-		body := daemonapi.RerunJobRequest{JobID: job.ID, RequestID: testUUIDPtr("request-one")}
+		body := daemonapi.RerunJobRequest{JobID: job.ID, RequestID: daemontest.UUIDPtr("request-one")}
 		var responses []daemonapi.RerunJobOutput
 		for range 2 {
 			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", body))
@@ -697,7 +698,7 @@ func TestRerunJobBroadcastsOnlyAcceptedRequest(t *testing.T) {
 
 	subscriberID, events := server.broadcaster.Subscribe("")
 	defer server.broadcaster.Unsubscribe(subscriberID)
-	body := daemonapi.RerunJobRequest{JobID: job.ID, RequestID: testUUIDPtr("rerun-broadcast-request")}
+	body := daemonapi.RerunJobRequest{JobID: job.ID, RequestID: daemontest.UUIDPtr("rerun-broadcast-request")}
 
 	first := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", body)
 	firstResponse := httptest.NewRecorder()

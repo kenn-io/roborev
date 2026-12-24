@@ -18,6 +18,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/browser"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -125,8 +127,8 @@ func TestRecheckAgentsProbeError(t *testing.T) {
 			c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 				return storage.ComponentHealth{Name: "actual", Healthy: tc.manual && tc.automatic}, agentAvailability{manual: tc.manual, automatic: tc.automatic}
 			}
-			server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: time.Second}
-			ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
+			server := &Server{agentHealth: c, configWatcher: events.NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: time.Second}
+			ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, browser.BrowserPrincipal{Local: true})
 			out, err := server.humaRecheckAgents(ctx, &struct{}{})
 			if tc.manual && tc.automatic {
 				require.NoError(t, err)
@@ -187,7 +189,7 @@ func TestRecheckAgentsUsesConfigAfterProbe(t *testing.T) {
 
 func TestRecheckAgentsWaitsForSlowSuccessfulProbeAndHealth(t *testing.T) {
 	db := testutil.OpenTestDB(t)
-	configured := newServerWithLogs(db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	configured := newServerWithLogs(db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	budget := configured.recheckBudget
 	require.NoError(t, configured.Close())
 	synctest.Test(t, func(t *testing.T) {
@@ -201,8 +203,8 @@ func TestRecheckAgentsWaitsForSlowSuccessfulProbeAndHealth(t *testing.T) {
 			time.Sleep(4 * time.Second) // Busy repository health check.
 			return storage.ComponentHealth{Healthy: true}, agentAvailability{manual: true, automatic: true}
 		}
-		server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: budget}
-		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
+		server := &Server{agentHealth: c, configWatcher: events.NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: budget}
+		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, browser.BrowserPrincipal{Local: true})
 		out, err := server.humaRecheckAgents(ctx, &struct{}{})
 		require.NoError(t, err)
 		require.True(t, out.Body.ReviewAgentsAvailable)
@@ -222,8 +224,8 @@ func TestRecheckAgentsTimeoutAndLateResult(t *testing.T) {
 			<-release
 			return storage.ComponentHealth{Name: "late"}, agentAvailability{manual: true, automatic: true}
 		}
-		server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: time.Second}
-		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
+		server := &Server{agentHealth: c, configWatcher: events.NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: time.Second}
+		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, browser.BrowserPrincipal{Local: true})
 		_, err := server.humaRecheckAgents(ctx, &struct{}{})
 		var status huma.StatusError
 		require.ErrorAs(t, err, &status)
@@ -280,8 +282,8 @@ func TestRecheckAgentsConcurrentCallersShareProbe(t *testing.T) {
 		c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 			return storage.ComponentHealth{}, agentAvailability{manual: true, automatic: true}
 		}
-		server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: 5 * time.Second}
-		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
+		server := &Server{agentHealth: c, configWatcher: events.NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: 5 * time.Second}
+		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, browser.BrowserPrincipal{Local: true})
 		type response struct {
 			out *daemonapi.RecheckAgentsOutput
 			err error

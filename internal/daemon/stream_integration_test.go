@@ -11,14 +11,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func setupBroadcaster(t *testing.T) (Broadcaster, <-chan daemonapi.Event) {
+func setupBroadcaster(t *testing.T) (events.Broadcaster, <-chan daemonapi.Event) {
 	t.Helper()
-	broadcaster := NewBroadcaster()
+	broadcaster := events.NewBroadcaster()
 	_, eventCh := broadcaster.Subscribe("")
 	return broadcaster, eventCh
 }
@@ -53,7 +55,7 @@ func TestBroadcasterIntegrationWithWorker(t *testing.T) {
 	broadcaster, eventCh := setupBroadcaster(t)
 	job := setupRepoAndJob(t, db, tmpDir)
 
-	pool := NewWorkerPool(db, NewStaticConfig(cfg), 1, broadcaster, nil, nil)
+	pool := NewWorkerPool(db, daemontest.NewStaticConfig(cfg), 1, broadcaster, nil, nil)
 	claimed, err := db.ClaimJob(testWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)

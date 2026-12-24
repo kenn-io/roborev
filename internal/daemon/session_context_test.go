@@ -6,6 +6,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -16,7 +18,7 @@ func TestSessionContextJobGating(t *testing.T) {
 	sha := repo.CommitFile("feature.txt", "new\n", "feature\n\nAgent-Session: codex:fixture")
 	cfg := config.DefaultConfig()
 	cfg.SessionContext.Mode = "on"
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 	checkout := preparedJobCheckout{promptRepoPath: repo.Path()}
 	cases := []struct {
 		name, kind, source string

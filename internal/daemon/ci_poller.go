@@ -27,6 +27,9 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/cicheck"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	ghpkg "go.kenn.io/roborev/internal/github"
@@ -113,9 +116,9 @@ const (
 // It also listens for review.completed events and posts results as PR comments.
 type CIPoller struct {
 	db            *storage.DB
-	cfgGetter     ConfigGetter
-	broadcaster   Broadcaster
-	tokenProvider *GitHubAppTokenProvider
+	cfgGetter     events.ConfigGetter
+	broadcaster   events.Broadcaster
+	tokenProvider *cicheck.GitHubAppTokenProvider
 	githubAPIURL  string // Set at construction and by Start; changing hosts requires a daemon restart.
 	appAtStartup  bool   // The daemon started with a GitHub App configured.
 	prListHTTP    *http.Client
@@ -143,8 +146,8 @@ type CIPoller struct {
 	prPostTargetFn      func(context.Context, string, int) (panelPostTarget, error)
 	codeownersFn        func(ctx context.Context, ghRepo, ref string) (map[string]struct{}, error)
 
-	repoResolver *RepoResolver
-	errorLog     *ErrorLog
+	repoResolver *cicheck.RepoResolver
+	errorLog     *events.ErrorLog
 
 	// Discord quota dedupe is owned by the single CI event listener goroutine.
 	// Add locking before calling it from concurrent goroutines.
@@ -214,7 +217,7 @@ type ciPollFailure struct {
 type ciRepoConfigSource = config.RepoConfigSource
 
 // NewCIPoller creates a new CI poller. Start loads GitHub App authentication.
-func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster) *CIPoller {
+func NewCIPoller(db *storage.DB, cfgGetter events.ConfigGetter, broadcaster events.Broadcaster) *CIPoller {
 	cfg := cfgGetter.Config()
 	p := &CIPoller{
 		db:                 db,
@@ -243,10 +246,10 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	p.defaultBranchFn = p.remoteDefaultBranch
 	p.mergeBaseFn = gitpkg.GetMergeBase
 
-	p.repoResolver = &RepoResolver{baseURL: p.githubAPIBaseURL()}
-	p.repoResolver.canonicalRepoFn = func(ctx context.Context, ghRepo, token string) (string, error) {
+	p.repoResolver = &cicheck.RepoResolver{BaseURL: p.githubAPIBaseURL()}
+	p.repoResolver.CanonicalRepoFn = func(ctx context.Context, ghRepo, token string) (string, error) {
 		owner, _, _ := strings.Cut(ghRepo, "/")
-		return ghCanonicalRepo(ctx, ghRepo, token, p.repoResolver.baseURL, p.repoResolver.httpClientForOwner(owner))
+		return cicheck.CanonicalGitHubRepo(ctx, ghRepo, token, p.repoResolver.BaseURL, p.repoResolver.HttpClientForOwner(owner))
 	}
 
 	return p
@@ -258,7 +261,7 @@ func (p *CIPoller) loadTokenProvider(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("failed to load GitHub App private key: %w", err)
 	}
-	tp, err := NewGitHubAppTokenProvider(cfg.CI.GitHubAppID, pemData)
+	tp, err := cicheck.NewGitHubAppTokenProvider(cfg.CI.GitHubAppID, pemData)
 	if err != nil {
 		return fmt.Errorf("failed to create GitHub App token provider: %w", err)
 	}
@@ -266,7 +269,7 @@ func (p *CIPoller) loadTokenProvider(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("failed to create GitHub App token provider: %w", err)
 	}
-	tp.baseURL = strings.TrimRight(apiBaseURL, "/")
+	tp.BaseURL = strings.TrimRight(apiBaseURL, "/")
 	p.tokenProvider = tp
 	log.Printf("CI poller: GitHub App authentication enabled (app_id=%d)", cfg.CI.GitHubAppID)
 	return nil
@@ -284,7 +287,7 @@ func resolveGitHubAPIURL(cfg *config.Config) string {
 // authentication against it. The config may have changed since construction.
 func (p *CIPoller) connectGitHub(cfg *config.Config) error {
 	p.githubAPIURL = resolveGitHubAPIURL(cfg)
-	p.repoResolver.baseURL = p.githubAPIURL
+	p.repoResolver.BaseURL = p.githubAPIURL
 	// Polling without the App would post with the user's own credentials.
 	if cfg.CI.GitHubAppConfigured() && p.tokenProvider == nil {
 		// A failed load is retried, so a repaired key works on the next Start.
@@ -532,7 +535,7 @@ func (p *CIPoller) poll(ctx context.Context) {
 	if err != nil {
 		log.Printf("CI poller: repo resolver error: %v (using available repositories)", err)
 		if repos == nil {
-			repos = applyExclusions(ExactReposOnly(cfg.CI.Repos), cfg.CI.ExcludeRepos)
+			repos = cicheck.ApplyExclusions(cicheck.ExactReposOnly(cfg.CI.Repos), cfg.CI.ExcludeRepos)
 			if maxRepos := cfg.CI.ResolvedMaxRepos(); len(repos) > maxRepos {
 				sort.Strings(repos)
 				repos = repos[:maxRepos]
@@ -2573,7 +2576,7 @@ func ciFetchWithLock(ctx context.Context, repoPath string, fetch func(context.Co
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, ciGitFetchTimeout)
 	defer cancel()
-	unlock, err := lockGitMetadataContext(fetchCtx, repoPath)
+	unlock, err := checkouts.LockGitMetadataContext(fetchCtx, repoPath)
 	if err == nil {
 		defer unlock()
 		err = fetch(fetchCtx)
@@ -3765,7 +3768,7 @@ func (p *CIPoller) broadcastJobEvent(eventType string, job *storage.ReviewJob) {
 	if p.broadcaster == nil || job == nil {
 		return
 	}
-	event := eventForJob(eventType, job, job.ID)
+	event := events.EventForJob(eventType, job, job.ID)
 	event.SuppressHooks = true
 	p.broadcaster.Broadcast(event)
 }

@@ -17,6 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/hookrun"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
@@ -1228,12 +1231,12 @@ func TestPanelWithoutReviewOnlyNotifiesMemberFailures(t *testing.T) {
 		defer func() { http.DefaultTransport = transport }()
 		h.Cfg.Hooks = []config.HookConfig{{Event: "review.failed", Type: "webhook", URL: server.URL + "/hook"}}
 		h.Cfg.CI.DiscordWebhookURL = server.URL + "/discord"
-		broadcaster := NewBroadcaster()
-		hooks := NewHookRunner(NewStaticConfig(h.Cfg), broadcaster, nil)
+		broadcaster := events.NewBroadcaster()
+		hooks := hookrun.NewHookRunner(daemontest.NewStaticConfig(h.Cfg), broadcaster, nil)
 		defer hooks.Stop()
 		subID, events := broadcaster.Subscribe("")
 		defer broadcaster.Unsubscribe(subID)
-		pool := NewWorkerPool(h.DB, NewStaticConfig(h.Cfg), 1, broadcaster, nil, nil)
+		pool := NewWorkerPool(h.DB, daemontest.NewStaticConfig(h.Cfg), 1, broadcaster, nil, nil)
 
 		panel, _, members := h.seedCIPanelRun(t, "example/project", 1, "no-output", "base..no-output",
 			[]jobSpec{{Agent: "test", Status: "failed", Error: "agent execution failed"}})

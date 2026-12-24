@@ -19,6 +19,9 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	promptpkg "go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -56,7 +59,7 @@ func TestExactCheckoutSubmoduleGitConfig(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.IsolateReviews = true
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 
 	t.Run("local review uses user git config", func(t *testing.T) {
 		checkout, err := pool.prepareJobCheckout(t.Context(), testWorkerID, &storage.ReviewJob{
@@ -127,7 +130,7 @@ func TestBareBackedIsolatedCheckoutCleanup(t *testing.T) {
 			repo.Run("-C", bare, "worktree", "add", "--detach", source, "HEAD")
 			cfg := config.DefaultConfig()
 			cfg.IsolateReviews = true
-			pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+			pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 			// Enqueue registers the checkout itself for a bare-backed worktree.
 			checkout, err := pool.prepareJobCheckout(t.Context(), testWorkerID, &storage.ReviewJob{
 				RepoPath: source, GitRef: repo.HeadSHA(), JobType: storage.JobTypeReview,
@@ -136,7 +139,7 @@ func TestBareBackedIsolatedCheckoutCleanup(t *testing.T) {
 			require.NotNil(t, checkout.cleanup)
 			repo.Run("-C", bare, "worktree", "remove", source)
 			if stale {
-				require.NoError(t, cleanupStaleCIWorktrees(t.Context()))
+				require.NoError(t, checkouts.CleanupStaleCIWorktrees(t.Context()))
 			} else {
 				checkout.cleanup()
 			}
@@ -279,7 +282,7 @@ func TestPrepareLocalReviewCheckout(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, []byte(tc.repoConfig), 0o600))
 			cfg := config.DefaultConfig()
 			cfg.IsolateReviews = tc.global
-			pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+			pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 			job := &storage.ReviewJob{ID: 42, RepoPath: repo.Path(), WorktreePath: caller, GitRef: tc.ref, JobType: tc.kind}
 			if tc.legacy {
 				job.CommitID = &commitID
@@ -317,22 +320,22 @@ func TestPrepareLocalReviewCheckout(t *testing.T) {
 	t.Run("invalid ref fails without fallback", func(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.IsolateReviews = true
-		pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+		pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 		_, err := pool.prepareJobCheckout(t.Context(), testWorkerID, &storage.ReviewJob{RepoPath: repo.Path(), GitRef: strings.Repeat("a", 40), JobType: storage.JobTypeReview}, cfg)
 		require.Error(t, err)
-		dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir())
+		dirs, err := checkouts.StaleCIWorktreeDirs(checkouts.CIWorktreeParentDir())
 		require.NoError(t, err)
 		assert.Empty(t, dirs)
 	})
 	t.Run("canceled checkout", func(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.IsolateReviews = true
-		pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+		pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		_, err := pool.prepareJobCheckout(ctx, testWorkerID, &storage.ReviewJob{RepoPath: repo.Path(), GitRef: head, JobType: storage.JobTypeReview}, cfg)
 		require.Error(t, err)
-		dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir())
+		dirs, err := checkouts.StaleCIWorktreeDirs(checkouts.CIWorktreeParentDir())
 		require.NoError(t, err)
 		assert.Empty(t, dirs)
 	})
@@ -542,7 +545,7 @@ func TestLocalReviewCheckoutRetryAfterCallerRemoval(t *testing.T) {
 	repo.Run("worktree", "add", "--detach", caller, sha)
 	cfg := config.DefaultConfig()
 	cfg.IsolateReviews = true
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 	job := &storage.ReviewJob{ID: 42, RepoPath: repo.Path(), WorktreePath: caller, GitRef: sha, JobType: storage.JobTypeReview}
 	first, err := pool.prepareJobCheckout(t.Context(), testWorkerID, job, cfg)
 	require.NoError(t, err)
@@ -593,7 +596,7 @@ func TestIsolatedReviewPromptBuildSurvivesCallerRemoval(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.IsolateReviews = true
 	cfg.DefaultMaxPromptSize = 4096
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 	job := &storage.ReviewJob{
 		ID:           42,
 		RepoPath:     repo.Path(),
@@ -637,7 +640,7 @@ func TestIsolatedReviewCleanupUsesCallerCheckout(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.IsolateReviews = true
-	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(nil, daemontest.NewStaticConfig(cfg), 1, events.NewBroadcaster(), nil, nil)
 	job := &storage.ReviewJob{
 		RepoID:       42,
 		RepoPath:     repo.Path(),

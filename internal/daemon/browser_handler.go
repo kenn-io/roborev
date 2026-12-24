@@ -12,6 +12,7 @@ import (
 	"time"
 	"uuid"
 
+	"go.kenn.io/roborev/internal/daemon/browser"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -59,22 +60,22 @@ var browserAPIRoutes = map[routeKey]routePolicy{
 
 type browserPrincipalContextKey struct{}
 
-func BrowserPrincipalFromContext(ctx context.Context) (BrowserPrincipal, bool) {
-	principal, found := ctx.Value(browserPrincipalContextKey{}).(BrowserPrincipal)
+func BrowserPrincipalFromContext(ctx context.Context) (browser.BrowserPrincipal, bool) {
+	principal, found := ctx.Value(browserPrincipalContextKey{}).(browser.BrowserPrincipal)
 	return principal, found
 }
 
 func (s *Server) newBrowserHandler(
 	core http.Handler,
 	static http.Handler,
-	policy BrowserPolicy,
-	sessions *BrowserSessionManager,
+	policy browser.BrowserPolicy,
+	sessions *browser.BrowserSessionManager,
 	basePath string,
 ) (http.Handler, error) {
 	var sessionHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		handleBrowserSession(w, request, policy, sessions)
 	})
-	if policy.authentication == "proxy" {
+	if policy.Authentication == "proxy" {
 		// Forwarding headers are not proof of proxy identity on a shared host.
 		sessionHandler = withAuthentication(sessionHandler, s.authKey)
 	}
@@ -176,10 +177,10 @@ func isAuthenticatedBrowserStream(request *http.Request) bool {
 
 func browserStreamContext(
 	parent context.Context,
-	sessions *BrowserSessionManager,
+	sessions *browser.BrowserSessionManager,
 	ambient, tab string,
 ) (context.Context, context.CancelFunc, error) {
-	revoked, remaining, err := sessions.sessionLifetime(ambient, tab)
+	revoked, remaining, err := sessions.SessionLifetime(ambient, tab)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -283,7 +284,7 @@ type browserReviewResponse struct {
 	Job         *browserReviewJob `json:"job,omitempty"`
 }
 
-func projectBrowserReviewJob(job storage.ReviewJob, principal BrowserPrincipal) browserReviewJob {
+func projectBrowserReviewJob(job storage.ReviewJob, principal browser.BrowserPrincipal) browserReviewJob {
 	commandLine := ""
 	if principal.Local {
 		commandLine = job.CommandLine
@@ -453,17 +454,7 @@ func copyBrowserHeaders(destination, source http.Header) {
 	}
 }
 
-// For a list of origins the validated browser scheme can differ from the
-// advertised URL. The connection from the reverse proxy is always plain HTTP.
-func (p BrowserPolicy) setCookie(w http.ResponseWriter, request *http.Request, cookie *http.Cookie) {
-	if p.matchOriginHost {
-		scheme, _, _ := strings.Cut(request.Header.Get("Origin"), "://")
-		cookie.Secure = strings.EqualFold(scheme, "https")
-	}
-	http.SetCookie(w, cookie)
-}
-
-func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy BrowserPolicy, sessions *BrowserSessionManager) {
+func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy browser.BrowserPolicy, sessions *browser.BrowserSessionManager) {
 	switch {
 	case request.Method == http.MethodPost && request.URL.Path == "/api/ui/session/login":
 		if err := policy.ValidateOrigin(request); err != nil {
@@ -474,13 +465,13 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 		if !readBrowserJSON(w, request, &login) {
 			return
 		}
-		principal := BrowserPrincipal{}
-		if sessions.authKeyLogin && policy.allowsLocalRequest(request) {
+		principal := browser.BrowserPrincipal{}
+		if sessions.AuthKeyLogin && policy.AllowsLocalRequest(request) {
 			principal.Local = true
 		}
-		credentials, err := sessions.login(login.Token, principal)
+		credentials, err := sessions.LoginAs(login.Token, principal)
 		if err != nil {
-			if limited, ok := errors.AsType[*WebLoginRateLimitError](err); ok {
+			if limited, ok := errors.AsType[*browser.WebLoginRateLimitError](err); ok {
 				seconds := max(1, int((limited.RetryAfter+time.Second-1)/time.Second))
 				w.Header().Set("Retry-After", strconv.Itoa(seconds))
 				writeBrowserError(w, http.StatusTooManyRequests, "login_rate_limited")
@@ -489,7 +480,7 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 			writeBrowserError(w, http.StatusUnauthorized, "web_session_required")
 			return
 		}
-		policy.setCookie(w, request, sessions.Cookie(credentials.Ambient))
+		policy.SetCookie(w, request, sessions.Cookie(credentials.Ambient))
 		writeBrowserCredentials(w, credentials)
 	case request.Method == http.MethodPost && request.URL.Path == "/api/ui/session/bootstrap":
 		if !browserBootstrapOriginAllowed(request, policy) {
@@ -501,20 +492,20 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 			return
 		}
 		cookie, cookieErr := request.Cookie(sessions.CookieName())
-		var credentials SessionCredentials
-		err := ErrWebSessionRequired
+		var credentials browser.SessionCredentials
+		err := browser.ErrWebSessionRequired
 		if cookieErr == nil {
 			credentials, err = sessions.Bootstrap(cookie.Value)
 		}
 		// A missing or stale cookie gets the same session a fresh request would.
-		if errors.Is(err, ErrWebSessionRequired) {
+		if errors.Is(err, browser.ErrWebSessionRequired) {
 			switch {
 			case policy.AllowsLocalSession(request):
 				credentials, err = sessions.NewLocalSession()
 			case policy.AllowsProxySession(request):
 				credentials, err = sessions.NewProxySession()
 			default:
-				err = ErrWebSessionRequired
+				err = browser.ErrWebSessionRequired
 			}
 			if err == nil {
 				http.SetCookie(w, sessions.Cookie(credentials.Ambient))
@@ -540,7 +531,7 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 			return
 		}
 		sessions.Logout(ambient)
-		policy.setCookie(w, request, sessions.ExpiredCookie())
+		policy.SetCookie(w, request, sessions.ExpiredCookie())
 		w.WriteHeader(http.StatusNoContent)
 	case request.Method == http.MethodGet && request.URL.Path == "/api/ui/session":
 		writeBrowserSessionStatus(w, request, policy, sessions)
@@ -549,7 +540,7 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 	}
 }
 
-func browserBootstrapOriginAllowed(request *http.Request, policy BrowserPolicy) bool {
+func browserBootstrapOriginAllowed(request *http.Request, policy browser.BrowserPolicy) bool {
 	if request.Header.Get("Origin") == "" {
 		return policy.AllowsLocalSession(request) &&
 			!strings.EqualFold(strings.TrimSpace(request.Header.Get("Sec-Fetch-Site")), "cross-site")
@@ -560,27 +551,27 @@ func browserBootstrapOriginAllowed(request *http.Request, policy BrowserPolicy) 
 	_, sitePresent := request.Header["Sec-Fetch-Site"]
 	_, modePresent := request.Header["Sec-Fetch-Mode"]
 	_, destPresent := request.Header["Sec-Fetch-Dest"]
-	if !sitePresent && !modePresent && !destPresent && policy.matchOriginHost && policy.authentication == "token" {
+	if !sitePresent && !modePresent && !destPresent && policy.MatchOriginHost && policy.Authentication == "token" {
 		scheme, authority, _ := strings.Cut(request.Header.Get("Origin"), "://")
-		return strings.EqualFold(scheme, "http") && !isLoopbackAuthority(authority)
+		return strings.EqualFold(scheme, "http") && !browser.IsLoopbackAuthority(authority)
 	}
 	return request.Header.Get("Sec-Fetch-Site") == "same-origin" &&
 		request.Header.Get("Sec-Fetch-Mode") == "cors" &&
 		request.Header.Get("Sec-Fetch-Dest") == "empty"
 }
 
-func authenticateBrowserRequest(request *http.Request, sessions *BrowserSessionManager) (BrowserPrincipal, string, string, error) {
+func authenticateBrowserRequest(request *http.Request, sessions *browser.BrowserSessionManager) (browser.BrowserPrincipal, string, string, error) {
 	cookie, err := request.Cookie(sessions.CookieName())
 	if err != nil {
-		return BrowserPrincipal{}, "", "", ErrWebSessionRequired
+		return browser.BrowserPrincipal{}, "", "", browser.ErrWebSessionRequired
 	}
 	tab := request.Header.Get(daemonapi.WebSessionHeader)
 	principal, err := sessions.Authenticate(cookie.Value, tab)
 	return principal, cookie.Value, tab, err
 }
 
-func writeBrowserSessionStatus(w http.ResponseWriter, request *http.Request, policy BrowserPolicy, sessions *BrowserSessionManager) {
-	status := WebSessionStatus{Authentication: policy.authentication}
+func writeBrowserSessionStatus(w http.ResponseWriter, request *http.Request, policy browser.BrowserPolicy, sessions *browser.BrowserSessionManager) {
+	status := WebSessionStatus{Authentication: policy.Authentication}
 	principal, ambient, tab, err := authenticateBrowserRequest(request, sessions)
 	if err == nil {
 		status.Authenticated = true
@@ -593,14 +584,14 @@ func writeBrowserSessionStatus(w http.ResponseWriter, request *http.Request, pol
 	writeBrowserJSON(w, http.StatusOK, status)
 }
 
-func writeBrowserCredentials(w http.ResponseWriter, credentials SessionCredentials) {
+func writeBrowserCredentials(w http.ResponseWriter, credentials browser.SessionCredentials) {
 	writeBrowserJSON(w, http.StatusOK, daemonapi.WebSessionCredentials{
 		Session: credentials.Tab, CSRF: credentials.CSRF, ExpiresAt: credentials.Expires,
 		Capabilities: webSessionCapabilities(credentials.Principal),
 	})
 }
 
-func webSessionCapabilities(principal BrowserPrincipal) daemonapi.WebSessionCapabilities {
+func webSessionCapabilities(principal browser.BrowserPrincipal) daemonapi.WebSessionCapabilities {
 	return daemonapi.WebSessionCapabilities{
 		CancelAnyJob: principal.Local, CancelReviewJob: true, RerunJob: principal.Local, EditSettings: principal.Local,
 	}

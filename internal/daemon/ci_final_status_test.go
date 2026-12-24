@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -53,7 +55,7 @@ func TestCIPanelFinalStatusRecoveryAfterRestart(t *testing.T) {
 				h.backdatePanelPostClaim(t, panel.ID)
 			}
 			if scenario == "superseded" {
-				server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+				server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 				_, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 				require.NoError(t, err, "a failed status write releases ownership for a successor")
 				require.NoError(t, server.Close())
@@ -68,13 +70,13 @@ func TestCIPanelFinalStatusRecoveryAfterRestart(t *testing.T) {
 			if scenario == "removed repository" {
 				h.Cfg.CI.Repos = nil
 			}
-			poller := NewCIPoller(db, NewStaticConfig(h.Cfg), nil)
-			poller.repoResolver.canonicalRepoFn = nil
+			poller := NewCIPoller(db, daemontest.NewStaticConfig(h.Cfg), nil)
+			poller.repoResolver.CanonicalRepoFn = nil
 			poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
 				return []ghPR{{Number: 7, HeadRefOid: "head-a"}}, nil
 			}
 			poller.postPRCommentFn = h.Poller.postPRCommentFn
-			server := newServerWithLogs(db, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+			server := newServerWithLogs(db, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 			t.Cleanup(func() { require.NoError(t, server.Close()) })
 			var statuses []capturedStatus
 			poller.setCommitStatusFn = func(repo, sha, state, desc string) error {

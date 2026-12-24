@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -30,8 +32,8 @@ func newCIHealthHarness(t *testing.T) (*ciPollerHarness, *Server) {
 	t.Setenv("GH_TOKEN", "test-token")
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 	h.Cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
-	h.Poller.repoResolver.canonicalRepoFn = nil
-	server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+	h.Poller.repoResolver.CanonicalRepoFn = nil
+	server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	server.SetCIPoller(h.Poller)
 	// Drive polls synchronously so each health request observes a complete poll.
 	h.Poller.running = true
@@ -1069,14 +1071,14 @@ func TestHealthCIPollerDiscoveryFailureAndRecovery(t *testing.T) {
 				h.Cfg.CI.Repos = []string{"acme/api"}
 				if discovery == "wildcard" {
 					h.Cfg.CI.Repos = append(h.Cfg.CI.Repos, "acme/*")
-					h.Poller.repoResolver.listReposFn = func(context.Context, string, string) ([]string, error) {
+					h.Poller.repoResolver.ListReposFn = func(context.Context, string, string) ([]string, error) {
 						if discoveryErr != nil {
 							return nil, discoveryErr
 						}
 						return []string{"acme/api"}, nil
 					}
 				} else {
-					h.Poller.repoResolver.canonicalRepoFn = func(context.Context, string, string) (string, error) {
+					h.Poller.repoResolver.CanonicalRepoFn = func(context.Context, string, string) (string, error) {
 						if discoveryErr != nil {
 							return "", discoveryErr
 						}
@@ -1125,7 +1127,7 @@ func TestHealthCIPollerStopped(t *testing.T) {
 	server := setupTestServer(t)
 	cfg := config.DefaultConfig()
 	cfg.CI.Enabled = true
-	p := NewCIPoller(server.db, NewStaticConfig(cfg), nil)
+	p := NewCIPoller(server.db, daemontest.NewStaticConfig(cfg), nil)
 	server.SetCIPoller(p)
 	require.NoError(t, p.Start())
 	p.Stop()

@@ -37,6 +37,10 @@ import (
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/hookrun"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
@@ -65,8 +69,8 @@ type Server struct {
 	tcpTLS                  bool                   // The TCP API listener requires mutual TLS.
 	findingKataReader       findingKataReader      // Test seam; nil uses live Kata when enabled.
 	db                      *storage.DB
-	configWatcher           *ConfigWatcher
-	broadcaster             Broadcaster
+	configWatcher           *events.ConfigWatcher
+	broadcaster             events.Broadcaster
 	workerPool              *WorkerPool
 	search                  reviewSearcher
 	searchReconciler        searchReconciler
@@ -97,9 +101,9 @@ type Server struct {
 	syncWorker              *storage.SyncWorker
 	syncEnabledAtStart      bool // [sync] needs a restart; reloads leave the worker as started
 	ciPoller                *CIPoller
-	hookRunner              *HookRunner
-	errorLog                *ErrorLog
-	activityLog             *ActivityLog
+	hookRunner              *hookrun.HookRunner
+	errorLog                *events.ErrorLog
+	activityLog             *events.ActivityLog
 	releaseNotesClient      *github.Client
 	releaseNotesNow         func() time.Time
 	doctorKataHealth        func(ctx context.Context, repo string) (kata.DocbankHealth, error)
@@ -170,7 +174,7 @@ type ServerOption func(*Server)
 // flag uses it.
 func WithPinnedMaxWorkers(n int) ServerOption {
 	return func(s *Server) {
-		s.configWatcher.pinnedMaxWorkers = n
+		s.configWatcher.PinnedMaxWorkers = n
 	}
 }
 
@@ -191,13 +195,13 @@ func withWebCompilationStub() ServerOption {
 // NewServer creates a new daemon server.
 func NewServer(db *storage.DB, cfg *config.Config, configPath string, options ...ServerOption) *Server {
 	// Initialize error log
-	errorLog, err := NewErrorLog(DefaultErrorLogPath())
+	errorLog, err := events.NewErrorLog(events.DefaultErrorLogPath())
 	if err != nil {
 		log.Printf("Warning: failed to create error log: %v", err)
 	}
 
 	// Initialize activity log
-	activityLog, err := NewActivityLog(DefaultActivityLogPath())
+	activityLog, err := events.NewActivityLog(events.DefaultActivityLogPath())
 	if err != nil {
 		log.Printf("Warning: failed to create activity log: %v", err)
 	}
@@ -213,20 +217,20 @@ func newServerWithLogs(
 	db *storage.DB,
 	cfg *config.Config,
 	configPath string,
-	errorLog *ErrorLog,
-	activityLog *ActivityLog,
+	errorLog *events.ErrorLog,
+	activityLog *events.ActivityLog,
 ) *Server {
 	// Always set for deterministic state - default to false (conservative)
 	agent.SetAllowUnsafeAgents(cfg.AllowUnsafeAgents != nil && *cfg.AllowUnsafeAgents)
 	agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 	agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
-	broadcaster := NewBroadcaster()
+	broadcaster := events.NewBroadcaster()
 
 	// Create config watcher for hot-reloading
-	configWatcher := NewConfigWatcher(configPath, cfg, broadcaster, activityLog)
+	configWatcher := events.NewConfigWatcher(configPath, cfg, broadcaster, activityLog)
 
 	// Create hook runner to fire hooks on review events
-	hookRunner := NewHookRunner(configWatcher, broadcaster, log.Default())
+	hookRunner := hookrun.NewHookRunner(configWatcher, broadcaster, log.Default())
 
 	releaseNotesOptions := []github.ClientOptionsFunc{
 		github.WithHTTPClient(&http.Client{Timeout: 10 * time.Second}),
@@ -243,7 +247,7 @@ func newServerWithLogs(
 		authKey:            cfg.EffectiveAuthKey(),
 		syncEnabledAtStart: cfg.Sync.Enabled,
 		goalGate:           newGoalGate(),
-		hookBinary:         daemonHookBinary,
+		hookBinary:         hookrun.DaemonHookBinary,
 		agentHealth:        newAgentHealthCache(),
 		recheckBudget:      15 * time.Second,
 		daemonTLS:          cfg.DaemonTLS,
@@ -266,7 +270,7 @@ func newServerWithLogs(
 		readyCh:            make(chan struct{}),
 	}
 	s.agentHealth.repos = s.watchedRepos
-	s.hookRunner.onKataPublish = s.publishJobFromHook
+	s.hookRunner.OnKataPublish = s.publishJobFromHook
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.captureSetupFinished = s.captureSetupFinishedTelemetry
 	configWatcher.OnReload(func(cfg *config.Config) {
@@ -440,7 +444,7 @@ func (s *Server) Start(ctx context.Context) error {
 		serveErrCh <- s.httpServer.Serve(serveListener)
 	}()
 
-	if err := cleanupStaleCIWorktrees(ctx); err != nil {
+	if err := checkouts.CleanupStaleCIWorktrees(ctx); err != nil {
 		log.Printf("Warning: failed to clean up stale CI worktrees: %v", err)
 	}
 
@@ -592,7 +596,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// mode where repos are fetch-only and don't need local hooks).
 	if !cfg.CI.Enabled {
 		if repos, err := s.db.ListRepos(); err == nil {
-			go repairRegisteredHooks(ctx, repos)
+			go hookrun.RepairRegisteredHooks(ctx, repos)
 		}
 	}
 
@@ -969,12 +973,12 @@ func (s *Server) Close() error {
 }
 
 // ConfigWatcher returns the server's config watcher (for use by external components)
-func (s *Server) ConfigWatcher() *ConfigWatcher {
+func (s *Server) ConfigWatcher() *events.ConfigWatcher {
 	return s.configWatcher
 }
 
 // Broadcaster returns the server's event broadcaster (for use by external components)
-func (s *Server) Broadcaster() Broadcaster {
+func (s *Server) Broadcaster() events.Broadcaster {
 	return s.broadcaster
 }
 
@@ -1175,7 +1179,7 @@ func resolveRerunOpts(
 	assignment *storage.ExperimentAssignmentInput,
 	selectedAgent string,
 ) (storage.ReenqueueOpts, error) {
-	if hasSuppliedReviewSettings(job) {
+	if events.HasSuppliedReviewSettings(job) {
 		return suppliedReviewRerunOpts(job, cfg, selectedAgent)
 	}
 	// Budget routing changes the effective execution choice for one retry
@@ -2759,12 +2763,12 @@ func (s *Server) humaCancelJob(
 	s.releaseSynthesisIfCanceledMember(job)
 
 	s.broadcaster.Broadcast(eventForMutationPrincipal(
-		ctx, eventForJob(jobEventType(job, "canceled"), job, input.Body.JobID),
+		ctx, events.EventForJob(jobEventType(job, "canceled"), job, input.Body.JobID),
 	))
 	for i := range canceledMembers {
 		member := &canceledMembers[i]
 		s.broadcaster.Broadcast(eventForMutationPrincipal(
-			ctx, eventForJob(jobEventType(member, "canceled"), member, member.ID),
+			ctx, events.EventForJob(jobEventType(member, "canceled"), member, member.ID),
 		))
 	}
 
@@ -3003,7 +3007,7 @@ func (s *Server) humaCloseReview(
 	if !input.Body.Closed {
 		event = "reopened"
 	}
-	evt := eventForJob(jobEventType(job, event), job, input.Body.JobID)
+	evt := events.EventForJob(jobEventType(job, event), job, input.Body.JobID)
 	s.broadcaster.Broadcast(eventForMutationPrincipal(ctx, evt))
 
 	resp := &daemonapi.CloseReviewOutput{}
@@ -3068,7 +3072,7 @@ func (s *Server) humaAddComment(
 		if jobErr != nil {
 			log.Printf("comment on job %d: load event metadata: %v", input.Body.JobID, jobErr)
 		}
-		commentEvent = eventForJob(jobEventType(job, "commented"), job, input.Body.JobID)
+		commentEvent = events.EventForJob(jobEventType(job, "commented"), job, input.Body.JobID)
 	} else {
 		commit, commitErr := s.db.GetCommitBySHA(input.Body.SHA)
 		if commitErr != nil {
@@ -3443,7 +3447,7 @@ func isBranchExcluded(
 		len(repoCfg.ExcludedBranchPatterns) == 0 {
 		return false
 	}
-	return matchBranch(repoCfg.ExcludedBranchPatterns, branch)
+	return hookrun.MatchBranch(repoCfg.ExcludedBranchPatterns, branch)
 }
 
 // singleAgentInputs groups the inputs threaded from humaEnqueue into the
@@ -4447,8 +4451,8 @@ func (s *Server) humaActivity(
 	if n, err := strconv.Atoi(input.Limit); err == nil && n > 0 {
 		limit = n
 	}
-	if limit > activityLogCapacity {
-		limit = activityLogCapacity
+	if limit > events.ActivityLogCapacity {
+		limit = events.ActivityLogCapacity
 	}
 
 	entries := s.activityLog.RecentN(limit)
@@ -4476,7 +4480,7 @@ func (s *Server) jobOutputResponse(job *storage.ReviewJob) daemonapi.JobOutputRe
 		if review, reviewErr := s.db.GetReviewByJobID(job.ID); reviewErr == nil && review.Agent != "" {
 			normalizerAgent = agent.CanonicalName(review.Agent)
 		}
-		persisted, err := readNormalizedJobOutputForAttempt(
+		persisted, err := joblog.ReadNormalizedJobOutputForAttempt(
 			job.ID, normalizerAgent, job.StartedAt,
 		)
 		if err == nil {
@@ -4604,12 +4608,12 @@ func (s *Server) humaJobLog(
 			return
 		}
 
-		hctx.SetHeader("X-Log-Path", JobLogPath(jobID))
+		hctx.SetHeader("X-Log-Path", joblog.JobLogPath(jobID))
 		if input.Path {
 			return
 		}
 		if input.Raw {
-			f, err := os.Open(JobLogPath(jobID))
+			f, err := os.Open(joblog.JobLogPath(jobID))
 			if err != nil {
 				writeHumaJSON(hctx, http.StatusNotFound, daemonapi.ErrorResponse{Error: "no log file for this job"})
 				return
@@ -4643,7 +4647,7 @@ func (s *Server) humaJobLog(
 			)
 			return
 		}
-		identity, readErr := ResolveJobLogIdentity(job)
+		identity, readErr := joblog.ResolveJobLogIdentity(job)
 		if readErr != nil {
 			log.Printf("humaJobLog: read agent metadata for job %d: %v", jobID, readErr)
 		}
@@ -4658,7 +4662,7 @@ func (s *Server) humaJobLog(
 			}
 		}
 
-		f, err := os.Open(JobLogPath(jobID))
+		f, err := os.Open(joblog.JobLogPath(jobID))
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) &&
 				job.Status == storage.JobStatusRunning {

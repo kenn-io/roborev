@@ -10,6 +10,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/review/autotype"
@@ -93,7 +95,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 	classifyCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	maxBytes := config.ResolveClassifierMaxPromptSize(configPath, cfg)
-	jobLog := newJobLogWriter(job.ID)
+	jobLog := joblog.NewJobLogWriter(job.ID)
 	closeJobLog := func() {
 		if jobLog == nil {
 			return
@@ -176,7 +178,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		if !ok {
 			return false, "", selectedName, fmt.Errorf("classify_agent %q lost SchemaAgent capability after WithReasoning/WithModel", name)
 		}
-		classifier := newClassifierAdapter(sa, maxBytes, newPiInvocationLogWriter(sa.Name(), jobLog)).withBeforeInvoke(func() {
+		classifier := newClassifierAdapter(sa, maxBytes, joblog.NewPiInvocationLogWriter(sa.Name(), jobLog)).withBeforeInvoke(func() {
 			if err := wp.db.MarkClassifyAgentInvoked(
 				job.ID, workerID, selectedName, model, sa.CommandLine(),
 			); err != nil {
@@ -248,12 +250,12 @@ func (wp *WorkerPool) applyClassifyVerdictLocked(
 	autoDesignMetrics.RecordClassifier(yes, false)
 	if yes {
 		designAgent, designModel := wp.resolveDesignFollowUp(resolveEffectiveRepoPath(workerID, job))
-		if err := markJobLogForAppend(job.ID); err != nil {
+		if err := joblog.MarkJobLogForAppend(job.ID); err != nil {
 			log.Printf("[%s] Preserve classifier log for job %d: %v", workerID, job.ID, err)
-			discardJobLogAppendMarker(job.ID)
+			joblog.DiscardJobLogAppendMarker(job.ID)
 		}
 		if err := wp.db.PromoteClassifyToDesignReview(job.ID, workerID, designAgent, designModel); err != nil {
-			discardJobLogAppendMarker(job.ID)
+			joblog.DiscardJobLogAppendMarker(job.ID)
 			log.Printf("[%s] PromoteClassifyToDesignReview for %d: %v", workerID, job.ID, err)
 			wp.failClassifyOnDBErrorLocked(workerID, job, "promote classify to design review", err)
 		}
@@ -345,7 +347,7 @@ func (wp *WorkerPool) broadcastClassifyFailed(job *storage.ReviewJob, errMsg str
 	if wp.broadcaster == nil {
 		return
 	}
-	event := eventForJob("review.failed", job, job.ID)
+	event := events.EventForJob("review.failed", job, job.ID)
 	event.Error = errMsg
 	wp.broadcaster.Broadcast(event)
 }
@@ -361,7 +363,7 @@ func (wp *WorkerPool) broadcastClassifyTerminal(job *storage.ReviewJob) {
 	if wp.broadcaster == nil {
 		return
 	}
-	wp.broadcaster.Broadcast(eventForJob("review.completed", job, job.ID))
+	wp.broadcaster.Broadcast(events.EventForJob("review.completed", job, job.ID))
 }
 
 // resolveClassifyDiff returns the diff to feed to the classifier. When
@@ -373,7 +375,7 @@ func (wp *WorkerPool) broadcastClassifyTerminal(job *storage.ReviewJob) {
 // classifier proceeds with an empty diff so the worker can still
 // decide via subject/file-list heuristics.
 func resolveClassifyDiff(ctx context.Context, workerID string, job *storage.ReviewJob) string {
-	diff := derefString(job.DiffContent)
+	diff := events.DerefString(job.DiffContent)
 	if diff != "" {
 		return diff
 	}
@@ -414,11 +416,4 @@ func changedFilesForJob(job *storage.ReviewJob) []string {
 		return nil
 	}
 	return files
-}
-
-func derefString(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
 }
