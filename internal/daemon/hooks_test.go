@@ -1155,10 +1155,13 @@ func TestWaitUntilIdle_StopDoesNotDeadlock(t *testing.T) {
 
 func TestHookEventFires(t *testing.T) {
 	assert := assert.New(t)
-	assert.True(HookEventFires("review.failed"))
-	assert.True(HookEventFires("review.*"))
-	assert.False(HookEventFires("review.done"))
-	assert.False(HookEventFires("job.*"))
+	assert.True(HookEventFires("goal_review.completed", ""))
+	assert.True(HookEventFires("goal_review.*", "webhook"))
+	assert.False(HookEventFires("goal_review.*", "beads"))
+	assert.True(HookEventFires("review.failed", ""))
+	assert.True(HookEventFires("review.*", ""))
+	assert.False(HookEventFires("review.done", ""))
+	assert.False(HookEventFires("job.*", ""))
 }
 
 func TestHookRunnerSourceFilter(t *testing.T) {
