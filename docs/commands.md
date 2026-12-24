@@ -716,9 +716,9 @@ Finished review jobs with a verdict and historical legacy reviews are exported.
 Legacy reviews without a recorded verdict use `"unknown"`, including panel
 members. Their original Markdown remains available in the content profile. Task,
 fix, insights, compact, queued, running, failed, and canceled jobs are excluded.
-Panel reviews export as one top-level synthesis review with completed member
-reviews nested under `subagents`; member reviews do not appear as separate
-top-level rows.
+Goal reviews are exported with a `null` `commit_sha`. Panel reviews export as
+one top-level synthesis review with completed member reviews nested under
+`subagents`; member reviews do not appear as separate top-level rows.
 
 The export window filters on `completed_at`. Date-only bounds are interpreted as
 UTC days, so `--since 2026-06-01 --until 2026-06-30` includes reviews from the
@@ -806,9 +806,15 @@ by more than your sync delay so those changes are not missed.
 
 After upgrading, run one full export without `--cursor` or `--updated-since` to
 correct reviews exported by older releases: `source_machine_id` on any review,
-`repo`, which held the raw remote address, and `commit_sha`, which was `null` on
-panel reviews of a single commit. Reviews already stamped with the local machine
-remain indistinguishable from local reviews.
+`repo`, which held the raw remote address, `commit_sha`, which was `null` on
+panel reviews of a single commit, and `agent` and `model`, which named the
+unused synthesis agent and its model on panel reviews copied from a single
+reviewer. Reviews already stamped with the local machine remain
+indistinguishable from local reviews.
+
+That full export also adds goal reviews, which older releases left out. Resuming
+from a saved `next_cursor` skips any goal review that completed before the
+cursor's position.
 
 !!! warning "Review content may be sensitive"
 
@@ -1346,7 +1352,10 @@ A review panel counts once, by its combined verdict, in **Verdicts** and in the
 pass, fail, and addressed counts under **Repos**. **Agent breakdown** counts
 each job's own verdict, so its passes and failures can differ from those totals.
 For example, a panel whose combined verdict is fail adds one failure to
-**Verdicts**, while a member that passed still adds a pass for its agent.
+**Verdicts**, while a member that passed still adds a pass for its agent. When
+only one voting member's review succeeds and the panel has no synthesis
+instructions, the combined review copies that review. **Agent breakdown** leaves
+out the copy because it already counts the member.
 
 ### CI run health
 

@@ -20,6 +20,10 @@ type experimentPanelMemberKey struct {
 
 func validatePanelRerunProviders(cfg *config.Config, members []storage.EnqueueOpts, synth storage.EnqueueOpts) error {
 	for _, opts := range append(members, synth) {
+		snapshot := jobFallbacks(&storage.ReviewJob{PanelMemberConfigJSON: opts.PanelMemberConfigJSON})
+		if err := validateFallbackProviders(snapshot.Fallbacks, cfg); err != nil {
+			return err
+		}
 		if err := validateSavedProvider(nil, cfg, opts.Agent, opts.Provider, opts.Model); err != nil {
 			return err
 		}
@@ -280,7 +284,7 @@ func panelRerunMemberOpts(m storage.ReviewJob, runUUID uuid.UUID, diff string, d
 	if m.UsesStoredPrompt() || m.Source == storage.JobSourceReviewPrompt {
 		prompt = m.Prompt
 	}
-	return storage.EnqueueOpts{
+	opts := storage.EnqueueOpts{
 		RepoID:                m.RepoID,
 		CommitID:              m.CommitIDValue(),
 		GitRef:                m.GitRef,
@@ -314,13 +318,15 @@ func panelRerunMemberOpts(m storage.ReviewJob, runUUID uuid.UUID, diff string, d
 		PanelMemberConfigJSON: m.PanelMemberConfigJSON,
 		NonVoting:             m.NonVoting,
 	}
+	restoreFallbackPrimary(&opts, jobFallbacks(&m))
+	return opts
 }
 
 // panelRerunSynthesisOpts clones the synthesis parent into fresh EnqueueOpts for
 // a new run. EnqueuePanelRun re-enforces JobType=synthesis, role=synthesis, and
 // ClaimBlocked, but they are set here too so the opts are self-describing.
 func panelRerunSynthesisOpts(job *storage.ReviewJob, runUUID uuid.UUID, diff string, dirtyFiles []string, source string) storage.EnqueueOpts {
-	return storage.EnqueueOpts{
+	opts := storage.EnqueueOpts{
 		RepoID:                job.RepoID,
 		CommitID:              job.CommitIDValue(),
 		GitRef:                job.GitRef,
@@ -351,4 +357,15 @@ func panelRerunSynthesisOpts(job *storage.ReviewJob, runUUID uuid.UUID, diff str
 		CheckLogLabel:         job.CheckLogLabel,
 		ClaimBlocked:          true,
 	}
+	restoreFallbackPrimary(&opts, jobFallbacks(job))
+	return opts
+}
+
+func restoreFallbackPrimary(opts *storage.EnqueueOpts, s fallbackSnapshot) {
+	if s.Progress == nil {
+		return
+	}
+	primary := s.Progress.Primary
+	opts.Agent, opts.Model, opts.Provider = primary.Agent, primary.Model, primary.Provider
+	opts.PanelMemberConfigJSON = s.raw
 }

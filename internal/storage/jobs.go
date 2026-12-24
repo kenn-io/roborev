@@ -1419,13 +1419,9 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 		return err
 	}
 
-	// Only store a verdict for non-empty output, matching CompleteJob:
-	// listings treat a non-NULL verdict_bool as proof that a non-empty
-	// review output exists and skip reading the output column.
-	verdictBoolVal := verdictBoolFromOutput(finalOutput)
 	_, err = conn.ExecContext(ctx,
-		`INSERT INTO reviews (job_id, agent, output, verdict_bool, uuid, updated_by_machine_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		jobID, agent, finalOutput, verdictBoolVal, reviewUUID, machineID, now)
+		`INSERT INTO reviews (job_id, agent, output, uuid, updated_by_machine_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		jobID, agent, finalOutput, reviewUUID, machineID, now)
 	if err != nil {
 		return err
 	}
@@ -2149,20 +2145,18 @@ func (db *DB) RetryJob(jobID int64, workerID string, maxRetries int, retryBackof
 	return rows > 0, nil
 }
 
-// FailoverJob atomically switches a running job to the given backup agent
-// and requeues it. When backupModel is non-empty the job's model is set
-// to that value; otherwise model is cleared (NULL) so the backup agent
-// uses its CLI default. Returns false if the job is not in running state,
-// the worker doesn't own the job, or the backup agent is the same as the
-// current agent.
-func (db *DB) FailoverJob(jobID int64, workerID, backupAgent, backupModel string) (bool, error) {
+// FailoverJobToTarget stores panel progress in the same update that transfers
+// the job. Only an explicit panel target may switch models on the same agent.
+func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, backupAgent, backupModel, provider, snapshot string) (bool, error) {
 	if backupAgent == "" {
 		return false, nil
 	}
-	result, err := db.Exec(`
+	result, err := db.ExecContext(ctx, `
 		UPDATE review_jobs
 		SET agent = ?, budget_routing_locked = 1,
-		    model = ?, provider = CASE WHEN ? = 'codex' THEN NULL ELSE provider END,
+		    model = ?,
+		    provider = CASE WHEN ? THEN ? ELSE provider END,
+		    panel_member_config_json = COALESCE(?, panel_member_config_json),
 		    retry_count = 0,
 		    status = 'queued',
 		    worker_id = NULL,
@@ -2180,8 +2174,8 @@ func (db *DB) FailoverJob(jobID int64, workerID, backupAgent, backupModel string
 		WHERE id = ?
 		  AND status = 'running'
 		  AND worker_id = ?
-		  AND agent != ?
-	`, backupAgent, nullString(backupModel), agentname.Canonical(backupAgent), jobID, workerID, backupAgent)
+		  AND (? OR agent != ?)
+	`, backupAgent, nullString(backupModel), snapshot != "" || agentname.Canonical(backupAgent) == "codex", nullString(provider), nullString(snapshot), jobID, workerID, snapshot != "", backupAgent)
 	if err != nil {
 		return false, err
 	}
@@ -2814,7 +2808,7 @@ func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, option
 	// still need their output here. Keep the large text expressions lazy.
 	query := `
 		SELECT ` + jobWithReviewSelectColumns(
-		jobTextColumns{Prompt: promptExpr, Diff: diffContentExpr, Patch: "NULL"}, structuredOutputExpr,
+		resultJobSelectColumns(jobTextColumns{Prompt: promptExpr, Diff: diffContentExpr, Patch: "NULL"}), structuredOutputExpr,
 	) + sortKeyColumns.String() + `
 		FROM ` + jobsTable + `
 		JOIN repos r ON r.id = j.repo_id
@@ -2909,7 +2903,7 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 			if err != nil {
 				return nil, err
 			}
-			if _, err = tx.ExecContext(ctx, v26SortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
+			if _, err = tx.ExecContext(ctx, liveSortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
 				return nil, err
 			}
 		}
@@ -3626,7 +3620,7 @@ func (db *DB) GetPanelMembers(panelRunUUID uuid.UUID) ([]ReviewJob, error) {
 		return nil, nil
 	}
 	rows, err := db.Query(`
-		SELECT `+jobWithReviewSelectColumns(jobTextPrompt, "''")+`
+		SELECT `+jobWithReviewSelectColumns(jobSelectColumns(jobTextPrompt), "''")+`
 		FROM review_jobs j
 		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id
@@ -3672,7 +3666,7 @@ func (db *DB) GetSynthesisJob(panelRunUUID uuid.UUID) (*ReviewJob, error) {
 	var fields reviewJobScanFields
 	var review jobReviewScanFields
 	err := db.QueryRow(`
-		SELECT `+jobWithReviewSelectColumns(jobTextPrompt, "''")+`
+		SELECT `+jobWithReviewSelectColumns(jobSelectColumns(jobTextPrompt), "''")+`
 		FROM review_jobs j
 		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id

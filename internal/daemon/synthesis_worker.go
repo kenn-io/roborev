@@ -197,7 +197,7 @@ func (wp *WorkerPool) synthesizeSucceededResults(
 	// over instead of burning another quota-exhausted call. The no-agent
 	// branches skip this check because they never invoke an agent.
 	canonicalAgent := agent.CanonicalName(job.Agent)
-	if wp.isAgentCoolingDown(providerCooldownKey(canonicalAgent, job.Provider, wp.cfgGetter.Config())) {
+	if wp.isJobCoolingDown(job, wp.cfgGetter.Config()) {
 		wp.failCooldownOrFailoverContext(ctx, workerID, job, canonicalAgent,
 			fmt.Sprintf("agent %s quota cooldown active", canonicalAgent))
 		return
@@ -228,6 +228,8 @@ func (wp *WorkerPool) synthesizeSucceededResults(
 // panel_member_config_json column. CI synthesis jobs also freeze their ACP
 // execution config there, which ciACPRepoConfig reads.
 type synthesisJobConfig struct {
+	Fallbacks []config.FallbackTarget `json:"fallbacks,omitempty"`
+	Progress  *fallbackProgress       `json:"fallback_progress,omitzero"`
 	ciACPExecutionConfig
 	Instructions  string                  `json:"instructions,omitempty"`
 	Check         *ciCheckConfig          `json:"check,omitzero"`
@@ -267,7 +269,7 @@ func restoreSynthesisExperimentConfig(frozen, snapshot string) (string, error) {
 // encode returns "" when nothing is set, so a synthesis job without
 // instructions, a checker, a hold, supplied settings, or an ACP snapshot stores no config.
 func (c synthesisJobConfig) encode() (string, error) {
-	if c.Instructions == "" && len(c.ACP) == 0 && c.Check == nil && !c.HoldSynthesis && c.Supplied == nil {
+	if len(c.Fallbacks) == 0 && c.Progress == nil && c.Instructions == "" && len(c.ACP) == 0 && c.Check == nil && !c.HoldSynthesis && c.Supplied == nil {
 		return "", nil
 	}
 	raw, err := json.Marshal(c, json.Deterministic(true))
@@ -744,9 +746,13 @@ func (wp *WorkerPool) runSynthesisAgent(
 func (wp *WorkerPool) configureSynthesisAgentContext(
 	ctx context.Context, workerID string, job *storage.ReviewJob, cfg *config.Config,
 ) (agent.Agent, string, error) {
-	baseAgent, err := resolveConfiguredJobAgent(job, cfg, job.BackupAgent)
+	backup := job.BackupAgent
+	if len(jobFallbacks(job).Fallbacks) > 0 {
+		backup = ""
+	}
+	baseAgent, err := resolveConfiguredJobAgent(job, cfg, backup)
 	if err != nil {
-		wp.failOrRetryAgentContext(ctx, workerID, job, job.Agent, fmt.Sprintf("get agent: %v", err))
+		wp.handleAgentSelectionError(ctx, workerID, job, err)
 		return nil, "", err
 	}
 

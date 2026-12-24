@@ -82,7 +82,8 @@ func reviewJobSettings(ctx context.Context, job *storage.ReviewJob, configRepoPa
 // enforce its policy before any member job is enqueued.
 func validateMemberTools(members []config.ResolvedMember, repoCfg *config.RepoConfig, cfg *config.Config) error {
 	for _, m := range members {
-		if m.Tools == nil {
+		// Members with fallbacks already had all targets checked by resolvePanelMemberExecution.
+		if m.Tools == nil || len(m.Fallbacks) > 0 {
 			continue
 		}
 		selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(repoCfg, m.Agent, cfg)

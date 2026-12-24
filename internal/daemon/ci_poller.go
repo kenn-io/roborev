@@ -1475,6 +1475,13 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 	cfg *config.Config,
 	member config.ResolvedMember,
 ) (string, string, string, string, error) {
+	if len(member.Fallbacks) > 0 {
+		primary, model, backup, backupModel, err := resolvePanelMemberExecution(member, targetDescriptor{}, repoCfg, cfg)
+		if err != nil {
+			return "", "", "", "", fmt.Errorf("%w: panel member %q: %w", errNoCIAgent, member.Name, err)
+		}
+		return primary, model, backup, backupModel, nil
+	}
 	workflow := workflowForPanelReviewType(member.ReviewType)
 	resolution, err := agent.ResolveWorkflowConfigFromConfig(
 		member.Agent, repoCfg, cfg, workflow, member.Reasoning,
@@ -1550,9 +1557,18 @@ func backupExecutionForSelectedAgent(
 	cfg *config.Config,
 ) (string, string) {
 	backupAgent := strings.TrimSpace(resolution.BackupAgent)
-	if backupAgent == "" || resolution.AgentMatches(selectedAgent, backupAgent) {
+	if resolution.AgentMatches(selectedAgent, backupAgent) {
 		return "", ""
 	}
+	return workflowBackupExecution(resolution, repoCfg, cfg)
+}
+
+func workflowBackupExecution(resolution agent.WorkflowConfig, repoCfg *config.RepoConfig, cfg *config.Config) (string, string) {
+	backupAgent := strings.TrimSpace(resolution.BackupAgent)
+	if backupAgent == "" {
+		return "", ""
+	}
+	resolution.PreferredAgent = ""
 	return agent.StorageNameFromConfig(backupAgent, repoCfg, cfg),
 		resolution.ModelForSelectedAgent(backupAgent, "")
 }
@@ -1871,7 +1887,7 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 			built = prompt.BuildResult{}
 		}
 		acpSnapshot, err := snapshotACPExecutionConfig(
-			in.repoCfg, in.cfg, m.Agent, m.BackupAgent,
+			in.repoCfg, in.cfg, m.Fallbacks, m.Agent, m.BackupAgent,
 		)
 		if err != nil {
 			return nil, storage.EnqueueOpts{}, fmt.Errorf(
@@ -1918,10 +1934,13 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 		})
 	}
 
+	if err := validateFallbackProviders(in.synth.Fallbacks, in.cfg); err != nil {
+		return nil, storage.EnqueueOpts{}, err
+	}
 	synthAgent := agent.StorageNameFromConfig(in.synth.Agent, in.repoCfg, in.cfg)
 	synthBackupAgent := agent.StorageNameFromConfig(in.synth.BackupAgent, in.repoCfg, in.cfg)
 	synthACP, err := snapshotACPExecutionConfig(
-		in.repoCfg, in.cfg, in.synth.Agent, in.synth.BackupAgent,
+		in.repoCfg, in.cfg, in.synth.Fallbacks, in.synth.Agent, in.synth.BackupAgent,
 	)
 	if err != nil {
 		return nil, storage.EnqueueOpts{}, fmt.Errorf(
@@ -1950,6 +1969,7 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 	synthSnapshot, err := synthesisJobConfig{
 		Check:        check,
 		ACP:          synthACP,
+		Fallbacks:    in.synth.Fallbacks,
 		Instructions: in.synth.Instructions,
 	}.encode()
 	if err != nil {

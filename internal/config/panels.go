@@ -9,7 +9,18 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"go.kenn.io/roborev/internal/agentname"
 )
+
+// FallbackTarget names an ordered failover target for a panel member or
+// synthesis job. Empty fields inherit no defaults from the primary target;
+// each entry specifies its own concrete agent, optional provider, and model.
+type FallbackTarget struct {
+	Agent    string `toml:"agent" json:"agent"`
+	Model    string `toml:"model" json:"model,omitempty"`
+	Provider string `toml:"provider" json:"provider,omitempty"`
+}
 
 // SubagentSpec is a named reviewer spec referenced by panels. Empty scalar
 // fields fall back to the existing workflow resolution at resolve time, so a
@@ -28,7 +39,8 @@ type SubagentSpec struct {
 	NonVoting bool   `toml:"non_voting"`
 	Timeout   string `toml:"timeout"`
 	// Tools, when set, replaces the review type's tool policy as a whole.
-	Tools *ReviewToolPolicy `toml:"tools"`
+	Tools     *ReviewToolPolicy `toml:"tools"`
+	Fallbacks []FallbackTarget  `toml:"fallbacks,omitempty"`
 }
 
 // PanelSpec is a named set of subagent members plus an optional synthesis
@@ -47,7 +59,8 @@ type PanelSpec struct {
 	// SynthesisInstructions extends the synthesis prompt. When set, the
 	// synthesis agent may read the repository with its read-only tools to
 	// follow them; when empty, synthesis only merges the member reviews.
-	SynthesisInstructions string `toml:"synthesis_instructions"`
+	SynthesisInstructions string           `toml:"synthesis_instructions"`
+	SynthesisFallbacks    []FallbackTarget `toml:"synthesis_fallbacks,omitempty"`
 }
 
 // ReviewConfig holds the [review] table: panel selection defaults plus the
@@ -124,6 +137,9 @@ func (rc ReviewConfig) Validate() error {
 		if err := validateSubagentTimeout(spec.Timeout); err != nil {
 			errs = append(errs, fmt.Errorf("subagent %q: %w", name, err))
 		}
+		if err := validateFallbacks(spec.Fallbacks); err != nil {
+			errs = append(errs, fmt.Errorf("subagent %q fallbacks: %w", name, err))
+		}
 		if _, err := CanonicalReviewToolPolicy(spec.Tools); err != nil {
 			errs = append(errs, fmt.Errorf("subagent %q: %w", name, err))
 		}
@@ -141,6 +157,9 @@ func (rc ReviewConfig) Validate() error {
 		}
 		if err := rc.checkVotingMember(name, panel); err != nil {
 			errs = append(errs, err)
+		}
+		if err := validateFallbacks(panel.SynthesisFallbacks); err != nil {
+			errs = append(errs, fmt.Errorf("panel %q synthesis_fallbacks: %w", name, err))
 		}
 		if _, err := NormalizeReasoning(panel.SynthesisReasoning); err != nil {
 			errs = append(errs, fmt.Errorf("panel %q synthesis_reasoning: %w", name, err))
@@ -211,21 +230,22 @@ func SelectPanelName(requested, source string, merged ReviewConfig) string {
 // into the review_jobs.panel_member_config_json column for reproducibility.
 type ResolvedMember struct {
 	ReviewSettings
-	Name          string `json:"name"`
-	Index         int    `json:"index"`
-	Agent         string `json:"agent"`
-	AgentExplicit bool   `json:"agent_explicit,omitempty"`
-	Model         string `json:"model"`
-	ModelExplicit bool   `json:"model_explicit,omitempty"` // Set by a member model or project panel override.
-	Provider      string `json:"provider"`
-	Reasoning     string `json:"reasoning"`
-	ReviewType    string `json:"review_type"`
-	Instructions  string `json:"instructions"`
-	AllowFailure  bool   `json:"allow_failure,omitempty"`
-	NonVoting     bool   `json:"-"` // stored in the review_jobs.non_voting column, not the snapshot
-	Timeout       string `json:"timeout,omitempty"`
-	BackupAgent   string `json:"backup_agent,omitempty"`
-	BackupModel   string `json:"backup_model,omitempty"`
+	Name          string           `json:"name"`
+	Index         int              `json:"index"`
+	Agent         string           `json:"agent"`
+	AgentExplicit bool             `json:"agent_explicit,omitempty"`
+	Model         string           `json:"model"`
+	ModelExplicit bool             `json:"model_explicit,omitempty"` // Set by a member model or project panel override.
+	Provider      string           `json:"provider"`
+	Reasoning     string           `json:"reasoning"`
+	ReviewType    string           `json:"review_type"`
+	Instructions  string           `json:"instructions"`
+	AllowFailure  bool             `json:"allow_failure,omitempty"`
+	NonVoting     bool             `json:"-"` // stored in the review_jobs.non_voting column, not the snapshot
+	Timeout       string           `json:"timeout,omitempty"`
+	BackupAgent   string           `json:"backup_agent,omitempty"`
+	BackupModel   string           `json:"backup_model,omitempty"`
+	Fallbacks     []FallbackTarget `json:"fallbacks,omitempty"`
 }
 
 // SynthesisSpec is the resolved agent/model/reasoning for a panel's synthesis
@@ -233,12 +253,13 @@ type ResolvedMember struct {
 // passed through verbatim from the panel spec (no resolution or fallback), as
 // are the panel's synthesis Instructions.
 type SynthesisSpec struct {
-	Agent        string `json:"agent"`
-	Model        string `json:"model"`
-	Reasoning    string `json:"reasoning"`
-	BackupAgent  string `json:"backup_agent"`
-	BackupModel  string `json:"backup_model"`
-	Instructions string `json:"instructions,omitempty"`
+	Agent        string           `json:"agent"`
+	Model        string           `json:"model"`
+	Reasoning    string           `json:"reasoning"`
+	BackupAgent  string           `json:"backup_agent"`
+	BackupModel  string           `json:"backup_model"`
+	Instructions string           `json:"instructions,omitempty"`
+	Fallbacks    []FallbackTarget `json:"fallbacks,omitempty"`
 }
 
 // ResolveCIPanel resolves a named panel from the passed configs only, never
@@ -259,11 +280,17 @@ func ResolveCIPanel(
 	if len(panel.Members) == 0 {
 		return nil, SynthesisSpec{}, fmt.Errorf("panel %q has no members", panelName)
 	}
+	if err := validateFallbacks(panel.SynthesisFallbacks); err != nil {
+		return nil, SynthesisSpec{}, fmt.Errorf("panel %q synthesis_fallbacks: %w", panelName, err)
+	}
 	members := make([]ResolvedMember, 0, len(panel.Members))
 	for i, name := range panel.Members {
 		spec, ok := merged.Subagents[name]
 		if !ok {
 			return nil, SynthesisSpec{}, fmt.Errorf("panel %q references undefined subagent %q", panelName, name)
+		}
+		if err := validateFallbacks(spec.Fallbacks); err != nil {
+			return nil, SynthesisSpec{}, fmt.Errorf("subagent %q fallbacks: %w", name, err)
 		}
 		member, err := resolveMemberFromConfig(name, i, spec, repoCfg, globalCfg)
 		if err != nil {
@@ -384,7 +411,20 @@ func resolveMemberFromConfig(
 		AllowFailure:   spec.AllowFailure,
 		NonVoting:      spec.NonVoting,
 		Timeout:        spec.Timeout,
+		Fallbacks:      slices.Clone(spec.Fallbacks),
 	}, nil
+}
+
+func validateFallbacks(targets []FallbackTarget) error {
+	for i, target := range targets {
+		if strings.TrimSpace(target.Agent) == "" {
+			return fmt.Errorf("entry %d requires an agent", i+1)
+		}
+		if err := agentname.ValidateReference(target.Agent); err != nil {
+			return fmt.Errorf("entry %d: %w", i+1, err)
+		}
+	}
+	return nil
 }
 
 func validateSubagentTimeout(timeout string) error {
@@ -440,6 +480,7 @@ func resolveSynthesisFromConfig(
 		BackupAgent:  panel.SynthesisBackupAgent,
 		BackupModel:  panel.SynthesisBackupModel,
 		Instructions: strings.TrimSpace(panel.SynthesisInstructions),
+		Fallbacks:    slices.Clone(panel.SynthesisFallbacks),
 	}, nil
 }
 

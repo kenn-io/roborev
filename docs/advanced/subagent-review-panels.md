@@ -291,12 +291,13 @@ timeout = "3m"
 |-----|------|-------------|
 | `agent` | string | Agent for this member. Empty means use the workflow default. |
 | `model` | string | Model for this member. Empty means use the workflow model resolution. |
-| `provider` | string | Model provider for a Codex or Pi member. A Codex provider other than `openai` needs a model and does not fall back to another agent. See [Choosing a Provider](/docs/commands/#choosing-a-provider). |
+| `provider` | string | Model provider for a Codex or Pi member. A Codex provider other than `openai` needs a model and tries only the targets listed in `fallbacks`, skipping the workflow backup. See [Choosing a Provider](/docs/commands/#choosing-a-provider). |
 | `reasoning` | string | Reasoning level for this member. Empty means use review reasoning. |
 | `review_type` | string | `default`, `security`, `design`, `lookahead`, `test-value`, `exhaustive`, or the name of a [custom review type](custom-review-types.md). `review` and `general` are accepted as aliases for `default`. |
 | `instructions` | string | Additional instructions appended only to this member prompt. |
 | `allow_failure` | bool | When true, a failed or canceled member does not make an otherwise successful panel fail. |
 | `non_voting` | bool | When true, the member runs and stores its review but is excluded from synthesis and the panel verdict. |
+| `fallbacks` | array of tables | Ordered targets to try after member failure, before the workflow backup. Each requires `agent` and accepts `model` and `provider`. |
 | `timeout` | duration string | Per-member job timeout such as `90s`, `3m`, or `1h`. Empty uses repo/global `job_timeout_minutes`. |
 
 The member workflow is chosen from `review_type`: `default` uses review workflow
@@ -365,6 +366,7 @@ synthesis_backup_model = "claude-opus-4-8"
 | `synthesis_agent` | string | Agent for synthesis. Empty means use fix workflow agent resolution. |
 | `synthesis_model` | string | Model for synthesis. Empty means use fix workflow model resolution. |
 | `synthesis_reasoning` | string | Reasoning level for synthesis. Empty means use `fix_reasoning` from the repository, then the global config, then `standard`. A project `synthesis_reasoning` overrides it. |
+| `synthesis_fallbacks` | array of tables | Ordered targets to try before the synthesis backup, with the same fields as member `fallbacks`. |
 | `synthesis_backup_agent` | string | Explicit backup agent for synthesis if the primary is unavailable or fails. |
 | `synthesis_backup_model` | string | Explicit backup model for synthesis backup. |
 | `synthesis_instructions` | string | Extra instructions for the synthesis agent. Empty means synthesis only merges member reviews. See [Synthesis Instructions](#synthesis-instructions). |
