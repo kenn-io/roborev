@@ -100,7 +100,7 @@ func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref st
 		}
 	}
 	if opts.planOnly || !opts.quiet {
-		cmd.Printf("\nPlan for jobs %s:\n%s\n\n", formatJobIDs(jobIDs), plan)
+		cmd.Printf("\nPlan for jobs %s:\n%s\n\n", formatJobIDs(jobIDs), sanitizeSearchExcerpt(plan))
 	}
 	implementationPrompt = prompt.WithFixPlan(implementationPrompt, plan)
 	return implementationPrompt, nil

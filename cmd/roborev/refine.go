@@ -1317,7 +1317,7 @@ func runRefineList(
 		if job.CommitSubject != "" {
 			cmd.Printf(
 				"  Subject:  %s\n",
-				truncateString(job.CommitSubject, 60),
+				truncateString(sanitizeSearchSingleLine(job.CommitSubject), 60),
 			)
 		}
 		cmd.Printf("  Agent:    %s\n", job.Agent)
@@ -1332,7 +1332,7 @@ func runRefineList(
 		}
 		summary := firstLine(review.Output)
 		if summary != "" {
-			cmd.Printf("  Summary:  %s\n", summary)
+			cmd.Printf("  Summary:  %s\n", sanitizeSearchSingleLine(summary))
 		}
 		cmd.Println()
 	}

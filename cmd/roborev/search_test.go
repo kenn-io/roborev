@@ -467,7 +467,7 @@ func TestSearchCmdHumanOutputSanitizesDaemonStrings(t *testing.T) {
 			"verdict": "\x1b[31mfail\x1b[0m\r\n\t", "closed": false,
 			"finished_at": "2026-09-15T10:11:12Z", "score": 0.5,
 			"matched_in": []string{"\x1b[1mlexical\x1b[0m\nleg", "\x1b]0;x\x07semantic\tleg"},
-			"excerpt":    "hello\x1b[31mred\x1b[0m\rline\n\tindent\x00tail\u0085\x1b]0;evil\x07",
+			"excerpt":    "hel\u202elo\u009b\x1b[31mred\x1b[0m\rline\n\tindent\x00tail\u0085\x1b]0;evil\x07",
 		}},
 	}
 	NewMockDaemon(t, MockRefineHooks{
