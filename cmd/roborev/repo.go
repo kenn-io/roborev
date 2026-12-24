@@ -124,7 +124,8 @@ func repoShowCmd() *cobra.Command {
 
 The argument can be either the repository path or its display name.
 "." means the current repository's main checkout, even from a linked worktree.
-If that worktree and the main checkout have separate entries, "." stops and asks for a full path.
+If only the linked worktree has an entry, "." selects it.
+If both have entries, "." stops and asks for a full path.
 If a linked worktree has no entry, its path or a path inside it shows the main checkout's history.
 If a path is stored as one repository but is now inside another tracked one,
 the command stops.
@@ -206,7 +207,8 @@ The first argument can be either:
     the command stops.
   - The current database name
 "." means the current repository's main checkout, even from a linked worktree.
-If that worktree and the main checkout have separate entries, "." stops and asks for a full path.
+If only the linked worktree has an entry, "." selects it.
+If both have entries, "." stops and asks for a full path.
 Any other explicit path inside a checkout means that checkout's root.
 
 Examples:
@@ -295,9 +297,9 @@ can't find the main checkout from there, the command fails; pass the main
 checkout's path instead. A worktree of a bare repository has no main checkout,
 so roborev stores that worktree's root.
 
-For either argument, "." means the current repository's main checkout.
-If a linked worktree and the main checkout have separate entries, "." as the
-first argument stops and asks for a full path.
+For either argument, "." means the current repository's main checkout, even from
+a linked worktree. As the first argument, "." selects the linked worktree if only
+it has an entry, and stops and asks for a full path if both have entries.
 
 Examples:
   # After 'mv old-project new-project', update the database from inside the new directory
@@ -364,7 +366,8 @@ delete all associated jobs, reviews, and responses.
 
 The argument can be either the repository path or its display name.
 "." means the current repository's main checkout, even from a linked worktree.
-If that worktree and the main checkout have separate entries, "." stops and asks for a full path.
+If only the linked worktree has an entry, "." selects it.
+If both have entries, "." stops and asks for a full path.
 Any other explicit path inside a checkout means that checkout's root.
 If a path is stored as one repository but is now inside another tracked one,
 the command stops.
@@ -459,7 +462,8 @@ When to use merge vs rename:
 
 Arguments can be either repository paths or database names.
 "." means the current repository's main checkout, even from a linked worktree.
-If that worktree and the main checkout have separate entries, "." stops and asks for a full path.
+If only the linked worktree has an entry, "." selects it.
+If both have entries, "." stops and asks for a full path.
 Any other explicit path inside a checkout means that checkout's root.
 If a path is stored as one repository but is now inside another tracked one,
 the command stops.
