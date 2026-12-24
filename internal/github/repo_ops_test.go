@@ -412,7 +412,7 @@ func TestGitAuthEnvForBase_PreservesExistingGitConfig(t *testing.T) {
 	assert.Contains(t, joined, "AUTHORIZATION: basic ")
 }
 
-func TestPullRequestAuthorAssociation(t *testing.T) {
+func TestPullRequestAuthorAssociationAndMergeState(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		pr := `{"number":7,"state":"open","user":{"login":"alice"},"author_association":"MEMBER"}`
@@ -420,7 +420,7 @@ func TestPullRequestAuthorAssociation(t *testing.T) {
 		case "/api/v3/repos/acme/api/pulls":
 			fmt.Fprint(w, "["+pr+"]")
 		case "/api/v3/repos/acme/api/pulls/7":
-			fmt.Fprint(w, pr)
+			fmt.Fprint(w, `{"number":7,"state":"closed","merged":true,"base":{"sha":"before"},"author_association":"MEMBER"}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -438,4 +438,6 @@ func TestPullRequestAuthorAssociation(t *testing.T) {
 	info, err := client.GetPullRequest(t.Context(), "acme/api", 7)
 	require.NoError(t, err)
 	assert.Equal(t, "MEMBER", info.AuthorAssociation)
+	assert.True(t, info.Merged)
+	assert.Equal(t, "before", info.BaseRefOID)
 }

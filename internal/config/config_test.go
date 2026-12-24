@@ -249,12 +249,13 @@ func TestLoadGlobalConfigWithFixGuidelines(t *testing.T) {
 // Both repository loaders reject settings that only apply globally.
 func TestRepoConfigLoadersRejectGlobalOnlyFixGuidelines(t *testing.T) {
 	for key, contents := range map[string]string{
-		"fix_guidelines":     `fix_guidelines = "Repo policy"`,
-		"ci.check_log_dir":   "[ci]\ncheck_log_dir = \"/logs\"\n",
-		"ci.check_model":     "[ci]\ncheck_model = \"high\"\n",
-		"ci.label_model":     "[ci]\nlabel_model = \"high\"\n",
-		"ci.check_reasoning": "[ci]\ncheck_reasoning = \"high\"\n",
-		"ci.label_reasoning": "[ci]\nlabel_reasoning = \"high\"\n",
+		"fix_guidelines":             `fix_guidelines = "Repo policy"`,
+		"ci.check_log_dir":           "[ci]\ncheck_log_dir = \"/logs\"\n",
+		"ci.check_model":             "[ci]\ncheck_model = \"high\"\n",
+		"ci.label_model":             "[ci]\nlabel_model = \"high\"\n",
+		"ci.check_reasoning":         "[ci]\ncheck_reasoning = \"high\"\n",
+		"ci.label_reasoning":         "[ci]\nlabel_reasoning = \"high\"\n",
+		"ci.complete_merged_reviews": "[ci]\ncomplete_merged_reviews = true\n",
 	} {
 		t.Run(key, func(t *testing.T) {
 			dir := newCommittedRepo(t, ".roborev.toml", contents)
