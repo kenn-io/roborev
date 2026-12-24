@@ -14,6 +14,7 @@ func TestInstallGoDirectory(t *testing.T) {
 		name, system, gobin, wantDir string
 	}{
 		{"GOBIN overrides GOPATH", "Linux", "/my $tools/bin", "/my $tools/bin"},
+		{"colon in GOBIN", "Linux", "/bad:dir/bin", ""},
 		{"first GOPATH entry", "Linux", "", "/first/bin"},
 		{"Windows GOPATH", "MINGW64_NT", "", "/first/bin"},
 	} {
@@ -51,6 +52,12 @@ go() {
 }
 ` + script)
 			out, err := cmd.CombinedOutput()
+			if tc.wantDir == "" {
+				require.Error(t, err)
+				require.Contains(t, string(out), "Install directory cannot contain ':': "+gobin)
+				require.NoFileExists(t, home+"/.bashrc")
+				return
+			}
 			require.NoError(t, err, string(out))
 
 			cmd = exec.CommandContext(t.Context(), "bash", "-c", `PATH=/usr/bin:/bin; source "$HOME/.bashrc" && command -v `+binary)
