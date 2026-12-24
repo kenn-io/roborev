@@ -30,13 +30,11 @@ The install script downloads the latest release binary for your platform:
     ```
 
     This installs to `/usr/local/bin` if you can write to it, otherwise to
-    `~/.local/bin`. If the release can't be installed and you have Go, the script
+    `~/.local/bin`. If the release download fails and Go is installed, the script
     falls back to [`go install`](#go-install). It prints the folder it used.
 
     If that folder isn't in your PATH, the script adds it to your bash, zsh, or fish
-    startup files, so new terminals find `roborev`. It also prints a line to run in
-    the current terminal. For another shell, or if it can't write a startup file, it
-    prints the line to add yourself.
+    startup files, so new terminals find `roborev`.
 
 === "Windows"
 
@@ -55,7 +53,7 @@ script. On macOS or Linux, use `export` so that `bash` receives them:
 | Environment Variable | Platforms | Description |
 | --- | --- | --- |
 | `ROBOREV_INSTALL_DIR` | All | Install to this folder instead of the default |
-| `ROBOREV_NO_MODIFY_PATH` | All | Set to `1`, `true`, or `yes` on macOS and Linux, or to any non-empty value on Windows, to leave PATH unchanged. On macOS and Linux, the script prints the line to add yourself |
+| `ROBOREV_NO_MODIFY_PATH` | All | Set to `1`, `true`, or `yes` on macOS and Linux, or to any non-empty value on Windows, to leave PATH unchanged |
 | `ROBOREV_SKIP_CHECKSUM` | Windows | Set to any non-empty value to skip checksum verification (not recommended) |
 
 ## Python (PyPI)
@@ -438,7 +436,7 @@ Check the rows that apply to your installation:
 
 1. If you used the install script on macOS, Linux, or Git Bash and nothing else
     uses the install folder, delete the line naming that folder from your bash,
-    zsh (`.zshenv`), or fish (`config.fish`) startup files.
+    zsh (`.zshenv`, `.zshrc`, and `.zlogin`), or fish (`config.fish`) startup files.
 
 These steps leave:
 

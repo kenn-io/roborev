@@ -354,7 +354,7 @@ print-fastgcl-version:
 	@echo "$(FASTGCL_VERSION)"
 
 # Lint Go code without fixing (for CI)
-lint-ci: $(CUSTOM_GCL) lint-workflow-retries install-scripts-check
+lint-ci: $(CUSTOM_GCL) lint-workflow-retries
 	TMPDIR="$(CURDIR)/.cache/golangci-lint" TMP="$(CURDIR)/.cache/golangci-lint" "$(CUSTOM_GCL)" run --allow-serial-runners ./...
 
 custom-gcl: $(CUSTOM_GCL)
