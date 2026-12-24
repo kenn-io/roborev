@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -537,6 +539,11 @@ func commitPatch(ctx context.Context, repoPath, patch, message string, opts robo
 	if out, err := addCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git add: %w: %s", err, out)
 	}
+	// Listed before the commit to tell files a hook adds from other staged work.
+	staged, err := gitPaths(ctx, repoPath, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")
+	if err != nil {
+		return err
+	}
 	commitArgs := []string{"-C", repoPath, "commit"}
 	if opts.Author != "" {
 		commitArgs = append(commitArgs, "--author", opts.Author)
@@ -557,7 +564,41 @@ func commitPatch(ctx context.Context, repoPath, patch, message string, opts robo
 		}
 		return fmt.Errorf("git commit: %w: %s", err, out)
 	}
+	refreshIndex(ctx, repoPath, files, staged)
 	return nil
+}
+
+// refreshIndex reads the committed paths back into the index. `git commit
+// --only` runs hooks against a temporary index, so a hook that rewrites a file
+// would leave the unformatted patch staged. Failures are only logged, because
+// the commit already exists.
+func refreshIndex(ctx context.Context, repoPath string, patched, staged []string) {
+	committed, err := gitPaths(ctx, repoPath, "diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", "HEAD")
+	if err != nil {
+		log.Printf("apply fix: index may be out of date: %v", err)
+	}
+	// A hook can restore a patched file, leaving it out of the commit.
+	paths := slices.Clone(patched)
+	for _, path := range committed {
+		if !slices.Contains(staged, path) {
+			paths = append(paths, path)
+		}
+	}
+	cmd := procutil.CommandContext(ctx, "git", append([]string{"-C", repoPath, "reset", "-q", "HEAD", "--"}, paths...)...)
+	cmd.Env = append(os.Environ(), "GIT_LITERAL_PATHSPECS=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		log.Printf("apply fix: index may be out of date: git reset: %v: %s", err, out)
+	}
+}
+
+// gitPaths runs a git command that prints NUL-separated paths.
+func gitPaths(ctx context.Context, repoPath string, args ...string) ([]string, error) {
+	cmd := procutil.CommandContext(ctx, "git", append([]string{"-C", repoPath}, args...)...)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w", args[0], procutil.WithStderr(err))
+	}
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 }), nil
 }
 
 // dirtyPatchFiles returns the subset of files that have uncommitted changes.

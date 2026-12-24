@@ -35,6 +35,34 @@ func TestTUICloseReviewSuccess(t *testing.T) {
 	require.EqualValues(t, 100, result.jobID, "Expected jobID=100, got %d", result.jobID)
 }
 
+func TestCommitPatchHookLeavesIndexClean(t *testing.T) {
+	t.Parallel()
+	repo := testutil.InitTestRepo(t)
+	repo.CommitFile("restored.txt", "original\n", "add restored")
+	repo.CommitFile("notes.txt", "original\n", "add notes")
+	repo.WriteFile("base.txt", "changed\n")
+	repo.WriteFile("restored.txt", "changed\n")
+	patch := repo.Run("diff") + "\n" // left applied in the working tree
+	repo.WriteFile("other.txt", "unrelated")
+	repo.WriteFile("notes.txt", "staged\n")
+	repo.Run("add", "other.txt", "notes.txt")
+	repo.WriteFile("notes.txt", "unstaged\n")
+	hooks := t.TempDir()
+	repo.Run("config", "core.hooksPath", hooks)
+	require.NoError(t, os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\n"+
+		"echo formatted >base.txt\n"+
+		"echo generated >generated.txt\n"+
+		"git checkout -q HEAD -- restored.txt\n"+
+		"git add base.txt generated.txt notes.txt\n"), 0o755))
+
+	require.NoError(t, commitPatch(t.Context(), repo.Root, patch, "apply", robogit.CommitOptions{}))
+
+	assert.Equal(t, "formatted", repo.Run("show", "HEAD:base.txt"))
+	assert.Equal(t, "generated", repo.Run("show", "HEAD:generated.txt"))
+	assert.Equal(t, "staged", repo.Run("show", ":notes.txt"))
+	assert.Equal(t, "MM notes.txt\nA  other.txt", repo.Run("status", "--porcelain"))
+}
+
 func TestCommitPatchWithMetadata(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
