@@ -46,7 +46,7 @@ func TestApplyJobProvider(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
 	cfg := openRouterConfig()
 	base := agent.NewCodexAgent("codex").WithModel("openai/gpt-5-nano")
-	selected, err := applyJobProvider(base, "openrouter", "openai/gpt-5-nano", cfg)
+	selected, err := applyJobProvider(base, " openrouter ", "openai/gpt-5-nano", cfg)
 	require.NoError(t, err)
 	command := selected.CommandLine()
 	assert.Contains(t, command, `model_provider="openrouter"`)

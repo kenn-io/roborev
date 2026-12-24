@@ -2407,6 +2407,7 @@ func providerCooldownKey(agentName, provider string, cfg *config.Config) string 
 }
 
 func applyJobProvider(a agent.Agent, provider, model string, cfg *config.Config) (agent.Agent, error) {
+	provider = strings.TrimSpace(provider)
 	if provider == "" {
 		return a, nil
 	}
