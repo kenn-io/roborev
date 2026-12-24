@@ -256,3 +256,30 @@ func TestCodexFallbackProvider(t *testing.T) {
 	cfg.Agent.Codex.Providers = nil
 	require.ErrorContains(t, validatePanelRerunProviders(cfg, nil, opts), "unknown Codex provider")
 }
+
+func TestFrozenPanelCodexFailover(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	tc := newWorkerTestContext(t, 1)
+	cfg := openRouterConfig()
+	cfg.CodexCmd = "go"
+	tc.reconfigurePool(cfg)
+	m := config.ResolvedMember{Name: "reviewer", Agent: "codex", Provider: "openrouter", Model: "vendor/model", ModelExplicit: true, Fallbacks: []config.FallbackTarget{{Agent: "codex", Provider: "openai", Model: "gpt-5"}}}
+	members, err := panelMemberOpts(targetDescriptor{repoID: tc.Repo.ID, gitRef: "abc1234"}, "review", uuid.New(), []config.ResolvedMember{m}, nil, cfg)
+	require.NoError(t, err)
+	plan, err := experimentPlanForPanel(members, storage.EnqueueOpts{Agent: "test"})
+	require.NoError(t, err)
+	assignment, err := storageAssignmentForExperiment(&config.ExperimentAssignment{ID: "provider", Arm: config.ExperimentArmExperimental}, plan)
+	require.NoError(t, err)
+	_, err = tc.DB.EnqueueJob(members[0])
+	require.NoError(t, err)
+	job, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.True(t, tc.Pool.tryFailoverLocked(testWorkerID, job, job.Agent))
+	next, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, next)
+	require.Equal(t, "openai", next.Provider)
+	require.NoError(t, applyFrozenExperimentSettings(next, assignment))
+	assert.Equal(t, "openai", next.Provider)
+}
