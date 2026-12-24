@@ -98,7 +98,7 @@ func ValidateStructuredReviewBackup(
 		return nil
 	}
 
-	backup, err := structuredReviewCandidate(
+	backup, err := ReviewCandidate(
 		backupName, resolution.RepoConfig, resolution.GlobalConfig,
 	)
 	if err != nil {
@@ -110,12 +110,12 @@ func ValidateStructuredReviewBackup(
 	return nil
 }
 
-// structuredReviewCandidate returns the agent a name would run as, without
+// ReviewCandidate returns the agent a name would run as, without
 // requiring it to be installed. An installed agent carries the command it
 // resolved to, which decides schema support for Gemini (agy versus the legacy
 // gemini CLI); an uninstalled one is checked as registered, with its configured
 // command override, such as gemini_cmd = "agy".
-func structuredReviewCandidate(
+func ReviewCandidate(
 	name string, repoCfg *config.RepoConfig, globalCfg *config.Config,
 ) (Agent, error) {
 	if available, err := GetAvailableExactWithConfigFromConfig(repoCfg, name, globalCfg); err == nil {
@@ -164,6 +164,9 @@ func ValidateStructuredReviewConfig(
 			continue
 		}
 		for _, m := range members {
+			if err := ValidateMemberFallbacks(m, WorkflowConfig{RepoConfig: repoCfg, GlobalConfig: globalCfg}); err != nil {
+				errs = append(errs, fmt.Errorf("panel %q member %q: %w", panel, m.Name, err))
+			}
 			if err := validateStructuredReviewWorkflow(
 				m.Agent, m.ReviewType, m.Reasoning, repoCfg, globalCfg,
 			); err != nil {
@@ -207,7 +210,7 @@ func validateStructuredReviewWorkflow(
 	if err != nil {
 		return err
 	}
-	selected, err := structuredReviewCandidate(
+	selected, err := ReviewCandidate(
 		resolution.PreferredAgent, repoCfg, globalCfg,
 	)
 	if err != nil {
@@ -338,4 +341,18 @@ func ValidateClassifyAgent(name string) error {
 
 func init() {
 	config.RegisterClassifyAgentValidator(ValidateClassifyAgent)
+}
+
+// ValidateMemberFallbacks checks schema and tool support for every listed target.
+func ValidateMemberFallbacks(m config.ResolvedMember, resolution WorkflowConfig) error {
+	for _, target := range m.Fallbacks {
+		resolution.BackupAgent = target.Agent
+		if err := ValidateStructuredReviewBackup(m.ReviewType, resolution, ""); err != nil {
+			return fmt.Errorf("fallback %q: %w", target.Agent, err)
+		}
+		if err := ValidateReviewToolBackup(m.Tools, resolution, ""); err != nil {
+			return fmt.Errorf("fallback %q: %w", target.Agent, err)
+		}
+	}
+	return nil
 }

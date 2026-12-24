@@ -1709,6 +1709,7 @@ func (s *Server) humaListJobs(
 		if reviewErr == nil {
 			job.Closed = &review.Closed
 			if review.Job != nil {
+				job.Agent, job.Model = review.Job.Agent, review.Job.Model
 				job.Verdict = review.Job.Verdict
 				job.FindingCounts = review.Job.FindingCounts
 			}

@@ -2,20 +2,29 @@ package storage
 
 import "database/sql"
 
-// Job rows are read through exactly two column lists: jobSelectColumns for a
-// job on its own and jobWithReviewSelectColumns for a job joined with its
-// review summary. Every query that hydrates a ReviewJob uses one of them with
-// the matching scan destinations, so a new job column is added in one place
-// and every read path returns it.
-//
-// Both lists expect these table aliases:
+// A panel with one source and no synthesis instructions copies the member's
+// review. Its configured synthesis model never ran. Keep the stored settings
+// for callers that rerun the job.
+const (
+	panelPassthroughExpr = `CASE WHEN j.job_type = 'synthesis' THEN
+		COALESCE(json_array_length(NULLIF(rv.structured_output, ''), '$.source_labels') = 1
+			AND COALESCE(json_extract(NULLIF(j.panel_member_config_json, ''), '$.instructions'), '') = '', 0)
+		ELSE 0 END`
+	resultAgentExpr = `CASE WHEN rv.agent IS NULL OR rv.agent IN ('', j.agent) THEN j.agent
+		WHEN ` + panelPassthroughExpr + ` THEN rv.agent ELSE j.agent END`
+	resultModelExpr = `CASE WHEN j.model IS NULL THEN NULL WHEN ` + panelPassthroughExpr + ` THEN NULL ELSE j.model END`
+)
+
+// Job reads share one scan order. Use jobSelectColumns for configured settings,
+// resultJobSelectColumns for display, and jobWithReviewSelectColumns to append
+// the review summary. Both job projections expect these table aliases:
 //
 //	FROM review_jobs j
 //	JOIN repos r ON r.id = j.repo_id
 //	LEFT JOIN commits c ON c.id = j.commit_id
 //	LEFT JOIN job_content jc ON jc.job_id = j.id
 //
-// and jobWithReviewSelectColumns additionally expects
+// Result and summary columns also require:
 //
 //	LEFT JOIN reviews rv ON rv.job_id = j.id
 
@@ -43,9 +52,11 @@ var (
 	jobTextNone = jobTextColumns{Prompt: "NULL", Diff: "NULL", Patch: "NULL"}
 )
 
-const jobSelectColumnsBase = `
+const jobSelectPrefix = `
 		       j.id, j.uuid, j.repo_id, j.commit_id, j.git_ref, j.branch, j.ci_base_branch, COALESCE(j.check_log_label, ''), j.session_id, COALESCE(j.session_cli, ''), j.resume_source_job_uuid,
-		       j.agent, j.model, j.provider, j.requested_model, j.requested_provider, j.reasoning, j.status,
+		       `
+
+const jobSelectSuffix = `, j.provider, j.requested_model, j.requested_provider, j.reasoning, j.status,
 		       j.enqueued_at, j.started_at, j.finished_at, j.worker_id, j.error, j.retry_count,
 		       COALESCE(j.agentic, 0), COALESCE(j.prompt_prebuilt, 0), j.job_type, j.review_type, j.rubric_sha256, j.patch_id,
 		       COALESCE(j.output_prefix, ''), j.parent_job_id, j.token_usage, COALESCE(j.worktree_path, ''), j.command_line,
@@ -59,15 +70,24 @@ const jobSelectColumnsBase = `
 // jobSelectColumns is the job-only column list. text chooses which large
 // payloads are loaded.
 func jobSelectColumns(text jobTextColumns) string {
-	return jobSelectColumnsBase + text.Prompt + ", " + text.Diff + ", " + text.Patch
+	return jobSelectPrefix + "j.agent, j.model" + jobSelectSuffix + text.sql()
+}
+
+// resultJobSelectColumns requires a joined review and reports its producer.
+func resultJobSelectColumns(text jobTextColumns) string {
+	return jobSelectPrefix + resultAgentExpr + ", " + resultModelExpr + jobSelectSuffix + text.sql()
+}
+
+func (text jobTextColumns) sql() string {
+	return text.Prompt + ", " + text.Diff + ", " + text.Patch
 }
 
 // jobWithReviewSelectColumns is the job column list plus the review summary
 // (closed flag, verdict, and output presence) from the LEFT JOINed reviews
 // row. structuredOutputExpr is the expression for the stored review JSON;
 // callers that do not need finding counts pass "”".
-func jobWithReviewSelectColumns(text jobTextColumns, structuredOutputExpr string) string {
-	return jobSelectColumns(text) + `,
+func jobWithReviewSelectColumns(columns, structuredOutputExpr string) string {
+	return columns + `,
 		       rv.closed,
 		       CASE WHEN rv.verdict_bool IS NULL THEN rv.output ELSE '' END,
 		       rv.verdict_bool,
