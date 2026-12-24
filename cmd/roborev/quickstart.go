@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/skills"
+	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -69,9 +70,9 @@ func detectState(ctx context.Context, repoRoot string, inGitRepo bool) quickstar
 			state = *repo.ReviewState
 		}
 		switch state {
-		case "paused":
+		case storage.RepoReviewsPaused:
 			reason = "automatic reviews are paused for this repository; resume them in the web UI under Settings"
-		case "removed":
+		case storage.RepoReviewsRemoved:
 			reason = "automatic reviews are off because this repository was removed in the web UI"
 		default:
 			if branch := gitrepo.CurrentBranch(ctx, repoRoot); branch != "" && daemon.PostCommitBranchExcluded(repoRoot, branch) {
