@@ -47,7 +47,7 @@ func buildBatchPromptFooter(metadata config.FixCommitMetadata, fixGuidelines str
 	return autofix.AppendGuidelines(footer+autofix.FormatCommitMetadataInstructions(metadata), fixGuidelines)
 }
 
-// batchEntrySize returns the size of a single entry in the batch
+// batchEntrySize returns the size of a single entry in the batch prompt.
 // The index parameter is the 1-based position in the batch.
 func batchEntrySize(index int, e FixBatchEntry) int {
 	toolAttempts, userComments, plans := SplitResponses(e.Comments)

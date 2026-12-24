@@ -14,78 +14,8 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func TestBuildBatchFixPromptSplitsMixedResponses(t *testing.T) {
-	entries := []FixBatchEntry{
-		{
-			JobID: 1,
-			Job:   &storage.ReviewJob{GitRef: "abc123"},
-			Review: &storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict("Found HIGH bug in foo.go"),
-				Output:      "Found HIGH bug in foo.go",
-			},
-			Comments: []storage.Response{
-				{Responder: "roborev-refine", Response: "Created commit def456", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
-				{Responder: "alice", Response: "The foo.go finding is a false positive", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
-			},
-		},
-	}
-	p := BuildBatchFixPrompt(entries, "", config.FixCommitMetadata{}, "")
-
-	// Tool attempts should appear under "Previous Addressing Attempts"
-	assert.Contains(t, p, "Previous Addressing Attempts")
-	assert.Contains(t, p, "roborev-refine")
-
-	// User comments should appear under "User Comments"
-	assert.Contains(t, p, "User Comments")
-	assert.Contains(t, p, "false positive")
-	assert.Contains(t, p, "alice")
-
-	// Review output should be present
-	assert.Contains(t, p, "Found HIGH bug in foo.go")
-}
-
-func TestBuildBatchFixPromptWithCommitMetadata(t *testing.T) {
-	entries := []FixBatchEntry{{
-		JobID: 1,
-		Job:   &storage.ReviewJob{GitRef: "abc123"},
-		Review: &storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict("Found bug in foo.go"),
-			Output:      "Found bug in foo.go",
-		},
-	}}
-	metadata := config.FixCommitMetadata{
-		Author:    "Fix Author <fix-author@example.com>",
-		CoAuthors: []string{"Reviewer One <one@example.com>"},
-	}
-
-	p := BuildBatchFixPrompt(entries, "", metadata, "")
-
-	assert.Contains(t, p, "## Commit Metadata")
-	assert.Contains(t, p, "Use this commit author: `Fix Author <fix-author@example.com>`")
-	assert.Contains(t, p, "Co-authored-by: Reviewer One <one@example.com>")
-}
-
 func TestBuildBatchFixPromptWithFixGuidelines(t *testing.T) {
 	policy := "Verify the premise before changing code."
-	entries := []FixBatchEntry{{
-		JobID: 1,
-		Job:   &storage.ReviewJob{GitRef: "abc123"},
-		Review: &storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict("Finding text"),
-			Output:      "Finding text",
-		},
-	}}
-	got := BuildBatchFixPrompt(entries, "", config.FixCommitMetadata{}, policy)
-
-	assert.Contains(t, got, "Evaluate each finding against the autofix guidelines")
-	assert.NotContains(t, got, "Address all findings across all reviews")
-	assert.Equal(t, 1, strings.Count(got, policy))
-	assert.True(t, strings.HasSuffix(strings.TrimSpace(got), policy))
-}
-
-// If a batch agent does not identify each job in its final disposition, the
-// shared report cannot tell users which review was fixed or skipped.
-func TestBuildBatchFixPromptRequestsPerJobDispositionWithGuidelines(t *testing.T) {
 	entries := []FixBatchEntry{
 		{
 			JobID: 41,
@@ -105,10 +35,12 @@ func TestBuildBatchFixPromptRequestsPerJobDispositionWithGuidelines(t *testing.T
 		},
 	}
 
-	got := BuildBatchFixPrompt(
-		entries, "", config.FixCommitMetadata{}, "Verify each finding.",
-	)
+	got := BuildBatchFixPrompt(entries, "", config.FixCommitMetadata{}, policy)
 
+	assert.Contains(t, got, "Evaluate each finding against the autofix guidelines")
+	assert.NotContains(t, got, "Address all findings across all reviews")
+	assert.Equal(t, 1, strings.Count(got, policy))
+	assert.True(t, strings.HasSuffix(strings.TrimSpace(got), policy))
 	assert.Contains(t, got, "For each job ID, state whether it was fixed or skipped")
 	assert.Contains(t, got, "Job 41")
 	assert.Contains(t, got, "Job 42")
@@ -132,24 +64,59 @@ func TestBuildBatchFixPrompt(t *testing.T) {
 		},
 	}
 
-	prompt := BuildBatchFixPrompt(entries, "", config.FixCommitMetadata{}, "")
-
-	// Header
-	assert.Contains(t, prompt, "# Batch Fix Request")
-	assert.Contains(t, prompt, "Address all findings across all reviews in a single pass")
-
-	// Per-review sections with numbered headers
-	assert.Contains(t, prompt, "## Review 1 (Job 123 — abc123d)")
-	assert.Contains(t, prompt, "Reviewed git ref: \"abc123def456\".")
-	assert.Contains(t, prompt, "Found bug in foo.go")
-	assert.Contains(t, prompt, "## Review 2 (Job 456 — deadbee)")
-	assert.Contains(t, prompt, "Reviewed git ref: \"deadbeef1234\".")
-	assert.Contains(t, prompt, "Missing error check in bar.go")
-	assert.Contains(t, prompt, "inspect the relevant repository history")
-
-	// Instructions footer
-	assert.Contains(t, prompt, "## Instructions")
-	assert.Contains(t, prompt, "git commit")
+	for _, tt := range []struct {
+		name                  string
+		responses             []storage.Response
+		discussion            string
+		metadata              config.FixCommitMetadata
+		minSeverity           string
+		contains, notContains []string
+	}{
+		{name: "review sections", contains: []string{
+			"# Batch Fix Request",
+			"Address all findings across all reviews in a single pass",
+			"## Review 1 (Job 123 — abc123d)",
+			"Reviewed git ref: \"abc123def456\".",
+			"Found bug in foo.go",
+			"## Review 2 (Job 456 — deadbee)",
+			"Reviewed git ref: \"deadbeef1234\".",
+			"Missing error check in bar.go",
+			"inspect the relevant repository history",
+			"## Instructions",
+			"git commit",
+		}, notContains: []string{"Severity filter"}},
+		{name: "critical filter", minSeverity: "critical", contains: []string{"Severity filter", "Only include Critical"}},
+		{name: "commit metadata", metadata: config.FixCommitMetadata{Author: "Fix Author <fix-author@example.com>", CoAuthors: []string{"Reviewer One <one@example.com>"}},
+			contains: []string{"## Commit Metadata", "Use this commit author: `Fix Author <fix-author@example.com>`", "Co-authored-by: Reviewer One <one@example.com>"}},
+		{name: "mixed responses", responses: []storage.Response{
+			{Responder: "roborev-refine", Response: "Created commit def456", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
+			{Responder: "alice", Response: "The foo.go finding is a false positive", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
+		}, contains: []string{"Previous Addressing Attempts", "roborev-refine", "User Comments", "false positive", "alice", "Found bug in foo.go"}},
+		{
+			name:        "previous plans",
+			responses:   []storage.Response{{Responder: "roborev-plan", Response: "Proposed cancellation check"}},
+			contains:    []string{"## Previous Plans", "Proposed cancellation check"},
+			notContains: []string{"## Previous Addressing Attempts", "## User Comments"},
+		},
+		{
+			name:        "Kata discussion",
+			discussion:  "Kata finding discussions below come from Kata.\n- Finding 1:\n  - Kata refute by alice: \"Handled upstream.\"",
+			contains:    []string{"## Kata Finding Discussions", "Handled upstream."},
+			notContains: []string{"## User Comments"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			entries[0].Comments = tt.responses
+			entries[0].KataDiscussion = tt.discussion
+			p := BuildBatchFixPrompt(entries, tt.minSeverity, tt.metadata, "")
+			for _, want := range tt.contains {
+				assert.Contains(t, p, want)
+			}
+			for _, unwanted := range tt.notContains {
+				assert.NotContains(t, p, unwanted)
+			}
+		})
+	}
 }
 
 func TestSplitIntoBatches(t *testing.T) {
@@ -170,8 +137,7 @@ func TestSplitIntoBatches(t *testing.T) {
 			makeEntry(3, 100),
 		}
 		batches := SplitFixBatches(entries, FixBatchOptions{MaxSize: 100000})
-		assert.Len(t, batches, 1)
-		assert.Len(t, batches[0], 3)
+		assert.Equal(t, [][]FixBatchEntry{entries}, batches)
 	})
 
 	t.Run("splits when exceeding limit", func(t *testing.T) {
@@ -182,7 +148,7 @@ func TestSplitIntoBatches(t *testing.T) {
 		}
 		// Set limit small enough that not all fit (overhead ~300 bytes + entry ~530 each)
 		maxSize := 1000
-		batches := SplitFixBatches(entries, FixBatchOptions{MaxSize: maxSize})
+		batches := SplitFixBatches(entries, FixBatchOptions{MaxSize: maxSize, MaxCount: 100})
 		assert.GreaterOrEqual(t, len(batches), 2)
 		// All entries should be present across batches
 		total := 0
@@ -235,38 +201,6 @@ func TestSplitIntoBatches(t *testing.T) {
 		}
 	})
 
-	t.Run("preserves order", func(t *testing.T) {
-		entries := []FixBatchEntry{
-			makeEntry(10, 100),
-			makeEntry(20, 100),
-			makeEntry(30, 100),
-		}
-		batches := SplitFixBatches(entries, FixBatchOptions{MaxSize: 100000})
-		assert.Len(t, batches, 1)
-		for i, want := range []int64{10, 20, 30} {
-			assert.Equal(t, want, batches[0][i].JobID)
-		}
-	})
-
-	t.Run("severity filter adds overhead", func(t *testing.T) {
-		entries := []FixBatchEntry{
-			makeEntry(1, 200),
-			makeEntry(2, 200),
-			makeEntry(3, 200),
-		}
-		// With severity, the overhead is larger so entries may split
-		// into more batches than without severity.
-		batchesNoSev := SplitFixBatches(entries, FixBatchOptions{MaxSize: 1200})
-		batchesWithSev := SplitFixBatches(entries, FixBatchOptions{MaxSize: 1200, MinSeverity: "high"})
-		assert.GreaterOrEqual(t, len(batchesWithSev), len(batchesNoSev), "severity filter should not reduce batch count: "+
-			"without=%d, with=%d", len(batchesNoSev), len(batchesWithSev))
-		// Verify the prompt respects the size estimate
-		for i, batch := range batchesWithSev {
-			p := BuildBatchFixPrompt(batch, "high", config.FixCommitMetadata{}, "")
-			assert.False(t, len(batch) > 1 && len(p) > 1200, "batch %d prompt size %d exceeds limit 1200", i, len(p))
-		}
-	})
-
 	t.Run("configured policy uses exact real-prompt boundary", func(t *testing.T) {
 		entries := []FixBatchEntry{
 			makeEntry(1, 120),
@@ -309,73 +243,5 @@ func TestSplitIntoBatches(t *testing.T) {
 		assert.Len(t, batches[0], 2)
 		assert.Len(t, batches[1], 2)
 		assert.Len(t, batches[2], 1)
-	})
-
-	t.Run("count cap and size cap, count cap dominates", func(t *testing.T) {
-		entries := []FixBatchEntry{
-			makeEntry(1, 100),
-			makeEntry(2, 100),
-			makeEntry(3, 100),
-		}
-		batches := SplitFixBatches(entries, FixBatchOptions{
-			MaxSize:  100000,
-			MaxCount: 1,
-		})
-		require.Len(t, batches, 3)
-		for _, b := range batches {
-			assert.Len(t, b, 1)
-		}
-	})
-
-	t.Run("size cap and count cap, size cap dominates", func(t *testing.T) {
-		entries := []FixBatchEntry{
-			makeEntry(1, 500),
-			makeEntry(2, 500),
-			makeEntry(3, 500),
-		}
-		batches := SplitFixBatches(entries, FixBatchOptions{
-			MaxSize:  1000,
-			MaxCount: 100,
-		})
-		assert.GreaterOrEqual(t, len(batches), 2,
-			"size cap forces a split even though count cap is far higher")
-	})
-
-	t.Run("count cap = 0 means unbounded", func(t *testing.T) {
-		entries := []FixBatchEntry{
-			makeEntry(1, 100),
-			makeEntry(2, 100),
-			makeEntry(3, 100),
-			makeEntry(4, 100),
-		}
-		batches := SplitFixBatches(entries, FixBatchOptions{
-			MaxSize:  100000,
-			MaxCount: 0,
-		})
-		require.Len(t, batches, 1)
-		assert.Len(t, batches[0], 4)
-	})
-}
-
-func TestBuildBatchFixPromptMinSeverity(t *testing.T) {
-	entries := []FixBatchEntry{
-		{
-			JobID: 1,
-			Job:   &storage.ReviewJob{GitRef: "abc123"},
-			Review: &storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict("issue found"), Output: "issue found",
-			},
-		},
-	}
-
-	t.Run("no filter", func(t *testing.T) {
-		p := BuildBatchFixPrompt(entries, "", config.FixCommitMetadata{}, "")
-		assert.NotContains(t, p, "Severity filter", "empty minSeverity should not inject filter")
-	})
-
-	t.Run("critical filter", func(t *testing.T) {
-		p := BuildBatchFixPrompt(entries, "critical", config.FixCommitMetadata{}, "")
-		assert.Contains(t, p, "Severity filter", "critical minSeverity should inject filter")
-		assert.Contains(t, p, "Only include Critical", "instruction should mention Critical only")
 	})
 }

@@ -18,7 +18,6 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
-	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -33,21 +32,6 @@ func TestFixPlanFlags(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cannot be used")
 		assert.NotContains(t, err.Error(), "unknown flag")
-	}
-}
-
-func TestFixPromptsSeparatePreviousPlans(t *testing.T) {
-	assert := assert.New(t)
-	responses := []storage.Response{{Responder: "roborev-plan", Response: "Proposed cancellation check"}}
-	entry := prompt.FixBatchEntry{JobID: 7, Job: &storage.ReviewJob{ID: 7}, Review: &storage.Review{Output: "Missing cancellation"}, Comments: responses}
-	for _, body := range []string{
-		prompt.BuildGenericFixPrompt("Missing cancellation", "", responses, "", config.FixCommitMetadata{}, "", ""),
-		prompt.BuildBatchFixPrompt([]prompt.FixBatchEntry{entry}, "", config.FixCommitMetadata{}, ""),
-	} {
-		assert.Contains(body, "## Previous Plans")
-		assert.Contains(body, "Proposed cancellation check")
-		assert.NotContains(body, "## Previous Addressing Attempts")
-		assert.NotContains(body, "## User Comments")
 	}
 }
 
@@ -386,32 +370,37 @@ func TestFixPlanOnlyBatchPropagatesPlanningAgentLimits(t *testing.T) {
 
 func TestFixPlanOnlyBatchPropagatesFetchErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		failedFetch string
+		name, want string
+		ids        []int64
 	}{
-		{name: "job", failedFetch: "job"},
-		{name: "review", failedFetch: "review"},
+		{"job", "fetch job 7", []int64{7, 8}},
+		{"incomplete", "job 7 is not complete (status: failed)", []int64{7, 8}},
+		{"review", "fetch review 7", []int64{7}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			_ = newMockDaemonBuilder(t).
-				WithHandler("/api/jobs", func(w http.ResponseWriter, _ *http.Request) {
-					if tc.failedFetch == "job" {
-						http.Error(w, "temporary fetch failure", http.StatusBadGateway)
+				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, "7", r.URL.Query().Get("id"))
+					if tc.name == "job" {
+						writeJobs(w, nil)
 						return
 					}
-					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
+					status := storage.JobStatusDone
+					if tc.name == "incomplete" {
+						status = storage.JobStatusFailed
+					}
+					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status, Agent: "test"}})
 				}).
 				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
 					http.Error(w, "temporary fetch failure", http.StatusBadGateway)
 				}).Build()
 
 			_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-				return runFixBatch(cmd, []int64{7}, "", false, false, false, 0, fixOptions{planOnly: true, quiet: true}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
+				return runFixBatch(cmd, tc.ids, "", false, false, false, 0, fixOptions{planOnly: true, quiet: true}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
 			})
 
-			require.Error(t, err)
-			assert.ErrorContains(t, err, "fetch "+tc.failedFetch+" 7")
+			require.ErrorContains(t, err, tc.want)
 		})
 	}
 }
