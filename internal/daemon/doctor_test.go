@@ -625,3 +625,23 @@ synthesis_backup_model = "native"`, "claude auth login"},
 		})
 	}
 }
+
+func TestDoctorPanelMissingPrimary(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = filepath.Join(dir, "missing")
+	cfg.ClaudeCodeCmd = writeFakeBinary(t, "claude")
+	agent.MarkSignInNeeded("claude-code", "claude")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`
+[review.subagents.one]
+agent = "codex"
+fallbacks = [{agent = "claude-code"}]
+[review.panels.p]
+members = ["one"]
+`), 0o600))
+	repoCfg, _, err := config.LoadRepoConfigWithRaw(dir)
+	require.NoError(t, err)
+	panel := planDoctorPanel(t.Context(), dir, "p", repoCfg, cfg)
+	assert.Contains(t, panel.Error, "codex")
+}

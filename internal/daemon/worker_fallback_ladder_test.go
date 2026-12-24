@@ -207,3 +207,24 @@ func TestRerunSynthesisWithOnlyFallbackProgress(t *testing.T) {
 	assert.Equal(t, "original", opts.Model)
 	assert.Equal(t, "{}", opts.PanelMemberConfigJSON)
 }
+
+func TestPanelFallbackNestedName(t *testing.T) {
+	const raw = `{"acp_agents":{"first":{},"fallback_progress":{"command":"review"}},"fallbacks":[{"agent":"test"}]}`
+	s := jobFallbacks(&storage.ReviewJob{PanelMemberConfigJSON: raw})
+	s.Progress = &fallbackProgress{Next: 1}
+	encoded, err := s.encode()
+	require.NoError(t, err)
+	s = jobFallbacks(&storage.ReviewJob{PanelMemberConfigJSON: encoded})
+	require.NotNil(t, s.Progress)
+	s.Progress = nil
+	got, err := s.encode()
+	require.NoError(t, err)
+	assert.Equal(t, raw, got)
+}
+
+func TestPanelFallbackNoneInstalled(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	m := config.ResolvedMember{Agent: "codex", ReviewType: "default", Fallbacks: []config.FallbackTarget{{Agent: "gemini"}}}
+	_, _, _, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, config.DefaultConfig())
+	require.Error(t, err)
+}

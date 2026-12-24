@@ -781,6 +781,19 @@ func panelPlanErrorStatus(err error) int {
 	return http.StatusBadRequest
 }
 
+func panelPrimaryWithFallbacks(r agent.WorkflowConfig, targets []config.FallbackTarget) (agent.Agent, error) {
+	var backups []string
+	for _, target := range targets {
+		backups = append(backups, target.Agent)
+	}
+	backups = append(backups, r.BackupAgent)
+	if _, err := agent.GetPreferredOrBackupWithConfigFromConfig(r.RepoConfig, r.PreferredAgent, r.GlobalConfig, backups...); err != nil {
+		return nil, err
+	}
+	// Queue the primary so the worker tries the list before the backup.
+	return agent.ReviewCandidate(r.PreferredAgent, r.RepoConfig, r.GlobalConfig)
+}
+
 func resolvePanelMemberExecution(
 	m config.ResolvedMember, descriptor targetDescriptor, repoCfg *config.RepoConfig, cfg *config.Config,
 ) (string, string, string, string, error) {
@@ -801,8 +814,7 @@ func resolvePanelMemberExecution(
 		strings.TrimSpace(resolution.BackupAgent) != ""
 	var selected agent.Agent
 	if len(m.Fallbacks) > 0 {
-		// Queue the primary even when unavailable so the worker tries the list before the backup.
-		selected, err = agent.ReviewCandidate(resolution.PreferredAgent, repoCfg, cfg)
+		selected, err = panelPrimaryWithFallbacks(resolution, m.Fallbacks)
 	} else if strictWorkflowAgent {
 		selected, err = agent.GetPreferredOrBackupWithConfigFromConfig(
 			repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,

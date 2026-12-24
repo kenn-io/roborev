@@ -3166,31 +3166,40 @@ func jobFallbacks(job *storage.ReviewJob) fallbackSnapshot {
 	if job.PanelMemberConfigJSON != "" && json.Unmarshal([]byte(job.PanelMemberConfigJSON), &snapshot) != nil {
 		return fallbackSnapshot{}
 	}
-	snapshot.raw = cmp.Or(job.PanelMemberConfigJSON, "{}")
+	snapshot.raw = fallbackSettings(cmp.Or(job.PanelMemberConfigJSON, "{}"), snapshot.Progress)
 	return snapshot
 }
 
-// Update only the cursor so frozen settings survive both failover and rerun.
-func (s fallbackSnapshot) encode() (string, error) {
-	// Session reuse compares the serialized settings byte for byte.
-	const key = `"fallback_progress":`
-	body := strings.TrimSuffix(s.raw, "}")
-	if i := strings.LastIndex(body, ","+key); i >= 0 {
-		body = body[:i]
-	} else if strings.HasPrefix(body, "{"+key) {
-		body = "{"
+const progressKey = `"fallback_progress":`
+
+// Session reuse compares settings byte for byte. Only strip a cursor we
+// decoded at the top level, since an ACP agent can have the same name.
+func fallbackSettings(raw string, progress *fallbackProgress) string {
+	if progress == nil {
+		return raw
 	}
+	if i := strings.LastIndex(raw, ","+progressKey); i >= 0 {
+		return raw[:i] + "}"
+	}
+	if strings.HasPrefix(raw, "{"+progressKey) {
+		return "{}"
+	}
+	return raw
+}
+
+func (s fallbackSnapshot) encode() (string, error) {
 	if s.Progress == nil {
-		return body + "}", nil
+		return s.raw, nil
 	}
 	raw, err := json.Marshal(s.Progress)
 	if err != nil {
 		return "", err
 	}
+	body := strings.TrimSuffix(s.raw, "}")
 	if body != "{" {
 		body += ","
 	}
-	return body + key + string(raw) + "}", nil
+	return body + progressKey + string(raw) + "}", nil
 }
 
 func (wp *WorkerPool) handleAgentSelectionError(ctx context.Context, workerID string, job *storage.ReviewJob, err error) {

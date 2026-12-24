@@ -237,6 +237,13 @@ func ResolveDoctorPanels(
 	return panels, nil
 }
 
+func doctorMemberProblem(o storage.EnqueueOpts) string {
+	if agent.SignInNeededForModel(o.Agent, o.Model) {
+		return signInNeededMarker + agent.SignInMessage(o.Agent)
+	}
+	return fmt.Sprintf("%s is unavailable and no fallback or backup can run", o.Agent)
+}
+
 // planDoctorPanel plans one panel with planPanelRun and resolves its
 // synthesis agent with the worker's resolution.
 func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.RepoConfig, cfg *config.Config) DoctorPanel {
@@ -263,8 +270,8 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 	for _, o := range plan.memberOpts {
 		hasFallback := probe(o)
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
-		if agent.SignInNeededForModel(o.Agent, o.Model) && !hasFallback && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
-			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent))
+		if !backupCanRun(repoCfg, o.Agent, o.Model, cfg) && !hasFallback && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
+			p.Error = fmt.Sprintf("panel member %q: %s", o.PanelMemberName, doctorMemberProblem(o))
 			return p
 		}
 	}
