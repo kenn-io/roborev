@@ -62,6 +62,9 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	require.NotNil(t, otherMetadata.Body.Repo)
 	assert.Nil(otherMetadata.Body.Repo.AgentHookSnoozedUntil)
 
+	// Older versions saved the supplied directory alongside any root snooze.
+	_, err = db.SetAgentHookSnooze(mainRoot, sub, "feature/api", until)
+	require.NoError(t, err)
 	offBody, err := json.Marshal(AgentHookSnoozeRequest{
 		RepoPath:     mainRoot,
 		WorktreePath: sub,
@@ -80,6 +83,9 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	require.NoError(t, json.Unmarshal(resumed.Body.Bytes(), &resumedMetadata.Body))
 	require.NotNil(t, resumedMetadata.Body.Repo)
 	assert.Nil(resumedMetadata.Body.Repo.AgentHookSnoozedUntil)
+	activeBeforeRemoval, err := db.ListActiveAgentHookSnoozes(time.Now())
+	require.NoError(t, err)
+	assert.Empty(activeBeforeRemoval)
 	require.NoError(t, os.Remove(sub))
 	missing := serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", setBody)
 	assert.Equal(http.StatusBadRequest, missing.Code)

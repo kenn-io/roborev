@@ -2529,7 +2529,7 @@ func (s *Server) humaSetAgentHookSnooze(
 	resp := &AgentHookSnoozeOutput{}
 	if !req.Enabled {
 		err := s.db.ClearAgentHookSnooze(
-			req.RepoPath, req.WorktreePath, req.Branch,
+			req.RepoPath, req.WorktreePath, input.Body.WorktreePath, req.Branch,
 		)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound("repository is not tracked")

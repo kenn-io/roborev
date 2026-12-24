@@ -55,7 +55,7 @@ func (db *DB) SetAgentHookSnooze(
 
 // ClearAgentHookSnooze removes the snooze for one checkout and branch. It is
 // idempotent so `roborev snooze off` is safe when no snooze is active.
-func (db *DB) ClearAgentHookSnooze(repoPath, worktreePath, branch string) error {
+func (db *DB) ClearAgentHookSnooze(repoPath, worktreePath, suppliedPath, branch string) error {
 	repo, err := db.GetRepoByPath(repoPath)
 	if err != nil {
 		return err
@@ -66,8 +66,8 @@ func (db *DB) ClearAgentHookSnooze(repoPath, worktreePath, branch string) error 
 	}
 	_, err = db.Exec(`
 		DELETE FROM agent_hook_snoozes
-		WHERE repo_id = ? AND worktree_path = ? AND branch = ?`,
-		repo.ID, normalizedWorktree, branch,
+		WHERE repo_id = ? AND worktree_path IN (?, ?) AND branch = ?`,
+		repo.ID, normalizedWorktree, normalizeRepoPathBestEffort(suppliedPath), branch,
 	)
 	if err != nil {
 		return fmt.Errorf("clear agent hook snooze: %w", err)
