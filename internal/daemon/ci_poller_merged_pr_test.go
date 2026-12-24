@@ -177,3 +177,19 @@ func TestOpenPRRangeAfterBaseAdvances(t *testing.T) {
 	require.NoError(t, h.Poller.processPR(t.Context(), repo, pr, h.Cfg))
 	assert.Equal(t, parent+".."+head, h.panelMembers(t, repo, 7, head)[0].GitRef)
 }
+
+func TestMergeDuringFetchKeepsPriorPanel(t *testing.T) {
+	const repo = "acme/api"
+	h := newProcessPRHarness(t, "https://github.com/acme/api.git")
+	h.Cfg.CI.CompleteMergedReviews = true
+	h.CaptureCommitStatuses()
+	_, _, members := h.seedBlockedPanelRun(t, repo, 7, "old", "base..old", []jobSpec{{Agent: "test", ReviewType: "review"}})
+	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
+		return panelPostTarget{Merged: true, HeadSHA: "new", BaseSHA: "base"}, nil
+	}
+	pr := ghPR{Number: 7, HeadRefOid: "new", BaseRefName: "main", BaseRefOid: "base"}
+	created, err := h.Poller.enqueuePanelRun(t.Context(), repo, pr, h.Cfg)
+	require.NoError(t, err)
+	require.True(t, created)
+	assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, members[0].ID))
+}

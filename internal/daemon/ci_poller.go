@@ -832,7 +832,7 @@ func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *c
 	return nil
 }
 
-func (p *CIPoller) panelMergeBase(ctx context.Context, ghRepo, repoPath string, pr ghPR, completeMerged bool) (string, error) {
+func (p *CIPoller) panelMergeBase(ctx context.Context, ghRepo, repoPath string, pr *ghPR, completeMerged bool) (string, error) {
 	// A squash merge can land between listing open PRs and fetching refs.
 	if completeMerged && !pr.Merged && pr.BaseRefOid != "" {
 		target, err := p.callPanelPostTarget(ctx, ghRepo, pr.Number)
@@ -844,7 +844,7 @@ func (p *CIPoller) panelMergeBase(ctx context.Context, ghRepo, repoPath string, 
 			pr.BaseRefOid = target.BaseSHA
 		}
 	}
-	return p.resolvePanelMergeBase(ctx, ghRepo, repoPath, pr, completeMerged)
+	return p.resolvePanelMergeBase(ctx, ghRepo, repoPath, *pr, completeMerged)
 }
 
 func (p *CIPoller) resolvePanelMergeBase(ctx context.Context, ghRepo, repoPath string, pr ghPR, completeMerged bool) (string, error) {
@@ -891,7 +891,7 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 		return false, &ciPRHeadError{prNumber: pr.Number, headSHA: pr.HeadRefOid, err: err}
 	}
 
-	mergeBase, err := p.panelMergeBase(ctx, ghRepo, repo.RootPath, pr, cfg.CI.CompleteMergedReviews)
+	mergeBase, err := p.panelMergeBase(ctx, ghRepo, repo.RootPath, &pr, cfg.CI.CompleteMergedReviews)
 	if err != nil {
 		return false, err
 	}
