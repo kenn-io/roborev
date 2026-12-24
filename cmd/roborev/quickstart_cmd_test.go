@@ -56,7 +56,7 @@ func TestDetectStateUsesGlobalWorkflowReviewAgent(t *testing.T) {
 
 	assert.Equal(statusOK, configured.Status)
 	assert.Contains(configured.Details, "claude-code")
-	assert.Equal("roborev config set --local agent claude-code", repoConfig.FixCommand)
+	assert.Equal("roborev init --agent claude-code", repoConfig.FixCommand)
 }
 
 func TestCheckConfiguredAgentAcceptsRepoLevelReviewAgent(t *testing.T) {

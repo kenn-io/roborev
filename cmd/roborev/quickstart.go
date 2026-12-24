@@ -229,7 +229,7 @@ func checkRepoConfig(repoRoot string, inGitRepo bool, agent string) quickstartCh
 	}
 	c.Status = statusMissing
 	c.Details = "no per-repo .roborev.toml (using global defaults)"
-	c.FixCommand = fmt.Sprintf("roborev config set --local agent %s", agent)
+	c.FixCommand = fmt.Sprintf("roborev init --agent %s", agent)
 	return c
 }
 

@@ -273,7 +273,7 @@ func TestDoctorHookToolsUseDaemonView(t *testing.T) {
 	checks := checkDoctorIntegrations(env)
 	assert.Len(t, checks, 1)
 	assert.Equal(t, "integrations.usage", checks[0].ID)
-	env.global.Hooks = []config.HookConfig{{Event: "goal_review.*", Command: "true", Sources: []string{"goal_watch", "goal_gate"}}, {Event: "goal_review.*", Type: "kata"}}
+	env.global.Hooks = []config.HookConfig{{Event: "goal_review.*", Command: "true"}, {Event: "goal_review.*", Type: "kata"}}
 	got = findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.hooks")
 	require.Len(t, got.Details, 1)
 	assert.Contains(t, got.Details[0], `hook 2 (event "goal_review.*"): event never fires`)
@@ -291,7 +291,7 @@ func TestDoctorHooksReportSourceThatMatchesNoReview(t *testing.T) {
 	got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.hooks")
 	assert.Equal(t, doctorWarn, got.Status)
 	assert.Equal(t, []string{
-		`hook 1 (event "review.completed"): source "ci-branch" matches no review; use one of ci, ci_branch, post_commit, auto_design, review_prompt, scheduled, goal_watch, goal_gate`,
+		`hook 1 (event "review.completed"): source "ci-branch" matches no review; use one of ci, ci_branch, post_commit, auto_design, review_prompt, scheduled`,
 	}, got.Details)
 }
 
