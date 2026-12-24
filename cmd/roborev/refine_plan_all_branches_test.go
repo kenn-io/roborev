@@ -377,3 +377,44 @@ func TestRefineBranchReviewWithNewerCI(t *testing.T) {
 		})
 	}
 }
+
+func TestRefineIgnoresAutomaticDesignReviews(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo.Run("branch", "-M", "main")
+	repo.CheckoutNewBranch("feature")
+	head := repo.CommitFile("next.go", "package source\n", "Feature")
+	chdir(t, repo.Dir)
+	db := testutil.OpenTestDB(t)
+	owner, err := db.GetOrCreateRepo(repo.Dir, "", "")
+	require.NoError(t, err)
+	opts := storage.EnqueueOpts{RepoID: owner.ID, GitRef: head, Branch: "feature", JobType: storage.JobTypeReview, ReviewType: "design", Source: storage.JobSourceAutoDesign}
+	pass := completeRefineReview(t, db, opts, "No issues found.")
+	opts.Source = "auto_design_duplicate"
+	completeRefineReview(t, db, opts, "High: duplicate finding")
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	daemonFromHandler(t, server.Handler())
+	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
+	require.NoError(t, err)
+	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, nil)
+	require.NoError(t, err)
+	assert.Nil(t, review)
+	passing, err := client.GetReviewByJobID(t.Context(), pass)
+	require.NoError(t, err)
+	require.NotNil(t, passing)
+	assert.False(t, passing.Closed)
+
+	opts.Source = ""
+	manual := completeRefineReview(t, db, opts, "High: requested design finding")
+	opts.ReviewType = ""
+	code := completeRefineReview(t, db, opts, "High: code finding")
+	opts.ReviewType, opts.Source = "design", storage.JobSourceAutoDesign
+	opts.GitRef = repo.Run("rev-parse", "HEAD^")
+	completeRefineReview(t, db, opts, "High: automatic finding")
+	for _, branch := range []string{"feature", ""} {
+		jobs, err := queryRefineFailures(t.Context(), repo.Dir, branch)
+		require.NoError(t, err)
+		require.Len(t, jobs, 2)
+		assert.ElementsMatch(t, []int64{manual, code}, []int64{jobs[0].ID, jobs[1].ID})
+	}
+}

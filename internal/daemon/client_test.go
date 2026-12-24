@@ -392,6 +392,19 @@ func TestFindPendingJobForRef(t *testing.T) {
 		expectedRequestOrder []string
 	}{
 		{
+			name: "skips automatic design reviews before a requested design review",
+			mockResponses: map[string][]storage.ReviewJob{
+				"queued": {
+					{ID: 3, Source: storage.JobSourceAutoDesign, GitRef: "abc123..def456", Status: storage.JobStatusQueued},
+					{ID: 2, Source: "auto_design_duplicate", GitRef: "abc123..def456", Status: storage.JobStatusQueued},
+					{ID: 1, ReviewType: "design", GitRef: "abc123..def456", Status: storage.JobStatusQueued},
+				},
+			},
+			expectJobID:          1,
+			expectStatus:         storage.JobStatusQueued,
+			expectedRequestOrder: []string{"queued"},
+		},
+		{
 			name: "returns running job",
 			mockResponses: map[string][]storage.ReviewJob{
 				"queued":  {{ID: 2, JobType: storage.JobTypeGoalReview, Status: storage.JobStatusQueued}},

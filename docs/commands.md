@@ -950,6 +950,8 @@ See: [Responding to Reviews](/docs/guides/responding-to-reviews/)
 
 ## Auto-Fix Agentic Loop
 
+`refine` and `refine --list` skip automatic design reviews. Design reviews you request yourself remain eligible.
+
 ```bash
 roborev refine                   # Fix failed reviews on branch
 roborev refine --max-iterations 5
