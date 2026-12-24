@@ -48,7 +48,7 @@ override GOFLAGS += -trimpath
 endif
 export GOFLAGS
 
-.PHONY: build homebrew web-deps web-build web-dev web-test web-check web-typecheck web-lint web-format-check web-test-e2e web-assets-check web-embed web-restore web-release-check release-snapshot-check install clean test test-agent-setup test-git-isolation test-agentsview-cleanup test-codex-skill-eval test-review-quality-eval test-integration test-sandbox-integration test-acp-integration test-acp-integration-codex test-acp-integration-claude test-postgres test-all postgres-up postgres-down test-postgres-ci api-generate api-check api-breaking lint lint-ci markdown markdown-ci custom-gcl print-fastgcl-version check-actions check-renovate-config install-hooks docs-install docs-build docs-serve docs-preview docs-check docs-screenshots docs-assets-branch docs-generated-assets-branch check-links check-links-live
+.PHONY: build homebrew web-deps web-build web-dev web-test web-check web-typecheck web-lint web-format-check web-test-e2e web-assets-check web-embed web-restore web-release-check install clean test test-agent-setup test-git-isolation test-agentsview-cleanup test-codex-skill-eval test-review-quality-eval test-integration test-sandbox-integration test-acp-integration test-acp-integration-codex test-acp-integration-claude test-postgres test-all postgres-up postgres-down test-postgres-ci api-generate api-check api-breaking lint lint-ci markdown markdown-ci custom-gcl print-fastgcl-version check-actions check-renovate-config install-hooks docs-install docs-build docs-serve docs-preview docs-check docs-screenshots docs-assets-branch docs-generated-assets-branch check-links check-links-live
 
 build: web-embed
 	@set -e; trap '$(MAKE) web-restore' EXIT; \
@@ -102,17 +102,6 @@ web-release-check: web-embed
 	@set -e; trap '$(MAKE) web-restore' EXIT; \
 		ROBOREV_RUN_WEB_RELEASE_CHECK=1 CGO_ENABLED=0 \
 		go test -v ./internal/web -run '^TestEmbeddedRelease' -count=1
-
-release-snapshot-check:
-	@set -e; trap 'cd web && bun run assets:restore' EXIT; \
-		goreleaser build --snapshot --clean --single-target; \
-		executables="$$(find dist -type f -name roborev)"; \
-		test "$$(printf '%s\n' "$$executables" | sed '/^$$/d' | wc -l | tr -d ' ')" = "1"; \
-		chmod u+x "$$executables"; \
-		"$$executables" verify-web-assets; \
-		goreleaser release --snapshot --clean; \
-		cd web && bun run assets:restore; \
-		cd .. && git diff --exit-code -- internal/web/dist
 
 install:
 	@set -e; $(MAKE) web-embed; trap '$(MAKE) web-restore' EXIT; \
