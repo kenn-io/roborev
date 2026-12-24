@@ -86,6 +86,9 @@ roborev job comment <review-id>
 # Opens your $EDITOR for multi-line input
 ```
 
+A comment on a commit also shows with that commit's panel review, and
+`roborev fix` gives it to the agent.
+
 ## How Comments Are Used
 
 When the AI reviews the same commit again (or related commits), your comments

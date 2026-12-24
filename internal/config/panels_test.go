@@ -40,6 +40,7 @@ instructions = "Focus on authz."
 allow_failure = true
 non_voting = true
 timeout = "3m"
+fallbacks = [{agent = "pi", model = "b", provider = "other"}]
 
 [review.panels.quick]
 members = ["default"]
@@ -48,10 +49,15 @@ members = ["default"]
 members = ["default", "security"]
 synthesis_agent = "codex"
 synthesis_model = "gpt-5.5"
+synthesis_fallbacks = [{agent = "claude-code"}]
 `)
 	cfg, err := LoadGlobalFrom(path)
 	require.NoError(t, err)
 
+	members, synth, err := ResolveCIPanel("branch_final", nil, cfg)
+	require.NoError(t, err)
+	assert.Equal([]FallbackTarget{{Agent: "pi", Model: "b", Provider: "other"}}, members[1].Fallbacks)
+	assert.Equal([]FallbackTarget{{Agent: "claude-code"}}, synth.Fallbacks)
 	// Flat key still works.
 	assert.Equal("codex", cfg.ReviewAgent)
 	// Table parsed.
@@ -740,4 +746,14 @@ func TestPanelSynthesisReasoningValidation(t *testing.T) {
 	require.ErrorContains(t, review.Validate(), `panel "full" synthesis_reasoning`)
 	require.ErrorContains(t, (&Config{Review: review}).Validate(), `review.panels."full".synthesis_reasoning`)
 	require.ErrorContains(t, (&RepoConfig{Review: review}).Validate(), `review.panels."full".synthesis_reasoning`)
+}
+
+func TestPanelFallbackRequiresAgent(t *testing.T) {
+	invalid := []FallbackTarget{{Model: "b"}}
+	rc := ReviewConfig{Subagents: map[string]SubagentSpec{"bug": {Fallbacks: invalid}}, Panels: map[string]PanelSpec{"full": {Members: []string{"bug"}, SynthesisFallbacks: invalid}}}
+	err := rc.Validate()
+	require.ErrorContains(t, err, `subagent "bug" fallbacks`)
+	require.ErrorContains(t, err, `panel "full" synthesis_fallbacks`)
+	invalid[0].Agent = "codxe"
+	require.ErrorContains(t, rc.Validate(), `unknown agent "codxe"`)
 }
