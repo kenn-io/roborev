@@ -41,7 +41,7 @@ func TestMigrateJobIDsPreservesHistory(t *testing.T) {
 	require.NoError(t, err)
 	db := &DB{DB: conn}
 	t.Cleanup(func() { _ = db.Close() })
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
 	// Numbered migrations install cross-table triggers before Open rebuilds
 	// the old, non-AUTOINCREMENT job table.
 	var definition string

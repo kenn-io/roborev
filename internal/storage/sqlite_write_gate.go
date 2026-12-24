@@ -16,14 +16,14 @@ const sqliteWriteWait = 30 * time.Second
 
 var errWriteGateTimeout = errors.New("sqlite write queue timed out")
 
-// writeGate queues this database's writers in arrival order. Its wait budget
+// WriteGate queues this database's writers in arrival order. Its wait budget
 // matches busy_timeout; SQLite still handles contention from other processes.
-type writeGate struct{ queue *semaphore.Weighted }
+type WriteGate struct{ Queue *semaphore.Weighted }
 
-func (g *writeGate) acquire(ctx context.Context) error {
+func (g *WriteGate) Acquire(ctx context.Context) error {
 	wait, cancel := context.WithTimeout(ctx, sqliteWriteWait)
 	defer cancel()
-	if err := g.queue.Acquire(wait, 1); err != nil {
+	if err := g.Queue.Acquire(wait, 1); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -34,7 +34,7 @@ func (g *writeGate) acquire(ctx context.Context) error {
 
 type writeGateConnector struct {
 	driver.Connector
-	gate *writeGate
+	gate *WriteGate
 	// stmtCacheSize caps each connection's statement cache. Tests lower it.
 	stmtCacheSize int
 }
@@ -42,7 +42,7 @@ type writeGateConnector struct {
 func newWriteGateConnector(base driver.Connector) *writeGateConnector {
 	return &writeGateConnector{
 		Connector:     base,
-		gate:          &writeGate{queue: semaphore.NewWeighted(1)},
+		gate:          &WriteGate{Queue: semaphore.NewWeighted(1)},
 		stmtCacheSize: stmtCacheSize,
 	}
 }
@@ -68,7 +68,7 @@ func (c *writeGateConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
-	return &writeGateConn{sqliteGateConn: conn.(sqliteGateConn), gate: c.gate, stmts: stmts, stmtCacheSize: c.stmtCacheSize}, nil
+	return &WriteGateConn{sqliteGateConn: conn.(sqliteGateConn), Gate: c.gate, stmts: stmts, stmtCacheSize: c.stmtCacheSize}, nil
 }
 
 // stmtCacheSize bounds each connection's statement cache. It is the default
@@ -83,13 +83,13 @@ type sqliteStmt interface {
 	driver.StmtQueryContext
 }
 
-// writeGateConn gates writes and reuses compiled statements. modernc compiles
+// WriteGateConn gates writes and reuses compiled statements. modernc compiles
 // every connection-level Exec and Query from scratch, and SQL parsing took
 // about a sixth of an idle daemon's CPU. database/sql never uses a connection
 // from two goroutines at once, so the cache needs no lock.
-type writeGateConn struct {
+type WriteGateConn struct {
 	sqliteGateConn
-	gate    *writeGate
+	Gate    *WriteGate
 	holding bool
 	// stmts holds idle statements. A statement leaves the cache while it
 	// runs, so a nested use of the same query prepares its own.
@@ -98,7 +98,7 @@ type writeGateConn struct {
 }
 
 // takeStmt removes query's statement from the cache, preparing it on a miss.
-func (c *writeGateConn) takeStmt(ctx context.Context, query string) (sqliteStmt, error) {
+func (c *WriteGateConn) takeStmt(ctx context.Context, query string) (sqliteStmt, error) {
 	if stmt, ok := c.stmts.Peek(query); ok {
 		c.stmts.Remove(query)
 		return stmt, nil
@@ -112,7 +112,7 @@ func (c *writeGateConn) takeStmt(ctx context.Context, query string) (sqliteStmt,
 
 // putStmt returns an idle statement to the cache, closing whichever statement
 // the cache no longer keeps.
-func (c *writeGateConn) putStmt(query string, stmt sqliteStmt) {
+func (c *WriteGateConn) putStmt(query string, stmt sqliteStmt) {
 	if _, ok := c.stmts.Peek(query); ok {
 		_ = stmt.Close()
 		return
@@ -125,16 +125,16 @@ func (c *writeGateConn) putStmt(query string, stmt sqliteStmt) {
 	c.stmts.Add(query, stmt)
 }
 
-func (c *writeGateConn) release() {
+func (c *WriteGateConn) release() {
 	if c.holding {
 		c.holding = false
-		c.gate.queue.Release(1)
+		c.Gate.Queue.Release(1)
 	}
 }
 
 // start uses the leading keyword, leaving reads and unrecognized statements
 // alone. Writable transactions already hold the gate from BeginTx.
-func (c *writeGateConn) start(ctx context.Context, query string) (func(error), error) {
+func (c *WriteGateConn) start(ctx context.Context, query string) (func(error), error) {
 	word, rest := leadingSQLKeyword(query)
 	keyword := strings.ToUpper(word)
 	write := false
@@ -147,7 +147,7 @@ func (c *writeGateConn) start(ctx context.Context, query string) (func(error), e
 	}
 	acquired := write && !c.holding
 	if acquired {
-		if err := c.gate.acquire(ctx); err != nil {
+		if err := c.Gate.Acquire(ctx); err != nil {
 			return nil, err
 		}
 		c.holding = true
@@ -181,7 +181,7 @@ func leadingSQLKeyword(query string) (string, string) {
 	return query, ""
 }
 
-func (c *writeGateConn) gatedExec(ctx context.Context, query string, exec func() (driver.Result, error)) (driver.Result, error) {
+func (c *WriteGateConn) gatedExec(ctx context.Context, query string, exec func() (driver.Result, error)) (driver.Result, error) {
 	finish, err := c.start(ctx, query)
 	if err != nil {
 		return nil, err
@@ -193,7 +193,7 @@ func (c *writeGateConn) gatedExec(ctx context.Context, query string, exec func()
 	return result, err
 }
 
-func (c *writeGateConn) gatedQuery(ctx context.Context, query string, run func() (driver.Rows, error)) (driver.Rows, error) {
+func (c *WriteGateConn) gatedQuery(ctx context.Context, query string, run func() (driver.Rows, error)) (driver.Rows, error) {
 	finish, err := c.start(ctx, query)
 	if err != nil {
 		return nil, err
@@ -209,7 +209,7 @@ func (c *writeGateConn) gatedQuery(ctx context.Context, query string, run func()
 	return &writeGateRows{Rows: rows, finish: finish}, nil
 }
 
-func (c *writeGateConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+func (c *WriteGateConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	return c.gatedExec(ctx, query, func() (driver.Result, error) {
 		stmt, err := c.takeStmt(ctx, query)
 		if err != nil {
@@ -220,7 +220,7 @@ func (c *writeGateConn) ExecContext(ctx context.Context, query string, args []dr
 	})
 }
 
-func (c *writeGateConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+func (c *WriteGateConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	return c.gatedQuery(ctx, query, func() (driver.Rows, error) {
 		stmt, err := c.takeStmt(ctx, query)
 		if err != nil {
@@ -235,11 +235,11 @@ func (c *writeGateConn) QueryContext(ctx context.Context, query string, args []d
 	})
 }
 
-func (c *writeGateConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+func (c *WriteGateConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	// Queue before the first read so a pull cannot invalidate the snapshot
 	// while this transaction waits to write. Read-only snapshots stay concurrent.
 	if !opts.ReadOnly {
-		if err := c.gate.acquire(ctx); err != nil {
+		if err := c.Gate.Acquire(ctx); err != nil {
 			return nil, err
 		}
 		c.holding = true
@@ -252,7 +252,7 @@ func (c *writeGateConn) BeginTx(ctx context.Context, opts driver.TxOptions) (dri
 	return &writeGateTx{Tx: tx, conn: c}, nil
 }
 
-func (c *writeGateConn) Close() error {
+func (c *WriteGateConn) Close() error {
 	var errs []error
 	for _, stmt := range c.stmts.Values() {
 		errs = append(errs, stmt.Close())
@@ -263,14 +263,14 @@ func (c *writeGateConn) Close() error {
 	return errors.Join(errs...)
 }
 
-func (c *writeGateConn) endTx(err error) error {
+func (c *WriteGateConn) endTx(err error) error {
 	c.release()
 	return err
 }
 
 type writeGateTx struct {
 	driver.Tx
-	conn *writeGateConn
+	conn *WriteGateConn
 }
 
 func (t *writeGateTx) Commit() error   { return t.conn.endTx(t.Tx.Commit()) }

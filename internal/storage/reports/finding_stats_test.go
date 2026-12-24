@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -33,23 +34,23 @@ func TestFindingStatsSyncedRebuttal(t *testing.T) {
 	statsLabel(t, source, parent, findingVersionText(review), "unique bug", "confirmed", assessmentFinished)
 	machine, err := source.GetMachineID()
 	require.NoError(t, err)
-	jobs, err := source.GetJobsToSync(machine, 10)
+	jobs, err := pgsync.GetJobsToSync(source, machine, 10)
 	require.NoError(t, err)
 	require.Len(t, jobs, 2)
 	for _, j := range jobs {
-		require.NoError(t, target.UpsertPulledJob(storage.PulledJob{
+		require.NoError(t, pgsync.UpsertPulledJob(target, pgsync.PulledJob{
 			UUID: j.UUID, GitRef: j.GitRef, Branch: j.Branch, Agent: j.Agent,
 			JobType: j.JobType, Source: j.Source, Status: j.Status,
 			EnqueuedAt: j.EnqueuedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt,
 			Prompt: j.Prompt, SourceMachineID: j.SourceMachineID, UpdatedAt: j.UpdatedAt,
 		}, peerRepo.ID, nil))
-		require.NoError(t, source.MarkJobsSynced([]storage.JobSyncMark{storage.NewJobSyncMark(j)}))
+		require.NoError(t, pgsync.MarkJobsSynced(source, []pgsync.JobSyncMark{pgsync.NewJobSyncMark(j)}))
 	}
-	reviews, err := source.GetReviewsToSync(machine, 10)
+	reviews, err := pgsync.GetReviewsToSync(source, machine, 10)
 	require.NoError(t, err)
 	require.Len(t, reviews, 2)
 	for _, r := range reviews {
-		require.NoError(t, target.UpsertPulledReview(storage.PulledReview{
+		require.NoError(t, pgsync.UpsertPulledReview(target, pgsync.PulledReview{
 			UUID: r.UUID, JobUUID: r.JobUUID, JobEnqueuedAt: r.JobEnqueuedAt,
 			JobSourceMachineID: r.JobSourceMachineID, Agent: r.Agent, Output: r.Output,
 			StructuredOutput: r.StructuredOutput, VerdictBool: r.VerdictBool,
@@ -71,13 +72,13 @@ func TestFindingStatsSyncedRebuttal(t *testing.T) {
 	checks.Equal("confirmed", stats.Evidence[0].Outcome)
 
 	const identity = "example/selected"
-	require.NoError(t, target.SetRepoIdentity(peerRepo.ID, identity))
+	require.NoError(t, pgsync.SetRepoIdentity(target, peerRepo.ID, identity))
 	clone := createRepo(t, target, "/tmp/another-clone")
-	require.NoError(t, target.SetRepoIdentity(clone.ID, identity))
-	placeholderID, err := target.GetOrCreateRepoByIdentity(identity, "")
+	require.NoError(t, pgsync.SetRepoIdentity(target, clone.ID, identity))
+	placeholderID, err := pgsync.GetOrCreateRepoByIdentity(target, identity, "")
 	require.NoError(t, err)
 	otherRepo := createRepo(t, target, "/tmp/other-repo")
-	require.NoError(t, target.SetRepoIdentity(otherRepo.ID, "example/other"))
+	require.NoError(t, pgsync.SetRepoIdentity(target, otherRepo.ID, "example/other"))
 	for _, tc := range []struct {
 		name    string
 		parent  *int64
@@ -776,9 +777,9 @@ func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
 	repo := createRepo(t, db, "/tmp/outcome-repo")
 	sibling := createRepo(t, db, "/tmp/outcome-sibling")
 	other := createRepo(t, db, "/tmp/outcome-other")
-	require.NoError(t, db.SetRepoIdentity(repo.ID, "example/selected"))
-	require.NoError(t, db.SetRepoIdentity(sibling.ID, "example/selected"))
-	require.NoError(t, db.SetRepoIdentity(other.ID, "example/other"))
+	require.NoError(t, pgsync.SetRepoIdentity(db, repo.ID, "example/selected"))
+	require.NoError(t, pgsync.SetRepoIdentity(db, sibling.ID, "example/selected"))
+	require.NoError(t, pgsync.SetRepoIdentity(db, other.ID, "example/other"))
 	parent := findingStatsReview(t, db, repo.ID, storage.JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
 	review, err := db.GetReviewByJobID(parent)
 	require.NoError(t, err)

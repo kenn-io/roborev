@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -50,13 +51,13 @@ func TestSyncReplacementStopsBlockedWorker(t *testing.T) {
 	job := tc.createAndClaimJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), jobtest.TestWorkerID, agentName)
 	go func() { defer close(finished); tc.Pool.ProcessJob(jobtest.TestWorkerID, job) }()
 	<-started
-	remote := storage.PulledJob{
+	remote := pgsync.PulledJob{
 		UUID: *job.UUID, SourceMachineID: uuid.New(), GitRef: job.GitRef,
 		Agent: "remote-agent", JobType: job.JobType, Status: "done", Prompt: "newer prompt",
 		EnqueuedAt: job.EnqueuedAt.Add(time.Hour), UpdatedAt: time.Now(),
 	}
-	require.NoError(t, tc.DB.UpsertPulledJob(remote, tc.Repo.ID, job.CommitID))
-	require.NoError(t, tc.DB.UpsertPulledReview(storage.PulledReview{
+	require.NoError(t, pgsync.UpsertPulledJob(tc.DB, remote, tc.Repo.ID, job.CommitID))
+	require.NoError(t, pgsync.UpsertPulledReview(tc.DB, pgsync.PulledReview{
 		UUID: uuid.New(), JobUUID: remote.UUID, Agent: remote.Agent,
 		JobPrompt: remote.Prompt, JobEnqueuedAt: remote.EnqueuedAt, JobSourceMachineID: remote.SourceMachineID,
 		StructuredOutput: jsontext.Value(`{"schema_version":2,"summary":"Newer failure.","verdict":"fail","findings":[{"severity":"high","problem":"Missing record.","fix":"Keep the record.","location":null}]}`),
@@ -153,7 +154,7 @@ func TestRejectedWaitingClaimReleasesCanceledOwnership(t *testing.T) {
 	next, err := tc.DB.ClaimJob("new-worker")
 	require.NoError(t, err)
 	require.NotNil(t, next)
-	require.NoError(t, tc.DB.UpsertPulledJob(storage.PulledJob{
+	require.NoError(t, pgsync.UpsertPulledJob(tc.DB, pgsync.PulledJob{
 		UUID: *job.UUID, SourceMachineID: uuid.New(), GitRef: job.GitRef,
 		Agent: "test", JobType: job.JobType, Status: "canceled",
 		EnqueuedAt: job.EnqueuedAt.Add(time.Hour), UpdatedAt: time.Now(),

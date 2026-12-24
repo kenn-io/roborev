@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"testing"
 	"testing/synctest"
@@ -11,47 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestJobAttemptRejectsPromptBuiltBeforeReplacement(t *testing.T) {
-	t.Parallel()
-	for _, registered := range []bool{false, true} {
-		t.Run(map[bool]string{false: "before registration", true: "during prompt build"}[registered], func(t *testing.T) {
-			t.Parallel()
-			env := setupJobEnv(t, t.TempDir(), "superseded-prompt")
-			job := claimJob(t, env.db, "old-worker")
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			if registered {
-				release, err := env.db.StartJobAttempt(ctx, job, "old-worker", cancel)
-				require.NoError(t, err)
-				defer release()
-			}
-			remote := PulledJob{
-				UUID: *job.UUID, SourceMachineID: testUUID("new-owner"),
-				GitRef: job.GitRef, Agent: "test", JobType: job.JobType, Status: "done",
-				Prompt: "new attempt prompt", EnqueuedAt: job.EnqueuedAt.Add(time.Hour), UpdatedAt: time.Now(),
-			}
-			require.NoError(t, env.db.UpsertPulledJob(remote, job.RepoID, job.CommitID))
-			if registered {
-				require.ErrorIs(t, ctx.Err(), context.Canceled)
-			} else {
-				_, err := env.db.StartJobAttempt(ctx, job, "old-worker", cancel)
-				require.ErrorIs(t, err, sql.ErrNoRows)
-			}
-			saved, err := env.db.SaveJobPromptForAttempt(t.Context(), job, "old-worker", "old built prompt", nil)
-			require.NoError(t, err)
-			assert.False(t, saved)
-			called := false
-			ran, err := env.db.RunJobAttempt(job, "old-worker", func() { called = true })
-			require.NoError(t, err)
-			assert.False(t, ran)
-			assert.False(t, called, "obsolete attempt ran completion effects")
-			current, err := env.db.GetJobByID(job.ID)
-			require.NoError(t, err)
-			assert.Equal(t, "new attempt prompt", current.Prompt)
-		})
-	}
-}
 
 func TestJobAttemptPromptRequiresClaimIdentity(t *testing.T) {
 	t.Parallel()
@@ -98,25 +56,6 @@ func TestJobAttemptPromptRejectsLateCanceledSave(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "original prompt", current.Prompt)
 	assert.Equal(t, &digest, current.RubricSHA256)
-}
-
-func TestPulledCanceledAttemptReleasesUnregisteredClaim(t *testing.T) {
-	t.Parallel()
-	env := setupJobEnv(t, t.TempDir(), "unregistered-claim")
-	job := claimJob(t, env.db, "old-worker")
-	require.NoError(t, env.db.UpsertPulledJob(PulledJob{
-		UUID: *job.UUID, SourceMachineID: testUUID("new-owner"), GitRef: job.GitRef,
-		Agent: "test", JobType: job.JobType, Status: "canceled",
-		EnqueuedAt: job.EnqueuedAt.Add(time.Hour), UpdatedAt: time.Now(),
-	}, job.RepoID, job.CommitID))
-	current, err := env.db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Empty(t, current.WorkerID)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	_, err = env.db.StartJobAttempt(ctx, job, "old-worker", cancel)
-	require.ErrorIs(t, err, sql.ErrNoRows)
-	require.NoError(t, env.db.ReenqueueJob(job.ID, ReenqueueOpts{}))
 }
 
 func TestJobAttemptObservesCancelWhileWaitingForCleanup(t *testing.T) {

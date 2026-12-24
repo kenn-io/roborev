@@ -2,7 +2,6 @@ package storage
 
 import (
 	"database/sql"
-	"fmt"
 	"testing"
 	"time"
 	"uuid"
@@ -17,36 +16,6 @@ type syncTestHelper struct {
 	db        *DB
 	machineID uuid.UUID
 	repo      *Repo
-}
-
-func createSyncJobs(t *testing.T, db *DB, repoID int64, count int) []*ReviewJob {
-	t.Helper()
-	jobs := make([]*ReviewJob, count)
-	for i := range jobs {
-		job := mustEnqueuePromptJob(t, db, EnqueueOpts{RepoID: repoID, GitRef: fmt.Sprintf("%040x", i), Agent: "test"})
-		claimed := claimJob(t, db, "worker")
-		require.NotNil(t, claimed)
-		require.Equal(t, job.ID, claimed.ID)
-		jobs[i] = job
-	}
-	return jobs
-}
-
-func createSyncHistory(t *testing.T, db *DB, repoID int64, count int) []*ReviewJob {
-	t.Helper()
-	jobs := createSyncJobs(t, db, repoID, count)
-	for i := range jobs {
-		index := count - 1 - i
-		require.NoError(t, completeReviewFixture(db, jobs[index].ID, "test", "prompt", "Review result."))
-	}
-	return jobs
-}
-
-func storedJobEnqueuedAt(t *testing.T, db *DB, jobID int64) time.Time {
-	t.Helper()
-	job, err := db.GetJobByID(jobID)
-	require.NoError(t, err)
-	return job.EnqueuedAt
 }
 
 func newSyncTestHelper(t *testing.T) *syncTestHelper {
@@ -69,16 +38,6 @@ func (h *syncTestHelper) createPendingJob(sha string) *ReviewJob {
 	return job
 }
 
-func (h *syncTestHelper) clearSourceMachineID(jobID int64) {
-	_, err := h.db.ExecContext(h.t.Context(), `UPDATE review_jobs SET source_machine_id = NULL WHERE id = ?`, jobID)
-	require.NoError(h.t, err, "Failed to clear source_machine_id")
-}
-
-func (h *syncTestHelper) clearRepoIdentity(repoID int64) {
-	_, err := h.db.ExecContext(h.t.Context(), `UPDATE repos SET identity = NULL WHERE id = ?`, repoID)
-	require.NoError(h.t, err, "Failed to clear identity")
-}
-
 // createCompletedJob creates a job, marks it done, and creates a review.
 func (h *syncTestHelper) createCompletedJob(sha string) *ReviewJob {
 	commit, err := h.db.GetOrCreateCommit(h.repo.ID, sha, "Author", "Subject", time.Now())
@@ -97,16 +56,6 @@ func (h *syncTestHelper) createCompletedJob(sha string) *ReviewJob {
 
 	require.NoError(h.t, err, "Failed to complete job")
 	return job
-}
-
-func (h *syncTestHelper) setJobTimestamps(id int64, syncedAt sql.NullString, updatedAt string) {
-	var err error
-	if syncedAt.Valid {
-		_, err = h.db.ExecContext(h.t.Context(), `UPDATE review_jobs SET synced_at = ?, updated_at = ? WHERE id = ?`, syncedAt.String, updatedAt, id)
-	} else {
-		_, err = h.db.ExecContext(h.t.Context(), `UPDATE review_jobs SET synced_at = NULL, updated_at = ? WHERE id = ?`, updatedAt, id)
-	}
-	require.NoError(h.t, err, "Failed to set job timestamps")
 }
 
 // Legacy schema DDL constants for migration tests.
@@ -228,11 +177,4 @@ func setupLegacySchema(t *testing.T, db *sql.DB, ddl string) {
 // openRawDB opens a database without running migrations
 func openRawDB(dbPath string) (*sql.DB, error) {
 	return sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
-}
-
-func storedJobSourceMachineID(t *testing.T, db *DB, jobID int64) uuid.UUID {
-	t.Helper()
-	var owner uuid.UUID
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT source_machine_id FROM review_jobs WHERE id = ?`, jobID).Scan(&owner))
-	return owner
 }

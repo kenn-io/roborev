@@ -44,7 +44,7 @@ func openDBAtVersion(t *testing.T, version int) *DB {
 			return nil, err
 		}
 		// Later tests share the result, so this test's end must not cancel it.
-		err = (&DB{DB: raw}).runSchemaMigrations(context.WithoutCancel(t.Context()), schemaMigrations[:version])
+		err = (&DB{DB: raw}).RunSchemaMigrations(context.WithoutCancel(t.Context()), SchemaMigrations[:version])
 		if err := errors.Join(err, raw.Close()); err != nil {
 			return nil, err
 		}
@@ -85,7 +85,7 @@ func appliedVersions(t *testing.T, db *DB) []int {
 
 func TestSchemaMigrationVersionsAreContiguous(t *testing.T) {
 	t.Parallel()
-	for i, m := range schemaMigrations {
+	for i, m := range SchemaMigrations {
 		assert.Equal(t, i+1, m.version, m.name)
 	}
 }
@@ -101,10 +101,10 @@ func TestRunSchemaMigrationsAppliesEachVersionOnce(t *testing.T) {
 		}
 	}
 	first := []schemaMigration{{1, "one", step("one")}}
-	require.NoError(t, db.runSchemaMigrations(t.Context(), first))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), first))
 	both := append(first, schemaMigration{2, "two", step("two")})
-	require.NoError(t, db.runSchemaMigrations(t.Context(), both))
-	require.NoError(t, db.runSchemaMigrations(t.Context(), both))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), both))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), both))
 
 	assert.Equal(t, []string{"one", "two"}, ran)
 	assert.Equal(t, []int{1, 2}, appliedVersions(t, db))
@@ -122,9 +122,9 @@ func TestRunSchemaMigrationsRetriesAFailedMigration(t *testing.T) {
 		return nil
 	}}}
 
-	require.ErrorContains(t, db.runSchemaMigrations(t.Context(), migrations), "interrupted")
+	require.ErrorContains(t, db.RunSchemaMigrations(t.Context(), migrations), "interrupted")
 	assert.Empty(t, appliedVersions(t, db))
-	require.NoError(t, db.runSchemaMigrations(t.Context(), migrations))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), migrations))
 	assert.Equal(t, []int{1}, appliedVersions(t, db))
 }
 
@@ -132,10 +132,10 @@ func TestRunSchemaMigrationsRefusesNewerDatabase(t *testing.T) {
 	t.Parallel()
 	db := openUnmigratedDB(t)
 	noop := func(context.Context, *DB) error { return nil }
-	require.NoError(t, db.runSchemaMigrations(t.Context(),
+	require.NoError(t, db.RunSchemaMigrations(t.Context(),
 		[]schemaMigration{{1, "one", noop}, {2, "two", noop}}))
 
-	err := db.runSchemaMigrations(t.Context(), []schemaMigration{{1, "one", noop}})
+	err := db.RunSchemaMigrations(t.Context(), []schemaMigration{{1, "one", noop}})
 	require.ErrorIs(t, err, ErrSchemaTooNew)
 }
 
@@ -156,7 +156,7 @@ func TestOpenBaselinesDatabaseFromBeforeNumberedMigrations(t *testing.T) {
 	require.NoError(t, err)
 	defer db.Close()
 	var versions []int
-	for _, migration := range schemaMigrations {
+	for _, migration := range SchemaMigrations {
 		versions = append(versions, migration.version)
 	}
 	assert.Equal(t, versions, appliedVersions(t, db))
@@ -171,7 +171,7 @@ func TestAutoDesignIndexUpgrade(t *testing.T) {
 	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
 	db := &DB{DB: raw}
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:21]))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations[:21]))
 	repoID := createLegacyRepo(t, db, "/synthetic/repo").ID
 	commitID := createCommit(t, db, repoID, "beef").ID
 	// A version 21 database could retain the narrow index after an earlier upgrade.
@@ -204,7 +204,7 @@ func TestCIPanelRetireReasonMigration(t *testing.T) {
 	require.NoError(t, err)
 
 	for range 2 {
-		require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:3]))
+		require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations[:3]))
 		var reason sql.NullString
 		var retiredAt string
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT CAST(retired_at AS TEXT), retire_reason FROM ci_pr_panels WHERE id = 1`).Scan(&retiredAt, &reason))
@@ -253,7 +253,7 @@ func TestIndexMigrations(t *testing.T) {
 		}
 		group := cases[:end]
 		cases = cases[end:]
-		migrations := schemaMigrations[:version]
+		migrations := SchemaMigrations[:version]
 		var versions []int
 		for _, migration := range migrations {
 			versions = append(versions, migration.version)
@@ -264,7 +264,7 @@ func TestIndexMigrations(t *testing.T) {
 				_, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version = ?`, version)
 				require.NoError(t, err)
 			}
-			require.NoError(t, db.runSchemaMigrations(t.Context(), migrations))
+			require.NoError(t, db.RunSchemaMigrations(t.Context(), migrations))
 			assert.Equal(t, versions, appliedVersions(t, db))
 			for _, tc := range group {
 				t.Run(tc.name, func(t *testing.T) {
@@ -287,7 +287,7 @@ func TestQueueListPositionMigrationBackfill(t *testing.T) {
 	}
 	_, err := db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, closed) VALUES (?, 'test', '', 1), (?, 'test', '', 0)`, jobs[0].ID, jobs[1].ID)
 	require.NoError(t, err)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
 	for range 2 {
 		var flags string
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT group_concat(review_closed) FROM (SELECT review_closed FROM review_jobs ORDER BY id)`).Scan(&flags))
@@ -300,9 +300,9 @@ func TestSyncPendingMigrationBackfill(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openUnmigratedDB(t)
-	migrationIndex := slices.IndexFunc(schemaMigrations, func(m schemaMigration) bool { return m.version == 14 })
+	migrationIndex := slices.IndexFunc(SchemaMigrations, func(m schemaMigration) bool { return m.version == 14 })
 	require.NotEqual(t, -1, migrationIndex)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:migrationIndex]))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations[:migrationIndex]))
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, t.TempDir(), 4)
@@ -327,7 +327,7 @@ func TestSyncPendingMigrationBackfill(t *testing.T) {
 			VALUES (?, 'test', '', ?, ?, ?, '2024-01-01 00:00:00', ?)`, job.ID, reviewFixtureJSON("output"), testUUID("review-"+job.GitRef), machineID, tc.reviewSyncedAt)
 		require.NoError(t, err)
 	}
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
 	for range 2 {
 		for i, tc := range cases {
 			var mirror sql.NullString
@@ -343,7 +343,7 @@ func TestPanelEnqueueRequestMigrationPreservesQueuedReviews(t *testing.T) {
 	assert := assert.New(t)
 	db := openDBAtVersion(t, 16)
 	repo, existing := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/panel-upgrade", 1)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
 
 	run := uuid.New()
 	members := []EnqueueOpts{{
@@ -374,9 +374,9 @@ func TestRubricDigestMigration25(t *testing.T) {
 	exists, err := hasColumn(t.Context(), db, "review_jobs", "rubric_sha256")
 	require.NoError(t, err)
 	assert.False(t, exists)
-	require.Equal(t, 25, schemaMigrations[24].version)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
+	require.Equal(t, 25, SchemaMigrations[24].version)
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations[:25]))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations[:25]))
 	exists, err = hasColumn(t.Context(), db, "review_jobs", "rubric_sha256")
 	require.NoError(t, err)
 	assert.True(t, exists)
@@ -391,9 +391,9 @@ func TestKataPublicationMigration27(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, exists)
 	}
-	require.Equal(t, 27, schemaMigrations[26].version)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:27]))
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:27]))
+	require.Equal(t, 27, SchemaMigrations[26].version)
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations[:27]))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations[:27]))
 	for _, col := range []string{"kata_policy", "kata_issue_uid"} {
 		exists, err := hasColumn(t.Context(), db, "reviews", col)
 		require.NoError(t, err)
@@ -445,7 +445,7 @@ func TestUnknownSyncedOriginMigrationFromVersion20(t *testing.T) {
 		_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET source_machine_id = ?, synced_at = ? WHERE id = ?`, origins[i], synced[i], job.ID)
 		require.NoError(t, err)
 	}
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
 	want := []string{machine.String(), uuid.Nil().String(), remote.String()}
 	for i, job := range jobs {
 		var origin string
@@ -460,7 +460,7 @@ func TestRepoIdentitySourceMigration(t *testing.T) {
 	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
 	db := &DB{DB: raw}
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:22]))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations[:22]))
 	remote, explicit, switched, changed := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	for _, path := range []string{remote, explicit, switched, changed} {
 		require.NoError(t, exec.CommandContext(t.Context(), "git", "init", path).Run())
@@ -475,12 +475,12 @@ func TestRepoIdentitySourceMigration(t *testing.T) {
 		{switched, "git@example.com:team/project.git"},
 		{changed, "git@example.com:team/project.git"},
 	} {
-		path, err := normalizeRepoPath(tc.path)
+		path, err := NormalizeRepoPath(tc.path)
 		require.NoError(t, err)
 		_, err = db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name, identity) VALUES (?, 'repo', ?)`, path, tc.identity)
 		require.NoError(t, err)
 	}
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
 	for _, tc := range []struct{ path, source string }{
 		{remote, "remote"}, {explicit, "explicit"}, {switched, "remote"}, {changed, ""},
 	} {
@@ -505,7 +505,7 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 		_, err := db.ExecContext(t.Context(), `INSERT INTO token_cost_lookups (job_id, started_at, session_id, misses, no_usage_session_id, next_check_at) VALUES (?, ?, ?, ?, ?, ?)`, job.ID, "start", "session", i+7, "session", next)
 		require.NoError(t, err)
 	}
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
 	for i, job := range jobs {
 		var misses int
 		var next string
@@ -532,7 +532,7 @@ func TestJobSortKeysMigrationBackfillAndRetry(t *testing.T) {
 				// Migration 26 can commit before its version row is recorded.
 				require.NoError(t, migrateJobSortKeys(t.Context(), db))
 			}
-			require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+			require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
 			var stale int
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE sort_stale = 1`).Scan(&stale))
 			assert.Zero(t, stale)

@@ -197,13 +197,13 @@ func (db *DB) EnqueuePostCommitJob(ctx context.Context, opts EnqueueOpts) (*Revi
 	}
 	defer conn.Close()
 
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return nil, false, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("jobs EnqueuePostCommitJob: rollback failed: %v", err)
 			}
 		}
@@ -324,7 +324,7 @@ func (db *DB) InsertJobTx(ctx context.Context, exec execer, opts EnqueueOpts, ui
 	if opts.PromptPrebuilt {
 		promptPrebuiltInt = 1
 	}
-	dirtyFilesJSON, err := encodeDirtyFiles(opts.DirtyFiles)
+	dirtyFilesJSON, err := EncodeDirtyFiles(opts.DirtyFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -353,16 +353,16 @@ func (db *DB) InsertJobTx(ctx context.Context, exec execer, opts EnqueueOpts, ui
 			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting, claim_blocked, source,
 			analysis_type, analysis_files, analysis_commit_sha, check_log_label, rubric_sha256)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		opts.RepoID, commitIDParam, gitRef, nullString(opts.Branch), nullString(opts.CIBaseBranch), nullString(opts.SessionID), nullString(opts.SessionCLI),
+		opts.RepoID, commitIDParam, gitRef, NullString(opts.Branch), NullString(opts.CIBaseBranch), NullString(opts.SessionID), NullString(opts.SessionCLI),
 		sessionResumedInt, opts.ResumeSourceJobUUID,
-		opts.Agent, nullString(opts.Model), nullString(opts.Provider), nullString(opts.RequestedModel), nullString(opts.RequestedProvider), reasoning,
-		jobType, opts.ReviewType, nullString(opts.PatchID),
-		nullString(dirtyFilesJSON), agenticInt, promptPrebuiltInt,
-		nullString(opts.OutputPrefix), parentJobIDParam,
-		uid, machineID, nowStr, opts.WorktreePath, normalizeMinSeverityForWrite(opts.MinSeverity), opts.BackupAgent, opts.BackupModel,
-		opts.PanelRunUUID, nullString(opts.PanelRole), nullString(opts.PanelName),
-		nullString(opts.PanelMemberName), opts.PanelMemberIndex, nullString(opts.PanelMemberConfigJSON), nonVotingInt, claimBlockedInt, nullString(opts.Source),
-		nullString(opts.AnalysisType), nullString(analysisFilesJSON), nullString(opts.AnalysisCommitSHA), nullString(opts.CheckLogLabel), opts.RubricSHA256)
+		opts.Agent, NullString(opts.Model), NullString(opts.Provider), NullString(opts.RequestedModel), NullString(opts.RequestedProvider), reasoning,
+		jobType, opts.ReviewType, NullString(opts.PatchID),
+		NullString(dirtyFilesJSON), agenticInt, promptPrebuiltInt,
+		NullString(opts.OutputPrefix), parentJobIDParam,
+		uid, machineID, nowStr, opts.WorktreePath, NormalizeMinSeverityForWrite(opts.MinSeverity), opts.BackupAgent, opts.BackupModel,
+		opts.PanelRunUUID, NullString(opts.PanelRole), NullString(opts.PanelName),
+		NullString(opts.PanelMemberName), opts.PanelMemberIndex, NullString(opts.PanelMemberConfigJSON), nonVotingInt, claimBlockedInt, NullString(opts.Source),
+		NullString(opts.AnalysisType), NullString(analysisFilesJSON), NullString(opts.AnalysisCommitSHA), NullString(opts.CheckLogLabel), opts.RubricSHA256)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +409,7 @@ func (db *DB) InsertJobTx(ctx context.Context, exec execer, opts EnqueueOpts, ui
 		SourceMachineID:       &machineID,
 		UpdatedAt:             &now,
 		WorktreePath:          opts.WorktreePath,
-		MinSeverity:           normalizeMinSeverityForWrite(opts.MinSeverity),
+		MinSeverity:           NormalizeMinSeverityForWrite(opts.MinSeverity),
 		BackupAgent:           opts.BackupAgent,
 		BackupModel:           opts.BackupModel,
 		PanelRunUUID:          opts.PanelRunUUID,
@@ -488,13 +488,13 @@ func (db *DB) enqueuePanelRun(
 	}
 	defer conn.Close()
 
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return nil, nil, false, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("jobs EnqueuePanelRun: rollback failed: %v", err)
 			}
 		}
@@ -755,13 +755,13 @@ func (db *DB) claimJobAttempt(
 		return nil, err
 	}
 	defer conn.Close()
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return nil, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("jobs ClaimJob: rollback failed: %v", err)
 			}
 		}
@@ -887,13 +887,13 @@ func (db *DB) MarkJobAgentInvoked(jobID int64, workerID, cmdLine string) error {
 		return err
 	}
 	defer conn.Close()
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("jobs MarkJobAgentInvoked: rollback failed: %v", err)
 			}
 		}
@@ -1051,7 +1051,7 @@ func (db *DB) MarkClassifyAgentInvoked(
 		  AND source = 'auto_design'
 		  AND status = 'running'
 		  AND worker_id = ?
-	`, agent, nullString(model), cmdLine, jobID, workerID)
+	`, agent, NullString(model), cmdLine, jobID, workerID)
 	if err != nil {
 		return err
 	}
@@ -1143,13 +1143,13 @@ func (db *DB) SaveJobSessionIDWithCLI(
 		return err
 	}
 	defer conn.Close()
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("jobs SaveJobSessionID: rollback failed: %v", err)
 			}
 		}
@@ -1274,13 +1274,13 @@ func (db *DB) BackfillJobTokenUsageIfCurrent(w TokenUsageWrite) (bool, error) {
 		return false, err
 	}
 	defer conn.Close()
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return false, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("jobs BackfillJobTokenUsageIfCurrent: rollback failed: %v", err)
 			}
 		}
@@ -1374,13 +1374,13 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 	}
 	defer conn.Close()
 
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("jobs CompleteFixJob: rollback failed: %v", err)
 			}
 		}
@@ -1492,7 +1492,7 @@ func (db *DB) completeJob(
 	completion ReviewCompletion,
 	sources []CompactSourceIdentity,
 ) error {
-	if err := validateStructuredOutputForWrite(completion.StructuredOutput); err != nil {
+	if err := ValidateStructuredOutputForWrite(completion.StructuredOutput); err != nil {
 		return err
 	}
 	// Get machine ID and generate UUIDs before starting transaction
@@ -1510,13 +1510,13 @@ func (db *DB) completeJob(
 	}
 	defer conn.Close()
 
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("jobs CompleteJob: rollback failed: %v", err)
 			}
 		}
@@ -1536,7 +1536,7 @@ func (db *DB) completeJob(
 	// Review documents are the only persisted review body. Free-form task
 	// and fix results retain their separate output contract.
 	finalOutput := completion.Output
-	if requiresReviewDocument(jobType) {
+	if RequiresReviewDocument(jobType) {
 		if len(completion.StructuredOutput) == 0 {
 			completion.StructuredOutput = jsontext.Value(completion.Output)
 		}
@@ -1566,7 +1566,7 @@ func (db *DB) completeJob(
 		SET status = 'done', finished_at = ?, updated_at = ?,
 		    min_severity = COALESCE(NULLIF(?, ''), min_severity)
 		WHERE id = ? AND status = 'running'
-	`, PreciseTimestampAt(finished), now, normalizeMinSeverityForWrite(completion.MinSeverity), jobID)
+	`, PreciseTimestampAt(finished), now, NormalizeMinSeverityForWrite(completion.MinSeverity), jobID)
 	if err != nil {
 		return err
 	}
@@ -1586,8 +1586,8 @@ func (db *DB) completeJob(
 	var verdictBoolVal any
 	if completion.Verdict != VerdictUnknown {
 		verdictBoolVal = verdictToBool(completion.Verdict)
-	} else if !isFreeFormJobType(jobType) {
-		verdictBoolVal = verdictBoolFromOutput(finalOutput)
+	} else if !IsFreeFormJobType(jobType) {
+		verdictBoolVal = VerdictBoolFromOutput(finalOutput)
 	}
 	coverage := NormalizeReviewFileCoverage(completion.FileCoverage)
 	var reviewedFileCount, excludedFileCount any
@@ -1601,7 +1601,7 @@ func (db *DB) completeJob(
 	}
 	_, err = conn.ExecContext(ctx, `INSERT INTO reviews (job_id, agent, output, verdict_bool, structured_output, reviewed_file_count, excluded_file_count, uuid, updated_by_machine_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		jobID, agent, finalOutput, verdictBoolVal,
-		nullString(string(completion.StructuredOutput)), reviewedFileCount, excludedFileCount,
+		NullString(string(completion.StructuredOutput)), reviewedFileCount, excludedFileCount,
 		reviewUUID, machineID, now)
 	if err != nil {
 		return err
@@ -1633,7 +1633,7 @@ func (db *DB) completeJob(
 	return nil
 }
 
-func validateStructuredOutputForWrite(raw jsontext.Value) error {
+func ValidateStructuredOutputForWrite(raw jsontext.Value) error {
 	if len(raw) == 0 {
 		return nil
 	}
@@ -1808,8 +1808,8 @@ func (db *DB) ReenqueueJob(jobID int64, opts ReenqueueOpts) error {
 func (db *DB) ReenqueueJobWithRequest(
 	jobID int64, opts ReenqueueOpts, requestID uuid.UUID,
 ) (resultJobID int64, replayed bool, err error) {
-	db.attempts.mu.Lock()
-	defer db.attempts.mu.Unlock()
+	db.Attempts.Mu.Lock()
+	defer db.Attempts.Mu.Unlock()
 	machineID, err := db.GetMachineID()
 	if err != nil {
 		return 0, false, err
@@ -1821,13 +1821,13 @@ func (db *DB) ReenqueueJobWithRequest(
 	}
 	defer conn.Close()
 
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return 0, false, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("jobs ReenqueueJob: rollback failed: %v", err)
 			}
 		}
@@ -1848,7 +1848,7 @@ func (db *DB) ReenqueueJobWithRequest(
 
 	// A pulled terminal job can still have a displaced local agent unwinding.
 	// Keep its output and cancellation registration exclusive until cleanup.
-	if db.attempts.active[jobID] != nil {
+	if db.Attempts.Active[jobID] != nil {
 		return 0, false, sql.ErrNoRows
 	}
 	var previousEnqueuedAt, jobType, jobStatus string
@@ -1926,10 +1926,10 @@ func (db *DB) ReenqueueJobWithRequest(
 		  )
 	`, enqueuedAt, machineID,
 		opts.RestorePlan || opts.Agent != "", opts.Agent,
-		nullString(opts.Model), nullString(opts.Provider),
+		NullString(opts.Model), NullString(opts.Provider),
 		opts.RestorePlan, opts.Reasoning,
 		opts.RestorePlan, opts.ReviewType,
-		opts.RestorePlan, normalizeMinSeverityForWrite(opts.MinSeverity),
+		opts.RestorePlan, NormalizeMinSeverityForWrite(opts.MinSeverity),
 		opts.RestorePlan, opts.BackupAgent,
 		opts.RestorePlan, opts.BackupModel,
 		JobSourceReviewPrompt,
@@ -2174,7 +2174,7 @@ func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, ba
 		  AND status = 'running'
 		  AND worker_id = ?
 		  AND (? OR agent != ?)
-	`, backupAgent, nullString(backupModel), snapshot != "", nullString(provider), nullString(snapshot), jobID, workerID, snapshot != "", backupAgent)
+	`, backupAgent, NullString(backupModel), snapshot != "", NullString(provider), NullString(snapshot), jobID, workerID, snapshot != "", backupAgent)
 	if err != nil {
 		return false, err
 	}
@@ -3113,7 +3113,7 @@ func (db *DB) GetJobDirtyFiles(jobID int64) ([]string, error) {
 	if !files.Valid {
 		return nil, nil
 	}
-	return decodeDirtyFiles(files.String), nil
+	return DecodeDirtyFiles(files.String), nil
 }
 
 // GetJobCounts returns counts of jobs by status
@@ -3182,7 +3182,7 @@ func (db *DB) RemapJobGitRef(
 		AND status != 'running'
 		AND COALESCE(source, '') != ?
 		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
-	`, newSHA, newCommitID, nullString(patchID), now, oldSHA, repoID, JobSourceReviewPrompt, patchID)
+	`, newSHA, newCommitID, NullString(patchID), now, oldSHA, repoID, JobSourceReviewPrompt, patchID)
 	if err != nil {
 		return 0, fmt.Errorf("remap job git_ref: %w", err)
 	}
@@ -3250,7 +3250,7 @@ func (db *DB) RemapJob(
 		AND status != 'running'
 		AND COALESCE(source, '') != ?
 		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
-	`, newSHA, commitID, nullString(patchID), now,
+	`, newSHA, commitID, NullString(patchID), now,
 		oldSHA, repoID, JobSourceReviewPrompt, patchID)
 	if err != nil {
 		return 0, fmt.Errorf("remap job git_ref: %w", err)
@@ -3367,7 +3367,7 @@ func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
 		        ?, ?, ?, ?, ?, ? WHERE `+autoDesignSlotAvailable+`
 	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
 		AutoDesignAgentSentinel, sanitizeSkipReason(p.SkipReason),
-		uuid.New(), machineID, now, now, now, nullString(p.WorktreePath), p.RepoID, "design", nullableCommitID(p.CommitID), p.RepoID, "design", p.GitRef)
+		uuid.New(), machineID, now, now, now, NullString(p.WorktreePath), p.RepoID, "design", nullableCommitID(p.CommitID), p.RepoID, "design", p.GitRef)
 	if err != nil {
 		return fmt.Errorf("insert skipped design row: %w", err)
 	}
@@ -3402,8 +3402,8 @@ func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
 		WHERE `+autoDesignSlotAvailable+`
 		RETURNING id
 	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
-		agentName, nullString(p.Model), jobType, p.ReviewType,
-		uuid.New(), machineID, now, now, nullString(p.WorktreePath), p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
+		agentName, NullString(p.Model), jobType, p.ReviewType,
+		uuid.New(), machineID, now, now, NullString(p.WorktreePath), p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -3453,7 +3453,7 @@ func (db *DB) PromoteClassifyToDesignReview(classifyJobID int64, workerID, agent
 		  AND source = 'auto_design'
 		  AND status = 'running'
 		  AND worker_id = ?
-	`, agent, nullString(model), time.Now().Format(time.RFC3339), classifyJobID, workerID)
+	`, agent, NullString(model), time.Now().Format(time.RFC3339), classifyJobID, workerID)
 	if err != nil {
 		return err
 	}
@@ -3495,7 +3495,7 @@ func (db *DB) MarkClassifyAsSkippedDesign(classifyJobID int64, workerID, reason,
 		  AND source = 'auto_design'
 		  AND status = 'running'
 		  AND worker_id = ?
-	`, sanitizeSkipReason(reason), nullString(errorDetail), PreciseTimestampAt(finished), now, classifyJobID, workerID)
+	`, sanitizeSkipReason(reason), NullString(errorDetail), PreciseTimestampAt(finished), now, classifyJobID, workerID)
 	if err != nil {
 		return err
 	}
@@ -3840,7 +3840,7 @@ func (db *DB) HasAutoDesignSlotForCommit(repoID int64, sha string) (bool, error)
 	return n > 0, nil
 }
 
-func encodeDirtyFiles(files []string) (string, error) {
+func EncodeDirtyFiles(files []string) (string, error) {
 	return encodeFileList(files)
 }
 
@@ -3855,7 +3855,7 @@ func encodeFileList(files []string) (string, error) {
 	return string(data), nil
 }
 
-func decodeDirtyFiles(data string) []string {
+func DecodeDirtyFiles(data string) []string {
 	return decodeFileList(data)
 }
 

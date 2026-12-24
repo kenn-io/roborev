@@ -64,7 +64,7 @@ func (db *DB) SetJobBudgetAgent(jobID int64, workerID, name, model, fallbackAgen
       backup_model=CASE WHEN ?='' THEN backup_model ELSE ? END,
       updated_at=?,synced_at=NULL
   WHERE id=? AND status='running' AND worker_id=? AND budget_routing_locked=0`,
-		name, nullString(model), fallbackAgent, fallbackAgent, fallbackAgent, fallbackModel,
+		name, NullString(model), fallbackAgent, fallbackAgent, fallbackAgent, fallbackModel,
 		time.Now().UTC().Format(time.RFC3339), jobID, workerID)
 	if err != nil {
 		return false, err

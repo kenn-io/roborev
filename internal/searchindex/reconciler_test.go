@@ -24,6 +24,7 @@ import (
 
 	"go.kenn.io/roborev/internal/searchdoc"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 )
 
 type reconcilerStore struct {
@@ -411,7 +412,7 @@ func TestReconcilerProviderRequestTimeoutIsAProviderFailure(t *testing.T) {
 type stalledPublisher struct{ *memorySharedVectors }
 
 func (stalledPublisher) PublishSearchVectors(
-	ctx context.Context, _ string, _ storage.SearchVectorKey, _ []storage.SearchVectorChunk,
+	ctx context.Context, _ string, _ pgsync.SearchVectorKey, _ []pgsync.SearchVectorChunk,
 ) (bool, error) {
 	<-ctx.Done()
 	return false, ctx.Err()

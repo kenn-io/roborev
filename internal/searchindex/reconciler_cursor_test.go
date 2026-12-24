@@ -13,7 +13,7 @@ import (
 	"go.kenn.io/kit/vector/sqlitevec"
 
 	"go.kenn.io/roborev/internal/searchdoc"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 )
 
 // cursorConnector records queries and bound cursors while executing real SQLite queries.
@@ -82,10 +82,10 @@ func TestReconcilerResumesFillAfterPreviousTurn(t *testing.T) {
 	shared := newMemorySharedVectors()
 	space, err := sharedSpace(embedder.space)
 	require.NoError(t, err)
-	shared.rows[space] = make(map[storage.SearchVectorKey][]storage.SearchVectorChunk)
+	shared.rows[space] = make(map[pgsync.SearchVectorKey][]pgsync.SearchVectorChunk)
 	for _, source := range sources[:imported] {
 		doc := searchdoc.Render(source)
-		shared.rows[space][sharedKey(source.ReviewUUID, doc.ContentHash)] = []storage.SearchVectorChunk{{Index: 0, Vector: []float32{1, 0}}}
+		shared.rows[space][sharedKey(source.ReviewUUID, doc.ContentHash)] = []pgsync.SearchVectorChunk{{Index: 0, Vector: []float32{1, 0}}}
 	}
 	r.ShareVectors(shared)
 	for {
@@ -135,10 +135,10 @@ func TestReconcilerSharedCursorYieldsAfterMixedPage(t *testing.T) {
 	shared := newMemorySharedVectors()
 	space, err := sharedSpace(embedder.space)
 	require.NoError(t, err)
-	shared.rows[space] = make(map[storage.SearchVectorKey][]storage.SearchVectorChunk)
+	shared.rows[space] = make(map[pgsync.SearchVectorKey][]pgsync.SearchVectorChunk)
 	for _, source := range sources[1:] {
 		doc := searchdoc.Render(source)
-		shared.rows[space][sharedKey(source.ReviewUUID, doc.ContentHash)] = []storage.SearchVectorChunk{{Index: 0, Vector: []float32{1, 0}}}
+		shared.rows[space][sharedKey(source.ReviewUUID, doc.ContentHash)] = []pgsync.SearchVectorChunk{{Index: 0, Vector: []float32{1, 0}}}
 	}
 	r.ShareVectors(shared)
 	for {

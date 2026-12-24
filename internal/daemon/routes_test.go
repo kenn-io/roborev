@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
@@ -251,7 +252,7 @@ func TestHumaGetReview_Found(t *testing.T) {
 func TestHumaExportReviews(t *testing.T) {
 	srv, db, _ := newTestServer(t)
 	repo := testutil.CreateTestRepo(t, db)
-	require.NoError(t, db.SetRepoIdentity(repo.ID, "github.com/acme/widgets"))
+	require.NoError(t, pgsync.SetRepoIdentity(db, repo.ID, "github.com/acme/widgets"))
 	first := testutil.CreateCompletedReview(
 		t, db, repo.ID, "export-a", "test-agent", "No issues found.",
 	)

@@ -32,9 +32,9 @@ const (
 const legacyThresholdSummary = "The reviewer reported " + config.SeverityThresholdMarker +
 	": every finding was below the configured minimum severity, and none was recorded."
 
-// legacyMarkdown is an archived or not yet migrated Markdown review, with the
+// LegacyMarkdown is an archived or not yet migrated Markdown review, with the
 // stored facts a conversion must agree with.
-type legacyMarkdown struct {
+type LegacyMarkdown struct {
 	Markdown    string
 	JobType     string
 	MinSeverity string
@@ -50,11 +50,11 @@ type legacyRefusal struct {
 	Detail string
 }
 
-// convertLegacyMarkdown builds the JSON document for a Markdown review that
+// ConvertLegacyMarkdown builds the JSON document for a Markdown review that
 // roborev itself wrote. It refuses instead of guessing: the parser only reads
 // stated fields, a synthesis review must keep recoverable sources, and the
 // converted findings must produce the verdict roborev already recorded.
-func convertLegacyMarkdown(in legacyMarkdown) (jsontext.Value, *legacyRefusal) {
+func ConvertLegacyMarkdown(in LegacyMarkdown) (jsontext.Value, *legacyRefusal) {
 	if ClassifyOutput(in.Markdown) != OutputReviewed {
 		return nil, &legacyRefusal{LegacyRefusalNotAReview, "the output is not a review"}
 	}
@@ -103,10 +103,10 @@ func convertLegacyMarkdown(in legacyMarkdown) (jsontext.Value, *legacyRefusal) {
 	return raw, nil
 }
 
-// convertLegacyRecord prefers an existing document over reparsing its rendered
+// ConvertLegacyRecord prefers an existing document over reparsing its rendered
 // Markdown. Older synthesis documents stored source numbers without labels;
 // reconstruct labels from their recorded panel members before validating them.
-func convertLegacyRecord(in legacyMarkdown, previousJSON string) (jsontext.Value, *legacyRefusal) {
+func ConvertLegacyRecord(in LegacyMarkdown, previousJSON string) (jsontext.Value, *legacyRefusal) {
 	raw := jsontext.Value(previousJSON)
 	if len(raw) == 0 {
 		raw = jsontext.Value(in.Markdown)
@@ -125,10 +125,10 @@ func convertLegacyRecord(in legacyMarkdown, previousJSON string) (jsontext.Value
 			}
 		}
 	}
-	return convertLegacyMarkdown(in)
+	return ConvertLegacyMarkdown(in)
 }
 
-func legacySourceLabels(sources []LegacyReviewSource) []string {
+func LegacySourceLabels(sources []LegacyReviewSource) []string {
 	labels := make([]string, 0, len(sources))
 	for _, source := range sources {
 		labels = append(labels, source.Agent)
@@ -148,7 +148,7 @@ type LegacyConversionReport struct {
 	DryRun  bool           `json:"dry_run"`
 }
 
-func newLegacyConversionReport(dryRun bool) LegacyConversionReport {
+func NewLegacyConversionReport(dryRun bool) LegacyConversionReport {
 	return LegacyConversionReport{Refused: map[string]int{}, DryRun: dryRun}
 }
 
@@ -158,7 +158,7 @@ func newLegacyConversionReport(dryRun bool) LegacyConversionReport {
 // Reviews it refuses stay archived and unresolved. A second run finds nothing
 // new to convert. A dry run changes nothing.
 func (db *DB) ConvertLegacyReviews(dryRun bool) (LegacyConversionReport, error) {
-	report := newLegacyConversionReport(dryRun)
+	report := NewLegacyConversionReport(dryRun)
 	records, err := db.UnresolvedLegacyReviews()
 	if err != nil {
 		return report, err
@@ -178,9 +178,9 @@ func (db *DB) ConvertLegacyReviews(dryRun bool) (LegacyConversionReport, error) 
 			report.Refused[LegacyRefusalActiveReviewExists]++
 			continue
 		}
-		raw, refusal := convertLegacyRecord(legacyMarkdown{
+		raw, refusal := ConvertLegacyRecord(LegacyMarkdown{
 			Markdown: record.Output, JobType: record.JobType, MinSeverity: record.minSeverity,
-			StoredVerdict: record.storedVerdict, SourceLabels: legacySourceLabels(record.Sources),
+			StoredVerdict: record.storedVerdict, SourceLabels: LegacySourceLabels(record.Sources),
 		}, record.StructuredOutput)
 		if refusal != nil {
 			report.Refused[refusal.Reason]++

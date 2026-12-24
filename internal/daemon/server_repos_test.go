@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -180,7 +181,7 @@ func TestHandleListRepos(t *testing.T) {
 		repo, err := db.GetRepoByName("repo1")
 		require.NoError(t, err)
 		identity := "https://github.com/test/repo1.git"
-		require.NoError(t, db.SetRepoIdentity(repo.ID, identity))
+		require.NoError(t, pgsync.SetRepoIdentity(db, repo.ID, identity))
 
 		w := serveHuma(t, server, http.MethodGet, "/api/repos", nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
@@ -216,8 +217,8 @@ func TestHandleListReposWithBranchFilter(t *testing.T) {
 	require.NoError(t, err)
 	repo1Identity := "https://github.com/test/repo1.git"
 	repo2Identity := "https://github.com/test/repo2.git"
-	require.NoError(t, db.SetRepoIdentity(repo1.ID, repo1Identity))
-	require.NoError(t, db.SetRepoIdentity(repo2.ID, repo2Identity))
+	require.NoError(t, pgsync.SetRepoIdentity(db, repo1.ID, repo1Identity))
+	require.NoError(t, pgsync.SetRepoIdentity(db, repo2.ID, repo2Identity))
 
 	// Set branches: repo1 jobs 1,2 = main, job 3 = feature; repo2 jobs 4,5 = main
 	setJobBranch(t, db, 1, "main")

@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 )
 
 func TestApplyRetention(t *testing.T) {
@@ -93,7 +94,7 @@ func TestApplyRetentionKeepsPromptsUntilSyncConnects(t *testing.T) {
 			cfg.Sync.Enabled = tt.syncEnabled
 			// The daemon installs its sync worker before retention starts; this
 			// one has not connected yet.
-			server.SetSyncWorker(storage.NewSyncWorker(db, cfg.Sync))
+			server.SetSyncWorker(pgsync.NewSyncWorker(db, cfg.Sync))
 
 			repo, err := db.GetOrCreateRepo(tmpDir)
 			require.NoError(t, err)

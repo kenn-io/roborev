@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -478,7 +479,7 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	server.configWatcher.CfgMu.Lock()
 	server.configWatcher.Cfg = cfg
 	server.configWatcher.CfgMu.Unlock()
-	server.syncWorker = storage.NewSyncWorker(db, cfg.Sync)
+	server.syncWorker = pgsync.NewSyncWorker(db, cfg.Sync)
 
 	repo, err := db.GetOrCreateRepo(filepath.Join(dir, "repo"))
 	require.NoError(t, err)

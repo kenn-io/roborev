@@ -20,7 +20,7 @@ func TestBeginImmediateFailureDoesNotPoolOpenTransaction(t *testing.T) {
 
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.Error(t, beginImmediate(canceled, conn))
+	require.Error(t, BeginImmediate(canceled, conn))
 	_ = conn.Close()
 
 	claimed, err := db.ClaimJob("worker-1")

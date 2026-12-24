@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 )
 
 // memorySharedVectors stands in for the sync database: it only accepts
@@ -20,7 +21,7 @@ import (
 type memorySharedVectors struct {
 	mu           sync.Mutex
 	synced       map[string]bool
-	rows         map[string]map[storage.SearchVectorKey][]storage.SearchVectorChunk
+	rows         map[string]map[pgsync.SearchVectorKey][]pgsync.SearchVectorChunk
 	lookupErr    error
 	publishCalls int
 	lookupKeys   int
@@ -29,20 +30,20 @@ type memorySharedVectors struct {
 func newMemorySharedVectors() *memorySharedVectors {
 	return &memorySharedVectors{
 		synced: make(map[string]bool),
-		rows:   make(map[string]map[storage.SearchVectorKey][]storage.SearchVectorChunk),
+		rows:   make(map[string]map[pgsync.SearchVectorKey][]pgsync.SearchVectorChunk),
 	}
 }
 
 func (m *memorySharedVectors) LookupSearchVectors(
-	_ context.Context, space string, keys []storage.SearchVectorKey,
-) (map[storage.SearchVectorKey][]storage.SearchVectorChunk, error) {
+	_ context.Context, space string, keys []pgsync.SearchVectorKey,
+) (map[pgsync.SearchVectorKey][]pgsync.SearchVectorChunk, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lookupKeys += len(keys)
 	if m.lookupErr != nil {
 		return nil, m.lookupErr
 	}
-	found := make(map[storage.SearchVectorKey][]storage.SearchVectorChunk)
+	found := make(map[pgsync.SearchVectorKey][]pgsync.SearchVectorChunk)
 	for _, key := range keys {
 		if chunks, ok := m.rows[space][key]; ok {
 			found[key] = chunks
@@ -52,7 +53,7 @@ func (m *memorySharedVectors) LookupSearchVectors(
 }
 
 func (m *memorySharedVectors) PublishSearchVectors(
-	_ context.Context, space string, key storage.SearchVectorKey, chunks []storage.SearchVectorChunk,
+	_ context.Context, space string, key pgsync.SearchVectorKey, chunks []pgsync.SearchVectorChunk,
 ) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -61,7 +62,7 @@ func (m *memorySharedVectors) PublishSearchVectors(
 		return false, nil
 	}
 	if m.rows[space] == nil {
-		m.rows[space] = make(map[storage.SearchVectorKey][]storage.SearchVectorChunk)
+		m.rows[space] = make(map[pgsync.SearchVectorKey][]pgsync.SearchVectorChunk)
 	}
 	if _, ok := m.rows[space][key]; ok {
 		return false, nil
@@ -88,7 +89,7 @@ func (m *memorySharedVectors) rowCount() int {
 	return count
 }
 
-func (m *memorySharedVectors) replaceAll(chunks []storage.SearchVectorChunk) {
+func (m *memorySharedVectors) replaceAll(chunks []pgsync.SearchVectorChunk) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, rows := range m.rows {
@@ -185,16 +186,16 @@ func TestSharedVectorsFallBackToTheProvider(t *testing.T) {
 	for name, setup := range map[string]func(*memorySharedVectors){
 		"unreachable": func(m *memorySharedVectors) { m.lookupErr = errors.New("connection refused") },
 		"non-finite": func(m *memorySharedVectors) {
-			m.replaceAll([]storage.SearchVectorChunk{{Index: 0, Vector: []float32{float32(math.NaN()), 1}}})
+			m.replaceAll([]pgsync.SearchVectorChunk{{Index: 0, Vector: []float32{float32(math.NaN()), 1}}})
 		},
 		"zero norm": func(m *memorySharedVectors) {
-			m.replaceAll([]storage.SearchVectorChunk{{Index: 0, Vector: []float32{0, 0}}})
+			m.replaceAll([]pgsync.SearchVectorChunk{{Index: 0, Vector: []float32{0, 0}}})
 		},
 		"wrong dimensions": func(m *memorySharedVectors) {
-			m.replaceAll([]storage.SearchVectorChunk{{Index: 0, Vector: []float32{1, 0, 0}}})
+			m.replaceAll([]pgsync.SearchVectorChunk{{Index: 0, Vector: []float32{1, 0, 0}}})
 		},
 		"wrong chunks": func(m *memorySharedVectors) {
-			m.replaceAll([]storage.SearchVectorChunk{{Index: 0, Vector: []float32{1, 0}}, {Index: 1, Vector: []float32{1, 0}}})
+			m.replaceAll([]pgsync.SearchVectorChunk{{Index: 0, Vector: []float32{1, 0}}, {Index: 1, Vector: []float32{1, 0}}})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -293,7 +294,7 @@ func TestSharedVectorsRetryOutageAtSweep(t *testing.T) {
 	_, err := store.ExecContext(t.Context(), `UPDATE reviews SET uuid = printf('00000000-0000-4000-8000-%012d', id)`)
 	require.NoError(t, err)
 	r.embedder = &reconcilerEmbedder{space: testSpace("model", 2), batchSize: 1}
-	worker := storage.NewSyncWorker(store.DB, config.SyncConfig{})
+	worker := pgsync.NewSyncWorker(store.DB, config.SyncConfig{})
 	r.ShareVectors(worker)
 
 	more, err := r.reconcileTurn(t.Context())

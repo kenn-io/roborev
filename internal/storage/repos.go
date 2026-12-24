@@ -11,15 +11,15 @@ import (
 	"uuid"
 )
 
-const jobIdentitySourceBackfill = "job_identity_sources_backfilled"
+const JobIdentitySourceBackfill = "job_identity_sources_backfilled"
 
 func invalidateJobIdentitySourceBackfill(tx *sql.Tx) error {
 	_, err := tx.Exec(`INSERT INTO sync_state (key, value) VALUES (?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, jobIdentitySourceBackfill, uuid.New().String()+":")
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, JobIdentitySourceBackfill, uuid.New().String()+":")
 	return err
 }
 
-func normalizeRepoPath(rootPath string) (string, error) {
+func NormalizeRepoPath(rootPath string) (string, error) {
 	if isWindowsAbsPath(rootPath) {
 		return normalizeStoredRepoPath(rootPath), nil
 	}
@@ -39,7 +39,7 @@ func normalizeStoredRepoPath(rootPath string) string {
 }
 
 func NormalizeRepoPathBestEffort(rootPath string) string {
-	normalized, err := normalizeRepoPath(rootPath)
+	normalized, err := NormalizeRepoPath(rootPath)
 	if err == nil {
 		return normalized
 	}
@@ -66,25 +66,25 @@ func isASCIIAlpha(b byte) bool {
 
 // A value alone cannot distinguish a Git remote from a URL-shaped .roborev-id.
 // Carry the source with the value until the checkout or placeholder is stored.
-type repoIdentity struct {
-	value, source string
+type RepoIdentity struct {
+	Value, Source string
 }
 
-func newRepoIdentity(value, source string) repoIdentity {
+func NewRepoIdentity(value, source string) RepoIdentity {
 	if value == "" || source != "remote" && source != "explicit" {
 		source = ""
 	}
-	return repoIdentity{value, source}
+	return RepoIdentity{value, source}
 }
 
 // An explicit ID is authoritative. A missing source never erases evidence.
-func (id repoIdentity) supersedes(source string) bool {
-	return id.source != "" && id.source != source && (source == "" || id.source == "explicit")
+func (id RepoIdentity) supersedes(source string) bool {
+	return id.Source != "" && id.Source != source && (source == "" || id.Source == "explicit")
 }
 
-const repoColumns = "id, root_path, name, COALESCE(identity, ''), identity_source, created_at"
+const RepoColumns = "id, root_path, name, COALESCE(identity, ''), identity_source, created_at"
 
-func scanRepo(row sqlScanner) (*Repo, error) {
+func ScanRepo(row sqlScanner) (*Repo, error) {
 	var r Repo
 	var createdAt string
 	if err := row.Scan(&r.ID, &r.RootPath, &r.Name, &r.Identity, &r.IdentitySource, &createdAt); err != nil {
@@ -99,7 +99,7 @@ func scanRepo(row sqlScanner) (*Repo, error) {
 func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error) {
 	// Normalize path to forward slashes for consistent storage
 	// across platforms (LIKE queries use '/' as separator).
-	absPath, err := normalizeRepoPath(rootPath)
+	absPath, err := NormalizeRepoPath(rootPath)
 	if err != nil {
 		return nil, err
 	}
@@ -111,28 +111,28 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	if len(identity) > 1 {
 		source = identity[1]
 	}
-	id := newRepoIdentity(value, source)
+	id := NewRepoIdentity(value, source)
 	basename := filepath.Base(absPath)
 	name := basename
-	if id.value != "" {
-		name = ExtractRepoNameFromIdentity(id.value)
+	if id.Value != "" {
+		name = ExtractRepoNameFromIdentity(id.Value)
 	}
 
-	const byPath = "SELECT " + repoColumns + " FROM repos WHERE root_path = ?"
-	repo, err := scanRepo(db.QueryRow(byPath, absPath))
+	const byPath = "SELECT " + RepoColumns + " FROM repos WHERE root_path = ?"
+	repo, err := ScanRepo(db.QueryRow(byPath, absPath))
 	if errors.Is(err, sql.ErrNoRows) {
 		// A concurrent insert may win. Always read back the stored identity.
 		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name, identity, identity_source)
-			VALUES (?, ?, NULLIF(?, ''), ?)`, absPath, name, id.value, id.source)
+			VALUES (?, ?, NULLIF(?, ''), ?)`, absPath, name, id.Value, id.Source)
 		if err != nil {
 			return nil, err
 		}
-		repo, err = scanRepo(db.QueryRow(byPath, absPath))
+		repo, err = ScanRepo(db.QueryRow(byPath, absPath))
 	}
 	if err != nil {
 		return nil, err
 	}
-	if id.value == "" || repo.Identity != "" && (id.value != repo.Identity || !id.supersedes(repo.IdentitySource)) {
+	if id.Value == "" || repo.Identity != "" && (id.Value != repo.Identity || !id.supersedes(repo.IdentitySource)) {
 		return repo, nil
 	}
 
@@ -143,13 +143,13 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	updated, err := scanRepo(tx.QueryRow(`UPDATE repos SET identity = ?, identity_source = ?,
+	updated, err := ScanRepo(tx.QueryRow(`UPDATE repos SET identity = ?, identity_source = ?,
 		name = CASE WHEN COALESCE(identity, '') = '' AND name = ? THEN ? ELSE name END
 		WHERE id = ? AND (COALESCE(identity, '') = '' OR
 			(identity = ? AND identity_source != ? AND (identity_source = '' OR ? = 'explicit')))
-		RETURNING `+repoColumns, id.value, id.source, basename, name, repo.ID, id.value, id.source, id.source))
+		RETURNING `+RepoColumns, id.Value, id.Source, basename, name, repo.ID, id.Value, id.Source, id.Source))
 	if errors.Is(err, sql.ErrNoRows) {
-		return scanRepo(tx.QueryRow(byPath, absPath))
+		return ScanRepo(tx.QueryRow(byPath, absPath))
 	}
 	if err != nil {
 		return nil, err
@@ -165,12 +165,12 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 
 // GetRepoByPath returns a repo by its path
 func (db *DB) GetRepoByPath(rootPath string) (*Repo, error) {
-	absPath, err := normalizeRepoPath(rootPath)
+	absPath, err := NormalizeRepoPath(rootPath)
 	if err != nil {
 		return nil, err
 	}
 
-	return scanRepo(db.QueryRow("SELECT "+repoColumns+" FROM repos WHERE root_path = ?", absPath))
+	return ScanRepo(db.QueryRow("SELECT "+RepoColumns+" FROM repos WHERE root_path = ?", absPath))
 }
 
 // RepoWithCount represents a repo with its total job count
@@ -356,7 +356,7 @@ func (db *DB) ListBranchesWithCounts(ctx context.Context, repoPaths []string, hi
 
 // RenameRepo updates the display name of a repository identified by its path.
 func (db *DB) RenameRepo(rootPath, newName string) (int64, error) {
-	absPath, err := normalizeRepoPath(rootPath)
+	absPath, err := NormalizeRepoPath(rootPath)
 	if err != nil {
 		return 0, err
 	}
@@ -376,13 +376,13 @@ func (db *DB) RenameRepoByName(name, newName string) (*Repo, error) {
 		return nil, err
 	}
 	defer conn.Close()
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return nil, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("repos rename: rollback failed: %v", err)
 			}
 		}
@@ -418,9 +418,9 @@ var ErrRepoPathConflict = errors.New("a different repository already has the tar
 func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...string) error {
 	identitySource := ""
 	if len(source) > 0 {
-		identitySource = newRepoIdentity(newIdentity, source[0]).source
+		identitySource = NewRepoIdentity(newIdentity, source[0]).Source
 	}
-	absPath, err := normalizeRepoPath(newPath)
+	absPath, err := NormalizeRepoPath(newPath)
 	if err != nil {
 		return fmt.Errorf("resolve new path: %w", err)
 	}
@@ -440,8 +440,8 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...stri
 		return fmt.Errorf("check path conflict: %w", err)
 	}
 
-	const byID = "SELECT " + repoColumns + " FROM repos WHERE id = ?"
-	before, err := scanRepo(tx.QueryRow(byID, repoID))
+	const byID = "SELECT " + RepoColumns + " FROM repos WHERE id = ?"
+	before, err := ScanRepo(tx.QueryRow(byID, repoID))
 	if err != nil {
 		return err
 	}
@@ -463,7 +463,7 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...stri
 	if err != nil {
 		return fmt.Errorf("update repo path: %w", err)
 	}
-	after, err := scanRepo(tx.QueryRow(byID, repoID))
+	after, err := ScanRepo(tx.QueryRow(byID, repoID))
 	if err != nil {
 		return err
 	}
@@ -485,7 +485,7 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...stri
 
 // ListRepos returns all repos in the database
 func (db *DB) ListRepos() ([]Repo, error) {
-	rows, err := db.Query(`SELECT ` + repoColumns + ` FROM repos ORDER BY name`)
+	rows, err := db.Query(`SELECT ` + RepoColumns + ` FROM repos ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +493,7 @@ func (db *DB) ListRepos() ([]Repo, error) {
 
 	var repos []Repo
 	for rows.Next() {
-		r, err := scanRepo(rows)
+		r, err := ScanRepo(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -504,7 +504,7 @@ func (db *DB) ListRepos() ([]Repo, error) {
 
 // GetRepoByID returns a repo by its ID
 func (db *DB) GetRepoByID(id int64) (*Repo, error) {
-	return scanRepo(db.QueryRow("SELECT "+repoColumns+" FROM repos WHERE id = ?", id))
+	return ScanRepo(db.QueryRow("SELECT "+RepoColumns+" FROM repos WHERE id = ?", id))
 }
 
 // AmbiguousRepoNameError lists the checkouts sharing a display name.
@@ -517,7 +517,7 @@ func (e *AmbiguousRepoNameError) Error() string {
 	return fmt.Sprintf("repository name %q is ambiguous; use a repository path:\n  %s", e.Name, strings.Join(e.Paths, "\n  "))
 }
 
-const repoByNameQuery = `SELECT ` + repoColumns + ` FROM repos WHERE name = ? ORDER BY root_path`
+const repoByNameQuery = `SELECT ` + RepoColumns + ` FROM repos WHERE name = ? ORDER BY root_path`
 
 // GetRepoByName returns a uniquely named repo, or AmbiguousRepoNameError when
 // multiple checkouts share that display name.
@@ -534,7 +534,7 @@ func readRepoByName(rows *sql.Rows, name string) (*Repo, error) {
 	var found *Repo
 	var paths []string
 	for rows.Next() {
-		repo, err := scanRepo(rows)
+		repo, err := ScanRepo(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -670,7 +670,7 @@ func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
 	defer conn.Close()
 
 	// BEGIN IMMEDIATE acquires a write lock immediately, preventing races
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return err
 	}
 
@@ -678,7 +678,7 @@ func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("repos DeleteRepo: rollback failed: %v", err)
 			}
 		}
@@ -797,14 +797,14 @@ func (db *DB) MergeRepos(sourceRepoID, targetRepoID int64) (int64, error) {
 	}
 	defer conn.Close()
 
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return 0, err
 	}
 
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("repos MergeRepos: rollback failed: %v", err)
 			}
 		}

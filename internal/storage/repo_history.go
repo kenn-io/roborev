@@ -50,7 +50,7 @@ type historyQuerier interface {
 // Read the registry once, including sync-only rows. Hook deduplication uses
 // the same connection as the insert so concurrent hooks cannot both win.
 func historyRepos(ctx context.Context, q historyQuerier, checkout Repo) ([]historyRepo, error) {
-	rows, err := q.QueryContext(ctx, "SELECT "+repoColumns+" FROM repos ORDER BY root_path")
+	rows, err := q.QueryContext(ctx, "SELECT "+RepoColumns+" FROM repos ORDER BY root_path")
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ func historyRepos(ctx context.Context, q historyQuerier, checkout Repo) ([]histo
 		remotes[checkout.Identity] = key
 	}
 	for rows.Next() {
-		r, err := scanRepo(rows)
+		r, err := ScanRepo(rows)
 		if err != nil {
 			return nil, err
 		}
