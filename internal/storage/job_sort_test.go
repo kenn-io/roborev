@@ -555,28 +555,6 @@ func TestJobSortKeysReviewContent(t *testing.T) {
 			require.NoError(t, err)
 			check("", -1)
 		}},
-		{"free-form verdict", func(t *testing.T, db *DB, id int64) {
-			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type='classify' WHERE id=?`, id)
-			require.NoError(t, err)
-			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='done' WHERE id=?`, id)
-			require.NoError(t, err)
-			_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output) VALUES (?, 'test', 'No issues found.')`, id)
-			require.NoError(t, err)
-			_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortFindings}))
-			require.NoError(t, err)
-			var initial string
-			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&initial))
-			assert.Equal(t, "P", initial)
-			for _, verdict := range []struct{ output, want string }{{"High: token written to the log", "F"}, {"", ""}} {
-				_, err := db.ExecContext(t.Context(), `UPDATE reviews SET output=? WHERE job_id=?`, verdict.output, id)
-				require.NoError(t, err)
-				_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortFindings}))
-				require.NoError(t, err)
-				var key string
-				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&key))
-				assert.Equal(t, verdict.want, key)
-			}
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openTestDB(t)

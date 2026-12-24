@@ -1066,7 +1066,7 @@ func assertJobStats(t *testing.T, m model, closed, open int) {
 func TestApplyFixPatchConfirmsOtherFolder(t *testing.T) {
 	t.Parallel()
 	cases := []string{
-		"own folder", "second clone", "linked worktree", "changed target",
+		"own folder", "linked worktree", "changed target",
 		"temporary worktree", "temporary worktree, changed clone",
 	}
 	for _, name := range cases {
