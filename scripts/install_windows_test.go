@@ -79,8 +79,8 @@ function Copy-Item {
 try {
     Get-Content -Raw ./install.ps1 | Invoke-Expression
     throw 'Expected the final rename to fail'
-} catch [IO.FileNotFoundException] {
-    if (!$script:stagedPath -or $_.Exception.GetBaseException().FileName -ne $script:stagedPath) { throw }
+} catch {
+    if (!$script:stagedPath -or $_.Exception.Message -notlike "Could not replace *") { throw }
 }
 exit 0
 `)

@@ -354,7 +354,7 @@ print-fastgcl-version:
 	@echo "$(FASTGCL_VERSION)"
 
 # Lint Go code without fixing (for CI)
-lint-ci: $(CUSTOM_GCL) lint-workflow-retries
+lint-ci: $(CUSTOM_GCL) lint-workflow-retries install-scripts-check
 	TMPDIR="$(CURDIR)/.cache/golangci-lint" TMP="$(CURDIR)/.cache/golangci-lint" "$(CUSTOM_GCL)" run --allow-serial-runners ./...
 
 custom-gcl: $(CUSTOM_GCL)
@@ -448,3 +448,9 @@ actions-lock-check: gh-actions-lock-install
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
 	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.47.3 workflow-retries
+
+KIT_VERSION = $(shell go list -m -f '{{.Version}}' go.kenn.io/kit)
+
+.PHONY: install-scripts install-scripts-check
+install-scripts install-scripts-check:
+	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@$(KIT_VERSION) install-scripts $(if $(filter install-scripts-check,$@),-check)

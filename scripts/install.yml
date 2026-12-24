@@ -1,0 +1,30 @@
+name: roborev
+repo: kenn-io/roborev
+url: https://roborev.io
+next_steps: |-
+  Next steps:
+    cd your-repo
+    roborev init
+    roborev agent setup
+failure_hint: Install Go from https://go.dev/dl/ and try again.
+unix:
+  checksum: none
+  git_bash: true
+  arm: true
+  fallback: |2-
+        command -v go >/dev/null 2>&1 || return 1
+        go install go.kenn.io/roborev/cmd/roborev@latest || return 1
+        install_dir=$(go env GOBIN) || return 1
+        if [ -z "$install_dir" ]; then
+            gopath=$(go env GOPATH) || return 1
+            if [ "$os" = windows ]; then
+                install_dir="${gopath%%;*}/bin"
+            else
+                install_dir="${gopath%%:*}/bin"
+            fi
+        fi
+        if [ "$os" = windows ]; then
+            install_dir=$(cygpath -u "$install_dir") || return 1
+        fi
+windows:
+  skip_checksum: true

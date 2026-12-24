@@ -64,6 +64,7 @@ jobs:
               - '**/*.go'
               - 'go.mod'
               - 'go.sum'
+              - 'scripts/install.{sh,ps1,yml}'
               - 'go.work'
               - 'go.work.sum'
               - 'mise.toml'
@@ -98,6 +99,7 @@ jobs:
               - '**/*.go'
               - 'go.mod'
               - 'go.sum'
+              - 'scripts/install.{sh,ps1,yml}'
               - 'go.work'
               - 'go.work.sum'
               - '.custom-gcl.yml'
@@ -851,6 +853,10 @@ jobs:
           path: |
             ${{ github.workspace }}/custom-gcl
             ~/.cache/golangci-lint
+
+      - name: Check generated installers
+        if: needs.go-changes.outputs.changed == 'true'
+        run: make install-scripts-check
 
       # Build only on a cache miss; the key validates the custom binary.
       - name: Build custom linter
