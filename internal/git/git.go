@@ -467,7 +467,7 @@ func OldestFirstParentCommit(ctx context.Context, repoPath, checkpoint, tip stri
 	return first
 }
 
-// UnheldCommits reports missing commits and commits unreachable from local branches and tags.
+// UnheldCommits reports missing commits and commits unreachable from worktree HEADs and local refs other than remote-tracking refs.
 func UnheldCommits(ctx context.Context, repoPath string, commits []string) (map[string]bool, error) {
 	// Identify garbage-collected commits before walking the remaining commits.
 	refs := make([]string, 0, len(commits))
@@ -508,7 +508,7 @@ func UnheldCommits(ctx context.Context, repoPath string, commits []string) (map[
 }
 
 func unheldCommitMatcher(ctx context.Context, repoPath string, existing []string) (*BranchLineageMatcher, error) {
-	cmd := newGitCmdContext(ctx, "rev-list", "--stdin", "--not", "--branches", "--tags")
+	cmd := newGitCmdContext(ctx, "rev-list", "--stdin", "--not", "--exclude=refs/remotes/*", "--all")
 	cmd.Stdin = strings.NewReader(strings.Join(existing, "\n") + "\n")
 	return runRevListMatcher(cmd, repoPath, "unheld commits")
 }
