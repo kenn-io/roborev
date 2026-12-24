@@ -296,6 +296,19 @@ agent = "kilo"
 			wantErr: `review type "ux": agent "kilo" does not support schema-constrained reviews`,
 		},
 		{
+			name: "member fallback agent",
+			global: reviewType + `
+[review.subagents.ux]
+agent = "codex"
+review_type = "ux"
+fallbacks = [{agent = "codex", model = "other"}, {agent = "opencode"}]
+
+[review.panels.full]
+members = ["ux"]
+`,
+			wantErr: `panel "full" member "ux": fallback "opencode": invalid backup agent: agent "opencode" does not support schema-constrained reviews`,
+		},
+		{
 			name: "member backup agent",
 			global: `default_backup_agent = "kilo"
 ` + reviewType + `
