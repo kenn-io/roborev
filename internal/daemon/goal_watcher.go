@@ -431,5 +431,5 @@ func (s *Server) reportGoalWatchError(root string, err error) {
 	if s.errorLog != nil {
 		s.errorLog.LogError("goal_watcher", err.Error(), 0)
 	}
-	s.broadcaster.Broadcast(Event{Type: "goal_review.watch_error", TS: time.Now(), Repo: root, Error: err.Error()})
+	s.broadcaster.Broadcast(Event{Type: "goal_review.watch_error", Source: "goal_watch", TS: time.Now(), Repo: root, Error: err.Error()})
 }

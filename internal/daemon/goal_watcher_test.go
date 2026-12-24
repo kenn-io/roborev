@@ -183,7 +183,9 @@ func TestGoalWatchReportsErrorAgainOnlyAfterRecovery(t *testing.T) {
 	for _, stage := range []string{"checkouts", "inspect", "pending", "enqueue"} {
 		t.Run(stage, func(t *testing.T) {
 			failure := errors.New("service unavailable")
-			var reported []error
+			server := &Server{broadcaster: NewBroadcaster()}
+			id, events := server.broadcaster.Subscribe("")
+			defer server.broadcaster.Unsubscribe(id)
 			deps := goalWatchDeps{
 				checkouts: func(context.Context) ([]goalCheckout, error) {
 					if stage == "checkouts" && failure != nil {
@@ -211,18 +213,21 @@ func TestGoalWatchReportsErrorAgainOnlyAfterRecovery(t *testing.T) {
 					}
 					return pendingGoal{}, nil
 				},
-				report: func(_ string, err error) { reported = append(reported, err) },
+				report: server.reportGoalWatchError,
 			}
 			watcher := newGoalWatcher(deps)
 			watcher.poll(t.Context())
 			watcher.poll(t.Context())
-			assert.Len(t, reported, 1)
+			require.Len(t, events, 1)
+			event := <-events
+			assert.Equal(t, "goal_review.watch_error", event.Type)
+			assert.Equal(t, "goal_watch", event.Source)
 			failure = nil
 			watcher.poll(t.Context())
 			failure = errors.New("service unavailable")
 			watcher.poll(t.Context())
 			watcher.poll(t.Context())
-			assert.Len(t, reported, 2)
+			assert.Len(t, events, 1)
 		})
 	}
 }
