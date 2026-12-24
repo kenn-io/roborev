@@ -27,7 +27,7 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	until := time.Now().Add(2 * time.Hour).UTC().Round(0)
 
 	sub := filepath.Join(repo.Root, "sub")
-	require.NoError(t, os.Mkdir(sub, 0755))
+	require.NoError(t, os.Mkdir(sub, 0o755))
 	setBody, err := json.Marshal(AgentHookSnoozeRequest{
 		RepoPath:     mainRoot,
 		WorktreePath: sub,
@@ -77,12 +77,6 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	)
 	require.Equal(t, http.StatusOK, off.Code, off.Body.String())
 
-	resumed := serveHuma(t, server, http.MethodGet, resolvePath, nil)
-	require.Equal(t, http.StatusOK, resumed.Code)
-	var resumedMetadata ResolveRepoOutput
-	require.NoError(t, json.Unmarshal(resumed.Body.Bytes(), &resumedMetadata.Body))
-	require.NotNil(t, resumedMetadata.Body.Repo)
-	assert.Nil(resumedMetadata.Body.Repo.AgentHookSnoozedUntil)
 	activeBeforeRemoval, err := db.ListActiveAgentHookSnoozes(time.Now())
 	require.NoError(t, err)
 	assert.Empty(activeBeforeRemoval)

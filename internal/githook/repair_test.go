@@ -50,6 +50,19 @@ func TestRepairTestsLeaveEnclosingHooksUnchanged(t *testing.T) {
 func TestRepairRepoHooks(t *testing.T) {
 	t.Parallel()
 
+	t.Run("replaces a versioned mise binary", func(t *testing.T) {
+		t.Parallel()
+		repo := testutil.NewTestRepo(t)
+		dir := filepath.Join(t.TempDir(), "mise", "installs", "tool", "1")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		oldBinary := writeExecutableFile(t, filepath.Join(dir, "roborev"))
+		current := writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev"))
+		repo.WriteHook(GeneratePostCommitWithBinary(oldBinary))
+		_, err := RepairRepoHooks(t.Context(), repo.Root, current, true)
+		require.NoError(t, err)
+		assert.Equal(t, current, WorkingBinary(repo.HookPath))
+	})
+
 	t.Run("rewrites managed hooks to new binary", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)

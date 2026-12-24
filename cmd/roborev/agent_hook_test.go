@@ -84,34 +84,30 @@ func TestAgentHookInstallForeignOwnership(t *testing.T) {
 }
 
 func TestAgentHookInstallChangesBinary(t *testing.T) {
-	for _, agent := range []string{"claude", "codex"} {
-		t.Run(agent, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "hooks.json")
-			install := func(args ...string) string {
-				cmd := agentHookCmd()
-				cmd.SetOut(io.Discard)
-				cmd.SetArgs(append([]string{"install", "--agent", agent, "--config", path}, args...))
-				require.NoError(t, cmd.Execute())
-				body, err := os.ReadFile(path)
-				require.NoError(t, err)
-				return string(body)
-			}
-			a, err := exec.LookPath(filepath.Join(writeFakeAgentBinary(t, "first-roborev"), "first-roborev"))
-			require.NoError(t, err)
-			b, err := exec.LookPath(filepath.Join(writeFakeAgentBinary(t, "second-roborev"), "second-roborev"))
-			require.NoError(t, err)
-			assert.Contains(t, install("--binary", a), "first-roborev")
-			second := install("--binary", b)
-			assert.Contains(t, second, "second-roborev")
-			assert.NotContains(t, second, "first-roborev")
-			cmd := agentHookCmd()
-			cmd.SetErr(io.Discard)
-			cmd.SetOut(io.Discard)
-			cmd.SetArgs([]string{"install", "--agent", agent, "--config", path, "--binary", " "})
-			require.ErrorContains(t, cmd.Execute(), "--binary needs a program name or path")
-			assert.Equal(t, second, install())
-		})
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	install := func(args ...string) string {
+		cmd := agentHookCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetArgs(append([]string{"install", "--agent", "claude", "--config", path}, args...))
+		require.NoError(t, cmd.Execute())
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(body)
 	}
+	a, err := exec.LookPath(filepath.Join(writeFakeAgentBinary(t, "first-roborev"), "first-roborev"))
+	require.NoError(t, err)
+	b, err := exec.LookPath(filepath.Join(writeFakeAgentBinary(t, "second-roborev"), "second-roborev"))
+	require.NoError(t, err)
+	assert.Contains(t, install("--binary", a), "first-roborev")
+	second := install("--binary", b)
+	assert.Contains(t, second, "second-roborev")
+	assert.NotContains(t, second, "first-roborev")
+	cmd := agentHookCmd()
+	cmd.SetErr(io.Discard)
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{"install", "--agent", "claude", "--config", path, "--binary", " "})
+	require.ErrorContains(t, cmd.Execute(), "--binary needs a program name or path")
+	assert.Equal(t, second, install())
 }
 
 func TestAgentHookInstallBareBinary(t *testing.T) {

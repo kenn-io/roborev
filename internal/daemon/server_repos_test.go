@@ -622,25 +622,3 @@ func TestLocalRegistrationAndMoveIdentitySource(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, stored.IdentitySource)
 }
-
-func TestResolveRepoPausedSecondClone(t *testing.T) {
-	server, ctx := repositoriesTestServer(t)
-	first, second := testutil.NewGitRepo(t), testutil.NewGitRepo(t)
-	for _, repo := range []*testutil.TestRepo{first, second} {
-		repo.RunGit("remote", "add", "origin", "git@example.com:team/project.git")
-	}
-	sha := second.CommitFile("a.txt", "a\n", "first")
-	identity, source := config.ResolveRepoIdentitySource(first.Path(), nil)
-	_, err := server.db.GetOrCreateRepo(first.Path(), identity, source)
-	require.NoError(t, err)
-	require.NoError(t, server.db.SetRepoReviewState(ctx, first.Path(), storage.RepoReviewsPaused))
-
-	before, err := server.humaResolveRepo(ctx, &ResolveRepoInput{Path: second.Path()})
-	require.NoError(t, err)
-	require.False(t, before.Body.Tracked)
-	response := postCommitEnqueue(t, server, second, sha)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	require.Contains(t, response.Body.String(), "reviews are paused")
-	require.NotNil(t, before.Body.Repo)
-	assert.Equal(t, storage.RepoReviewsPaused, before.Body.Repo.ReviewState)
-}

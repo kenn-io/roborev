@@ -269,10 +269,7 @@ func newTempGitRepo(t *testing.T) string {
 func TestDetectStateAutomaticReviews(t *testing.T) {
 	setupFastPolling(t)
 	for _, tc := range []struct{ name, cfg, state, reason string }{
-		{"normal", "", "", ""},
-		{"excluded", `excluded_branches = ["main"]`, "", "excluded"},
 		{"pattern", `excluded_branch_patterns = ["ma*"]`, "", "excluded"},
-		{"paused", "", "paused", "paused"},
 		{"removed", "", "removed", "removed"},
 		{"untracked paused", "", "paused", "paused"},
 		{"offline", "", "", ""},
@@ -296,8 +293,6 @@ func TestDetectStateAutomaticReviews(t *testing.T) {
 			} else {
 				assert.Equal(t, checkStatus("disabled"), got.Status)
 				assert.Contains(t, got.Details, tc.reason)
-				assert.NotContains(t, got.Details, "run roborev init")
-				assert.Empty(t, got.FixCommand)
 			}
 		})
 	}

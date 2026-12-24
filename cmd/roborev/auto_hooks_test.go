@@ -158,7 +158,7 @@ func TestAutoInstallHooks(t *testing.T) {
 func TestAutomaticHookUpgradeKeepsShim(t *testing.T) {
 	repo := testutil.NewTestRepo(t)
 	shim := filepath.Join(t.TempDir(), "shim")
-	require.NoError(t, os.WriteFile(shim, []byte("#!/bin/sh\n"), 0755))
+	require.NoError(t, os.WriteFile(shim, []byte("#!/bin/sh\n"), 0o755))
 	repo.WriteHook(strings.Replace(githook.GeneratePostCommitWithBinary(shim), githook.PostCommitVersionMarker, "post-commit hook v0", 1))
 	autoInstallHooks(t.Context(), repo.Root)
 	body, err := os.ReadFile(repo.HookPath)

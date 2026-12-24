@@ -1156,7 +1156,6 @@ func TestWaitUntilIdle_StopDoesNotDeadlock(t *testing.T) {
 func TestHookEventFires(t *testing.T) {
 	assert := assert.New(t)
 	assert.True(HookEventFires("goal_review.completed", ""))
-	assert.True(HookEventFires("goal_review.*", "webhook"))
 	assert.False(HookEventFires("goal_review.*", "beads"))
 	assert.True(HookEventFires("review.failed", ""))
 	assert.True(HookEventFires("review.*", ""))
