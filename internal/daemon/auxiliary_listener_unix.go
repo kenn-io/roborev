@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net"
@@ -14,7 +15,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-func listenUnixEndpoint(ep DaemonEndpoint) (net.Listener, error) {
+func listenUnixEndpoint(ctx context.Context, ep DaemonEndpoint) (net.Listener, error) {
 	socketDir := filepath.Dir(ep.Address)
 	if err := os.MkdirAll(socketDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create socket directory: %w", err)
@@ -23,8 +24,8 @@ func listenUnixEndpoint(ep DaemonEndpoint) (net.Listener, error) {
 		return nil, err
 	}
 
-	_ = os.Remove(ep.Address)
-	listener, err := ep.Listener()
+	// kit removes the path only when it is a socket nobody answers on.
+	listener, err := kitdaemon.Listen(ctx, ep.kitEndpoint())
 	if err != nil {
 		return nil, fmt.Errorf("listen on %s: %w", ep, err)
 	}
@@ -36,12 +37,12 @@ func listenUnixEndpoint(ep DaemonEndpoint) (net.Listener, error) {
 	return listener, nil
 }
 
-func listenAuxiliaryEndpoint(primary DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
+func listenAuxiliaryEndpoint(ctx context.Context, primary DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
 	if primary.IsUnix() {
 		return nil, nil, nil
 	}
 	endpoint := DaemonEndpoint{Network: "unix", Address: auxiliarySocketPath()}
-	listener, err := listenUnixEndpoint(endpoint)
+	listener, err := listenUnixEndpoint(ctx, endpoint)
 	if err != nil {
 		return nil, nil, err
 	}

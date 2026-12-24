@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +15,7 @@ import (
 func TestListenAuxiliaryEndpointForTCP(t *testing.T) {
 	setShortRuntimeDir(t)
 
-	listener, endpoint, err := listenAuxiliaryEndpoint(DaemonEndpoint{
+	listener, endpoint, err := listenAuxiliaryEndpoint(t.Context(), DaemonEndpoint{
 		Network: "tcp",
 		Address: "127.0.0.1:7373",
 	})
@@ -33,10 +34,50 @@ func TestListenAuxiliaryEndpointForTCP(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o700), dirInfo.Mode().Perm())
 }
 
+func TestListenUnixEndpointKeepsRegularFile(t *testing.T) {
+	path := filepath.Join(setShortRuntimeDir(t), "notes.txt")
+	require.NoError(t, os.WriteFile(path, []byte("my notes"), 0o600))
+
+	_, err := listenUnixEndpoint(t.Context(), DaemonEndpoint{Network: "unix", Address: path})
+
+	require.ErrorContains(t, err, path)
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "my notes", string(content))
+}
+
+func TestListenUnixEndpointKeepsLiveSocket(t *testing.T) {
+	path := filepath.Join(setShortRuntimeDir(t), "daemon.sock")
+	first, err := listenUnixEndpoint(t.Context(), DaemonEndpoint{Network: "unix", Address: path})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, first.Close()) })
+
+	_, err = listenUnixEndpoint(t.Context(), DaemonEndpoint{Network: "unix", Address: path})
+
+	require.ErrorContains(t, err, path)
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", path)
+	require.NoError(t, err, "the first daemon must stay reachable")
+	require.NoError(t, conn.Close())
+}
+
+func TestListenUnixEndpointReplacesStaleSocket(t *testing.T) {
+	path := filepath.Join(setShortRuntimeDir(t), "daemon.sock")
+	crashed, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	require.NoError(t, err)
+	crashed.SetUnlinkOnClose(false)
+	require.NoError(t, crashed.Close())
+	require.FileExists(t, path)
+
+	listener, err := listenUnixEndpoint(t.Context(), DaemonEndpoint{Network: "unix", Address: path})
+
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
+}
+
 func TestListenAuxiliaryEndpointSkipsUnixPrimary(t *testing.T) {
 	setShortRuntimeDir(t)
 
-	listener, endpoint, err := listenAuxiliaryEndpoint(DaemonEndpoint{
+	listener, endpoint, err := listenAuxiliaryEndpoint(t.Context(), DaemonEndpoint{
 		Network: "unix",
 		Address: DefaultSocketPath(),
 	})
@@ -51,14 +92,14 @@ func TestListenAuxiliaryEndpointIsolatesDataDirectories(t *testing.T) {
 	primary := DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
 
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	firstListener, firstEndpoint, err := listenAuxiliaryEndpoint(primary)
+	firstListener, firstEndpoint, err := listenAuxiliaryEndpoint(t.Context(), primary)
 	require.NoError(t, err)
 	require.NotNil(t, firstListener)
 	require.NotNil(t, firstEndpoint)
 	t.Cleanup(func() { require.NoError(t, firstListener.Close()) })
 
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	secondListener, secondEndpoint, err := listenAuxiliaryEndpoint(primary)
+	secondListener, secondEndpoint, err := listenAuxiliaryEndpoint(t.Context(), primary)
 	require.NoError(t, err)
 	require.NotNil(t, secondListener)
 	require.NotNil(t, secondEndpoint)

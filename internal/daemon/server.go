@@ -404,7 +404,7 @@ func (s *Server) Start(ctx context.Context) error {
 		// Bind the listener before publishing runtime metadata so concurrent CLI
 		// invocations cannot race a half-started daemon and kill it as a zombie.
 		if ep.IsUnix() {
-			listener, err = listenUnixEndpoint(ep)
+			listener, err = listenUnixEndpoint(ctx, ep)
 			if err != nil {
 				s.configWatcher.Stop()
 				return err
@@ -475,7 +475,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	var alternate *DaemonEndpoint
 	if !s.socketActivated {
-		auxListener, candidate, auxErr := listenAuxiliaryEndpointForServer(ep)
+		auxListener, candidate, auxErr := listenAuxiliaryEndpointForServer(ctx, ep)
 		if auxErr != nil {
 			log.Printf("Warning: auxiliary Unix listener unavailable: %v", auxErr)
 		} else if auxListener != nil && candidate != nil {
