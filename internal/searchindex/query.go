@@ -3,6 +3,7 @@ package searchindex
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -10,7 +11,6 @@ import (
 
 	"go.kenn.io/kit/search/lexical"
 	"go.kenn.io/kit/search/rrf"
-	"go.kenn.io/kit/search/sqlitefts"
 	"go.kenn.io/kit/search/sqlquery"
 	"go.kenn.io/kit/vector"
 	"go.kenn.io/kit/vector/sqlitevec"
@@ -74,7 +74,7 @@ func candidateTarget(limit int) int {
 // literalFTSQuery quotes every word so FTS5 syntax in the query stays literal.
 // A query with no letter or digit has no unicode61 token and returns "".
 func literalFTSQuery(query string) string {
-	if LiteralWordCount(query) == 0 {
+	if !containsSearchToken(query) {
 		return ""
 	}
 	prepared, err := lexical.Literal().PrepareLiteral(query)
@@ -87,9 +87,6 @@ func literalFTSQuery(query string) string {
 // unicode61 indexes a sentence without spaces as one token. Match those
 // words against the original text, leaving ordinary words to FTS5.
 func splitQuery(query string) (string, []string) {
-	if !lexical.ContainsUnspaced(query) {
-		return literalFTSQuery(query), nil
-	}
 	var ordinary, unspaced []string
 	for field := range strings.FieldsSeq(query) {
 		words, parts := lexical.SplitUnspaced(field)
@@ -106,23 +103,41 @@ func lexicalPredicate(alias, match string, words []string) sqlquery.Predicate {
 		clauses = append(clauses, "review_fts MATCH ?")
 		args = append(args, match)
 	}
-	lower := func(expr string) string { return "lower(" + expr + ")" }
-	for _, word := range words {
-		content := sqlitefts.Contains(alias+".content", word, lower)
-		identifiers := sqlitefts.Contains(alias+".identifiers", word, lower)
-		clauses = append(clauses, "("+content.SQL+" OR "+identifiers.SQL+")")
-		args = append(args, content.Args...)
-		args = append(args, identifiers.Args...)
+	if len(words) > 0 {
+		// Bind the list once so long queries don't exceed SQLite's expression depth.
+		terms := make([][2]string, len(words))
+		for i, word := range words {
+			terms[i] = [2]string{word, literalFTSQuery(word)}
+		}
+		data, _ := json.Marshal(terms)
+		rid := "d.rowid"
+		if alias == "mates" {
+			rid = "mates.rid"
+		}
+		// Keep unicode61's case and accent matching when lower() misses a word.
+		clauses = append(clauses, fmt.Sprintf(`NOT EXISTS (
+			SELECT 1 FROM json_each(?) AS w
+			 WHERE instr(lower(%[1]s.content), lower(w.value ->> 0)) = 0
+			   AND instr(lower(%[1]s.identifiers), lower(w.value ->> 0)) = 0
+			   AND (w.value ->> 1 = '' OR NOT EXISTS (
+			       SELECT 1 FROM review_fts WHERE rowid = %[2]s AND review_fts MATCH (w.value ->> 1)
+			   ))
+		)`, alias, rid))
+		args = append(args, string(data))
 	}
 	return sqlquery.Predicate{SQL: strings.Join(clauses, " AND "), Args: args}
 }
 
-// LiteralWordCount counts whitespace fields that contribute lexical tokens.
+// LiteralWordCount counts the searchable words required for a lexical match.
 func LiteralWordCount(query string) int {
 	count := 0
-	for word := range strings.FieldsSeq(query) {
-		if containsSearchToken(word) {
-			count++
+	for field := range strings.FieldsSeq(query) {
+		ordinary, unspaced := lexical.SplitUnspaced(field)
+		count += len(unspaced)
+		for _, word := range ordinary {
+			if containsSearchToken(word) {
+				count++
+			}
 		}
 	}
 	return count

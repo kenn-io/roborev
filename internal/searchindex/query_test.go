@@ -45,7 +45,7 @@ func TestLiteralQueryQuotesSegmentsAndCountsSearchableWords(t *testing.T) {
 		assert.Equal(t, []string{want.word}, words)
 		assert.Equal(t, 2, LiteralWordCount(input))
 	}
-
+	assert.Equal(t, 2, LiteralWordCount("超时，重试"))
 }
 
 func TestCandidateTargetHasFloorMultiplierAndCeiling(t *testing.T) {
@@ -491,6 +491,19 @@ func TestSearchLexicalUnspacedWords(t *testing.T) {
 				assert.True(t, hits[0].Identifier)
 			}
 		})
+	}
+}
+
+func TestSearchLexicalUnspacedUnicodeAndLongQueries(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	doc := queryTestDocument(1, "mixed", "retry MÜLLER東京 café超时 ünicode超时 ａｐｉ超时 需要重试", queryDocOptions{})
+	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	for _, query := range []string{"muller東京", "cafe超时", "Ünicode超时", "ＡＰＩ超时", "retry muller東京 重试", strings.Repeat("超 ", 1000)} {
+		hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))
+		require.NoError(t, err)
+		require.Len(t, hits, 1, query)
+		assert.Equal(t, doc.DocKey, hits[0].DocKey)
 	}
 }
 
