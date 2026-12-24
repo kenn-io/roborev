@@ -13,13 +13,13 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // ClearCLIUseState forgets the observer, the once and any started post, as a new process would.
 func ClearCLIUseState() {
 	DrainCLIReports()
-	daemon.SetClientResponseObserver(nil)
+	daemonapi.SetClientResponseObserver(nil)
 	session.CLIUseOnce = sync.Once{}
 	session.CLIGate.Reset()
 	session.CLIUseEndpoint.Store(nil)
@@ -82,7 +82,7 @@ func (r *cliUseRecorder) BusinessPaths() []string {
 	defer r.mu.Unlock()
 	var out []string
 	for _, p := range r.paths {
-		if !strings.HasSuffix(p, " "+daemon.TelemetryEventsPath) && !strings.HasSuffix(p, " "+daemon.TelemetryAgentCallPath) {
+		if !strings.HasSuffix(p, " "+daemonapi.TelemetryEventsPath) && !strings.HasSuffix(p, " "+daemonapi.TelemetryAgentCallPath) {
 			out = append(out, p)
 		}
 	}
@@ -132,7 +132,7 @@ func NewCLIUseDaemon(t *testing.T, hooks MockRefineHooks, onTelemetry http.Handl
 	hooks.Routes = routes
 	hooks.OnUnhandled = func(w http.ResponseWriter, req *http.Request, state *MockRefineState) bool {
 		rec.note(req)
-		if req.URL.Path == daemon.TelemetryEventsPath || req.URL.Path == daemon.TelemetryAgentCallPath {
+		if req.URL.Path == daemonapi.TelemetryEventsPath || req.URL.Path == daemonapi.TelemetryAgentCallPath {
 			body, _ := io.ReadAll(req.Body)
 			req.Body = io.NopCloser(bytes.NewReader(body))
 			rec.mu.Lock()

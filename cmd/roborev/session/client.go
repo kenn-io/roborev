@@ -13,7 +13,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -21,7 +21,7 @@ import (
 
 // WaitForJob polls until a job completes and displays the review
 // Uses the provided ServerAddr to ensure we poll the same daemon that received the job.
-func WaitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
+func WaitForJob(cmd *cobra.Command, ep daemonapi.DaemonEndpoint, jobID int64, quiet, all bool) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -34,9 +34,9 @@ func WaitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 
 	// Keep review waits responsive even after a long run.
 	job, err := PollJobStatus(ctx, cmd, quiet, lifecycle.PollStartInterval, lifecycle.PollStartInterval, func() (*storage.ReviewJob, error) {
-		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.GetJob(ctx, jobID) })
+		job, err := daemonapi.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.GetJob(ctx, jobID) })
 		if err != nil {
-			if _, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {
+			if _, unreachable := errors.AsType[*daemonapi.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {
 				return nil, err
 			}
 			return nil, fmt.Errorf("failed to check job status: %w", err)
@@ -122,18 +122,18 @@ func PollJobStatus(
 // On a FAIL verdict returns a bare *ExitError (no cmd mutation) so the function
 // is safe to call from concurrent goroutines; the top-level caller is responsible
 // for silencing cobra after all concurrent waits complete.
-func ShowReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
+func ShowReview(cmd *cobra.Command, ep daemonapi.DaemonEndpoint, jobID int64, quiet, all bool) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	api := NewDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second))
-	review, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.Review, error) { return api.GetReview(ctx, jobID, "review") })
+	review, err := daemonapi.RetryWaitPoll(ctx, jobID, func() (*storage.Review, error) { return api.GetReview(ctx, jobID, "review") })
 	if errors.Is(err, ErrReviewNotFound) {
 		return fmt.Errorf("no review found for job %d", jobID)
 	}
 	if err != nil {
-		return daemon.ReviewFetchError(err)
+		return daemonapi.ReviewFetchError(err)
 	}
 
 	if !quiet {
@@ -263,7 +263,7 @@ func DaemonRequestError(action string, err error) error {
 	return fmt.Errorf("%s: %w", action, err)
 }
 
-func ReviewText(review *storage.Review, all bool, ep daemon.DaemonEndpoint) string {
+func ReviewText(review *storage.Review, all bool, ep daemonapi.DaemonEndpoint) string {
 	if all || FromSkill {
 		return review.Output
 	}
@@ -276,7 +276,7 @@ func ReviewText(review *storage.Review, all bool, ep daemon.DaemonEndpoint) stri
 
 // FollowupCommand is the roborev invocation for a suggested next command. It
 // keeps an explicit --server selection, including a remote URL's path.
-func FollowupCommand(ep daemon.DaemonEndpoint) string {
+func FollowupCommand(ep daemonapi.DaemonEndpoint) string {
 	if lifecycle.ServerAddr == "" {
 		return "roborev"
 	}
@@ -284,5 +284,5 @@ func FollowupCommand(ep daemon.DaemonEndpoint) string {
 	if ep.IsRemote() {
 		addr = ep.BaseURL()
 	}
-	return "roborev --server " + daemon.ShellEscape(addr)
+	return "roborev --server " + daemonapi.ShellEscape(addr)
 }

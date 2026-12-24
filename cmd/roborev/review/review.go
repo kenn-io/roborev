@@ -22,7 +22,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/goalreview"
@@ -389,7 +389,7 @@ Examples:
 			}
 
 			// Build request body
-			reqFields := daemon.EnqueueRequest{
+			reqFields := daemonapi.EnqueueRequest{
 				RepoPath:    root,
 				GitRef:      gitRef,
 				Branch:      branchName,

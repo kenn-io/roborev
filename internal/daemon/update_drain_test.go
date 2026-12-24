@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -110,7 +111,7 @@ func TestInterruptPreparationLinearizesWithRetryTransition(t *testing.T) {
 	}()
 	require.True(t, waitForUpdateSignal(checked, time.Second))
 	type prepareResult struct {
-		status UpdateDrainStatus
+		status daemonapi.UpdateDrainStatus
 		err    error
 	}
 	prepared := make(chan prepareResult, 1)

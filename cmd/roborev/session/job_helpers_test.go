@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -109,9 +109,9 @@ func TestAuthJobPollingStopsOnTerminalDenial(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			review, err := session.WaitForJobCompletion(ctx, server.URL, 23, io.Discard)
-			wantErr := daemon.ErrDaemonAccessDenied
+			wantErr := daemonapi.ErrDaemonAccessDenied
 			if tc.brokenConfig {
-				wantErr = daemon.ErrClientConfig
+				wantErr = daemonapi.ErrClientConfig
 			}
 			require.ErrorIs(t, err, wantErr)
 			assert.Nil(t, review)
@@ -127,12 +127,12 @@ func TestWaitForJobCompletionRecoversWhenRuntimeAppears(t *testing.T) {
 	var jobCalls, reviewCalls int
 
 	var discoveries int
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		discoveries++
 		if discoveries == 1 {
 			return nil, os.ErrNotExist
 		}
-		return &daemon.RuntimeInfo{Network: "tcp", Address: "127.0.0.1:7373"}, nil
+		return &daemonapi.RuntimeInfo{Network: "tcp", Address: "127.0.0.1:7373"}, nil
 	}
 
 	synctest.Test(t, func(t *testing.T) {
@@ -181,7 +181,7 @@ func TestWaitForJobCompletionPropagatesDiscoveryError(t *testing.T) {
 	clitest.IsolateDaemonSelection(t)
 	wantErr := errors.New("runtime directory read failed")
 	var discoveries int
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		discoveries++
 		return nil, wantErr
 	}
@@ -198,9 +198,9 @@ func TestWaitForJobCompletionPropagatesDiscoveryError(t *testing.T) {
 func TestWaitForJobCompletionStopsWhenDaemonMoves(t *testing.T) {
 	clitest.IsolateDaemonSelection(t)
 	var discoveries int
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		discoveries++
-		return &daemon.RuntimeInfo{Network: "tcp", Address: "127.0.0.1:7474"}, nil
+		return &daemonapi.RuntimeInfo{Network: "tcp", Address: "127.0.0.1:7474"}, nil
 	}
 
 	synctest.Test(t, func(t *testing.T) {

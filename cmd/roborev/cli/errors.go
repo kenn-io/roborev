@@ -15,7 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 const HelpOnlyAnnotation = "roborev.help-only"
@@ -203,7 +203,7 @@ func RenderError(cmd *cobra.Command, args []string, err error) int {
 		return code
 	}
 	quiet := BoolFlag(cmd, args, "quiet")
-	if quiet || (hint == helpHint(cmd) && errors.Is(err, daemon.ErrDaemonAccessDenied)) {
+	if quiet || (hint == helpHint(cmd) && errors.Is(err, daemonapi.ErrDaemonAccessDenied)) {
 		hint = ""
 	}
 	if BoolFlag(cmd, args, "json") {

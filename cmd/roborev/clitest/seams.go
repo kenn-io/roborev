@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testenv"
 )
 
@@ -40,7 +40,7 @@ func OwnedDaemonService(t *testing.T) *lifecycle.DaemonService {
 
 func AssertRecoveryLock(t *testing.T, wantAcquired bool) {
 	t.Helper()
-	release, acquired, err := daemon.RuntimeStore().TryAcquireStartLock(t.Context())
+	release, acquired, err := daemonapi.RuntimeStore().TryAcquireStartLock(t.Context())
 	require.NoError(t, err)
 	if release != nil {
 		release()
@@ -84,8 +84,8 @@ func ManagedNoRuntime(t *testing.T, label string) (starts *int, units *[]string)
 	t.Cleanup(func() { lifecycle.ManagedDaemonWait, lifecycle.StartDaemonService = oldWait, oldService })
 	lifecycle.ManagedDaemonWait = 300 * time.Millisecond
 	starts, units = new(int), new([]string)
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	lifecycle.CleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	lifecycle.CleanupZombieDaemons = func(daemonapi.DaemonEndpoint) int { return 0 }
 	lifecycle.StartDaemonForEnsure = func() error { *starts++; return nil }
 	lifecycle.StartDaemonService = func(_ context.Context, unit string) error { *units = append(*units, unit); return nil }
 	return starts, units
@@ -96,7 +96,7 @@ func ManagedNoRuntime(t *testing.T, label string) (starts *int, units *[]string)
 func CountDiscoveryPolls(t *testing.T) *int {
 	t.Helper()
 	polls := new(int)
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { *polls++; return nil, os.ErrNotExist }
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { *polls++; return nil, os.ErrNotExist }
 	return polls
 }
 
@@ -164,15 +164,15 @@ func StubStartupSeams(t *testing.T) *startupSeamCounts {
 	origGetAny, origProbe, origCleanup := lifecycle.GetAnyRunningDaemon, lifecycle.ProbeDaemonForEnsure, lifecycle.CleanupZombieDaemons
 	origStart, origService := lifecycle.StartDaemonForEnsure, lifecycle.FindDaemonService
 	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { counts.service.Add(1); return nil, nil }
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		counts.getAny.Add(1)
 		return nil, os.ErrNotExist
 	}
-	lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+	lifecycle.ProbeDaemonForEnsure = func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error) {
 		counts.probe.Add(1)
 		return nil, errors.New("connection refused")
 	}
-	lifecycle.CleanupZombieDaemons = func(daemon.DaemonEndpoint) int {
+	lifecycle.CleanupZombieDaemons = func(daemonapi.DaemonEndpoint) int {
 		counts.cleanup.Add(1)
 		return 0
 	}
@@ -194,18 +194,18 @@ func SetupFastPolling(t *testing.T) {
 
 	origPollStart := lifecycle.PollStartInterval
 	origPollMax := lifecycle.PollMaxInterval
-	origDaemonPoll := daemon.DefaultPollInterval
+	origDaemonPoll := daemonapi.DefaultPollInterval
 	origProbeRetry := lifecycle.EnsureProbeRetryDelay
 
 	lifecycle.PollStartInterval = 1 * time.Millisecond
 	lifecycle.PollMaxInterval = 1 * time.Millisecond
-	daemon.DefaultPollInterval = 1 * time.Millisecond
+	daemonapi.DefaultPollInterval = 1 * time.Millisecond
 	lifecycle.EnsureProbeRetryDelay = 1 * time.Millisecond
 
 	t.Cleanup(func() {
 		lifecycle.PollStartInterval = origPollStart
 		lifecycle.PollMaxInterval = origPollMax
-		daemon.DefaultPollInterval = origDaemonPoll
+		daemonapi.DefaultPollInterval = origDaemonPoll
 		lifecycle.EnsureProbeRetryDelay = origProbeRetry
 	})
 }

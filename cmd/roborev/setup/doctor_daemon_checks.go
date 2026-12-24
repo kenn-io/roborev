@@ -6,7 +6,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -17,14 +17,14 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 			Summary: "no responsive daemon found",
 			Details: []string{env.pingErr.Error(), "checks that need the daemon were skipped"},
 		}
-		if errors.Is(env.pingErr, daemon.ErrClientConfig) {
+		if errors.Is(env.pingErr, daemonapi.ErrClientConfig) {
 			c.Summary = "cannot reach the daemon: invalid client configuration"
 			c.Fix = lifecycle.ClientConfigHint()
-		} else if daemon.IsDaemonAccessError(env.pingErr) {
+		} else if daemonapi.IsDaemonAccessError(env.pingErr) {
 			c.Summary = "cannot reach the daemon: access denied"
-			if errors.Is(env.pingErr, daemon.ErrDaemonAccessDenied) {
+			if errors.Is(env.pingErr, daemonapi.ErrDaemonAccessDenied) {
 				c.Summary = "the daemon refused the key because it is missing or wrong"
-				c.Fix = daemon.LocalAuthKeyHint
+				c.Fix = daemonapi.LocalAuthKeyHint
 			} else {
 				c.Fix = "check [daemon_tls] in the global config; if roborev runs in a sandbox, allow loopback or Unix socket access and retry"
 			}

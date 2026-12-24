@@ -1,6 +1,6 @@
 //go:build windows
 
-package daemon
+package daemonapi
 
 import (
 	"os"
@@ -18,7 +18,7 @@ func TestClassifyCommandLine(t *testing.T) {
 		cases []struct {
 			name    string
 			cmdLine string
-			want    processIdentity
+			want    ProcessIdentity
 		}
 	}{
 		{
@@ -26,10 +26,10 @@ func TestClassifyCommandLine(t *testing.T) {
 			cases: []struct {
 				name    string
 				cmdLine string
-				want    processIdentity
+				want    ProcessIdentity
 			}{
-				{name: "empty string returns unknown", cmdLine: "", want: processUnknown},
-				{name: "whitespace only returns unknown", cmdLine: "   \t\n  ", want: processUnknown},
+				{name: "empty string returns unknown", cmdLine: "", want: ProcessUnknown},
+				{name: "whitespace only returns unknown", cmdLine: "   \t\n  ", want: ProcessUnknown},
 				{
 					name:    "roborev daemon run returns isRoborev",
 					cmdLine: testRoborevExe + ` daemon run`,
@@ -82,7 +82,7 @@ func TestClassifyCommandLine(t *testing.T) {
 			cases: []struct {
 				name    string
 				cmdLine string
-				want    processIdentity
+				want    ProcessIdentity
 			}{
 				{
 					name:    "dry-run flag with daemon status",

@@ -16,7 +16,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -123,9 +123,9 @@ func TestWaitForJobRecoversReviewFetch(t *testing.T) {
 }
 
 func TestWaitForJobReviewFetchOutage(t *testing.T) {
-	old := daemon.WaitOutageLimit
-	daemon.WaitOutageLimit = time.Nanosecond
-	t.Cleanup(func() { daemon.WaitOutageLimit = old })
+	old := daemonapi.WaitOutageLimit
+	daemonapi.WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { daemonapi.WaitOutageLimit = old })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/jobs" {
 			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
@@ -187,9 +187,9 @@ func TestWaitUsesSelectedServer(t *testing.T) {
 
 func TestWaitSelectedServerOutage(t *testing.T) {
 	clitest.ResetCLIUse(t)
-	old := daemon.WaitOutageLimit
-	daemon.WaitOutageLimit = time.Nanosecond
-	t.Cleanup(func() { daemon.WaitOutageLimit = old })
+	old := daemonapi.WaitOutageLimit
+	daemonapi.WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { daemonapi.WaitOutageLimit = old })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/ping" {
 			clitest.WriteJSON(w, map[string]any{"ok": true, "service": "roborev", "version": "test"})

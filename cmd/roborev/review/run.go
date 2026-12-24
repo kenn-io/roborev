@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -194,7 +194,7 @@ func readRunPrompt(args []string) (string, error) {
 // --json mode, the daemon's reason otherwise. The exit code stays zero,
 // mirroring how `roborev insights` reports skipped enqueues.
 func reportRunSkipped(
-	cmd *cobra.Command, opts runOptions, skipped daemon.EnqueueSkippedResponse,
+	cmd *cobra.Command, opts runOptions, skipped daemonapi.EnqueueSkippedResponse,
 ) error {
 	if opts.jsonOutput {
 		return json.MarshalWrite(cmd.OutOrStdout(), skipped)
@@ -243,7 +243,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	if opts.label != "" {
 		gitRef = strings.ToValidUTF8(opts.label, "\uFFFD")
 	}
-	reqBody, err := session.EncodeEnqueueRequest(daemon.EnqueueRequest{
+	reqBody, err := session.EncodeEnqueueRequest(daemonapi.EnqueueRequest{
 		RepoPath:     repoRoot,
 		GitRef:       gitRef,
 		Agent:        opts.agentName,
@@ -269,7 +269,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	}
 
 	if resp.StatusCode == http.StatusOK {
-		var skipped daemon.EnqueueSkippedResponse
+		var skipped daemonapi.EnqueueSkippedResponse
 		if err := json.Unmarshal(body, &skipped); err == nil && skipped.Skipped {
 			return reportRunSkipped(cmd, opts, skipped)
 		}

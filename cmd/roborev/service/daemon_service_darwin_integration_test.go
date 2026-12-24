@@ -19,7 +19,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
@@ -67,7 +67,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 			require.NoError(t, os.WriteFile(plistPath, []byte(plist), 0o600))
 			t.Cleanup(func() {
 				ctx := context.WithoutCancel(t.Context())
-				runtimes, err := daemon.ListAllRuntimes()
+				runtimes, err := daemonapi.ListAllRuntimes()
 				check.NoError(err)
 				_, err = lifecycle.RunLaunchctl(ctx, "bootout", unit)
 				check.NoError(err)
@@ -76,7 +76,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 				// Allow launchd's default 20-second ExitTimeOut plus time to reap them.
 				check.Eventually(func() bool {
 					for _, info := range runtimes {
-						if daemon.ProcessExists(info.PID) {
+						if daemonapi.ProcessExists(info.PID) {
 							return false
 						}
 					}
@@ -85,10 +85,10 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 			})
 			_, err := lifecycle.RunLaunchctl(t.Context(), "bootstrap", domain, plistPath)
 			require.NoError(t, err)
-			var original *daemon.RuntimeInfo
+			var original *daemonapi.RuntimeInfo
 			// launchd starts a separate process that publishes its runtime record.
 			require.Eventually(t, func() bool {
-				original, err = daemon.GetAnyRunningDaemonContext(t.Context())
+				original, err = daemonapi.GetAnyRunningDaemonContext(t.Context())
 				return err == nil
 			}, 15*time.Second, 50*time.Millisecond)
 			raw, err := lifecycle.RunLaunchctl(t.Context(), "print", unit)
@@ -118,7 +118,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 			cli.LifecycleOut = &output
 			require.NoError(t, lifecycle.RecoverDaemon(original, nil, false))
 			check.Zero(detached)
-			replacement, err := daemon.GetAnyRunningDaemonContext(t.Context())
+			replacement, err := daemonapi.GetAnyRunningDaemonContext(t.Context())
 			require.NoError(t, err)
 			if wrapper {
 				check.Equal(original.PID, replacement.PID)
@@ -130,14 +130,14 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 				require.NoError(t, err)
 				check.Equal(replacement.PID, pid)
 				assertDaemonUpdateVersion(t, replacement.Endpoint(), "v-new")
-				runtimes, err := daemon.ListJudgedRuntimes()
+				runtimes, err := daemonapi.ListJudgedRuntimes()
 				require.NoError(t, err)
 				check.Len(runtimes, 1)
 			}
 			previousPID := replacement.PID
 			withDaemonCommandDependencies(t,
 				func() error { detached++; return nil }, daemonStop,
-				func() (*daemon.RuntimeInfo, error) { return daemon.GetAnyRunningDaemonContext(t.Context()) },
+				func() (*daemonapi.RuntimeInfo, error) { return daemonapi.GetAnyRunningDaemonContext(t.Context()) },
 			)
 			cmd := DaemonCmd()
 			cmd.SetArgs([]string{"restart"})
@@ -147,7 +147,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			replacement, err = daemon.GetAnyRunningDaemonContext(t.Context())
+			replacement, err = daemonapi.GetAnyRunningDaemonContext(t.Context())
 			require.NoError(t, err)
 			if wrapper {
 				check.Equal(previousPID, replacement.PID)
@@ -156,7 +156,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 				pid, err := lifecycle.UserServiceMainPID(t.Context(), unit)
 				require.NoError(t, err)
 				check.Equal(replacement.PID, pid)
-				runtimes, err := daemon.ListJudgedRuntimes()
+				runtimes, err := daemonapi.ListJudgedRuntimes()
 				require.NoError(t, err)
 				check.Len(runtimes, 1)
 			}

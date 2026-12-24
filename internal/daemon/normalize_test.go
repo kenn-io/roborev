@@ -5,6 +5,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 type normalizeTestCase struct {
@@ -16,7 +18,7 @@ type normalizeTestCase struct {
 	notWantType string
 }
 
-func runNormalizeTests(t *testing.T, fn func(string) *OutputLine, cases []normalizeTestCase) {
+func runNormalizeTests(t *testing.T, fn func(string) *daemonapi.OutputLine, cases []normalizeTestCase) {
 	t.Helper()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

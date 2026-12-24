@@ -12,13 +12,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
 // waitForTerminalEvent returns the completion or failure event the pool
 // broadcasts for jobID after writing the job's final state.
-func waitForTerminalEvent(t *testing.T, events <-chan Event, jobID int64) Event {
+func waitForTerminalEvent(t *testing.T, events <-chan daemonapi.Event, jobID int64) daemonapi.Event {
 	t.Helper()
 	for {
 		event := testutil.ReceiveWithTimeout(t, events, 10*time.Second)

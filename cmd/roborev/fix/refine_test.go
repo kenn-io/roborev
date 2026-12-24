@@ -23,13 +23,13 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-var _ daemon.Client = (*mockDaemonClient)(nil)
+var _ daemonapi.Client = (*mockDaemonClient)(nil)
 
 type mockDaemonClient struct {
 	reviews   map[string]*storage.Review
@@ -139,8 +139,8 @@ func (m *mockDaemonClient) GetCommentsForJob(ctx context.Context, jobID int64) (
 	return m.responses[jobID], nil
 }
 
-func (m *mockDaemonClient) Remap(_ context.Context, req daemon.RemapRequest) (*daemon.RemapResult, error) {
-	return &daemon.RemapResult{}, nil
+func (m *mockDaemonClient) Remap(_ context.Context, req daemonapi.RemapRequest) (*daemonapi.RemapResult, error) {
+	return &daemonapi.RemapResult{}, nil
 }
 
 func (m *mockDaemonClient) WithReview(sha string, jobID int64, output string, closed bool) *mockDaemonClient {

@@ -32,6 +32,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/review"
@@ -195,7 +196,7 @@ func (c *workerTestContext) reconfigurePool(cfg *config.Config) {
 	c.Pool.retryBackoff = 0
 }
 
-func requireOutputChannelClosed(t *testing.T, ch <-chan OutputLine) {
+func requireOutputChannelClosed(t *testing.T, ch <-chan daemonapi.OutputLine) {
 	t.Helper()
 	closed := false
 	for draining := true; draining; {
@@ -3866,7 +3867,7 @@ func TestFailOrRetryInner_RetryExhaustedPassesBackupModel(t *testing.T) {
 	assert.Equal(t, "backup-model", updated.Model, "model=%q, want backup-model", updated.Model)
 }
 
-func assertCompletionEvents(t *testing.T, events <-chan Event, jobID int64, prefix string, closed bool) {
+func assertCompletionEvents(t *testing.T, events <-chan daemonapi.Event, jobID int64, prefix string, closed bool) {
 	t.Helper()
 	var got []string
 	for len(events) > 0 {
@@ -4228,14 +4229,14 @@ func TestWorkerPoolWakesIdleWorkersOnNewJob(t *testing.T) {
 				queuedAt := time.Now()
 				var job storage.ReviewJob
 				if test.viaHTTP {
-					job = enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: "prompt", Agent: agentName, CustomPrompt: "Review this codebase"})
+					job = enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: "prompt", Agent: agentName, CustomPrompt: "Review this codebase"})
 				} else {
 					queued, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: storedRepo.ID, GitRef: "prompt", Agent: agentName, Prompt: "Review this codebase", JobType: storage.JobTypeTask})
 					require.NoError(t, err)
 					job = *queued
 				}
 				deadline := time.After(3 * time.Second)
-				var event Event
+				var event daemonapi.Event
 			waitStarted:
 				for {
 					select {
@@ -4278,7 +4279,7 @@ func TestServerWakesWorkerPoolWhenWorkBecomesClaimable(t *testing.T) {
 	}{
 		{"rerun", func(t *testing.T, f *fixture) {
 			parent := makeParent(t, f, agentName)
-			f.postTrigger("/api/job/rerun", RerunJobRequest{JobID: parent.ID}, http.StatusOK)
+			f.postTrigger("/api/job/rerun", daemonapi.RerunJobRequest{JobID: parent.ID}, http.StatusOK)
 		}},
 		{"fix", func(t *testing.T, f *fixture) {
 			parent := makeParent(t, f, agentName)
@@ -4287,13 +4288,13 @@ func TestServerWakesWorkerPoolWhenWorkBecomesClaimable(t *testing.T) {
 		{"goal review", func(t *testing.T, f *fixture) {
 			registerGoalReviewPi(t, f.server.configWatcher.Config())
 			goalArtifacts(t, f.TmpDir)
-			f.postTrigger("/api/enqueue", EnqueueRequest{RepoPath: f.TmpDir, Agent: "pi", JobType: storage.JobTypeGoalReview, ReviewType: "goal"}, http.StatusCreated)
+			f.postTrigger("/api/enqueue", daemonapi.EnqueueRequest{RepoPath: f.TmpDir, Agent: "pi", JobType: storage.JobTypeGoalReview, ReviewType: "goal"}, http.StatusCreated)
 		}},
 		{"rebuttal", func(t *testing.T, f *fixture) {
 			parent := makeParent(t, f, "test")
 			_, err := f.DB.ExecContext(t.Context(), "UPDATE review_jobs SET session_id = 'original-session' WHERE id = ?", parent.ID)
 			require.NoError(t, err)
-			f.postTrigger("/api/rebuttal", RebuttalRequest{JobID: parent.ID, Finding: "The guard is missing.", Comment: "Check the caller.", Commenter: "operator"}, http.StatusCreated)
+			f.postTrigger("/api/rebuttal", daemonapi.RebuttalRequest{JobID: parent.ID, Finding: "The guard is missing.", Comment: "Check the caller.", Commenter: "operator"}, http.StatusCreated)
 		}},
 		{"panel sweep release", func(t *testing.T, f *fixture) {
 			member, claimed := f.panel()

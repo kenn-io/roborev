@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -37,9 +37,9 @@ func TestGoalGateModes(t *testing.T) {
 			server.workerPool.Start()
 			// A mechanical finding survives the injected semantic result.
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), "docs/superpowers/plans/feature.md"), []byte("**Spec:** docs/superpowers/specs/feature-design.md\n### Task 1: Change\n"), 0o600))
-			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}))
 			require.Equal(t, 200, w.Code, w.Body.String())
-			var response GoalGateResponse
+			var response daemonapi.GoalGateResponse
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 			assert.Equal(t, 1, response.Version)
 			assert.Equal(t, mode, response.Mode)
@@ -75,7 +75,7 @@ func TestGoalGateDoesNotEnqueueRemovedRepository(t *testing.T) {
 	_, err = server.humaRemoveWebRepository(ctx, remove)
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}))
 	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
@@ -105,9 +105,9 @@ func TestGoalGatePreservesConfiguredModeForInvalidRepoConfig(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("review_agent = [\n"), 0o600))
 
 			w := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
+			server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}))
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-			var response GoalGateResponse
+			var response daemonapi.GoalGateResponse
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 			assert.Equal(t, mode, response.Mode)
 			assert.Equal(t, "error", response.Status)
@@ -131,9 +131,9 @@ func TestGoalGateFailsClosedForCheckoutGateOverride(t *testing.T) {
 	server.workerPool.Start()
 
 	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var response GoalGateResponse
+	var response daemonapi.GoalGateResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 	assert.Zero(t, runCount)
 	assert.Equal(t, "block", response.Mode)
@@ -166,9 +166,9 @@ func TestGoalGateAcceptsPromptAboveInlineBudget(t *testing.T) {
 	server.workerPool.Start()
 
 	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var response GoalGateResponse
+	var response daemonapi.GoalGateResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 	assert.Equal(t, "pass", response.Status)
 }
@@ -190,9 +190,9 @@ func TestGoalGateHonorsConfiguredJobTimeout(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	started := time.Now()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var response GoalGateResponse
+	var response daemonapi.GoalGateResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 	require.Equal(t, "pass", response.Status)
 	require.True(t, hasDeadline)
@@ -205,7 +205,7 @@ func TestGoalGateRejectsBlankSelectionWhenOff(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost,
-		"/api/goal-review", GoalGateRequest{RepoPath: repo.Path(), SpecFile: new(" ")}))
+		"/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path(), SpecFile: new(" ")}))
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 }
 
@@ -227,7 +227,7 @@ func TestGoalGateCancelsAdmittedRequests(t *testing.T) {
 			server.workerPool.Start()
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}).WithContext(ctx)
+			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}).WithContext(ctx)
 			w := httptest.NewRecorder()
 			done := make(chan struct{})
 			go func() {
@@ -248,7 +248,7 @@ func TestGoalGateCancelsAdmittedRequests(t *testing.T) {
 					return false
 				}
 			}, 5*time.Second, time.Millisecond)
-			var response GoalGateResponse
+			var response daemonapi.GoalGateResponse
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 			assert.Equal(t, "error", response.Status)
 			assert.True(t, response.Blocked)
@@ -261,9 +261,9 @@ func TestGoalGateErrorsAndAdmission(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("review_agent = \"test\"\n"), 0o600))
 	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}))
 	require.Equal(t, 200, w.Code, w.Body.String())
-	var response GoalGateResponse
+	var response daemonapi.GoalGateResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 	assert.Equal(t, "error", response.Status)
 	assert.True(t, response.Blocked)
@@ -274,7 +274,7 @@ func TestGoalGateErrorsAndAdmission(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		server.httpServer.Handler.ServeHTTP(w, req)
 		assert.Equal(t, 400, w.Code, w.Body.String())
-		var response GoalGateResponse
+		var response daemonapi.GoalGateResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 		assert.Equal(t, 1, response.Version)
 		assert.Equal(t, "error", response.Status)
@@ -296,43 +296,6 @@ func TestGoalGateStopsAdmission(t *testing.T) {
 	require.Error(t, err)
 }
 
-type goalGateRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f goalGateRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return f(request)
-}
-
-func TestGoalGateClientContext(t *testing.T) {
-	var receivedDeadline time.Time
-	transport := goalGateRoundTripFunc(func(request *http.Request) (*http.Response, error) {
-		assert.Equal(t, "/api/goal-review", request.URL.Path)
-		if deadline, ok := request.Context().Deadline(); ok {
-			receivedDeadline = deadline
-		}
-		if err := request.Context().Err(); err != nil {
-			return nil, err
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(`{"version":1,"mode":"block","status":"pass","findings":[]}`)),
-			Request:    request,
-		}, nil
-	})
-	client := &HTTPClient{baseURL: "http://goal-gate.test", httpClient: &http.Client{Timeout: time.Minute, Transport: transport}}
-	deadline := time.Now().Add(15 * time.Minute)
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
-	defer cancel()
-	response, err := client.GoalReview(ctx, GoalGateRequest{RepoPath: "checkout"})
-	require.NoError(t, err)
-	assert.Equal(t, "pass", response.Status)
-	assert.Equal(t, deadline, receivedDeadline)
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err = client.GoalReview(canceled, GoalGateRequest{RepoPath: "checkout"})
-	require.ErrorIs(t, err, context.Canceled)
-}
-
 func TestGoalGateCandidateIsInMemory(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	registerGoalReviewPi(t, server.configWatcher.Config())
@@ -344,13 +307,13 @@ func TestGoalGateCandidateIsInMemory(t *testing.T) {
 		return nil, nil
 	})
 	server.workerPool.Start()
-	evaluate := func(candidate *goalreview.Candidate) GoalGateResponse {
+	evaluate := func(candidate *goalreview.Candidate) daemonapi.GoalGateResponse {
 		t.Helper()
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost,
-			"/api/goal-review", GoalGateRequest{RepoPath: repo.Path(), Candidate: candidate}))
+			"/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path(), Candidate: candidate}))
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var response GoalGateResponse
+		var response daemonapi.GoalGateResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 		require.Equal(t, "pass", response.Status)
 		return response
@@ -380,9 +343,9 @@ func TestGoalGateRejectsAdmissionDuringShutdown(t *testing.T) {
 	server.goalGate.stop()
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost,
-		"/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
+		"/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}))
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
-	var response GoalGateResponse
+	var response daemonapi.GoalGateResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 	assert.Equal(t, "error", response.Status)
 	assert.True(t, response.Blocked)
@@ -404,14 +367,14 @@ func TestGoalGateWaitsForWorkerAndCancelsQueuedJob(t *testing.T) {
 	defer server.broadcaster.Unsubscribe(subscriber)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}).WithContext(ctx)
+	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}).WithContext(ctx)
 	w := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		server.httpServer.Handler.ServeHTTP(w, req)
 	}()
-	var event Event
+	var event daemonapi.Event
 	// Admission runs Git subprocesses and SQLite work outside virtual time.
 	select {
 	case event = <-events:
@@ -427,7 +390,7 @@ func TestGoalGateWaitsForWorkerAndCancelsQueuedJob(t *testing.T) {
 	canceled, err := db.GetJobByID(event.JobID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusCanceled, canceled.Status)
-	var response GoalGateResponse
+	var response daemonapi.GoalGateResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 	assert.Equal(t, "error", response.Status)
 	assert.True(t, response.Blocked)
@@ -450,14 +413,14 @@ func TestGoalGatePreservesCandidateLargerThanOneMiB(t *testing.T) {
 		return nil, nil
 	})
 	server.workerPool.Start()
-	request := GoalGateRequest{
+	request := daemonapi.GoalGateRequest{
 		RepoPath:  repo.Path(),
 		Candidate: &goalreview.Candidate{Title: "Proposed task", Body: candidateBody},
 	}
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", request))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var response GoalGateResponse
+	var response daemonapi.GoalGateResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 	assert.Equal(t, "pass", response.Status)
 	assert.Equal(t, candidateBody, capturedBody, "the review must receive the complete candidate body")

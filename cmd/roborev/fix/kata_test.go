@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -38,7 +38,7 @@ func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 			assert.Equal(t, http.MethodGet, r.Method)
 			assert.Equal(t, "42", r.URL.Query().Get("job_id"))
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.MarshalWrite(w, daemon.KataDiscussionResponse{
+			_ = json.MarshalWrite(w, daemonapi.KataDiscussionResponse{
 				State:        "complete",
 				Policy:       "comments",
 				JobID:        42,
@@ -97,7 +97,7 @@ func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 
 	jsonOut, _, err := executeKataCmd(t, "show", "42", "--json")
 	require.NoError(t, err)
-	var decoded daemon.KataDiscussionResponse
+	var decoded daemonapi.KataDiscussionResponse
 	require.NoError(t, json.Unmarshal([]byte(jsonOut), &decoded))
 	assert.Equal(t, "complete", decoded.State)
 	assert.Equal(t, int64(42), decoded.JobID)
@@ -108,11 +108,11 @@ func TestKataCreateAndIncompleteError(t *testing.T) {
 	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/kata/publish": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodPost, r.Method)
-			var req daemon.KataPublishRequest
+			var req daemonapi.KataPublishRequest
 			assert.NoError(t, json.UnmarshalRead(r.Body, &req))
 			assert.Equal(t, int64(42), req.JobID)
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.MarshalWrite(w, daemon.KataDiscussionResponse{
+			_ = json.MarshalWrite(w, daemonapi.KataDiscussionResponse{
 				State:        state,
 				JobID:        42,
 				IssueUID:     "I0000000000000000000000001",
@@ -147,7 +147,7 @@ func TestKataCreateAndIncompleteError(t *testing.T) {
 }
 
 func TestKataCommentSendsTypedReplyAndValidatesFlags(t *testing.T) {
-	var got daemon.KataCommentRequest
+	var got daemonapi.KataCommentRequest
 	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/kata/comment": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodPost, r.Method)
@@ -161,7 +161,7 @@ func TestKataCommentSendsTypedReplyAndValidatesFlags(t *testing.T) {
 			if got.Teammate != "" {
 				replyTeammate = got.Teammate
 			}
-			_ = json.MarshalWrite(w, daemon.KataCommentResponse{
+			_ = json.MarshalWrite(w, daemonapi.KataCommentResponse{
 				IssueUID:   "I0000000000000000000000001",
 				IssueRef:   "reviews#n001",
 				CommentUID: "C0000000000000000000000009",
@@ -278,7 +278,7 @@ func TestFetchKataDiscussionPromptForJobRejectsMismatchedReviewUUID(t *testing.T
 	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/kata/discussion": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.MarshalWrite(w, daemon.KataDiscussionResponse{
+			_ = json.MarshalWrite(w, daemonapi.KataDiscussionResponse{
 				State:      "complete",
 				JobID:      42,
 				ReviewUUID: returnedUUID,

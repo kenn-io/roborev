@@ -10,14 +10,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
 // WaitForPromptJob waits for a prompt job to complete and displays the result.
 // Unlike WaitForJob, this doesn't apply verdict-based exit codes since prompt
 // jobs don't have PASS/FAIL verdicts.
-func WaitForPromptJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet bool, pollInterval time.Duration) error {
+func WaitForPromptJob(cmd *cobra.Command, ep daemonapi.DaemonEndpoint, jobID int64, quiet bool, pollInterval time.Duration) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()

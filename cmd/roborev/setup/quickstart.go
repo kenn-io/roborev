@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/skills"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -101,12 +101,12 @@ func checkDaemon(err error) quickstartCheck {
 		return quickstartCheck{ID: "daemon_running", Status: statusOK, Details: "daemon is running"}
 	}
 	c := quickstartCheck{ID: "daemon_running", Status: statusMissing, Details: "daemon is not reachable"}
-	if errors.Is(err, daemon.ErrDaemonAccessDenied) {
+	if errors.Is(err, daemonapi.ErrDaemonAccessDenied) {
 		c.Details = "the daemon refused the key because it is missing or wrong"
 		c.FixCommand = lifecycle.GetDaemonEndpoint().AuthKeyHint()
-	} else if daemon.IsDaemonAccessError(err) {
+	} else if daemonapi.IsDaemonAccessError(err) {
 		c.Details = err.Error()
-		if errors.Is(err, daemon.ErrClientConfig) {
+		if errors.Is(err, daemonapi.ErrClientConfig) {
 			c.Details += "; " + lifecycle.ClientConfigHint()
 		}
 	} else {

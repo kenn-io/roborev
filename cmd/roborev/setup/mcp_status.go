@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // mcpListenerStatus is the CLI discovery contract for running HTTP MCP
@@ -24,9 +24,9 @@ type mcpListenerStatus struct {
 }
 
 var (
-	mcpStatusListRuntimes = daemon.ListJudgedRuntimes
-	mcpStatusProbe        = daemon.ProbeDaemonPing
-	mcpStatusRuntimeStale = (*daemon.RuntimeInfo).Stale
+	mcpStatusListRuntimes = daemonapi.ListJudgedRuntimes
+	mcpStatusProbe        = daemonapi.ProbeDaemonPing
+	mcpStatusRuntimeStale = (*daemonapi.RuntimeInfo).Stale
 )
 
 func mcpStatusCmd() *cobra.Command {
@@ -58,14 +58,14 @@ has [mcp] enabled.`,
 // endpoint when set) and keeps the ones advertising an MCP URL.
 func discoverMCPListeners(timeout time.Duration) ([]mcpListenerStatus, error) {
 	type target struct {
-		endpoints   []daemon.DaemonEndpoint // Probe order.
-		backend     daemon.DaemonEndpoint
+		endpoints   []daemonapi.DaemonEndpoint // Probe order.
+		backend     daemonapi.DaemonEndpoint
 		expectedPID int
 	}
 	var targets []target
 	if lifecycle.ServerAddr != "" {
 		ep := lifecycle.GetDaemonEndpoint()
-		targets = append(targets, target{endpoints: []daemon.DaemonEndpoint{ep}, backend: ep})
+		targets = append(targets, target{endpoints: []daemonapi.DaemonEndpoint{ep}, backend: ep})
 	} else {
 		runtimes, err := mcpStatusListRuntimes()
 		if err != nil {

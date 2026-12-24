@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestSSEReadLoopReturnsAccessDeniedOnUnauthorized(t *testing.T) {
@@ -24,7 +24,7 @@ func TestSSEReadLoopReturnsAccessDeniedOnUnauthorized(t *testing.T) {
 	defer ts.Close()
 
 	connected, err := sseReadLoop(t.Context(), testEndpointFromURL(ts.URL), make(chan struct{}, 1))
-	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
+	require.ErrorIs(t, err, daemonapi.ErrDaemonAccessDenied)
 	assert.False(t, connected)
 }
 
@@ -34,8 +34,8 @@ func TestSSEPermanentErrorsDoNotRetry(t *testing.T) {
 		name string
 		err  error
 	}{
-		{name: "access denied", err: daemon.ErrDaemonAccessDenied},
-		{name: "client config", err: daemon.ErrClientConfig},
+		{name: "access denied", err: daemonapi.ErrDaemonAccessDenied},
+		{name: "client config", err: daemonapi.ErrClientConfig},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -91,7 +91,7 @@ func TestSSESubscription_ReconnectsOnError(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-ndjson")
-		json.NewEncoder(w).Encode(daemon.Event{Type: "review.closed", JobID: 1})
+		json.NewEncoder(w).Encode(daemonapi.Event{Type: "review.closed", JobID: 1})
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}))

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -91,8 +92,8 @@ func TestCancelSynthesisCascades(t *testing.T) {
 
 	runUUID, members, synth := enqueueServerPanelRun(t, db, 2)
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: synth.ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: synth.ID},
 	})
 	require.NoError(t, err)
 
@@ -115,8 +116,8 @@ func TestCancelSynthesisCascadesAfterRequestEnds(t *testing.T) {
 	// context before the handler loads the job.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := server.humaCancelJob(ctx, &CancelJobInput{
-		Body: CancelJobRequest{JobID: synth.ID},
+	_, err := server.humaCancelJob(ctx, &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: synth.ID},
 	})
 	require.NoError(t, err)
 
@@ -132,8 +133,8 @@ func TestCancelSynthesisBroadcastsEveryCanceledJob(t *testing.T) {
 	_, members, synth := enqueueServerPanelRun(t, db, 2)
 	_, eventCh := server.broadcaster.Subscribe("")
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: synth.ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: synth.ID},
 	})
 	require.NoError(t, err)
 
@@ -164,8 +165,8 @@ func TestCancelCISynthesisRetiresPanelMapping(t *testing.T) {
 
 	panel, members, synth := enqueueServerCIPanelRun(t, db, 1)
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: synth.ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: synth.ID},
 	})
 	require.NoError(t, err)
 
@@ -194,8 +195,8 @@ func TestCancelQueuedMemberReleasesSynthesis(t *testing.T) {
 
 	runUUID, members, _ := enqueueServerPanelRun(t, db, 1)
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: members[0].ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: members[0].ID},
 	})
 	require.NoError(t, err)
 
@@ -215,8 +216,8 @@ func TestCancelMemberDoesNotCascade(t *testing.T) {
 
 	runUUID, members, _ := enqueueServerPanelRun(t, db, 2)
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: members[0].ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: members[0].ID},
 	})
 	require.NoError(t, err)
 
@@ -239,12 +240,12 @@ func TestCancelGoalReviewBroadcastsGoalEvent(t *testing.T) {
 	job := createTestGoalReviewJob(t, db, t.TempDir())
 	_, events := server.broadcaster.Subscribe("")
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: job.ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: job.ID},
 	})
 	require.NoError(t, err)
 
-	var event Event
+	var event daemonapi.Event
 	select {
 	case event = <-events:
 	default:
@@ -266,7 +267,7 @@ func TestListPanelRunReturnsFullRun(t *testing.T) {
 	runUUID, _, _ := enqueueServerPanelRun(t, db, memberCount)
 
 	// Mirror huma's query defaults for a request that omits id/limit/offset.
-	out, err := server.humaListJobs(t.Context(), &ListJobsInput{
+	out, err := server.humaListJobs(t.Context(), &daemonapi.ListJobsInput{
 		ID:       -1,
 		PanelRun: runUUID,
 		Limit:    limitNotProvided,

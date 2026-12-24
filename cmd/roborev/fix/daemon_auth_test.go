@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestAuthExplicitURLHelpers(t *testing.T) {
@@ -69,7 +69,7 @@ func TestAuthConfigDenialDoesNotRecoverDaemon(t *testing.T) {
 	defer server.Close()
 	_, err := fetchReview(t.Context(), server.URL, 23)
 	require.Error(t, err)
-	require.ErrorIs(t, err, daemon.ErrClientConfig)
+	require.ErrorIs(t, err, daemonapi.ErrClientConfig)
 	assert.NotContains(t, err.Error(), "access denied")
 	assert.False(t, recovered.Load())
 	assert.NotContains(t, err.Error(), "broken-secret")
@@ -98,8 +98,8 @@ func TestAuthConfigDenialStopsEnqueueProbe(t *testing.T) {
 	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
 	sha := repo.Run("rev-parse", "HEAD")
 	err := enqueueIfNeeded(t.Context(), server.URL, repo.Dir, sha)
-	require.ErrorIs(t, err, daemon.ErrClientConfig)
-	assert.True(t, daemon.IsDaemonAccessError(err))
+	require.ErrorIs(t, err, daemonapi.ErrClientConfig)
+	assert.True(t, daemonapi.IsDaemonAccessError(err))
 	assert.Zero(t, sleepCalls.Load())
 	assert.Zero(t, probeCalls.Load())
 	assert.Zero(t, enqueueCalls.Load())
@@ -123,14 +123,14 @@ func TestAuthCloseAndCancelMapUnauthorized(t *testing.T) {
 			clitest.PatchServerAddr(t, server.URL)
 
 			err := tc.call(server.URL)
-			require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
+			require.ErrorIs(t, err, daemonapi.ErrDaemonAccessDenied)
 		})
 	}
 }
 
 func TestAuthOriginDenialIsNotAConnectionFailure(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	endpoint, err := daemon.ParseEndpoint("127.0.0.1:7373")
+	endpoint, err := daemonapi.ParseEndpoint("127.0.0.1:7373")
 	require.NoError(t, err)
 	getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:7374/api/ping", nil)
 	require.NoError(t, err)
@@ -187,9 +187,9 @@ func TestAuthEnqueueStopsOnAccessErrors(t *testing.T) {
 			defer server.Close()
 			clitest.PatchServerAddr(t, server.URL)
 			err := enqueueIfNeeded(t.Context(), server.URL, t.TempDir(), "abc123")
-			wantErr := daemon.ErrDaemonAccessDenied
+			wantErr := daemonapi.ErrDaemonAccessDenied
 			if tc.badConfig {
-				wantErr = daemon.ErrClientConfig
+				wantErr = daemonapi.ErrClientConfig
 			}
 			require.ErrorIs(t, err, wantErr)
 			a := assert.New(t)
@@ -202,7 +202,7 @@ func TestAuthEnqueueStopsOnAccessErrors(t *testing.T) {
 }
 
 func TestAuthFixRecoveryStopsOnAccessErrors(t *testing.T) {
-	for _, accessErr := range []error{daemon.ErrDaemonAccessDenied, daemon.ErrClientConfig} {
+	for _, accessErr := range []error{daemonapi.ErrDaemonAccessDenied, daemonapi.ErrClientConfig} {
 		t.Run(accessErr.Error(), func(t *testing.T) {
 			calls := 0
 			patchFixDaemonRetryForTest(t, func() error {
@@ -259,7 +259,7 @@ func TestAuthFixStopsOnDeniedRequests(t *testing.T) {
 				} else {
 					err = fixSingleJob(cmd, repo.Dir, 23, fixOptions{agentName: "test", quiet: true}, tracker)
 				}
-				require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
+				require.ErrorIs(t, err, daemonapi.ErrDaemonAccessDenied)
 				assert.Empty(t, tester.Calls())
 			})
 		}

@@ -1,4 +1,4 @@
-package daemon
+package daemonapi
 
 import (
 	"context"
@@ -498,4 +498,23 @@ func TestHTTPClientBindCheckout(t *testing.T) {
 	otherLinked := filepath.Join(t.TempDir(), "other")
 	otherRun("worktree", "add", "--detach", otherLinked, "HEAD")
 	assert.Equal(t, other, client.reviewRoot(t.Context(), otherLinked))
+}
+
+func TestGoalGateClientRetainsRejectionDetails(t *testing.T) {
+	for _, code := range []int{http.StatusBadRequest, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(code)
+				_, _ = w.Write([]byte(`{"version":1,"status":"error","mode":"block","blocked":true,"findings":[],"error":"Synthetic gate rejection"}`))
+			}))
+			defer server.Close()
+			client := &HTTPClient{baseURL: server.URL, httpClient: server.Client()}
+			response, err := client.GoalReview(t.Context(), GoalGateRequest{RepoPath: "/workspace/project"})
+			require.ErrorContains(t, err, "Synthetic gate rejection")
+			require.NotNil(t, response)
+			assert.Equal(t, "error", response.Status)
+			assert.True(t, response.Blocked)
+		})
+	}
 }

@@ -26,7 +26,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/setup"
 	roborevagent "go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/agenthook"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/skills"
 )
 
@@ -239,7 +239,7 @@ func TestRunAgentHookUsesConfiguredRegularDaemonEndpoint(t *testing.T) {
 func TestAgentHookFixDoneUsesConfiguredRegularDaemonEndpoint(t *testing.T) {
 	fixSessionID := uuid.MustParse("00000000-0000-4000-8000-000000000001")
 	var gotPath string
-	var gotRequest daemon.AgentHookFixDoneRequest
+	var gotRequest daemonapi.AgentHookFixDoneRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&gotRequest))

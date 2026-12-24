@@ -11,12 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
-func assertSuspendedManagedDaemon(t *testing.T, original *daemon.RuntimeInfo, unit string, mainPID int) {
+func assertSuspendedManagedDaemon(t *testing.T, original *daemonapi.RuntimeInfo, unit string, mainPID int) {
 	t.Helper()
-	record, err := daemon.ReadRuntimeForPID(original.PID)
+	record, err := daemonapi.ReadRuntimeForPID(original.PID)
 	require.NoError(t, err)
 	process, err := os.FindProcess(original.PID)
 	require.NoError(t, err)
@@ -30,7 +30,7 @@ func assertSuspendedManagedDaemon(t *testing.T, original *daemon.RuntimeInfo, un
 	var managed *lifecycle.ManagedRecoveryError
 	require.ErrorAs(t, lifecycle.EnsureDaemon(), &managed)
 	assert.Zero(t, starts)
-	runtimes, err := daemon.ListJudgedRuntimes()
+	runtimes, err := daemonapi.ListJudgedRuntimes()
 	require.NoError(t, err)
 	require.Len(t, runtimes, 1)
 	assert.Equal(t, record, runtimes[0])
@@ -38,7 +38,7 @@ func assertSuspendedManagedDaemon(t *testing.T, original *daemon.RuntimeInfo, un
 	require.NoError(t, err)
 	assert.Equal(t, mainPID, pid)
 	require.NoError(t, process.Signal(syscall.SIGCONT))
-	resumed, err := daemon.GetAnyRunningDaemonContext(t.Context())
+	resumed, err := daemonapi.GetAnyRunningDaemonContext(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, original.PID, resumed.PID)
 }

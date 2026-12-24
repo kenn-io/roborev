@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -34,10 +35,10 @@ func TestDoctorAgentsReportsDaemonView(t *testing.T) {
 	t.Setenv("PATH", binDir)
 
 	server, _, _ := newTestServer(t)
-	get := func(repo string, agents ...string) (int, DoctorAgentsOutput) {
+	get := func(repo string, agents ...string) (int, daemonapi.DoctorAgentsOutput) {
 		query := url.Values{"repo": {repo}, "agent": agents}
 		w := serveHuma(t, server, http.MethodGet, "/api/doctor/agents?"+query.Encode(), nil)
-		var out DoctorAgentsOutput
+		var out daemonapi.DoctorAgentsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out.Body))
 		return w.Code, out
 	}
@@ -337,10 +338,10 @@ func TestDoctorAgentsSkipsTheKataCLIWhenTheConnectionIsOn(t *testing.T) {
 	repo := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"),
 		[]byte("[[hooks]]\nevent = \"review.failed\"\ntype = \"kata\"\n"), 0o600))
-	get := func() DoctorAgentsOutput {
+	get := func() daemonapi.DoctorAgentsOutput {
 		w := serveHuma(t, server, http.MethodGet, "/api/doctor/agents?"+url.Values{"repo": {repo}}.Encode(), nil)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var out DoctorAgentsOutput
+		var out daemonapi.DoctorAgentsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out.Body))
 		return out
 	}
@@ -357,11 +358,11 @@ func TestDoctorAgentsSkipsTheKataCLIWhenTheConnectionIsOn(t *testing.T) {
 // credential and files the hook issues. The answer names the project a hook
 // would file into for the repository, and never the endpoint or credential.
 func TestDoctorAgentsReportsTheKataConnection(t *testing.T) {
-	get := func(t *testing.T, server *Server, repo string) (DoctorKataConnection, string) {
+	get := func(t *testing.T, server *Server, repo string) (daemonapi.DoctorKataConnection, string) {
 		t.Helper()
 		w := serveHuma(t, server, http.MethodGet, "/api/doctor/agents?"+url.Values{"repo": {repo}}.Encode(), nil)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var out DoctorAgentsOutput
+		var out daemonapi.DoctorAgentsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out.Body))
 		require.NotNil(t, out.Body.KataConnection)
 		return *out.Body.KataConnection, w.Body.String()
@@ -376,7 +377,7 @@ func TestDoctorAgentsReportsTheKataConnection(t *testing.T) {
 		fake.RegisterAlias("code.example/team/feature", 9)
 
 		got, body := get(t, server, repo.Path())
-		assert.Equal(t, DoctorKataConnection{
+		assert.Equal(t, daemonapi.DoctorKataConnection{
 			Enabled: true, State: "ready", Project: "feature", DefaultProject: "reviews",
 			ServerVersion: "v0.19.0", APISchemaVersion: "0.28.0", Message: "The Kata connection is ready.",
 		}, got)
@@ -450,12 +451,12 @@ func TestDoctorRubricSetupDaemonProbe(t *testing.T) {
 	server.configWatcher.cfgMu.Lock()
 	server.configWatcher.cfg = cfg
 	server.configWatcher.cfgMu.Unlock()
-	get := func() DoctorAgentsOutput {
+	get := func() daemonapi.DoctorAgentsOutput {
 		w := httptest.NewRecorder()
 		query := url.Values{"repo": {repo}}
 		server.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/doctor/agents?"+query.Encode(), nil))
 		require.Equal(t, http.StatusOK, w.Code)
-		var out DoctorAgentsOutput
+		var out daemonapi.DoctorAgentsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out.Body))
 		return out
 	}

@@ -1,6 +1,6 @@
 //go:build !windows
 
-package daemon
+package daemonapi
 
 import (
 	"context"
@@ -12,21 +12,21 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 )
 
-// processIdentity represents the result of identifying a process.
-type processIdentity int
+// ProcessIdentity represents the result of identifying a process.
+type ProcessIdentity int
 
 const (
-	processUnknown    processIdentity = iota // Can't determine identity
+	ProcessUnknown    ProcessIdentity = iota // Can't determine identity
 	processIsRoborev                         // Confirmed roborev daemon
 	processNotRoborev                        // Confirmed NOT roborev daemon
 )
 
-// identifyProcess checks if a process is a roborev daemon.
-// Returns processIsRoborev, processNotRoborev, or processUnknown.
+// IdentifyProcess checks if a process is a roborev daemon.
+// Returns processIsRoborev, processNotRoborev, or ProcessUnknown.
 // This prevents killing unrelated processes if a PID was reused.
-var identifyProcess = identifyProcessImpl
+var IdentifyProcess = identifyProcessImpl
 
-func identifyProcessImpl(pid int) processIdentity {
+func identifyProcessImpl(pid int) ProcessIdentity {
 	// Try reading /proc/<pid>/cmdline (Linux)
 	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
 	if err == nil {
@@ -34,7 +34,7 @@ func identifyProcessImpl(pid int) processIdentity {
 		cmdStr := strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))
 		if cmdStr == "" {
 			// Empty cmdline (e.g., kernel thread or permission issue) - unknown
-			return processUnknown
+			return ProcessUnknown
 		}
 		if isRoborevDaemonCommand(cmdStr) {
 			return processIsRoborev
@@ -50,12 +50,12 @@ func identifyProcessImpl(pid int) processIdentity {
 	output, err := cmd.Output()
 	if err != nil {
 		// Can't determine - could be permissions, missing ps, etc.
-		return processUnknown
+		return ProcessUnknown
 	}
 	cmdStr := strings.TrimSpace(string(output))
 	if cmdStr == "" {
 		// Empty output - can't determine identity
-		return processUnknown
+		return ProcessUnknown
 	}
 	if isRoborevDaemonCommand(cmdStr) {
 		return processIsRoborev

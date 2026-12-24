@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
@@ -364,13 +365,13 @@ func (wp *WorkerPool) MaxWorkers() int {
 }
 
 // GetJobOutput returns the current output lines for a job.
-func (wp *WorkerPool) GetJobOutput(jobID int64) []OutputLine {
+func (wp *WorkerPool) GetJobOutput(jobID int64) []daemonapi.OutputLine {
 	return wp.outputBuffers.GetLines(jobID)
 }
 
 // SubscribeJobOutput returns initial lines and a channel for new output.
 // Call cancel when done to unsubscribe.
-func (wp *WorkerPool) SubscribeJobOutput(jobID int64) ([]OutputLine, <-chan OutputLine, func()) {
+func (wp *WorkerPool) SubscribeJobOutput(jobID int64) ([]daemonapi.OutputLine, <-chan daemonapi.OutputLine, func()) {
 	initial, ch, cancel := wp.outputBuffers.Subscribe(jobID)
 	// Close a subscription that raced with attempt teardown. CloseJob removes
 	// the live buffer, so a subscriber arriving just afterward can create a new
@@ -1184,7 +1185,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 
 	// Get timeout from config (per-repo or global, default 30 minutes), then
 	// overlay any frozen panel-member timeout captured at enqueue time.
-	configRoot := GoalReviewConfigRepoPath(job)
+	configRoot := daemonapi.GoalReviewConfigRepoPath(job)
 	var timeoutMinutes int
 	if hasSuppliedReviewSettings(job) {
 		timeoutMinutes = config.ResolveJobTimeoutFromConfig(nil, cfg)
@@ -2346,7 +2347,7 @@ func (wp *WorkerPool) autoClosePassingReview(
 	cfg := wp.cfgGetter.Config()
 	autoClose := cfg.AutoClosePassingReviews
 	if !hasSuppliedReviewSettings(job) {
-		autoClose = config.ResolveAutoClosePassingReviews(GoalReviewConfigRepoPath(job), cfg)
+		autoClose = config.ResolveAutoClosePassingReviews(daemonapi.GoalReviewConfigRepoPath(job), cfg)
 	}
 	if !autoClose {
 		return false
@@ -2358,7 +2359,7 @@ func (wp *WorkerPool) autoClosePassingReview(
 	return true
 }
 
-func (wp *WorkerPool) broadcastReviewCompletion(job *storage.ReviewJob, event Event, closed bool) {
+func (wp *WorkerPool) broadcastReviewCompletion(job *storage.ReviewJob, event daemonapi.Event, closed bool) {
 	wp.broadcaster.Broadcast(event)
 	if closed {
 		closedEvent := eventForJob(jobEventType(job, "closed"), job, job.ID)
@@ -2714,7 +2715,7 @@ func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
 		return ""
 	}
 	cfg := wp.cfgGetter.Config()
-	configRoot := GoalReviewConfigRepoPath(job)
+	configRoot := daemonapi.GoalReviewConfigRepoPath(job)
 	resolution, err := agent.ResolveWorkflowConfig(
 		"", configRoot, cfg, failoverWorkflow(job), "",
 	)
@@ -2757,7 +2758,7 @@ func (wp *WorkerPool) resolveBackupModel(job *storage.ReviewJob) string {
 		return ""
 	}
 	cfg := wp.cfgGetter.Config()
-	configRoot := GoalReviewConfigRepoPath(job)
+	configRoot := daemonapi.GoalReviewConfigRepoPath(job)
 	resolution, err := agent.ResolveWorkflowConfig(
 		"", configRoot, cfg, failoverWorkflow(job), "",
 	)

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -38,7 +38,7 @@ func WaitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 				}
 				return nil, err
 			}
-			if errors.Is(err, lifecycle.ErrJobNotFound) || daemon.IsDaemonAccessError(err) {
+			if errors.Is(err, lifecycle.ErrJobNotFound) || daemonapi.IsDaemonAccessError(err) {
 				return nil, err
 			}
 			continue
@@ -74,7 +74,7 @@ func WaitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 		// Stream partial output while running
 		if output != nil && job.Status == storage.JobStatusRunning {
 			review, err := api.GetReview(ctx, jobID, "review")
-			if daemon.IsDaemonAccessError(err) {
+			if daemonapi.IsDaemonAccessError(err) {
 				return nil, err
 			}
 			if err == nil && len(review.Output) > lastOutputLen {

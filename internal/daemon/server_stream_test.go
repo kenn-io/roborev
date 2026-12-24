@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -80,7 +81,7 @@ func TestHandleStreamEvents(t *testing.T) {
 			cancel, w, done := startStreamHandler(t, server, "/api/stream/events")
 
 			// Broadcast test events
-			event1 := Event{
+			event1 := daemonapi.Event{
 				Type:     "review.completed",
 				TS:       time.Now(),
 				JobID:    1,
@@ -90,7 +91,7 @@ func TestHandleStreamEvents(t *testing.T) {
 				Agent:    "test",
 				Verdict:  "pass",
 			}
-			event2 := Event{
+			event2 := daemonapi.Event{
 				Type:     "review.failed",
 				TS:       time.Now(),
 				JobID:    2,
@@ -113,13 +114,13 @@ func TestHandleStreamEvents(t *testing.T) {
 			// Parse JSONL output (safe to read body after handler done)
 			body := w.bodyString()
 			scanner := bufio.NewScanner(bytes.NewBufferString(body))
-			var events []Event
+			var events []daemonapi.Event
 			for scanner.Scan() {
 				line := scanner.Text()
 				if line == "" {
 					continue
 				}
-				var ev Event
+				var ev daemonapi.Event
 				require.NoError(t, json.Unmarshal([]byte(line), &ev))
 				events = append(events, ev)
 			}
@@ -140,7 +141,7 @@ func TestHandleStreamEvents(t *testing.T) {
 			cancel, w, done := startStreamHandler(t, server, "/api/stream/events")
 
 			// Broadcast all event types
-			server.broadcaster.Broadcast(Event{
+			server.broadcaster.Broadcast(daemonapi.Event{
 				Type:     "review.started",
 				JobID:    1,
 				Repo:     "/test/repo",
@@ -148,7 +149,7 @@ func TestHandleStreamEvents(t *testing.T) {
 				SHA:      "abc",
 				Agent:    "codex",
 			})
-			server.broadcaster.Broadcast(Event{
+			server.broadcaster.Broadcast(daemonapi.Event{
 				Type:     "review.completed",
 				JobID:    1,
 				Repo:     "/test/repo",
@@ -157,7 +158,7 @@ func TestHandleStreamEvents(t *testing.T) {
 				Agent:    "codex",
 				Verdict:  "pass",
 			})
-			server.broadcaster.Broadcast(Event{
+			server.broadcaster.Broadcast(daemonapi.Event{
 				Type:     "review.failed",
 				JobID:    2,
 				Repo:     "/test/repo",
@@ -166,7 +167,7 @@ func TestHandleStreamEvents(t *testing.T) {
 				Agent:    "codex",
 				Error:    "connection refused",
 			})
-			server.broadcaster.Broadcast(Event{
+			server.broadcaster.Broadcast(daemonapi.Event{
 				Type:     "review.canceled",
 				JobID:    3,
 				Repo:     "/test/repo",
@@ -232,21 +233,21 @@ func TestHandleStreamEvents(t *testing.T) {
 			cancel, w, done := startStreamHandler(t, server, "/api/stream/events?repo="+url.QueryEscape("/test/repo1"))
 
 			// Broadcast events for different repos
-			server.broadcaster.Broadcast(Event{
+			server.broadcaster.Broadcast(daemonapi.Event{
 				Type:     "review.completed",
 				JobID:    10,
 				Repo:     "/test/repo1",
 				RepoName: "repo1",
 				SHA:      "aaa",
 			})
-			server.broadcaster.Broadcast(Event{
+			server.broadcaster.Broadcast(daemonapi.Event{
 				Type:     "review.completed",
 				JobID:    11,
 				Repo:     "/test/repo2", // Should be filtered out
 				RepoName: "repo2",
 				SHA:      "bbb",
 			})
-			server.broadcaster.Broadcast(Event{
+			server.broadcaster.Broadcast(daemonapi.Event{
 				Type:     "review.completed",
 				JobID:    12,
 				Repo:     "/test/repo1",
@@ -264,13 +265,13 @@ func TestHandleStreamEvents(t *testing.T) {
 			// Parse JSONL output
 			body := w.bodyString()
 			scanner := bufio.NewScanner(bytes.NewBufferString(body))
-			var events []Event
+			var events []daemonapi.Event
 			for scanner.Scan() {
 				line := scanner.Text()
 				if line == "" {
 					continue
 				}
-				var ev Event
+				var ev daemonapi.Event
 				require.NoError(t, json.Unmarshal([]byte(line), &ev))
 				events = append(events, ev)
 			}
@@ -291,7 +292,7 @@ func TestHandleStreamEvents(t *testing.T) {
 			cancel, w, done := startStreamHandler(t, server, "/api/stream/events?repo="+url.QueryEscape(repoPath))
 
 			// Broadcast event for the repo with spaces
-			server.broadcaster.Broadcast(Event{
+			server.broadcaster.Broadcast(daemonapi.Event{
 				Type:     "review.completed",
 				JobID:    20,
 				Repo:     repoPath,
@@ -299,7 +300,7 @@ func TestHandleStreamEvents(t *testing.T) {
 				SHA:      "xyz",
 			})
 			// Broadcast event for different repo (should be filtered)
-			server.broadcaster.Broadcast(Event{
+			server.broadcaster.Broadcast(daemonapi.Event{
 				Type:     "review.completed",
 				JobID:    21,
 				Repo:     "/test/other",
@@ -315,13 +316,13 @@ func TestHandleStreamEvents(t *testing.T) {
 			// Parse output
 			body := w.bodyString()
 			scanner := bufio.NewScanner(bytes.NewBufferString(body))
-			var events []Event
+			var events []daemonapi.Event
 			for scanner.Scan() {
 				line := scanner.Text()
 				if line == "" {
 					continue
 				}
-				var ev Event
+				var ev daemonapi.Event
 				require.NoError(t, json.Unmarshal([]byte(line), &ev))
 				events = append(events, ev)
 			}

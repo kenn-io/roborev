@@ -12,12 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPrepareStartupRejectsMissingCredentials(t *testing.T) {
 	t.Run("missing TLS files", func(t *testing.T) {
 		dir := t.TempDir()
-		clientPKI := newTestPKI(t)
+		clientPKI := testutil.NewDaemonTLSFiles(t)
 		path := filepath.Join(dir, "config.toml")
 		body := fmt.Sprintf("[daemon_tls]\nca_file = %q\ncert_file = %q\nkey_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n",
 			clientPKI.CAFile, filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"),

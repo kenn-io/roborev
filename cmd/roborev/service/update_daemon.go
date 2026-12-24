@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -29,7 +29,7 @@ var (
 )
 
 type updateDaemonSession struct {
-	Endpoint        daemon.DaemonEndpoint
+	Endpoint        daemonapi.DaemonEndpoint
 	OwnerID         string
 	Token           string
 	Policy          runningReviewPolicy
@@ -43,7 +43,7 @@ type updateDaemonSession struct {
 
 func prepareUpdateDaemon(
 	ctx context.Context,
-	endpoint daemon.DaemonEndpoint,
+	endpoint daemonapi.DaemonEndpoint,
 	ownerID string,
 	policy runningReviewPolicy,
 	out io.Writer,
@@ -88,7 +88,7 @@ func prepareUpdateDaemon(
 
 func prepareLegacyUpdateDaemon(
 	ctx context.Context,
-	endpoint daemon.DaemonEndpoint,
+	endpoint daemonapi.DaemonEndpoint,
 	ownerID string,
 	policy runningReviewPolicy,
 	out io.Writer,
@@ -339,7 +339,7 @@ func restartAndVerifyUpdatedDaemon(
 	ctx context.Context,
 	binDir string,
 	expectedVersion string,
-	previous *daemon.RuntimeInfo,
+	previous *daemonapi.RuntimeInfo,
 	owner *lifecycle.DaemonService,
 ) error {
 	if previous == nil {
@@ -349,7 +349,7 @@ func restartAndVerifyUpdatedDaemon(
 	if err != nil {
 		return err
 	}
-	var info *daemon.RuntimeInfo
+	var info *daemonapi.RuntimeInfo
 	if owner != nil {
 		info, err = lifecycle.StartServiceReplacement(ctx, owner)
 	} else {
@@ -390,7 +390,7 @@ func waitForDaemonExitContext(
 
 func waitForResponsiveUpdatedDaemon(
 	ctx context.Context, timeout time.Duration,
-) (*daemon.RuntimeInfo, error) {
+) (*daemonapi.RuntimeInfo, error) {
 	deadline := time.Now().Add(timeout)
 	for {
 		if info, err := lifecycle.GetAnyRunningDaemon(); err == nil {

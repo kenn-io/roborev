@@ -11,14 +11,14 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/version"
 )
 
 const mcpRequestTimeout = 60 * time.Second
 
-var mcpProbeDaemon = daemon.ProbeDaemonPing
+var mcpProbeDaemon = daemonapi.ProbeDaemonPing
 
 // ensureMCPDaemon starts the discovered daemon when needed. An explicit
 // --server address is only probed: auto-start would launch a daemon at the

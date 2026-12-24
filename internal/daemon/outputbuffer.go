@@ -5,23 +5,18 @@ import (
 	"strings"
 	"sync"
 	"time"
-)
 
-// OutputLine represents a single line of normalized output
-type OutputLine struct {
-	Timestamp time.Time `json:"ts"`
-	Text      string    `json:"text"`
-	Type      string    `json:"line_type"` // "text", "tool", "thinking", "error"
-}
+	"go.kenn.io/roborev/internal/daemonapi"
+)
 
 // JobOutput stores output for a single job
 type JobOutput struct {
 	mu         sync.RWMutex
-	lines      []OutputLine
+	lines      []daemonapi.OutputLine
 	totalBytes int
 	startTime  time.Time
 	closed     bool
-	subs       []chan OutputLine // Subscribers for streaming
+	subs       []chan daemonapi.OutputLine // Subscribers for streaming
 }
 
 // OutputBuffer stores streaming output for running jobs with memory limits.
@@ -52,7 +47,7 @@ func (ob *OutputBuffer) getOrCreate(jobID int64) *JobOutput {
 	}
 
 	jo := &JobOutput{
-		lines:     make([]OutputLine, 0, 100),
+		lines:     make([]daemonapi.OutputLine, 0, 100),
 		startTime: time.Now(),
 	}
 	ob.buffers[jobID] = jo
@@ -60,7 +55,7 @@ func (ob *OutputBuffer) getOrCreate(jobID int64) *JobOutput {
 }
 
 // Append adds a line to the job's output buffer.
-func (ob *OutputBuffer) Append(jobID int64, line OutputLine) {
+func (ob *OutputBuffer) Append(jobID int64, line daemonapi.OutputLine) {
 	jo := ob.getOrCreate(jobID)
 
 	jo.mu.Lock()
@@ -121,7 +116,7 @@ func (ob *OutputBuffer) Append(jobID int64, line OutputLine) {
 }
 
 // GetLines returns all lines for a job.
-func (ob *OutputBuffer) GetLines(jobID int64) []OutputLine {
+func (ob *OutputBuffer) GetLines(jobID int64) []daemonapi.OutputLine {
 	ob.mu.RLock()
 	jo, ok := ob.buffers[jobID]
 	ob.mu.RUnlock()
@@ -133,25 +128,25 @@ func (ob *OutputBuffer) GetLines(jobID int64) []OutputLine {
 	jo.mu.RLock()
 	defer jo.mu.RUnlock()
 
-	result := make([]OutputLine, len(jo.lines))
+	result := make([]daemonapi.OutputLine, len(jo.lines))
 	copy(result, jo.lines)
 	return result
 }
 
 // Subscribe returns existing lines and a channel for new lines.
 // Call the returned cancel function when done.
-func (ob *OutputBuffer) Subscribe(jobID int64) ([]OutputLine, <-chan OutputLine, func()) {
+func (ob *OutputBuffer) Subscribe(jobID int64) ([]daemonapi.OutputLine, <-chan daemonapi.OutputLine, func()) {
 	jo := ob.getOrCreate(jobID)
 
 	jo.mu.Lock()
 	defer jo.mu.Unlock()
 
 	// Copy existing lines
-	initial := make([]OutputLine, len(jo.lines))
+	initial := make([]daemonapi.OutputLine, len(jo.lines))
 	copy(initial, jo.lines)
 
 	// Create subscription channel
-	ch := make(chan OutputLine, 100)
+	ch := make(chan daemonapi.OutputLine, 100)
 	jo.subs = append(jo.subs, ch)
 
 	// Return cancel function
@@ -205,7 +200,7 @@ func (ob *OutputBuffer) IsActive(jobID int64) bool {
 }
 
 // OutputNormalizer converts agent-specific output to normalized OutputLines.
-type OutputNormalizer func(line string) *OutputLine
+type OutputNormalizer func(line string) *daemonapi.OutputLine
 
 // outputWriter implements io.Writer and normalizes output to the buffer.
 type outputWriter struct {

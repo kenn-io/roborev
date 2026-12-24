@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
@@ -26,7 +27,7 @@ func (s *Server) mcpBackend() mcpserver.Backend {
 }
 
 func (b mcpBackend) Status(ctx context.Context) (*storage.DaemonStatus, error) {
-	out, err := b.server.humaGetStatus(ctx, &GetStatusInput{})
+	out, err := b.server.humaGetStatus(ctx, &daemonapi.GetStatusInput{})
 	if err != nil {
 		return nil, mcpError(err)
 	}
@@ -34,7 +35,7 @@ func (b mcpBackend) Status(ctx context.Context) (*storage.DaemonStatus, error) {
 }
 
 func (b mcpBackend) ListRepos(ctx context.Context, q mcpserver.ReposQuery) ([]storage.RepoWithCount, error) {
-	out, err := b.server.humaListRepos(ctx, &ListReposInput{Prefix: q.Prefix, Branch: q.Branch})
+	out, err := b.server.humaListRepos(ctx, &daemonapi.ListReposInput{Prefix: q.Prefix, Branch: q.Branch})
 	if err != nil {
 		return nil, mcpError(err)
 	}
@@ -42,7 +43,7 @@ func (b mcpBackend) ListRepos(ctx context.Context, q mcpserver.ReposQuery) ([]st
 }
 
 func (b mcpBackend) ListBranches(ctx context.Context, repoPath string) ([]storage.BranchWithCount, error) {
-	out, err := b.server.humaListBranches(ctx, &ListBranchesInput{Repo: []string{repoPath}})
+	out, err := b.server.humaListBranches(ctx, &daemonapi.ListBranchesInput{Repo: []string{repoPath}})
 	if err != nil {
 		return nil, mcpError(err)
 	}
@@ -52,7 +53,7 @@ func (b mcpBackend) ListBranches(ctx context.Context, repoPath string) ([]storag
 func (b mcpBackend) ListJobs(ctx context.Context, q mcpserver.JobsQuery) (mcpserver.JobsPage, error) {
 	// Mirror the query defaults Huma applies when a parameter is absent so the
 	// in-process path lists exactly like GET /api/jobs.
-	input := &ListJobsInput{
+	input := &daemonapi.ListJobsInput{
 		ID:              -1,
 		GitRef:          q.GitRef,
 		Status:          q.Status,
@@ -91,7 +92,7 @@ func (b mcpBackend) ListJobs(ctx context.Context, q mcpserver.JobsQuery) (mcpser
 }
 
 func (b mcpBackend) GetReview(ctx context.Context, ref mcpserver.ReviewRef) (*storage.Review, error) {
-	input := &GetReviewInput{JobID: -1, SHA: ref.SHA}
+	input := &daemonapi.GetReviewInput{JobID: -1, SHA: ref.SHA}
 	if ref.JobID > 0 {
 		input.JobID = ref.JobID
 		input.SHA = ""
@@ -104,7 +105,7 @@ func (b mcpBackend) GetReview(ctx context.Context, ref mcpserver.ReviewRef) (*st
 }
 
 func (b mcpBackend) ListComments(ctx context.Context, ref mcpserver.CommentRef) ([]storage.Response, error) {
-	input := &ListCommentsInput{JobID: -1, CommitID: -1, SHA: ref.SHA}
+	input := &daemonapi.ListCommentsInput{JobID: -1, CommitID: -1, SHA: ref.SHA}
 	switch {
 	case ref.JobID > 0:
 		input.JobID = ref.JobID
@@ -148,10 +149,10 @@ func (b mcpBackend) Search(
 		return storage.SearchResponse{}, mcpserver.NewError(
 			mcpserver.ErrorCodeUnavailable, "review search is unavailable")
 	}
-	input := &SearchInput{
+	input := &daemonapi.SearchInput{
 		Query: query.Query, Mode: query.Mode, Repo: query.Repo, Branch: query.Branch,
 		Since: query.Since, Verdict: query.Verdict, State: query.State,
-		Limit: searchLimit(strconv.Itoa(query.Limit)),
+		Limit: daemonapi.SearchLimit(strconv.Itoa(query.Limit)),
 	}
 	params, err := b.server.searchParams(ctx, input)
 	if err != nil {
@@ -208,7 +209,7 @@ func mcpError(err error) error {
 }
 
 func (b mcpBackend) AddComment(ctx context.Context, in mcpserver.AddCommentInput) (*storage.Response, error) {
-	out, err := b.server.humaAddComment(ctx, &AddCommentInput{Body: AddCommentRequest{JobID: in.JobID, Commenter: in.Commenter, Comment: in.Comment}})
+	out, err := b.server.humaAddComment(ctx, &daemonapi.AddCommentInput{Body: daemonapi.AddCommentRequest{JobID: in.JobID, Commenter: in.Commenter, Comment: in.Comment}})
 	if err != nil {
 		return nil, mcpError(err)
 	}
@@ -216,7 +217,7 @@ func (b mcpBackend) AddComment(ctx context.Context, in mcpserver.AddCommentInput
 }
 
 func (b mcpBackend) CloseReview(ctx context.Context, jobID int64) error {
-	_, err := b.server.humaCloseReview(ctx, &CloseReviewInput{Body: CloseReviewRequest{JobID: jobID, Closed: true}})
+	_, err := b.server.humaCloseReview(ctx, &daemonapi.CloseReviewInput{Body: daemonapi.CloseReviewRequest{JobID: jobID, Closed: true}})
 	if err != nil {
 		return mcpError(err)
 	}
@@ -224,7 +225,7 @@ func (b mcpBackend) CloseReview(ctx context.Context, jobID int64) error {
 }
 
 func (b mcpBackend) Snooze(ctx context.Context, in mcpserver.SnoozeInput) (mcpserver.SnoozeOutput, error) {
-	out, err := b.server.humaSetAgentHookSnooze(ctx, &AgentHookSnoozeInput{Body: AgentHookSnoozeRequest{RepoPath: in.RepoPath, WorktreePath: in.WorktreePath, Branch: in.Branch, Enabled: in.Enabled, SnoozedUntil: in.SnoozedUntil}})
+	out, err := b.server.humaSetAgentHookSnooze(ctx, &daemonapi.AgentHookSnoozeInput{Body: daemonapi.AgentHookSnoozeRequest{RepoPath: in.RepoPath, WorktreePath: in.WorktreePath, Branch: in.Branch, Enabled: in.Enabled, SnoozedUntil: in.SnoozedUntil}})
 	if err != nil {
 		return mcpserver.SnoozeOutput{}, mcpError(err)
 	}
@@ -232,7 +233,7 @@ func (b mcpBackend) Snooze(ctx context.Context, in mcpserver.SnoozeInput) (mcpse
 }
 
 func (b mcpBackend) CompleteFix(ctx context.Context, id uuid.UUID) error {
-	_, err := b.server.humaAgentHookFixDone(ctx, &AgentHookFixDoneInput{Body: AgentHookFixDoneRequest{FixSessionID: id}})
+	_, err := b.server.humaAgentHookFixDone(ctx, &daemonapi.AgentHookFixDoneInput{Body: daemonapi.AgentHookFixDoneRequest{FixSessionID: id}})
 	if err != nil {
 		return mcpError(err)
 	}

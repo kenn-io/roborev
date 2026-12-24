@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -143,7 +143,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 		cmd.Printf("Queueing insights analysis since %s...\n", sinceTime.Format("2006-01-02"))
 	}
 
-	reqBody, err := session.EncodeEnqueueRequest(daemon.EnqueueRequest{
+	reqBody, err := session.EncodeEnqueueRequest(daemonapi.EnqueueRequest{
 		RepoPath:  repoPath,
 		GitRef:    "insights",
 		Branch:    opts.branch,

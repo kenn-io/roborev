@@ -9,12 +9,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/daemonapi"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestListenAuxiliaryEndpointForTCP(t *testing.T) {
-	setShortRuntimeDir(t)
+	testutil.ShortRuntimeDir(t)
 
-	listener, endpoint, err := listenAuxiliaryEndpoint(DaemonEndpoint{
+	listener, endpoint, err := listenAuxiliaryEndpoint(daemonapi.DaemonEndpoint{
 		Network: "tcp",
 		Address: "127.0.0.1:7373",
 	})
@@ -34,11 +37,11 @@ func TestListenAuxiliaryEndpointForTCP(t *testing.T) {
 }
 
 func TestListenAuxiliaryEndpointSkipsUnixPrimary(t *testing.T) {
-	setShortRuntimeDir(t)
+	testutil.ShortRuntimeDir(t)
 
-	listener, endpoint, err := listenAuxiliaryEndpoint(DaemonEndpoint{
+	listener, endpoint, err := listenAuxiliaryEndpoint(daemonapi.DaemonEndpoint{
 		Network: "unix",
-		Address: DefaultSocketPath(),
+		Address: daemonapi.DefaultSocketPath(),
 	})
 
 	require.NoError(t, err)
@@ -47,8 +50,8 @@ func TestListenAuxiliaryEndpointSkipsUnixPrimary(t *testing.T) {
 }
 
 func TestListenAuxiliaryEndpointIsolatesDataDirectories(t *testing.T) {
-	setShortRuntimeDir(t)
-	primary := DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
+	testutil.ShortRuntimeDir(t)
+	primary := daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
 
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	firstListener, firstEndpoint, err := listenAuxiliaryEndpoint(primary)

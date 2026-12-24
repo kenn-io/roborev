@@ -16,7 +16,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -38,7 +38,7 @@ type statusJSONResult struct {
 // managedRecoveryStatus checks process liveness when HTTP discovery fails.
 func managedRecoveryStatus(err error) statusJSONResult {
 	info, discoverErr := StatusDiscover()
-	web := discoverWebUI(func() (*daemon.RuntimeInfo, error) { return info, discoverErr })
+	web := discoverWebUI(func() (*daemonapi.RuntimeInfo, error) { return info, discoverErr })
 	running := discoverErr == nil
 	if !running {
 		runtimes, _ := lifecycle.LiveDaemonRuntimes()
@@ -84,10 +84,10 @@ func StatusCmd() *cobra.Command {
 
 			ep, err := lifecycle.ResolveDaemonEndpoint()
 			if err == nil && lifecycle.ServerAddr != "" {
-				_, err = daemon.ProbeDaemon(ep, 2*time.Second)
+				_, err = daemonapi.ProbeDaemon(ep, 2*time.Second)
 			}
 			if err != nil {
-				if errors.Is(err, daemon.ErrClientConfig) {
+				if errors.Is(err, daemonapi.ErrClientConfig) {
 					return cli.WithHint(err, lifecycle.ClientConfigHint())
 				}
 				if lifecycle.ServerAddr == "" && errors.Is(err, lifecycle.ErrDaemonNotRunning) {
@@ -96,7 +96,7 @@ func StatusCmd() *cobra.Command {
 						return writeStatusUnavailable(result)
 					}
 				}
-				if daemon.IsDaemonAccessError(err) {
+				if daemonapi.IsDaemonAccessError(err) {
 					message := fmt.Sprintf(
 						"%v; if roborev is running in a sandbox, allow loopback or Unix socket access and retry",
 						err,

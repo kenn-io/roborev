@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/setup"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/skills"
 )
 
@@ -132,7 +132,7 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	lifecycle.UpdateRestartPollInterval = 1 * time.Millisecond
 
 	// Default: no runtimes on disk.
-	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+	lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
 		return nil, nil
 	}
 	lifecycle.IsPIDAliveForUpdate = func(int) bool {
@@ -154,11 +154,11 @@ func stubRestartVars(t *testing.T) *restartStubs {
 func TestWaitForDaemonExitProbeErrorWithStaleRuntimeExits(t *testing.T) {
 	stubRestartVars(t)
 
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		return nil, os.ErrNotExist
 	}
-	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{{PID: 100, Address: "127.0.0.1:7373"}}, nil
+	lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
+		return []*daemonapi.RuntimeInfo{{PID: 100, Address: "127.0.0.1:7373"}}, nil
 	}
 	// PID is dead; runtime entry is stale.
 	lifecycle.IsPIDAliveForUpdate = func(int) bool {
@@ -174,10 +174,10 @@ func TestWaitForDaemonExitRuntimeGoneButPIDAliveTimesOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stubRestartVars(t)
 
-		lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 			return nil, os.ErrNotExist
 		}
-		lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+		lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
 			return nil, nil
 		}
 		lifecycle.IsPIDAliveForUpdate = func(pid int) bool {
@@ -195,10 +195,10 @@ func TestWaitForDaemonExitRuntimeGoneButPIDAliveTimesOut(t *testing.T) {
 func TestWaitForDaemonExitRuntimeGonePIDReusedAsNonDaemonExits(t *testing.T) {
 	stubRestartVars(t)
 
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		return nil, os.ErrNotExist
 	}
-	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+	lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
 		return nil, nil
 	}
 	// Simulate PID reuse: old daemon runtime is gone and PID now belongs
@@ -215,11 +215,11 @@ func TestWaitForDaemonExitRuntimeGonePIDReusedAsNonDaemonExits(t *testing.T) {
 func TestWaitForDaemonExitDetectsUnresponsiveManagerHandoffFromRuntimePID(t *testing.T) {
 	stubRestartVars(t)
 
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		return nil, os.ErrNotExist
 	}
-	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{
+	lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
+		return []*daemonapi.RuntimeInfo{
 			{PID: 200, Address: "127.0.0.1:7373"},
 		}, nil
 	}
@@ -235,13 +235,13 @@ func TestWaitForDaemonExitDetectsUnresponsiveManagerHandoffFromRuntimePID(t *tes
 func TestReplacementRuntimePID(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		runtimes []*daemon.RuntimeInfo
+		runtimes []*daemonapi.RuntimeInfo
 		listErr  error
 		want     int
 	}{
 		{
 			name: "lowest live PID other than the previous one",
-			runtimes: []*daemon.RuntimeInfo{
+			runtimes: []*daemonapi.RuntimeInfo{
 				{PID: 100}, {PID: 150}, {PID: 300}, {PID: 200},
 			},
 			want: 200,
@@ -254,7 +254,7 @@ func TestReplacementRuntimePID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubRestartVars(t)
-			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+			lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
 				return tc.runtimes, tc.listErr
 			}
 			// 150 is a stale runtime file whose process is gone.

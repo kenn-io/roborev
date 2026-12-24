@@ -17,31 +17,13 @@ import (
 	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
-
-// KataDiscussionResponse is the response payload for GET /api/kata/discussion
-// and POST /api/kata/publish.
-type KataDiscussionResponse struct {
-	State           string              `json:"state"` // not_published, partial, complete, deleted, issue
-	Expired         bool                `json:"expired,omitempty"`
-	Policy          string              `json:"policy,omitempty"`
-	JobID           int64               `json:"job_id,omitempty"`
-	ReviewUUID      *uuid.UUID          `json:"review_uuid,omitempty"`
-	Project         string              `json:"project,omitempty"`
-	IssueUID        string              `json:"issue_uid,omitempty"`
-	IssueShortID    string              `json:"issue_short_id,omitempty"`
-	IssueStatus     string              `json:"issue_status,omitempty"`
-	IssueTitle      string              `json:"issue_title,omitempty"`
-	Roots           []kata.FindingRoot  `json:"roots"`
-	GeneralComments []kata.FindingReply `json:"general_comments,omitempty"`
-	Message         string              `json:"message,omitempty"`
-	PromptText      string              `json:"prompt_text,omitempty"`
-}
 
 type KataDiscussionInput struct {
 	JobID   int64  `query:"job_id" doc:"Local roborev job ID"`
@@ -50,48 +32,19 @@ type KataDiscussionInput struct {
 }
 
 type KataDiscussionOutput struct {
-	Body KataDiscussionResponse
-}
-
-type KataPublishRequest struct {
-	JobID int64 `json:"job_id" doc:"Local roborev job ID to publish or resume"`
+	Body daemonapi.KataDiscussionResponse
 }
 
 type KataPublishInput struct {
-	Body KataPublishRequest
-}
-
-type KataCommentRequest struct {
-	JobID    int64   `json:"job_id,omitempty" doc:"Local roborev job ID"`
-	Issue    string  `json:"issue,omitempty" doc:"Explicit Kata issue reference (project#short, short ID, or UID)"`
-	Workdir  string  `json:"workdir,omitempty" doc:"Optional working directory for resolving a bare Kata short ID"`
-	Target   string  `json:"target" doc:"1-based finding number, exact comment UID, or exact c:<handle>"`
-	Kind     string  `json:"kind" doc:"Reply kind: reply, confirm, refute, or supersede"`
-	Reason   *string `json:"reason,omitempty" doc:"Optional refute classification: false-positive, spurious, or risk-accepted"`
-	Teammate string  `json:"teammate,omitempty" doc:"Optional teammate handle overriding [integrations.kata].teammate"`
-	Body     string  `json:"body" doc:"Reply message or evidence"`
-	Force    bool    `json:"force,omitempty" doc:"Allow a duplicate reply kind from the same actor and teammate"`
+	Body daemonapi.KataPublishRequest
 }
 
 type KataCommentInput struct {
-	Body KataCommentRequest
-}
-
-type KataCommentResponse struct {
-	IssueUID   string `json:"issue_uid"`
-	IssueRef   string `json:"issue_ref,omitempty"`
-	Project    string `json:"project,omitempty"`
-	CommentUID string `json:"comment_uid"`
-	Author     string `json:"author"`
-	Teammate   string `json:"teammate,omitempty"`
-	Kind       string `json:"kind"`
-	Reason     string `json:"reason,omitempty"`
-	ReplyToUID string `json:"reply_to_uid"`
-	Changed    bool   `json:"changed"`
+	Body daemonapi.KataCommentRequest
 }
 
 type KataCommentOutput struct {
-	Body KataCommentResponse
+	Body daemonapi.KataCommentResponse
 }
 
 func (s *Server) registerKataAPI(api huma.API) {
@@ -325,14 +278,14 @@ func postKataReply(
 	teammateOverride string,
 	body string,
 	force bool,
-) (KataCommentResponse, error) {
+) (daemonapi.KataCommentResponse, error) {
 	// Let Kata check idempotency receipts before enforcing open-issue status so
 	// retries of an already-committed reply succeed even if the issue closed.
 	truncated := shown.CommentsTruncated != nil && *shown.CommentsTruncated
 	analysis := kata.AnalyzeThread(reviewID, findingCount, shown.Issue, shown.Comments, truncated)
 	target, err := kata.ResolveReplyTarget(analysis, shown.Comments, targetRef)
 	if err != nil {
-		return KataCommentResponse{}, err
+		return daemonapi.KataCommentResponse{}, err
 	}
 	teammate := teammateOverride
 	if teammate == "" {
@@ -351,13 +304,13 @@ func postKataReply(
 	key := kata.ReplyIdempotencyKey(shown.Issue.UID, target.UID, teammate, string(kind), body, force)
 	posted, err := apiClient.CreateComment(ctx, shown.Issue.ProjectID, shown.Issue.UID, commentReq, key)
 	if err != nil {
-		return KataCommentResponse{}, err
+		return daemonapi.KataCommentResponse{}, err
 	}
 	issueRef := shown.Issue.ShortID
 	if projectName != "" && issueRef != "" {
 		issueRef = projectName + "#" + issueRef
 	}
-	return KataCommentResponse{
+	return daemonapi.KataCommentResponse{
 		IssueUID:   shown.Issue.UID,
 		IssueRef:   issueRef,
 		Project:    projectName,
@@ -374,7 +327,7 @@ func postKataReply(
 // publishJobFromHook is invoked by HookRunner on a matching review.completed
 // hook with findings = "comments" or "summary". It runs under the hook runner's
 // daemon-lifetime context so large reviews are not cut off by a 30s timeout.
-func (s *Server) publishJobFromHook(ctx context.Context, hook config.HookConfig, event Event, workdir string) {
+func (s *Server) publishJobFromHook(ctx context.Context, hook config.HookConfig, event daemonapi.Event, workdir string) {
 	resp, err := s.publishJobToKata(ctx, event.JobID, hook, workdir)
 	if err != nil {
 		log.Printf("kata publication hook (job %d): %v", event.JobID, err)
@@ -387,18 +340,18 @@ func (s *Server) publishJobFromHook(ctx context.Context, hook config.HookConfig,
 	log.Printf("kata publication hook: published %d finding(s) on %s (job %d)", len(resp.Roots), resp.IssueShortID, event.JobID)
 }
 
-func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.HookConfig, workdir string) (KataDiscussionResponse, error) {
+func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.HookConfig, workdir string) (daemonapi.KataDiscussionResponse, error) {
 	policy := strings.TrimSpace(hook.Findings)
 	if policy != config.KataFindingsComments && policy != config.KataFindingsSummary {
-		return KataDiscussionResponse{}, fmt.Errorf("%w: unsupported findings policy %q", kata.ErrRequestRejected, policy)
+		return daemonapi.KataDiscussionResponse{}, fmt.Errorf("%w: unsupported findings policy %q", kata.ErrRequestRejected, policy)
 	}
 
 	job, review, doc, err := s.loadReviewForKata(ctx, jobID)
 	if err != nil {
-		return KataDiscussionResponse{}, err
+		return daemonapi.KataDiscussionResponse{}, err
 	}
 	if err := checkPublishEligibility(job, review, doc); err != nil {
-		return KataDiscussionResponse{}, err
+		return daemonapi.KataDiscussionResponse{}, err
 	}
 	reviewID := *review.UUID
 	unlock := s.lockKataReview(reviewID)
@@ -407,13 +360,13 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 	// Re-read inside the per-review lock in case a rerun replaced or deleted the review.
 	job, review, doc, err = s.loadReviewForKata(ctx, jobID)
 	if err != nil {
-		return KataDiscussionResponse{}, err
+		return daemonapi.KataDiscussionResponse{}, err
 	}
 	if err := checkPublishEligibility(job, review, doc); err != nil {
-		return KataDiscussionResponse{}, err
+		return daemonapi.KataDiscussionResponse{}, err
 	}
 	if *review.UUID != reviewID {
-		return KataDiscussionResponse{}, fmt.Errorf("%w: review changed while waiting to publish", kata.ErrConflict)
+		return daemonapi.KataDiscussionResponse{}, fmt.Errorf("%w: review changed while waiting to publish", kata.ErrConflict)
 	}
 
 	if workdir == "" {
@@ -421,22 +374,22 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 	}
 	apiClient, kataCfg, err := s.kataAPIClient(workdir)
 	if err != nil {
-		return KataDiscussionResponse{}, fmt.Errorf("%w: %w", kata.ErrRequestRejected, err)
+		return daemonapi.KataDiscussionResponse{}, fmt.Errorf("%w: %w", kata.ErrRequestRejected, err)
 	}
 	projectID, projectName, err := apiClient.ResolvePublicationProject(ctx, hook.Project, true)
 	if err != nil {
-		return KataDiscussionResponse{}, err
+		return daemonapi.KataDiscussionResponse{}, err
 	}
 
 	localState, err := s.db.GetReviewKataPublicationByUUID(ctx, jobID, reviewID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return KataDiscussionResponse{}, fmt.Errorf("%w: review changed while publishing", kata.ErrConflict)
+			return daemonapi.KataDiscussionResponse{}, fmt.Errorf("%w: review changed while publishing", kata.ErrConflict)
 		}
-		return KataDiscussionResponse{}, fmt.Errorf("read local kata publication state: %w", err)
+		return daemonapi.KataDiscussionResponse{}, fmt.Errorf("read local kata publication state: %w", err)
 	}
 	if localState.Policy != "" && localState.Policy != policy {
-		return KataDiscussionResponse{}, fmt.Errorf("%w: review was authorized with findings = %q, not %q", kata.ErrConflict, localState.Policy, policy)
+		return daemonapi.KataDiscussionResponse{}, fmt.Errorf("%w: review was authorized with findings = %q, not %q", kata.ErrConflict, localState.Policy, policy)
 	}
 
 	repoName := job.RepoName
@@ -446,7 +399,7 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 	shortRef := gitpkg.ShortSHA(reviewedHead(job.GitRef))
 	issueReq := kata.BuildPublicationIssue(reviewID, repoName, shortRef, policy, len(doc.Findings), hook.Labels, hook.Priority)
 	if err := kata.CheckRequestBodyLimit(issueReq); err != nil {
-		return KataDiscussionResponse{}, err
+		return daemonapi.KataDiscussionResponse{}, err
 	}
 	teammate := kataCfg.ResolvedTeammate()
 	commentReqs := make([]gen.CommentRequestBody, len(doc.Findings))
@@ -457,7 +410,7 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 			Body:     kata.BuildFindingCommentBody(reviewID, i, finding, policy),
 		}
 		if err := kata.CheckRequestBodyLimit(commentReqs[i]); err != nil {
-			return KataDiscussionResponse{}, err
+			return daemonapi.KataDiscussionResponse{}, err
 		}
 	}
 
@@ -473,38 +426,38 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 		shown, err = apiClient.ShowIssueByUID(ctx, localState.IssueUID)
 		if err != nil {
 			if errors.Is(err, kata.ErrNotFound) {
-				return KataDiscussionResponse{}, fmt.Errorf("%w: pinned Kata issue %s was deleted or is no longer accessible; refusing to recreate", kata.ErrConflict, localState.IssueUID)
+				return daemonapi.KataDiscussionResponse{}, fmt.Errorf("%w: pinned Kata issue %s was deleted or is no longer accessible; refusing to recreate", kata.ErrConflict, localState.IssueUID)
 			}
-			return KataDiscussionResponse{}, err
+			return daemonapi.KataDiscussionResponse{}, err
 		}
 		if err := verifyIssueMatchesPublication(shown.Issue, reviewID, projectID, policy); err != nil {
-			return KataDiscussionResponse{}, err
+			return daemonapi.KataDiscussionResponse{}, err
 		}
 		if localState.Policy == "" {
 			if err := s.db.SetReviewKataPublication(ctx, jobID, reviewID, policy, ""); err != nil {
-				return KataDiscussionResponse{}, fmt.Errorf("record kata publication policy: %w", err)
+				return daemonapi.KataDiscussionResponse{}, fmt.Errorf("record kata publication policy: %w", err)
 			}
 		}
 	} else {
 		existing, err := apiClient.FindReviewIssue(ctx, reviewID)
 		if err != nil {
-			return KataDiscussionResponse{}, err
+			return daemonapi.KataDiscussionResponse{}, err
 		}
 		var issueUID string
 		if existing != nil {
 			if existing.ProjectID != projectID {
-				return KataDiscussionResponse{}, fmt.Errorf("%w: existing Kata issue %s belongs to project %q, not %q", kata.ErrConflict, existing.ShortID, existing.ProjectName, projectName)
+				return daemonapi.KataDiscussionResponse{}, fmt.Errorf("%w: existing Kata issue %s belongs to project %q, not %q", kata.ErrConflict, existing.ShortID, existing.ProjectName, projectName)
 			}
 			issueUID = existing.UID
 		} else {
 			if err := checkWindow(); err != nil {
-				return KataDiscussionResponse{}, err
+				return daemonapi.KataDiscussionResponse{}, err
 			}
 			// Record authorization before creating a new issue so an
 			// interrupted first create can be resumed without changing policy.
 			if localState.Policy == "" {
 				if err := s.db.SetReviewKataPublication(ctx, jobID, reviewID, policy, ""); err != nil {
-					return KataDiscussionResponse{}, fmt.Errorf("record kata publication policy: %w", err)
+					return daemonapi.KataDiscussionResponse{}, fmt.Errorf("record kata publication policy: %w", err)
 				}
 			}
 			created, createErr := apiClient.CreatePublicationIssue(ctx, projectID, issueReq, kata.IssueIdempotencyKey(reviewID))
@@ -514,14 +467,14 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 					// again rather than minting a new key.
 					existing, findErr := apiClient.FindReviewIssue(ctx, reviewID)
 					if findErr != nil || existing == nil {
-						return KataDiscussionResponse{}, createErr
+						return daemonapi.KataDiscussionResponse{}, createErr
 					}
 					if existing.ProjectID != projectID {
-						return KataDiscussionResponse{}, fmt.Errorf("%w: existing Kata issue %s belongs to project %q, not %q", kata.ErrConflict, existing.ShortID, existing.ProjectName, projectName)
+						return daemonapi.KataDiscussionResponse{}, fmt.Errorf("%w: existing Kata issue %s belongs to project %q, not %q", kata.ErrConflict, existing.ShortID, existing.ProjectName, projectName)
 					}
 					issueUID = existing.UID
 				} else {
-					return KataDiscussionResponse{}, createErr
+					return daemonapi.KataDiscussionResponse{}, createErr
 				}
 			} else {
 				issueUID = created.Issue.UID
@@ -529,13 +482,13 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 		}
 		shown, err = apiClient.ShowIssueByUID(ctx, issueUID)
 		if err != nil {
-			return KataDiscussionResponse{}, err
+			return daemonapi.KataDiscussionResponse{}, err
 		}
 		if err := verifyIssueMatchesPublication(shown.Issue, reviewID, projectID, policy); err != nil {
-			return KataDiscussionResponse{}, err
+			return daemonapi.KataDiscussionResponse{}, err
 		}
 		if err := s.db.SetReviewKataPublication(ctx, jobID, reviewID, policy, issueUID); err != nil {
-			return KataDiscussionResponse{}, fmt.Errorf("record kata issue UID: %w", err)
+			return daemonapi.KataDiscussionResponse{}, fmt.Errorf("record kata issue UID: %w", err)
 		}
 	}
 
@@ -552,19 +505,19 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 		}
 		for _, pos := range missing {
 			if err := checkWindow(); err != nil {
-				return KataDiscussionResponse{}, err
+				return daemonapi.KataDiscussionResponse{}, err
 			}
 			posted, err := apiClient.CreateComment(ctx, projectID, shown.Issue.UID, commentReqs[pos], kata.FindingIdempotencyKey(reviewID, pos))
 			if err != nil {
-				return KataDiscussionResponse{}, err
+				return daemonapi.KataDiscussionResponse{}, err
 			}
 			if shown.Issue.Author != "" && posted.Comment.Author != "" && posted.Comment.Author != shown.Issue.Author {
-				return KataDiscussionResponse{}, fmt.Errorf("%w: Kata authenticated this comment as %q, which differs from the issue author %q; resume with the original Kata credential", kata.ErrConflict, posted.Comment.Author, shown.Issue.Author)
+				return daemonapi.KataDiscussionResponse{}, fmt.Errorf("%w: Kata authenticated this comment as %q, which differs from the issue author %q; resume with the original Kata credential", kata.ErrConflict, posted.Comment.Author, shown.Issue.Author)
 			}
 		}
 		shown, err = apiClient.ShowIssueByUID(ctx, shown.Issue.UID)
 		if err != nil {
-			return KataDiscussionResponse{}, err
+			return daemonapi.KataDiscussionResponse{}, err
 		}
 		truncated = shown.CommentsTruncated != nil && *shown.CommentsTruncated
 		analysis = kata.AnalyzeThread(reviewID, len(doc.Findings), shown.Issue, shown.Comments, truncated)
@@ -572,28 +525,28 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 	return buildDiscussionResponse(jobID, review, doc, shown, projectName, analysis, s.currentKataTime()), nil
 }
 
-func (s *Server) readKataJobDiscussion(ctx context.Context, jobID int64) (KataDiscussionResponse, error) {
+func (s *Server) readKataJobDiscussion(ctx context.Context, jobID int64) (daemonapi.KataDiscussionResponse, error) {
 	job, review, doc, err := s.loadReviewForKata(ctx, jobID)
 	if err != nil {
-		return KataDiscussionResponse{}, err
+		return daemonapi.KataDiscussionResponse{}, err
 	}
 	now := s.currentKataTime()
 	expired := !review.CreatedAt.IsZero() && now.Sub(review.CreatedAt) > kata.PublicationRetryWindow
 
 	apiClient, _, err := s.kataAPIClient(effectiveJobWorkdir(job))
 	if err != nil {
-		return KataDiscussionResponse{}, fmt.Errorf("%w: %w", kata.ErrRequestRejected, err)
+		return daemonapi.KataDiscussionResponse{}, fmt.Errorf("%w: %w", kata.ErrRequestRejected, err)
 	}
 	if _, err := apiClient.EnsurePublicationSchema(ctx); err != nil {
-		return KataDiscussionResponse{}, err
+		return daemonapi.KataDiscussionResponse{}, err
 	}
 
 	lookup, err := s.findIssueForReview(ctx, apiClient, jobID, review)
 	if err != nil {
-		return KataDiscussionResponse{}, err
+		return daemonapi.KataDiscussionResponse{}, err
 	}
 	if lookup.deletedPin {
-		return KataDiscussionResponse{
+		return daemonapi.KataDiscussionResponse{
 			State:      "deleted",
 			Expired:    expired,
 			Policy:     lookup.localState.Policy,
@@ -609,7 +562,7 @@ func (s *Server) readKataJobDiscussion(ctx context.Context, jobID int64) (KataDi
 		if lookup.localState.Policy != "" && !expired {
 			msg = fmt.Sprintf("publication was authorized but has not created an issue yet; run `roborev kata create %d` to resume", jobID)
 		}
-		return KataDiscussionResponse{
+		return daemonapi.KataDiscussionResponse{
 			State:      "not_published",
 			Expired:    expired,
 			Policy:     lookup.localState.Policy,
@@ -628,14 +581,14 @@ func (s *Server) readKataJobDiscussion(ctx context.Context, jobID int64) (KataDi
 	return buildDiscussionResponse(jobID, review, doc, lookup.shown, lookup.projectName, analysis, now), nil
 }
 
-func (s *Server) readKataIssueDiscussion(ctx context.Context, workdir, ref string) (KataDiscussionResponse, error) {
+func (s *Server) readKataIssueDiscussion(ctx context.Context, workdir, ref string) (daemonapi.KataDiscussionResponse, error) {
 	apiClient, _, err := s.kataAPIClient(workdir)
 	if err != nil {
-		return KataDiscussionResponse{}, fmt.Errorf("%w: %w", kata.ErrRequestRejected, err)
+		return daemonapi.KataDiscussionResponse{}, fmt.Errorf("%w: %w", kata.ErrRequestRejected, err)
 	}
 	shown, projectName, err := apiClient.ShowIssueThread(ctx, ref)
 	if err != nil {
-		return KataDiscussionResponse{}, err
+		return daemonapi.KataDiscussionResponse{}, err
 	}
 	truncated := shown.CommentsTruncated != nil && *shown.CommentsTruncated
 	analysis := kata.AnalyzeThread(uuid.Nil(), 0, shown.Issue, shown.Comments, truncated)
@@ -741,8 +694,8 @@ func buildDiscussionResponse(
 	projectName string,
 	analysis kata.ThreadAnalysis,
 	now time.Time,
-) KataDiscussionResponse {
-	resp := KataDiscussionResponse{
+) daemonapi.KataDiscussionResponse {
+	resp := daemonapi.KataDiscussionResponse{
 		Policy:          analysis.Policy,
 		JobID:           jobID,
 		Project:         projectName,

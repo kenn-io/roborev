@@ -11,7 +11,7 @@ import (
 	"github.com/atotto/clipboard"
 	osc52 "github.com/aymanbagabas/go-osc52/v2"
 
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 )
@@ -475,8 +475,8 @@ type commitMsgMsg struct {
 	err     error
 }
 type reconnectMsg struct {
-	endpoint daemon.DaemonEndpoint // New daemon endpoint if found
-	version  string                // Daemon version (to avoid sync call in Update)
+	endpoint daemonapi.DaemonEndpoint // New daemon endpoint if found
+	version  string                   // Daemon version (to avoid sync call in Update)
 	err      error
 }
 

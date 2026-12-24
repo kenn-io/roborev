@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/review/autotype"
@@ -610,14 +611,14 @@ func (w *analysisScheduler) enqueueType(ctx context.Context, repo storage.Repo, 
 	if state == storage.RepoReviewsRemoved {
 		return 0, fmt.Errorf("scheduled repository was removed")
 	}
-	result, err := w.server.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: typ, ReviewType: analyze.ReviewType(typ), CustomPrompt: prompt, OutputPrefix: analyze.BuildOutputPrefix(typ, names), AnalysisType: typ, AnalysisFiles: names, AnalysisCommitSHA: head, Source: storage.JobSourceScheduled}})
+	result, err := w.server.humaEnqueue(ctx, &daemonapi.EnqueueInput{Body: daemonapi.EnqueueRequest{RepoPath: repo.RootPath, GitRef: typ, ReviewType: analyze.ReviewType(typ), CustomPrompt: prompt, OutputPrefix: analyze.BuildOutputPrefix(typ, names), AnalysisType: typ, AnalysisFiles: names, AnalysisCommitSHA: head, Source: storage.JobSourceScheduled}})
 	if err != nil {
 		return 0, err
 	}
 	if result.Status != 201 {
 		return 0, fmt.Errorf("enqueue analysis: %v", result.Body)
 	}
-	created, ok := result.Body.(EnqueueCreatedResponse)
+	created, ok := result.Body.(daemonapi.EnqueueCreatedResponse)
 	if !ok || created.ReviewJob == nil {
 		return 0, fmt.Errorf("enqueue analysis: unexpected response")
 	}

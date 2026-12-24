@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -29,19 +29,19 @@ func TestLegacyReviewCommands(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/maintenance/legacy/export":
-			var target daemon.LegacyMaintenanceTarget
+			var target daemonapi.LegacyMaintenanceTarget
 			assert.NoError(t, json.UnmarshalRead(r.Body, &target))
 			assert.Empty(t, target.DB)
 			assert.Empty(t, target.PostgresURL)
 			assert.NoError(t, json.MarshalWrite(w, map[string]any{"sqlite_records": []storage.LegacyReview{{ID: 7, Output: "Archived prose"}}, "postgres_records": []storage.PostgresLegacyReview{}}))
 		case "/api/maintenance/legacy/convert":
-			var request daemon.ConvertLegacyReviewsInput
+			var request daemonapi.ConvertLegacyReviewsInput
 			assert.NoError(t, json.UnmarshalRead(r.Body, &request.Body))
 			assert.True(t, request.Body.DryRun)
 			assert.Equal(t, dbPath, request.Body.DB)
 			assert.NoError(t, json.MarshalWrite(w, storage.LegacyConversionReport{Unresolved: 2, Converted: 1, Refused: map[string]int{"unrecognized_format": 1}, DryRun: true}))
 		case "/api/maintenance/legacy/import":
-			var request daemon.ImportLegacyReviewInput
+			var request daemonapi.ImportLegacyReviewInput
 			assert.NoError(t, json.UnmarshalRead(r.Body, &request.Body))
 			assert.Equal(t, "postgres://archive.example.test/reviews", request.Body.PostgresURL)
 			assert.Equal(t, archiveID, request.Body.UUID)
@@ -84,7 +84,7 @@ func TestLegacyReviewsResolvesDatabaseInCallerDirectory(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var target daemon.LegacyMaintenanceTarget
+		var target daemonapi.LegacyMaintenanceTarget
 		assert.NoError(t, json.UnmarshalRead(r.Body, &target))
 		assert.Equal(t, filepath.Join(dir, "reviews.db"), target.DB)
 		w.Header().Set("Content-Type", "application/json")

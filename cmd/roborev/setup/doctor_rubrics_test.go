@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -17,21 +17,21 @@ func TestDoctorKataRubrics(t *testing.T) {
 	unknownFix := "run kata doctor in this repository on the daemon host to check Docbank"
 	for _, tc := range []struct {
 		name, mode   string
-		probe        *daemon.DoctorRubricSetup
+		probe        *daemonapi.DoctorRubricSetup
 		status       doctorStatus
 		summary, fix string
 		details      []string
 	}{
-		{name: "off", mode: "off", probe: &daemon.DoctorRubricSetup{Mode: "off", State: "off"}, status: doctorInfo, summary: "Kata rubric archiving: mode off"},
+		{name: "off", mode: "off", probe: &daemonapi.DoctorRubricSetup{Mode: "off", State: "off"}, status: doctorInfo, summary: "Kata rubric archiving: mode off"},
 		{name: "off without daemon", mode: "off", status: doctorInfo, summary: "Kata rubric archiving: mode off"},
-		{name: "daemon current overrides local off", mode: "off", probe: &daemon.DoctorRubricSetup{Mode: "current", State: "kata_missing", Project: "example"}, status: doctorFail, summary: "Kata rubric archiving: mode current, kata CLI unavailable on daemon PATH", fix: "install kata on the daemon's PATH and restart the daemon", details: []string{audience, "Kata project: example"}},
-		{name: "daemon off overrides local current", mode: "current", probe: &daemon.DoctorRubricSetup{Mode: "off", State: "off"}, status: doctorInfo, summary: "Kata rubric archiving: mode off"},
-		{name: "key", mode: "current", probe: &daemon.DoctorRubricSetup{Mode: "current", State: "ok", Project: "example"}, status: doctorOK, summary: "Kata rubric archiving: mode current, Docbank key resolves on the selected Kata daemon; vault rubrics are readable by all issue readers and metadata writers"},
-		{name: "kata", mode: "current", probe: &daemon.DoctorRubricSetup{Mode: "current", State: "kata_missing", Project: "example"}, status: doctorFail, summary: "Kata rubric archiving: mode current, kata CLI unavailable on daemon PATH", fix: "install kata on the daemon's PATH and restart the daemon", details: []string{audience, "Kata project: example"}},
-		{name: "binding missing", mode: "current", probe: &daemon.DoctorRubricSetup{Mode: "current", State: "binding_missing"}, status: doctorInfo, summary: "Kata rubric archiving: mode current, not bound to a Kata project; rubrics are not archived here"},
-		{name: "invalid binding", mode: "current", probe: &daemon.DoctorRubricSetup{Mode: "current", State: "binding_error", Error: "invalid TOML"}, status: doctorFail, summary: "Kata rubric archiving: mode current, project binding invalid", fix: "repair the Kata binding configuration", details: []string{audience, "invalid TOML"}},
-		{name: "missing credential", mode: "current", probe: &daemon.DoctorRubricSetup{Mode: "current", State: "missing", Project: "example"}, status: doctorFail, summary: "Kata rubric archiving: mode current, Docbank credential missing", fix: "check kata docbank setup and the daemon's credential", details: []string{audience, "Kata project: example"}},
-		{name: "unknown", mode: "current", probe: &daemon.DoctorRubricSetup{Mode: "current", State: "unknown", Project: "example"}, status: doctorInfo, summary: "Kata rubric archiving: mode current, Docbank state unknown", fix: unknownFix, details: []string{audience, "Kata project: example"}},
+		{name: "daemon current overrides local off", mode: "off", probe: &daemonapi.DoctorRubricSetup{Mode: "current", State: "kata_missing", Project: "example"}, status: doctorFail, summary: "Kata rubric archiving: mode current, kata CLI unavailable on daemon PATH", fix: "install kata on the daemon's PATH and restart the daemon", details: []string{audience, "Kata project: example"}},
+		{name: "daemon off overrides local current", mode: "current", probe: &daemonapi.DoctorRubricSetup{Mode: "off", State: "off"}, status: doctorInfo, summary: "Kata rubric archiving: mode off"},
+		{name: "key", mode: "current", probe: &daemonapi.DoctorRubricSetup{Mode: "current", State: "ok", Project: "example"}, status: doctorOK, summary: "Kata rubric archiving: mode current, Docbank key resolves on the selected Kata daemon; vault rubrics are readable by all issue readers and metadata writers"},
+		{name: "kata", mode: "current", probe: &daemonapi.DoctorRubricSetup{Mode: "current", State: "kata_missing", Project: "example"}, status: doctorFail, summary: "Kata rubric archiving: mode current, kata CLI unavailable on daemon PATH", fix: "install kata on the daemon's PATH and restart the daemon", details: []string{audience, "Kata project: example"}},
+		{name: "binding missing", mode: "current", probe: &daemonapi.DoctorRubricSetup{Mode: "current", State: "binding_missing"}, status: doctorInfo, summary: "Kata rubric archiving: mode current, not bound to a Kata project; rubrics are not archived here"},
+		{name: "invalid binding", mode: "current", probe: &daemonapi.DoctorRubricSetup{Mode: "current", State: "binding_error", Error: "invalid TOML"}, status: doctorFail, summary: "Kata rubric archiving: mode current, project binding invalid", fix: "repair the Kata binding configuration", details: []string{audience, "invalid TOML"}},
+		{name: "missing credential", mode: "current", probe: &daemonapi.DoctorRubricSetup{Mode: "current", State: "missing", Project: "example"}, status: doctorFail, summary: "Kata rubric archiving: mode current, Docbank credential missing", fix: "check kata docbank setup and the daemon's credential", details: []string{audience, "Kata project: example"}},
+		{name: "unknown", mode: "current", probe: &daemonapi.DoctorRubricSetup{Mode: "current", State: "unknown", Project: "example"}, status: doctorInfo, summary: "Kata rubric archiving: mode current, Docbank state unknown", fix: unknownFix, details: []string{audience, "Kata project: example"}},
 		{name: "old daemon", mode: "current", status: doctorInfo, summary: "Kata rubric archiving: mode current, daemon setup unverified", fix: "start or restart the roborev daemon to verify its Kata setup", details: []string{audience}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

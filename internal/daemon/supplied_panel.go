@@ -14,6 +14,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -29,11 +30,11 @@ type SuppliedPanelExecution struct {
 
 type SuppliedPanelMember struct {
 	SuppliedPanelExecution
-	Name           string                 `json:"name" minLength:"1"`
-	ReviewPrompt   string                 `json:"review_prompt" minLength:"1"`
-	ReviewSettings SuppliedReviewSettings `json:"review_settings"`
-	ReviewType     string                 `json:"review_type,omitempty"`
-	MinSeverity    string                 `json:"min_severity,omitempty"`
+	Name           string                           `json:"name" minLength:"1"`
+	ReviewPrompt   string                           `json:"review_prompt" minLength:"1"`
+	ReviewSettings daemonapi.SuppliedReviewSettings `json:"review_settings"`
+	ReviewType     string                           `json:"review_type,omitempty"`
+	MinSeverity    string                           `json:"min_severity,omitempty"`
 }
 
 // SuppliedPanelCheck tries the combined findings in a disposable copy of the
@@ -72,7 +73,7 @@ type EnqueueSuppliedPanelInput struct {
 	}
 }
 
-func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSuppliedPanelInput) (*RawJSONOutput, error) {
+func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSuppliedPanelInput) (*daemonapi.RawJSONOutput, error) {
 	req := input.Body
 	var request storage.PanelEnqueueRequest
 	if req.RequestID != nil {
@@ -113,7 +114,7 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	// An explicit empty policy prevents branch/commit exclusions from the checkout.
 	descriptor, early := s.buildTargetDescriptor(ctx, freezeInputs{
 		repo: repo, gitRef: req.GitRef, checkoutRoot: checkoutRoot, repoRoot: repoRoot, metadata: metadata,
-		req: EnqueueRequest{Source: storage.JobSourceReviewPrompt, ReviewSettings: &SuppliedReviewSettings{}},
+		req: daemonapi.EnqueueRequest{Source: storage.JobSourceReviewPrompt, ReviewSettings: &daemonapi.SuppliedReviewSettings{}},
 	})
 	if early != nil {
 		return early, nil
@@ -130,7 +131,7 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 			return errorJSON(http.StatusBadRequest, "member names must be nonempty and unique"), nil
 		}
 		names[member.Name] = true
-		memberReq := EnqueueRequest{
+		memberReq := daemonapi.EnqueueRequest{
 			Agent: member.Agent, Model: member.Model, Provider: member.Provider, Reasoning: member.Reasoning,
 			ReviewPrompt: member.ReviewPrompt, ReviewSettings: &member.ReviewSettings,
 			ReviewType: member.ReviewType, MinSeverity: member.MinSeverity,
@@ -143,11 +144,11 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 		members[i].PanelName, members[i].PanelMemberName, members[i].PanelMemberIndex = "supplied", member.Name, i
 	}
 	synth := req.Synthesis
-	synthesis, err := suppliedPanelJobOpts(descriptor, EnqueueRequest{
+	synthesis, err := suppliedPanelJobOpts(descriptor, daemonapi.EnqueueRequest{
 		Agent: synth.Agent, Model: synth.Model, Provider: synth.Provider, Reasoning: synth.Reasoning,
 		// This is only execution resolution. The synthesis worker builds its prompt
 		// from completed member results and the frozen instructions below.
-		ReviewPrompt: "synthesis", ReviewSettings: &SuppliedReviewSettings{
+		ReviewPrompt: "synthesis", ReviewSettings: &daemonapi.SuppliedReviewSettings{
 			Tools: synth.Tools, BackupAgent: synth.BackupAgent, BackupModel: synth.BackupModel,
 		},
 		MinSeverity: synth.MinSeverity,
@@ -191,7 +192,7 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	}
 	parent.RepoPath, parent.RepoName = repo.RootPath, repo.Name
 	s.logEnqueueSideEffects(parent, enqueueSideEffectInputs{repo: repo, gitRef: descriptor.gitRef, agentName: parent.Agent, reviewType: parent.ReviewType})
-	return rawJSONOutput(http.StatusCreated, PanelEnqueueResponse{ReviewJob: parent, PanelRunUUID: run, MemberJobIDs: ids})
+	return rawJSONOutput(http.StatusCreated, daemonapi.PanelEnqueueResponse{ReviewJob: parent, PanelRunUUID: run, MemberJobIDs: ids})
 }
 
 func (c *SuppliedPanelCheck) jobConfig() (*ciCheckConfig, error) {
@@ -209,7 +210,7 @@ func (c *SuppliedPanelCheck) jobConfig() (*ciCheckConfig, error) {
 	return check, nil
 }
 
-func suppliedPanelRequestError(err error) (*RawJSONOutput, error) {
+func suppliedPanelRequestError(err error) (*daemonapi.RawJSONOutput, error) {
 	status := http.StatusInternalServerError
 	if errors.Is(err, storage.ErrPanelRequestConflict) {
 		status = http.StatusConflict
@@ -217,7 +218,7 @@ func suppliedPanelRequestError(err error) (*RawJSONOutput, error) {
 	return errorJSON(status, fmt.Sprintf("enqueue panel: %v", err)), nil
 }
 
-func (s *Server) replaySuppliedPanel(receipt *storage.ReviewJob, memberCount int) (*RawJSONOutput, error) {
+func (s *Server) replaySuppliedPanel(receipt *storage.ReviewJob, memberCount int) (*daemonapi.RawJSONOutput, error) {
 	parent, err := s.db.GetSynthesisJob(*receipt.PanelRunUUID)
 	if err != nil {
 		return suppliedPanelRequestError(err)
@@ -236,10 +237,10 @@ func (s *Server) replaySuppliedPanel(receipt *storage.ReviewJob, memberCount int
 	for i, member := range members {
 		ids[i] = member.ID
 	}
-	return rawJSONOutput(http.StatusCreated, PanelEnqueueResponse{ReviewJob: parent, PanelRunUUID: *receipt.PanelRunUUID, MemberJobIDs: ids})
+	return rawJSONOutput(http.StatusCreated, daemonapi.PanelEnqueueResponse{ReviewJob: parent, PanelRunUUID: *receipt.PanelRunUUID, MemberJobIDs: ids})
 }
 
-func suppliedPanelJobOpts(descriptor targetDescriptor, req EnqueueRequest, cfg *config.Config) (storage.EnqueueOpts, error) {
+func suppliedPanelJobOpts(descriptor targetDescriptor, req daemonapi.EnqueueRequest, cfg *config.Config) (storage.EnqueueOpts, error) {
 	if strings.TrimSpace(req.Agent) == "" {
 		return storage.EnqueueOpts{}, fmt.Errorf("agent is required")
 	}

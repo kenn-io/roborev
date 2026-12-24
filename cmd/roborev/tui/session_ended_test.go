@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -35,7 +36,7 @@ func TestSessionEndedCapturedThroughDaemonRoute(t *testing.T) {
 		}},
 		{telemetry.SurfaceWeb, telemetry.DurationUnder1m, func(t *testing.T, url string) {
 			body := `{"event":"session_ended","properties":{"surface":"web","duration_bucket":"under_1m"}}`
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+daemon.TelemetryEventsPath, strings.NewReader(body))
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+daemonapi.TelemetryEventsPath, strings.NewReader(body))
 			require.NoError(t, err)
 			request.Header.Set("Content-Type", "application/json")
 			response, err := http.DefaultClient.Do(request)
@@ -60,7 +61,7 @@ func TestSessionEndedCapturedThroughDaemonRoute(t *testing.T) {
 			handler := server.Handler()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				handler.ServeHTTP(w, r)
-				if r.URL.Path == daemon.TelemetryEventsPath {
+				if r.URL.Path == daemonapi.TelemetryEventsPath {
 					completed.Add(1)
 				}
 			}))

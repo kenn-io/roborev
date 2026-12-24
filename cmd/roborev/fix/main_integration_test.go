@@ -18,7 +18,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -136,7 +136,7 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 			w http.ResponseWriter, r *http.Request,
 			state *clitest.MockRefineState,
 		) bool {
-			var req daemon.EnqueueRequest
+			var req daemonapi.EnqueueRequest
 			json.NewDecoder(r.Body).Decode(&req)
 
 			capturedEnqueueAgent = req.Agent

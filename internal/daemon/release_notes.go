@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/go-github/v93/github"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -20,14 +21,8 @@ const (
 	releaseNotesLimit    = 10
 )
 
-type ReleaseNotesResponse struct {
-	Releases  []storage.ReleaseNote `json:"releases"`
-	FetchedAt time.Time             `json:"fetched_at"`
-	Stale     bool                  `json:"stale"`
-}
-
 type releaseNotesOutput struct {
-	Body ReleaseNotesResponse
+	Body daemonapi.ReleaseNotesResponse
 }
 
 func (s *Server) humaListReleases(ctx context.Context, _ *struct{}) (*releaseNotesOutput, error) {
@@ -63,7 +58,7 @@ func (s *Server) humaListReleases(ctx context.Context, _ *struct{}) (*releaseNot
 }
 
 func releaseNotesCacheOutput(cache *storage.ReleaseNotesCache, stale bool) *releaseNotesOutput {
-	return &releaseNotesOutput{Body: ReleaseNotesResponse{
+	return &releaseNotesOutput{Body: daemonapi.ReleaseNotesResponse{
 		Releases: cache.Releases, FetchedAt: cache.FetchedAt, Stale: stale,
 	}}
 }

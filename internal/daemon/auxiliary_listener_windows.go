@@ -5,14 +5,16 @@ package daemon
 import (
 	"errors"
 	"net"
+
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 var errUnixSocketsUnsupported = errors.New("unix sockets are not supported on Windows")
 
-func listenUnixEndpoint(DaemonEndpoint) (net.Listener, error) {
+func listenUnixEndpoint(daemonapi.DaemonEndpoint) (net.Listener, error) {
 	return nil, errUnixSocketsUnsupported
 }
 
-func listenAuxiliaryEndpoint(DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
+func listenAuxiliaryEndpoint(daemonapi.DaemonEndpoint) (net.Listener, *daemonapi.DaemonEndpoint, error) {
 	return nil, nil, nil
 }

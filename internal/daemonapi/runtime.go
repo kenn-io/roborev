@@ -1,4 +1,4 @@
-package daemon
+package daemonapi
 
 import (
 	"context"
@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	daemonServiceName           = "roborev"
+	DaemonServiceName           = "roborev"
 	runtimeAlternateNetworkKey  = "alternate_network"
 	runtimeAlternateAddressKey  = "alternate_address"
 	runtimeWebAddressKey        = "web_address"
@@ -83,13 +83,13 @@ type BrowserRuntimeInfo struct {
 	DisabledReason string
 }
 
-func (r RuntimeInfo) processRecord() kitdaemon.RuntimeRecord {
+func (r RuntimeInfo) ProcessRecord() kitdaemon.RuntimeRecord {
 	return kitdaemon.RuntimeRecord{PID: r.PID, ProcessIdentity: r.processIdentity, ProcessIdentityV2: r.processIdentityV2}
 }
 
 // unjudged reports whether the caller cannot judge this runtime's process identity.
-func (r *RuntimeInfo) unjudged() bool {
-	switch kitdaemon.RuntimeProcessScope(r.processRecord()) {
+func (r *RuntimeInfo) Unjudged() bool {
+	switch kitdaemon.RuntimeProcessScope(r.ProcessRecord()) {
 	case kitdaemon.ProcessScopeForeign, kitdaemon.ProcessScopeUnknown:
 		return true
 	}
@@ -151,17 +151,13 @@ type PingInfo struct {
 	MCPURL  string `json:"mcp_url,omitempty" doc:"Streamable HTTP MCP endpoint when [mcp] is enabled and the daemon listens on TCP"`
 }
 
-func runtimeStore() kitdaemon.RuntimeStore {
+// RuntimeStore returns the shared kit runtime store used by roborev daemon
+// discovery and startup coordination.
+func RuntimeStore() kitdaemon.RuntimeStore {
 	return kitdaemon.RuntimeStore{
 		Dir:    filepath.Join(config.DataDir(), "runtime"),
 		Prefix: "daemon",
 	}
-}
-
-// RuntimeStore returns the shared kit runtime store used by roborev daemon
-// discovery and startup coordination.
-func RuntimeStore() kitdaemon.RuntimeStore {
-	return runtimeStore()
 }
 
 func runtimeInfoFromRecord(rec kitdaemon.RuntimeRecord) *RuntimeInfo {
@@ -207,7 +203,7 @@ func RuntimePath() string {
 
 // RuntimePathForPID returns the path to the runtime info file for a specific PID
 func RuntimePathForPID(pid int) string {
-	path, err := runtimeStore().Path(pid)
+	path, err := RuntimeStore().Path(pid)
 	if err != nil {
 		return filepath.Join(config.DataDir(), "runtime", fmt.Sprintf("daemon.%d.json", pid))
 	}
@@ -217,7 +213,7 @@ func RuntimePathForPID(pid int) string {
 // WriteRuntime saves the daemon runtime info atomically.
 // Uses write-to-temp-then-rename to prevent readers from seeing partial writes.
 func WriteRuntime(primary DaemonEndpoint, alternate *DaemonEndpoint, version string, browser *BrowserRuntimeInfo) error {
-	rec := kitdaemon.NewRuntimeRecord(daemonServiceName, version, primary.kitEndpoint())
+	rec := kitdaemon.NewRuntimeRecord(DaemonServiceName, version, primary.kitEndpoint())
 	rec.Metadata = make(map[string]string)
 	if alternate != nil {
 		info := RuntimeInfo{
@@ -249,7 +245,7 @@ func WriteRuntime(primary DaemonEndpoint, alternate *DaemonEndpoint, version str
 	if len(rec.Metadata) == 0 {
 		rec.Metadata = nil
 	}
-	_, err := runtimeStore().Write(rec)
+	_, err := RuntimeStore().Write(rec)
 	return err
 }
 
@@ -284,7 +280,7 @@ func ReadRuntime() (*RuntimeInfo, error) {
 
 // ReadRuntimeForPID reads the daemon runtime info for a specific PID
 func ReadRuntimeForPID(pid int) (*RuntimeInfo, error) {
-	rec, err := runtimeStore().Read(RuntimePathForPID(pid))
+	rec, err := RuntimeStore().Read(RuntimePathForPID(pid))
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +301,7 @@ func RemoveRuntimeForPID(pid int) {
 // Sets SourcePath on each RuntimeInfo for proper cleanup.
 // Continues scanning even if some files are unreadable (e.g., permission errors).
 func ListAllRuntimes() ([]*RuntimeInfo, error) {
-	records, err := runtimeStore().List()
+	records, err := RuntimeStore().List()
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -335,7 +331,7 @@ func ListJudgedRuntimes() ([]*RuntimeInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(runtimes, (*RuntimeInfo).unjudged), nil
+	return slices.DeleteFunc(runtimes, (*RuntimeInfo).Unjudged), nil
 }
 
 // legacyRuntimeInfo is the on-disk shape written by roborev v0.56 and earlier,
@@ -396,10 +392,10 @@ func probeRuntimeRecord(ctx context.Context, ep DaemonEndpoint) (*PingInfo, erro
 	if err != nil {
 		return nil, err
 	}
-	return probeRuntimeRecordWithAuth(ctx, ep, clientAuth)
+	return ProbeRuntimeRecordWithAuth(ctx, ep, clientAuth)
 }
 
-func probeRuntimeRecordWithAuth(ctx context.Context, ep DaemonEndpoint, clientAuth config.ClientAuth) (*PingInfo, error) {
+func ProbeRuntimeRecordWithAuth(ctx context.Context, ep DaemonEndpoint, clientAuth config.ClientAuth) (*PingInfo, error) {
 	if ep.Address == "" {
 		return nil, fmt.Errorf("empty daemon address")
 	}
@@ -407,7 +403,7 @@ func probeRuntimeRecordWithAuth(ctx context.Context, ep DaemonEndpoint, clientAu
 		return nil, fmt.Errorf("non-loopback daemon address: %s", ep.Address)
 	}
 	client := ep.authClient(time.Second, clientAuth.TLS, func() (string, error) { return clientAuth.Key, nil })
-	return probeDaemonHTTP(ctx, ep, time.Second, client)
+	return ProbeDaemonHTTP(ctx, ep, time.Second, client)
 }
 
 // IsDaemonAccessError reports credential, configuration, TLS, and local
@@ -449,7 +445,7 @@ func discoverRuntimeRecords(
 	var deniedErr error
 	for _, rec := range records {
 		info := runtimeInfoFromRecord(rec)
-		if info.unjudged() || info.hasStaleProcess() {
+		if info.Unjudged() || info.hasStaleProcess() {
 			continue
 		}
 		primary := info.Endpoint()
@@ -484,11 +480,12 @@ func GetAnyRunningDaemonContext(ctx context.Context) (*RuntimeInfo, error) {
 	if _, err := loadClientAuth(); err != nil {
 		return nil, err
 	}
-	return getAnyRunningDaemonContext(ctx, probeRuntimeEndpoint)
+	return FindRunningDaemon(ctx, probeRuntimeEndpoint)
 }
 
-func getAnyRunningDaemonContext(ctx context.Context, probe func(context.Context, DaemonEndpoint) (*PingInfo, error)) (*RuntimeInfo, error) {
-	records, err := runtimeStore().List()
+// FindRunningDaemon returns the first recorded daemon that probe accepts.
+func FindRunningDaemon(ctx context.Context, probe func(context.Context, DaemonEndpoint) (*PingInfo, error)) (*RuntimeInfo, error) {
+	records, err := RuntimeStore().List()
 	if err != nil {
 		return nil, err
 	}
@@ -509,7 +506,7 @@ func ProbeDaemon(ep DaemonEndpoint, timeout time.Duration) (*PingInfo, error) {
 	if !ep.IsRemote() && !ep.IsUnix() && !isLoopbackAddr(ep.Address) {
 		return nil, fmt.Errorf("non-loopback daemon address: %s", ep.Address)
 	}
-	return probeDaemonHTTP(context.Background(), ep, timeout, ep.HTTPClient(timeout))
+	return ProbeDaemonHTTP(context.Background(), ep, timeout, ep.HTTPClient(timeout))
 }
 
 // ProbeDaemonPing validates a daemon endpoint like ProbeDaemon but decodes
@@ -542,7 +539,7 @@ func ProbeDaemonPing(ep DaemonEndpoint, timeout time.Duration) (*PingInfo, error
 	if !info.OK {
 		return nil, errors.New("daemon ping returned ok=false")
 	}
-	if info.Service != daemonServiceName {
+	if info.Service != DaemonServiceName {
 		return nil, fmt.Errorf("unexpected daemon service %q", info.Service)
 	}
 	return &info, nil
@@ -588,7 +585,7 @@ func (r *RuntimeInfo) Stale() bool {
 }
 
 func (r *RuntimeInfo) hasStaleProcess() bool {
-	rec := r.processRecord()
+	rec := r.ProcessRecord()
 	return r.PID > 0 && (!kitdaemon.RuntimeProcessAlive(rec) || kitdaemon.CompareRuntimeProcessIdentity(rec) == kitdaemon.ProcessIdentityMismatch)
 }
 
@@ -713,13 +710,13 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 		removeRuntimeFile()
 		return nil
 	}
-	identity := processUnknown
+	identity := ProcessUnknown
 	if info.PID > 0 {
 		if !isProcessAlive(info.PID) {
 			removeRuntimeFile()
 			return nil
 		}
-		identity = identifyProcess(info.PID)
+		identity = IdentifyProcess(info.PID)
 		if identity == processNotRoborev {
 			removeRuntimeFile()
 			return nil
@@ -746,7 +743,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 		}
 	}
 	if !selected && info.PID > 0 {
-		if identity == processUnknown {
+		if identity == ProcessUnknown {
 			if len(answeredByOther) == 0 {
 				// The process is alive, but nothing proves what it is. Keep
 				// the record so the daemon stays discoverable.
@@ -785,10 +782,10 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	// so running reviews still have unlimited time to finish.
 	if ep.Address != "" {
 		shutdownCleanupCtx, cancelShutdownCleanup := context.WithTimeout(
-			context.Background(), shutdownCleanupTimeout,
+			context.Background(), ShutdownCleanupTimeout,
 		)
 		defer cancelShutdownCleanup()
-		if err := requestDaemonShutdown(shutdownCleanupCtx, ep, confirmedDead, interrupt); err != nil {
+		if err := RequestDaemonShutdown(shutdownCleanupCtx, ep, confirmedDead, interrupt); err != nil {
 			return err
 		}
 		waitForGracefulDaemonExit(200*time.Millisecond, confirmedDead)
@@ -798,7 +795,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	return fmt.Errorf("daemon shutdown was not accepted")
 }
 
-func requestDaemonShutdown(
+func RequestDaemonShutdown(
 	ctx context.Context,
 	ep DaemonEndpoint,
 	confirmedDead func() bool,
@@ -838,7 +835,7 @@ func requestDaemonShutdown(
 			return struct{}{}, backoff.Permanent(err)
 		}
 		return struct{}{}, err
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(shutdownCleanupRetryInterval)),
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(ShutdownCleanupRetryInterval)),
 		backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
 	if err != nil && !confirmedDead() {
 		return backoff.AsRetryError(err).LastErr
@@ -888,7 +885,7 @@ func CleanupZombieDaemons(target DaemonEndpoint) int {
 		if IsDaemonAccessError(probeErr) {
 			continue
 		}
-		if info.PID > 0 && identifyProcess(info.PID) == processNotRoborev {
+		if info.PID > 0 && IdentifyProcess(info.PID) == processNotRoborev {
 			if ep.IsUnix() && ep.Address != target.Address {
 				os.Remove(ep.Address)
 			}

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
@@ -143,7 +144,7 @@ func TestSuppliedSynthesisHistoryKeepsCanceledOutput(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, running, 1)
 	assert.Equal("unfinished", running[0].Status)
-	_, err = server.humaCancelJob(t.Context(), &CancelJobInput{Body: CancelJobRequest{JobID: job.ID}})
+	_, err = server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{Body: daemonapi.CancelJobRequest{JobID: job.ID}})
 	require.NoError(t, err)
 	<-done
 	reports, err := db.ListReviewInvocations(t.Context(), job.ID)

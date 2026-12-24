@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -121,7 +122,7 @@ func isRerunnableStatus(status storage.JobStatus) bool {
 // the synthesis row into fresh queued jobs under a new panel_run_uuid, leaving
 // the original run intact as history. EnqueuePanelRun re-blocks the new
 // synthesis until the new members finish.
-func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*RerunJobOutput, error) {
+func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*daemonapi.RerunJobOutput, error) {
 	// Require the same terminal states as ReenqueueJob so a queued/running
 	// synthesis cannot be rerun into a second active run alongside the original.
 	if !isRerunnableStatus(job.Status) {
@@ -227,7 +228,7 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*Re
 		s.broadcastRerunEnqueued(synthJob.ID, synthJob.UUID, job)
 	}
 
-	resp := &RerunJobOutput{}
+	resp := &daemonapi.RerunJobOutput{}
 	resp.Body.Success = true
 	resp.Body.JobID = synthJob.ID
 	resp.Body.RequestID = requestID
@@ -237,7 +238,7 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*Re
 
 func panelRerunWorktreeIsInvalid(job *storage.ReviewJob) bool {
 	return job.WorktreePath != "" &&
-		validatedWorktreePath(job.WorktreePath, job.RepoPath) == ""
+		daemonapi.ValidatedWorktreePath(job.WorktreePath, job.RepoPath) == ""
 }
 
 func (s *Server) panelRerunSource(job *storage.ReviewJob) (string, error) {

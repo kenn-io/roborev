@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/searchdoc"
 	"go.kenn.io/roborev/internal/searchindex"
@@ -158,7 +159,7 @@ func runDaemonWithSearch(
 	return errors.Join(startErr, stopErr, closeErr)
 }
 
-var interruptDaemon = daemon.InterruptDaemon
+var interruptDaemon = daemonapi.InterruptDaemon
 
 func DaemonCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -203,7 +204,7 @@ func DaemonCmd() *cobra.Command {
 				return fmt.Errorf("invalid --running value %q (use wait or interrupt)", runningPolicy)
 			}
 			var owner *lifecycle.DaemonService
-			var runtimes []*daemon.RuntimeInfo
+			var runtimes []*daemonapi.RuntimeInfo
 			stop := daemonStop
 			drain := lifecycle.DrainManagedDaemon
 			message := lifecycle.DaemonShutdownWaitMessage
@@ -270,7 +271,7 @@ type webUIStatus struct {
 	disabledReason string
 }
 
-func discoverWebUI(discover func() (*daemon.RuntimeInfo, error)) webUIStatus {
+func discoverWebUI(discover func() (*daemonapi.RuntimeInfo, error)) webUIStatus {
 	runtimeInfo, err := discover()
 	if err != nil || runtimeInfo == nil {
 		return webUIStatus{}
@@ -290,15 +291,15 @@ func displayWebUI(status webUIStatus) string {
 		return status.url
 	}
 	switch status.disabledReason {
-	case daemon.WebDisabledReasonMissingAssets:
+	case daemonapi.WebDisabledReasonMissingAssets:
 		return "disabled (this build has no embedded web assets; reinstall from an official release)"
-	case daemon.WebDisabledReasonConfig:
+	case daemonapi.WebDisabledReasonConfig:
 		return "disabled ([web] enabled = false)"
 	}
 	return "unavailable"
 }
 
-var killDaemonWithAuth = daemon.KillDaemonWithAuth
+var killDaemonWithAuth = daemonapi.KillDaemonWithAuth
 
 // daemonRunCmd runs the daemon in the foreground (used by "daemon start" internally)
 func daemonRunCmd() *cobra.Command {
@@ -380,7 +381,7 @@ func daemonRunCmd() *cobra.Command {
 				return fmt.Errorf("check database path: %w", err)
 			}
 			clientAuth := config.ClientAuth{Key: cfg.EffectiveAuthKey(), TLS: cfg.DaemonTLS}
-			if err := lifecycle.TakeOverUnmanagedDaemons(cmd.Context(), func(info *daemon.RuntimeInfo) error {
+			if err := lifecycle.TakeOverUnmanagedDaemons(cmd.Context(), func(info *daemonapi.RuntimeInfo) error {
 				return killDaemonWithAuth(info, clientAuth)
 			}); err != nil {
 				return err
@@ -624,7 +625,7 @@ func stopDaemonWithRetry(stop func() error, retryDelay time.Duration) {
 // interrupt, the graceful stop that follows still shuts the daemon down.
 func interruptRunningJobs(ctx context.Context, server *daemon.Server) {
 	switch err := server.InterruptShutdown(context.WithoutCancel(ctx)); {
-	case errors.Is(err, daemon.ErrUpdateDrainActive):
+	case errors.Is(err, daemonapi.ErrUpdateDrainActive):
 		log.Printf("An update drain is waiting for running jobs; they finish before the daemon exits")
 	case err != nil:
 		log.Printf("Interrupt shutdown failed (%v); running jobs finish before the daemon exits", err)

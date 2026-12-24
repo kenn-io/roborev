@@ -158,7 +158,7 @@ func TestCostSourceStartupWarning(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testenv.SetDataDir(t)
-			setShortRuntimeDir(t)
+			testutil.ShortRuntimeDir(t)
 			t.Setenv("PATH", t.TempDir())
 			cfg := config.DefaultConfig()
 			cfg.DefaultAgent = "test"

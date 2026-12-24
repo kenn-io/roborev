@@ -19,7 +19,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -551,7 +551,7 @@ func buildCompactOutputPrefix(jobCount int, branch string, jobIDs []int64) strin
 }
 
 func enqueueCompactJob(ctx context.Context, repoRoot, prompt, outputPrefix, label, branch string, opts compactOptions) (*storage.ReviewJob, error) {
-	reqBody, err := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := json.Marshal(daemonapi.EnqueueRequest{
 		RepoPath:     repoRoot,
 		GitRef:       label,
 		Branch:       branch,

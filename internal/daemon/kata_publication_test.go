@@ -18,6 +18,7 @@ import (
 	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katafake"
 	"go.kenn.io/roborev/internal/storage"
@@ -119,7 +120,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 
 	// Inspection is strictly read-only and reports partial state with 1 of 2 findings posted.
 	reqsBeforeShow := len(fake.Requests())
-	code, shown := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	code, shown := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "partial", shown.State)
 	assert.Contains(t, shown.Message, "roborev kata create 1")
@@ -132,7 +133,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 
 	// Clear the simulated outage and resume via POST /api/kata/publish.
 	fake.Override = nil
-	code, resumed := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, resumed := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "complete", resumed.State)
 	require.Len(t, resumed.Roots, 2)
@@ -147,27 +148,27 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 	storedIssue.Comments = append(storedIssue.Comments, gen.CommentOut{
 		UID: "C0000000000000000000000999", Author: "ci-bot", Body: "Follow-up note from issue author.",
 	})
-	code, afterNote := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	code, afterNote := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "complete", afterNote.State)
 	assert.Empty(t, afterNote.Message)
 
 	// Send a typed refute reply by 1-based finding number and verify deterministic replay.
 	evidence := "Nil check happens in the router middleware at router.go:19 before app.go:10 runs."
-	replyReq := KataCommentRequest{
+	replyReq := daemonapi.KataCommentRequest{
 		JobID:  job.ID,
 		Target: "1",
 		Kind:   "refute",
 		Body:   evidence,
 	}
-	code, replyResp := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", replyReq)
+	code, replyResp := doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", replyReq)
 	require.Equal(t, http.StatusOK, code)
 	assert.True(t, replyResp.Changed)
 	assert.Equal(t, "ci-bot", replyResp.Author)
 	assert.Equal(t, "roborev", replyResp.Teammate)
 	assert.Equal(t, "refute", replyResp.Kind)
 
-	code, replayResp := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", replyReq)
+	code, replayResp := doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", replyReq)
 	require.Equal(t, http.StatusOK, code)
 	assert.False(t, replayResp.Changed)
 	assert.Equal(t, replyResp.CommentUID, replayResp.CommentUID)
@@ -178,7 +179,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 	reqsBeforeForce := len(fake.Requests())
 	forcedReq := replyReq
 	forcedReq.Force = true
-	code, forcedResp := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", forcedReq)
+	code, forcedResp := doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", forcedReq)
 	require.Equal(t, http.StatusOK, code)
 	assert.True(t, forcedResp.Changed)
 	assert.NotEqual(t, replyResp.CommentUID, forcedResp.CommentUID)
@@ -195,7 +196,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 	assert.True(t, sawForcedBody)
 
 	// Retrying the forced command itself remains idempotent.
-	code, forcedReplay := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", forcedReq)
+	code, forcedReplay := doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", forcedReq)
 	require.Equal(t, http.StatusOK, code)
 	assert.False(t, forcedReplay.Changed)
 	assert.Equal(t, forcedResp.CommentUID, forcedReplay.CommentUID)
@@ -209,7 +210,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 	_, err := secondServer.db.ExecContext(t.Context(), `UPDATE reviews SET uuid = ? WHERE job_id = ?`, review.UUID.String(), secondJob.ID)
 	require.NoError(t, err)
 
-	code, remoteRead := doDaemonJSON[KataDiscussionResponse](t, secondServer, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	code, remoteRead := doDaemonJSON[daemonapi.KataDiscussionResponse](t, secondServer, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "complete", remoteRead.State)
 	require.Len(t, remoteRead.Roots, 2)
@@ -220,7 +221,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 
 	// Background fix job injects Kata discussion into its prompt and makes ZERO Kata writes.
 	writesBeforeFix := countKataWrites(fake.Requests())
-	fixCode, fixJob := doDaemonJSON[storage.ReviewJob](t, secondServer, http.MethodPost, "/api/job/fix", FixJobRequest{
+	fixCode, fixJob := doDaemonJSON[storage.ReviewJob](t, secondServer, http.MethodPost, "/api/job/fix", daemonapi.FixJobRequest{
 		ParentJobID: secondJob.ID,
 	})
 	require.Equal(t, http.StatusCreated, fixCode)
@@ -234,7 +235,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 	secondServer.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.*", Type: "kata", Findings: config.KataFindingsComments,
 	}}
-	closeCode, _ := doDaemonJSON[map[string]any](t, secondServer, http.MethodPost, "/api/review/close", CloseReviewRequest{
+	closeCode, _ := doDaemonJSON[map[string]any](t, secondServer, http.MethodPost, "/api/review/close", daemonapi.CloseReviewRequest{
 		JobID: secondJob.ID, Closed: true,
 	})
 	require.Equal(t, http.StatusOK, closeCode)
@@ -258,17 +259,17 @@ func TestKataPublicationDeadlineAndDeletedIssueGuards(t *testing.T) {
 
 	// Expired review (>7 days after review.CreatedAt) refuses to publish, remains readable.
 	server.kataNow = func() time.Time { return review.CreatedAt.Add(kata.PublicationRetryWindow + time.Hour) }
-	code, _ := doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, _ := doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	assert.Equal(t, http.StatusConflict, code)
 
-	code, shownExpired := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	code, shownExpired := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
 	require.Equal(t, http.StatusOK, code)
 	assert.True(t, shownExpired.Expired)
 	assert.Equal(t, "not_published", shownExpired.State)
 
 	// Within the 7-day window, publish succeeds and pins the issue UID locally.
 	server.kataNow = func() time.Time { return review.CreatedAt.Add(time.Hour) }
-	code, published := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, published := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	require.Equal(t, http.StatusOK, code)
 	require.NotEmpty(t, published.IssueUID)
 
@@ -278,11 +279,11 @@ func TestKataPublicationDeadlineAndDeletedIssueGuards(t *testing.T) {
 	stored.Deleted = true
 
 	writesBefore := countKataWrites(fake.Requests())
-	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	assert.Equal(t, http.StatusConflict, code)
 	assert.Equal(t, writesBefore, countKataWrites(fake.Requests()), "deleted pinned issue must never be recreated")
 
-	code, shownDeleted := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	code, shownDeleted := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "deleted", shownDeleted.State)
 }
@@ -302,13 +303,13 @@ func TestKataRoutesRejectRemoteCallers(t *testing.T) {
 		}, http.MethodGet, "/api/kata/discussion?job_id=1", nil},
 		{"remoteScoped POST publish", func(c context.Context) context.Context {
 			return context.WithValue(c, remoteScopeKey{}, remoteGrant{allRepos: true})
-		}, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: 1}},
+		}, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: 1}},
 		{"remoteScoped POST comment", func(c context.Context) context.Context {
 			return context.WithValue(c, remoteScopeKey{}, remoteGrant{allRepos: true})
-		}, http.MethodPost, "/api/kata/comment", KataCommentRequest{JobID: 1, Target: "1", Kind: "reply", Body: "hi"}},
+		}, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{JobID: 1, Target: "1", Kind: "reply", Body: "hi"}},
 		{"remoteBrowser GET discussion", withRemoteBrowserPrincipal, http.MethodGet, "/api/kata/discussion?job_id=1", nil},
-		{"remoteBrowser POST publish", withRemoteBrowserPrincipal, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: 1}},
-		{"remoteBrowser POST comment", withRemoteBrowserPrincipal, http.MethodPost, "/api/kata/comment", KataCommentRequest{JobID: 1, Target: "1", Kind: "reply", Body: "hi"}},
+		{"remoteBrowser POST publish", withRemoteBrowserPrincipal, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: 1}},
+		{"remoteBrowser POST comment", withRemoteBrowserPrincipal, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{JobID: 1, Target: "1", Kind: "reply", Body: "hi"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var payload []byte
@@ -343,7 +344,7 @@ func TestKataSummaryPolicyWithholdsFindingsAndErrorDiagnostic(t *testing.T) {
 	}
 	job, _ := seedFailedStructuredReview(t, server.db, repo.Path(), sha, findings)
 
-	code, pub := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, pub := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "complete", pub.State)
 	assert.Equal(t, "summary", pub.Policy)
@@ -352,7 +353,7 @@ func TestKataSummaryPolicyWithholdsFindingsAndErrorDiagnostic(t *testing.T) {
 	assert.NotContains(t, pub.Roots[0].Body, "secret.go")
 
 	// review.failed under summary policy omits the error diagnostic text.
-	failEv := Event{
+	failEv := daemonapi.Event{
 		Type: "review.failed", JobID: 99, Repo: repo.Path(), RepoName: "demo",
 		SHA: sha, Error: "SENSITIVE_DIAGNOSTIC_TRACE",
 	}
@@ -375,7 +376,7 @@ func TestKataSummaryPolicyWithholdsFindingsAndErrorDiagnostic(t *testing.T) {
 
 	// Failed CI reviews are excluded from findings hooks and must not create an issue.
 	writesBeforeCIFail := countKataWrites(fake.Requests())
-	server.broadcaster.Broadcast(Event{
+	server.broadcaster.Broadcast(daemonapi.Event{
 		Type: "review.failed", JobID: 100, Repo: repo.Path(), RepoName: "demo",
 		SHA: sha, Source: storage.JobSourceCI, Error: "ci failure",
 	})
@@ -396,17 +397,17 @@ func TestKataTruncatedExplicitIssueAndResumeAuthorMismatch(t *testing.T) {
 		Handle: new("c:000001"), Author: "alice", Body: "Early comment", CreatedAt: time.Now().UTC(),
 	})
 	plain.CommentsTruncated = true
-	code, shown := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?issue=reviews%23ab12", nil)
+	code, shown := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?issue=reviews%23ab12", nil)
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "issue", shown.State)
 	assert.Contains(t, shown.Message, "truncated")
 
-	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		Issue: "reviews#ab12", Target: "1", Kind: "reply", Body: "Numbered reply must fail on truncated list.",
 	})
 	assert.Equal(t, http.StatusConflict, code)
 
-	code, directReply := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, directReply := doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		Issue: "reviews#ab12", Target: "c:000001", Kind: "reply", Body: "Direct handle reply works on truncated list.",
 	})
 	require.Equal(t, http.StatusOK, code)
@@ -434,12 +435,12 @@ func TestKataTruncatedExplicitIssueAndResumeAuthorMismatch(t *testing.T) {
 		}
 		return false
 	}
-	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	require.Equal(t, http.StatusBadGateway, code)
 
 	fake.Override = nil
 	fake.Principal = "bot-two"
-	code, errBody := doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, errBody := doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	assert.Equal(t, http.StatusConflict, code)
 	assert.Contains(t, errBody["detail"], "differs from the issue author")
 }
@@ -463,7 +464,7 @@ func TestKataConflictingHooksAndClosedIssueReceiptReplay(t *testing.T) {
 		{Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments},
 	}
 	writesBefore := countKataWrites(fake.Requests())
-	server.broadcaster.Broadcast(Event{
+	server.broadcaster.Broadcast(daemonapi.Event{
 		Type: "review.completed", JobID: job.ID, Repo: repo.Path(), RepoName: "demo",
 		SHA: sha, Verdict: "F",
 	})
@@ -471,27 +472,27 @@ func TestKataConflictingHooksAndClosedIssueReceiptReplay(t *testing.T) {
 	assert.Equal(t, writesBefore, countKataWrites(fake.Requests()), "conflicting automatic hooks must not write")
 
 	// Manual publish also rejects conflicting hooks with 409 Conflict.
-	code, _ := doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, _ := doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	assert.Equal(t, http.StatusConflict, code)
 
 	// Switch to one unambiguous hook and publish.
 	server.configWatcher.Config().Hooks = []config.HookConfig{
 		{Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments},
 	}
-	code, pub := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, pub := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "complete", pub.State)
 
 	// Commit a typed reply, then close the issue; replaying the exact same
 	// reply must still succeed via Kata's idempotency receipt, while a new
 	// reply on the closed issue is rejected by Kata with 409.
-	req := KataCommentRequest{
+	req := daemonapi.KataCommentRequest{
 		JobID:  job.ID,
 		Target: "1",
 		Kind:   "confirm",
 		Body:   "Reproduced locally with go test ./pkg/... on HEAD.",
 	}
-	code, first := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", req)
+	code, first := doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", req)
 	require.Equal(t, http.StatusOK, code)
 	assert.True(t, first.Changed)
 
@@ -499,7 +500,7 @@ func TestKataConflictingHooksAndClosedIssueReceiptReplay(t *testing.T) {
 	require.NotNil(t, stored)
 	stored.Out.Status = "closed"
 
-	code, replayed := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", req)
+	code, replayed := doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", req)
 	require.Equal(t, http.StatusOK, code)
 	assert.False(t, replayed.Changed)
 	assert.Equal(t, first.CommentUID, replayed.CommentUID)
@@ -524,7 +525,7 @@ func TestKataCrossMachinePolicyMismatchDoesNotPoisonLocalState(t *testing.T) {
 		{Severity: "high", Kind: structuredreview.KindDefect, Confidence: 0.9, Location: "p.go:1", File: "p.go", StartLine: 1, EndLine: 1, Problem: "Bug", Fix: "Fix"},
 	}
 	_, review1 := seedFailedStructuredReview(t, server.db, repo.Path(), sha, findings)
-	code, pub1 := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: 1})
+	code, pub1 := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: 1})
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "complete", pub1.State)
 
@@ -539,14 +540,14 @@ func TestKataCrossMachinePolicyMismatchDoesNotPoisonLocalState(t *testing.T) {
 	_, err := secondServer.db.ExecContext(t.Context(), `UPDATE reviews SET uuid = ? WHERE job_id = ?`, review1.UUID.String(), job2.ID)
 	require.NoError(t, err)
 
-	code, _ = doDaemonJSON[map[string]any](t, secondServer, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job2.ID})
+	code, _ = doDaemonJSON[map[string]any](t, secondServer, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job2.ID})
 	require.Equal(t, http.StatusConflict, code)
 
 	// After correcting the hook to "summary", resume succeeds without DB cleanup.
 	secondServer.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.completed", Type: "kata", Findings: config.KataFindingsSummary,
 	}}
-	code, pub2 := doDaemonJSON[KataDiscussionResponse](t, secondServer, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job2.ID})
+	code, pub2 := doDaemonJSON[daemonapi.KataDiscussionResponse](t, secondServer, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job2.ID})
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "complete", pub2.State)
 	assert.Equal(t, pub1.IssueUID, pub2.IssueUID)
@@ -560,7 +561,7 @@ func TestKataCrossMachinePolicyMismatchDoesNotPoisonLocalState(t *testing.T) {
 		Handle: new("c:000099"), Author: stored.Out.Author,
 		Body: stored.Comments[0].Body, CreatedAt: time.Now().UTC(),
 	})
-	code, dupShown := doDaemonJSON[KataDiscussionResponse](t, secondServer, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	code, dupShown := doDaemonJSON[daemonapi.KataDiscussionResponse](t, secondServer, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "partial", dupShown.State)
 	assert.Contains(t, dupShown.Message, "duplicate")
@@ -593,13 +594,13 @@ func TestKataCommentRefuteReasonEndToEnd(t *testing.T) {
 	}
 	job, _ := seedFailedStructuredReview(t, server.db, repo.Path(), sha, findings)
 
-	code, pub := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, pub := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "complete", pub.State)
 
 	// Reject short evidence with --reason before touching Kata.
 	writesBefore := countKataWrites(fake.Requests())
-	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		JobID: job.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonSpurious), Body: "x",
 	})
 	require.Equal(t, http.StatusBadRequest, code)
@@ -607,7 +608,7 @@ func TestKataCommentRefuteReasonEndToEnd(t *testing.T) {
 
 	// Post a valid refutation with an explicit reason and custom teammate, then verify readback + prompt formatting.
 	evidence := "  " + strings.Repeat("界", 40) + "\n"
-	code, posted := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, posted := doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		JobID: job.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonSpurious), Teammate: "facts-codex", Body: evidence,
 	})
 	require.Equal(t, http.StatusOK, code)
@@ -616,7 +617,7 @@ func TestKataCommentRefuteReasonEndToEnd(t *testing.T) {
 	assert.Equal(t, "facts-codex", posted.Teammate)
 
 	// A second teammate posting the same evidence gets its own distinct reply and idempotency key.
-	code, secondPosted := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, secondPosted := doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		JobID: job.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonSpurious), Teammate: "sec-claude", Body: evidence,
 	})
 	require.Equal(t, http.StatusOK, code)
@@ -625,12 +626,12 @@ func TestKataCommentRefuteReasonEndToEnd(t *testing.T) {
 	assert.Equal(t, "sec-claude", secondPosted.Teammate)
 
 	// Invalid teammate handle is rejected with 400 before contacting Kata.
-	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		JobID: job.ID, Target: "1", Kind: "refute", Teammate: "bad teammate!", Body: evidence,
 	})
 	require.Equal(t, http.StatusBadRequest, code)
 
-	code, shown := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, fmt.Sprintf("/api/kata/discussion?job_id=%d", job.ID), nil)
+	code, shown := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodGet, fmt.Sprintf("/api/kata/discussion?job_id=%d", job.ID), nil)
 	require.Equal(t, http.StatusOK, code)
 	require.Len(t, shown.Roots, 1)
 	require.Len(t, shown.Roots[0].Replies, 2)

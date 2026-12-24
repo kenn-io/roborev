@@ -26,7 +26,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/auth"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
@@ -61,10 +61,10 @@ var (
 	// 15-second budget (SQLite alone permits a 30-second busy wait). Match the
 	// slow-start budget in TestDaemonLifecycleEndToEnd.
 	DaemonStartTimeout          = 2 * time.Minute
-	GetAnyRunningDaemon         = daemon.GetAnyRunningDaemon
-	GetAnyRunningDaemonForStart = daemon.GetAnyRunningDaemonContext
-	ListAllRuntimes             = daemon.ListJudgedRuntimes
-	CleanupZombieDaemons        = daemon.CleanupZombieDaemons
+	GetAnyRunningDaemon         = daemonapi.GetAnyRunningDaemon
+	GetAnyRunningDaemonForStart = daemonapi.GetAnyRunningDaemonContext
+	ListAllRuntimes             = daemonapi.ListJudgedRuntimes
+	CleanupZombieDaemons        = daemonapi.CleanupZombieDaemons
 	IsPIDAliveForUpdate         = isPIDAliveForUpdateDefault
 	StartDaemonForEnsure        = StartDaemon
 	StartDaemonDetached         = StartDetachedDaemon
@@ -158,9 +158,9 @@ func isDataDirEnvKey(key string) bool {
 
 // ProbeDaemonWithRetry probes ep several times before reporting failure, so
 // transient unresponsiveness does not escalate into a daemon restart.
-func ProbeDaemonWithRetry(ep daemon.DaemonEndpoint, timeout time.Duration) (*daemon.PingInfo, error) {
-	probe, err := backoff.Retry(context.Background(), func() (*daemon.PingInfo, error) {
-		return daemon.ProbeDaemon(ep, timeout)
+func ProbeDaemonWithRetry(ep daemonapi.DaemonEndpoint, timeout time.Duration) (*daemonapi.PingInfo, error) {
+	probe, err := backoff.Retry(context.Background(), func() (*daemonapi.PingInfo, error) {
+		return daemonapi.ProbeDaemon(ep, timeout)
 	}, backoff.WithBackOff(backoff.NewConstantBackOff(EnsureProbeRetryDelay)),
 		backoff.WithMaxTries(uint(ensureProbeAttempts)), backoff.WithMaxElapsedTime(0))
 	if err != nil {
@@ -174,18 +174,18 @@ var ErrJobNotFound = fmt.Errorf("job not found")
 
 // ParsedServerEndpoint caches the validated endpoint from the --server flag.
 // Set once by ValidateServerFlag, read by GetDaemonEndpoint.
-var ParsedServerEndpoint *daemon.DaemonEndpoint
+var ParsedServerEndpoint *daemonapi.DaemonEndpoint
 
-func DefaultDaemonEndpoint() daemon.DaemonEndpoint {
-	return daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
+func DefaultDaemonEndpoint() daemonapi.DaemonEndpoint {
+	return daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
 }
 
 // fallbackDaemonEndpoint is used when no runtime record names a running
 // daemon. It is only a guess, so clients keep auth_key off it over plain TCP.
-func fallbackDaemonEndpoint() daemon.DaemonEndpoint {
+func fallbackDaemonEndpoint() daemonapi.DaemonEndpoint {
 	exe, err := os.Executable()
 	if err == nil && procutil.ShouldRefuseAutoStartDaemon(exe) {
-		return daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}.AsGuess()
+		return daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}.AsGuess()
 	}
 	return DefaultDaemonEndpoint().AsGuess()
 }
@@ -197,7 +197,7 @@ func ValidateServerFlag() error {
 	if ServerAddr == "" {
 		return nil
 	}
-	ep, err := daemon.ParseEndpoint(ServerAddr)
+	ep, err := daemonapi.ParseEndpoint(ServerAddr)
 	if err != nil {
 		return fmt.Errorf("invalid --server address %q: %w", ServerAddr, err)
 	}
@@ -207,7 +207,7 @@ func ValidateServerFlag() error {
 
 // GetDaemonEndpoint returns the daemon endpoint from runtime file or config.
 // An explicit --server flag takes precedence over auto-discovered daemons.
-func GetDaemonEndpoint() daemon.DaemonEndpoint {
+func GetDaemonEndpoint() daemonapi.DaemonEndpoint {
 	ep, err := ResolveDaemonEndpoint()
 	return ep.WithAccessError(err)
 }
@@ -215,7 +215,7 @@ func GetDaemonEndpoint() daemon.DaemonEndpoint {
 // ResolveDaemonEndpoint selects the endpoint for this command. A non-nil
 // error is a *DaemonEndpointSelectionError; clients built from the returned
 // endpoint fail with it before dialing.
-func ResolveDaemonEndpoint() (daemon.DaemonEndpoint, error) {
+func ResolveDaemonEndpoint() (daemonapi.DaemonEndpoint, error) {
 	endpoints, err := selectDaemonEndpoints()
 	return endpoints[0], err
 }
@@ -224,17 +224,17 @@ func ResolveDaemonEndpoint() (daemon.DaemonEndpoint, error) {
 // discovery, every other endpoint the same live daemon publishes follows it.
 // The result always has at least one endpoint, so callers can build a client
 // that reports the selection error.
-func selectDaemonEndpoints() ([]daemon.DaemonEndpoint, error) {
+func selectDaemonEndpoints() ([]daemonapi.DaemonEndpoint, error) {
 	// Explicit --server flag takes precedence over auto-discovery
 	if ServerAddr != "" {
 		if ParsedServerEndpoint != nil {
-			return []daemon.DaemonEndpoint{*ParsedServerEndpoint}, nil
+			return []daemonapi.DaemonEndpoint{*ParsedServerEndpoint}, nil
 		}
-		ep, err := daemon.ParseEndpoint(ServerAddr)
+		ep, err := daemonapi.ParseEndpoint(ServerAddr)
 		if err != nil {
 			return failedDaemonSelection(err)
 		}
-		return []daemon.DaemonEndpoint{ep}, nil
+		return []daemonapi.DaemonEndpoint{ep}, nil
 	}
 	// No explicit flag: discover running daemon
 	info, err := GetAnyRunningDaemon()
@@ -243,7 +243,7 @@ func selectDaemonEndpoints() ([]daemon.DaemonEndpoint, error) {
 	}
 	// Client config errors can also wrap os.ErrNotExist, for example when
 	// a configured TLS certificate is missing.
-	if daemon.IsDaemonAccessError(err) || !errors.Is(err, os.ErrNotExist) {
+	if daemonapi.IsDaemonAccessError(err) || !errors.Is(err, os.ErrNotExist) {
 		return failedDaemonSelection(err)
 	}
 	// The default port belongs to the host, not to this account. Do not send
@@ -253,8 +253,8 @@ func selectDaemonEndpoints() ([]daemon.DaemonEndpoint, error) {
 
 // failedDaemonSelection pairs a selection failure with the fallback endpoint,
 // whose clients report the failure instead of dialing.
-func failedDaemonSelection(cause error) ([]daemon.DaemonEndpoint, error) {
-	fallback := []daemon.DaemonEndpoint{fallbackDaemonEndpoint()}
+func failedDaemonSelection(cause error) ([]daemonapi.DaemonEndpoint, error) {
+	fallback := []daemonapi.DaemonEndpoint{fallbackDaemonEndpoint()}
 	return fallback, &DaemonEndpointSelectionError{cause: cause}
 }
 
@@ -337,8 +337,8 @@ func IsTransportError(err error) bool {
 // checkout's commits can be reviewed; an empty or unreadable body reports no
 // problem. The daemon probes review agents before answering, and several
 // probes can run in turn, so the limit sits well above one probe's deadline.
-func RegisterRepo(repoPath string) (daemon.RegisterRepoResponse, error) {
-	var out daemon.RegisterRepoResponse
+func RegisterRepo(repoPath string) (daemonapi.RegisterRepoResponse, error) {
+	var out daemonapi.RegisterRepoResponse
 	body, err := json.Marshal(map[string]string{"repo_path": repoPath})
 	if err != nil {
 		return out, err
@@ -354,7 +354,7 @@ func RegisterRepo(repoPath string) (daemon.RegisterRepoResponse, error) {
 		return out, &registerRepoError{StatusCode: resp.StatusCode, Body: string(msg)}
 	}
 	if err := json.UnmarshalRead(resp.Body, &out); err != nil {
-		return daemon.RegisterRepoResponse{}, nil
+		return daemonapi.RegisterRepoResponse{}, nil
 	}
 	return out, nil
 }
@@ -391,9 +391,9 @@ func EnsureDaemonWith(keepBusy bool) (err error) {
 			return
 		}
 		hint := "start the local daemon with 'roborev daemon start', or run 'roborev doctor' to diagnose setup"
-		if errors.Is(err, daemon.ErrClientConfig) {
+		if errors.Is(err, daemonapi.ErrClientConfig) {
 			hint = ClientConfigHint()
-		} else if errors.Is(err, daemon.ErrDaemonAccessDenied) {
+		} else if errors.Is(err, daemonapi.ErrDaemonAccessDenied) {
 			hint = ""
 		} else if ServerAddr != "" {
 			hint = "check the --server address and that daemon's availability, or omit --server to use the local daemon"
@@ -409,11 +409,11 @@ func EnsureDaemonWith(keepBusy bool) (err error) {
 	// An explicit endpoint is caller-managed. The command reports its request
 	// error without discovering, starting, or restarting a local daemon.
 	if ServerAddr != "" {
-		ep, err := daemon.ParseEndpoint(ServerAddr)
+		ep, err := daemonapi.ParseEndpoint(ServerAddr)
 		if err != nil {
 			return cli.InvalidValue(fmt.Errorf("invalid --server address %q: %w", ServerAddr, err))
 		}
-		_, err = daemon.ProbeDaemon(ep, 2*time.Second)
+		_, err = daemonapi.ProbeDaemon(ep, 2*time.Second)
 		return err
 	}
 	skipVersionCheck := os.Getenv("ROBOREV_SKIP_VERSION_CHECK") == "1"
@@ -421,7 +421,7 @@ func EnsureDaemonWith(keepBusy bool) (err error) {
 	// First check runtime files for any running daemon
 	info, discoveryErr := GetAnyRunningDaemon()
 	if discoveryErr != nil {
-		if daemon.IsDaemonAccessError(discoveryErr) || !errors.Is(discoveryErr, os.ErrNotExist) {
+		if daemonapi.IsDaemonAccessError(discoveryErr) || !errors.Is(discoveryErr, os.ErrNotExist) {
 			return discoveryErr
 		}
 	}
@@ -431,7 +431,7 @@ func EnsureDaemonWith(keepBusy bool) (err error) {
 			outsideService := discoveredOutsideService(info.PID)
 			probe, err := ProbeDaemonForEnsure(info.Endpoint(), 2*time.Second)
 			if err != nil {
-				if daemon.IsDaemonAccessError(err) {
+				if daemonapi.IsDaemonAccessError(err) {
 					return fmt.Errorf("probe daemon: %w", err)
 				}
 				if cli.Verbose {
@@ -536,7 +536,7 @@ func managedStartAdvice(unit string) (string, string) {
 		return "", "start the daemon through its service manager"
 	}
 	if strings.Trim(unit, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._:/-") != "" {
-		unit = daemon.ShellEscape(unit)
+		unit = daemonapi.ShellEscape(unit)
 	}
 	command := ServiceStartCommand + " " + unit
 	return command, "run " + command
@@ -577,12 +577,12 @@ func awaitManagedDaemon(service string, wait time.Duration) error {
 	return &cli.ExitError{Code: 1, Cause: ErrManagedDaemonDown, Kind: "daemon_unreachable", Hint: hint}
 }
 
-func LiveDaemonRuntimes() ([]*daemon.RuntimeInfo, error) {
+func LiveDaemonRuntimes() ([]*daemonapi.RuntimeInfo, error) {
 	runtimes, err := ListAllRuntimes()
 	if err != nil {
 		return nil, err
 	}
-	var live []*daemon.RuntimeInfo
+	var live []*daemonapi.RuntimeInfo
 	for _, info := range runtimes {
 		if info.Stale() {
 			continue
@@ -612,7 +612,7 @@ func StartDaemon() error {
 		childExit = err
 	}
 	manager := kitdaemon.Manager{
-		Store: daemon.RuntimeStore(),
+		Store: daemonapi.RuntimeStore(),
 		FindFunc: func(ctx context.Context) (kitdaemon.RuntimeRecord, kitdaemon.PingInfo, bool, error) {
 			info, err := findDaemonForStart(ctx)
 			if err != nil {
@@ -772,9 +772,9 @@ func daemonStartupLogSummary(path string, offset int64) string {
 	return summary
 }
 
-func findDaemonForStart(ctx context.Context) (*daemon.RuntimeInfo, error) {
+func findDaemonForStart(ctx context.Context) (*daemonapi.RuntimeInfo, error) {
 	info, err := GetAnyRunningDaemonForStart(ctx)
-	if errors.Is(err, os.ErrNotExist) && !daemon.IsDaemonAccessError(err) {
+	if errors.Is(err, os.ErrNotExist) && !daemonapi.IsDaemonAccessError(err) {
 		return nil, nil
 	}
 	return info, err
@@ -818,16 +818,16 @@ func openDetachedDaemonLogs() (*os.File, *os.File, func(), error) {
 // StopDaemon stops any running daemons.
 // Returns ErrDaemonNotRunning if no daemon runtime files are found.
 func StopDaemon() error {
-	return StopDaemonRuntimes(ListAllRuntimes, daemon.KillDaemon, os.Stderr)
+	return StopDaemonRuntimes(ListAllRuntimes, daemonapi.KillDaemon, os.Stderr)
 }
 
 const DaemonShutdownWaitMessage = "Waiting for daemon shutdown; no new reviews will start, and any running reviews will finish first..."
 
-func StopDaemonRuntimes(list func() ([]*daemon.RuntimeInfo, error), drain func(*daemon.RuntimeInfo) error, out io.Writer) error {
+func StopDaemonRuntimes(list func() ([]*daemonapi.RuntimeInfo, error), drain func(*daemonapi.RuntimeInfo) error, out io.Writer) error {
 	return StopDaemonRuntimesWithMessage(list, drain, out, DaemonShutdownWaitMessage)
 }
 
-func StopDaemonRuntimesWithMessage(list func() ([]*daemon.RuntimeInfo, error), drain func(*daemon.RuntimeInfo) error, out io.Writer, message string) error {
+func StopDaemonRuntimesWithMessage(list func() ([]*daemonapi.RuntimeInfo, error), drain func(*daemonapi.RuntimeInfo) error, out io.Writer, message string) error {
 	runtimes, err := list()
 	if err != nil {
 		// Check if it's just a "not exist" type error
@@ -840,7 +840,7 @@ func StopDaemonRuntimesWithMessage(list func() ([]*daemon.RuntimeInfo, error), d
 	return StopDaemonSnapshotWithMessage(runtimes, drain, out, message)
 }
 
-func StopDaemonSnapshotWithMessage(runtimes []*daemon.RuntimeInfo, drain func(*daemon.RuntimeInfo) error, out io.Writer, message string) error {
+func StopDaemonSnapshotWithMessage(runtimes []*daemonapi.RuntimeInfo, drain func(*daemonapi.RuntimeInfo) error, out io.Writer, message string) error {
 	if len(runtimes) == 0 {
 		return ErrDaemonNotRunning
 	}
@@ -851,7 +851,7 @@ func StopDaemonSnapshotWithMessage(runtimes []*daemon.RuntimeInfo, drain func(*d
 		fmt.Fprintln(out, message)
 		if err := drain(info); err != nil {
 			lastErr = fmt.Errorf("failed to stop daemon (pid %d): %w", info.PID, err)
-			if errors.Is(err, daemon.ErrDaemonAccessDenied) {
+			if errors.Is(err, daemonapi.ErrDaemonAccessDenied) {
 				lastErr = fmt.Errorf("%w; restore the daemon's startup auth_key or stop PID %d manually", lastErr, info.PID)
 			}
 		}
@@ -874,14 +874,14 @@ func UpdatedRoborevBinary(binDir string) string {
 	return newBinary
 }
 
-func NewUpdateAPI(endpoint daemon.DaemonEndpoint) (*roborevclient.Client, error) {
+func NewUpdateAPI(endpoint daemonapi.DaemonEndpoint) (*roborevclient.Client, error) {
 	return roborevclient.NewWithHTTPClient(
 		endpoint.BaseURL(), endpoint.HTTPClient(5*time.Second),
 	)
 }
 
 func FetchDaemonStatus(
-	ctx context.Context, endpoint daemon.DaemonEndpoint,
+	ctx context.Context, endpoint daemonapi.DaemonEndpoint,
 ) (*generated.DaemonStatus, error) {
 	api, err := NewUpdateAPI(endpoint)
 	if err != nil {

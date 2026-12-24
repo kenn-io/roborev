@@ -10,11 +10,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // simpleNormalizer matches the common pattern used in Writer tests.
-func simpleNormalizer(line string) *OutputLine {
-	return &OutputLine{Text: line, Type: "text"}
+func simpleNormalizer(line string) *daemonapi.OutputLine {
+	return &daemonapi.OutputLine{Text: line, Type: "text"}
 }
 
 func BenchmarkOutputWriterLongLine(b *testing.B) {
@@ -53,23 +55,23 @@ func TestOutputWriterChunking(t *testing.T) {
 				assert.Equal(t, len(chunk), n)
 			}
 			assertLines(t, ob.GetLines(1),
-				OutputLine{Text: "first", Type: "text"},
-				OutputLine{Text: "", Type: "text"},
-				OutputLine{Text: "second", Type: "text"},
-				OutputLine{Text: "third", Type: "text"})
+				daemonapi.OutputLine{Text: "first", Type: "text"},
+				daemonapi.OutputLine{Text: "", Type: "text"},
+				daemonapi.OutputLine{Text: "second", Type: "text"},
+				daemonapi.OutputLine{Text: "third", Type: "text"})
 			w.Flush()
 			assertLines(t, ob.GetLines(1),
-				OutputLine{Text: "first", Type: "text"},
-				OutputLine{Text: "", Type: "text"},
-				OutputLine{Text: "second", Type: "text"},
-				OutputLine{Text: "third", Type: "text"},
-				OutputLine{Text: "trailing\r", Type: "text"})
+				daemonapi.OutputLine{Text: "first", Type: "text"},
+				daemonapi.OutputLine{Text: "", Type: "text"},
+				daemonapi.OutputLine{Text: "second", Type: "text"},
+				daemonapi.OutputLine{Text: "third", Type: "text"},
+				daemonapi.OutputLine{Text: "trailing\r", Type: "text"})
 		})
 	}
 }
 
 // assertLines verifies the count and content of lines for a job.
-func assertLines(t *testing.T, lines []OutputLine, expected ...OutputLine) {
+func assertLines(t *testing.T, lines []daemonapi.OutputLine, expected ...daemonapi.OutputLine) {
 	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
@@ -85,11 +87,11 @@ func assertLines(t *testing.T, lines []OutputLine, expected ...OutputLine) {
 func TestOutputBuffer_Append(t *testing.T) {
 	ob := NewOutputBuffer(1024, 4096)
 
-	ob.Append(1, OutputLine{Text: "line 1", Type: "text"})
-	ob.Append(1, OutputLine{Text: "line 2", Type: "tool"})
+	ob.Append(1, daemonapi.OutputLine{Text: "line 1", Type: "text"})
+	ob.Append(1, daemonapi.OutputLine{Text: "line 2", Type: "tool"})
 
 	lines := ob.GetLines(1)
-	assertLines(t, lines, OutputLine{Text: "line 1", Type: "text"}, OutputLine{Text: "line 2", Type: "tool"})
+	assertLines(t, lines, daemonapi.OutputLine{Text: "line 1", Type: "text"}, daemonapi.OutputLine{Text: "line 2", Type: "tool"})
 }
 
 func TestOutputBuffer_GetLinesEmpty(t *testing.T) {
@@ -110,7 +112,7 @@ func TestOutputBuffer_Limits(t *testing.T) {
 		jobLimit    int
 		globalLimit int
 		actions     []action
-		expectLines map[int64][]OutputLine
+		expectLines map[int64][]daemonapi.OutputLine
 	}{
 		{
 			name:        "PerJobLimit_Eviction",
@@ -121,7 +123,7 @@ func TestOutputBuffer_Limits(t *testing.T) {
 				{1, strings.Repeat("b", 20)}, // 20b
 				{1, strings.Repeat("c", 20)}, // 20b - should evict first
 			},
-			expectLines: map[int64][]OutputLine{
+			expectLines: map[int64][]daemonapi.OutputLine{
 				1: {
 					{Text: strings.Repeat("b", 20), Type: "text"},
 					{Text: strings.Repeat("c", 20), Type: "text"},
@@ -137,7 +139,7 @@ func TestOutputBuffer_Limits(t *testing.T) {
 				{2, strings.Repeat("b", 20)}, // 20b
 				{3, strings.Repeat("c", 20)}, // 20b - would exceed 50, dropped
 			},
-			expectLines: map[int64][]OutputLine{
+			expectLines: map[int64][]daemonapi.OutputLine{
 				1: {{Text: strings.Repeat("a", 20), Type: "text"}},
 				2: {{Text: strings.Repeat("b", 20), Type: "text"}},
 				3: {},
@@ -151,7 +153,7 @@ func TestOutputBuffer_Limits(t *testing.T) {
 				{1, "this line is way too long to fit in buffer"}, // 43b > 20b
 				{1, "short"}, // 5b
 			},
-			expectLines: map[int64][]OutputLine{
+			expectLines: map[int64][]daemonapi.OutputLine{
 				1: {{Text: "short", Type: "text"}},
 			},
 		},
@@ -178,7 +180,7 @@ func TestOutputBuffer_Limits(t *testing.T) {
 				// Global: 70+15=85 > 80, REJECTED
 				{2, strings.Repeat("f", 15)},
 			},
-			expectLines: map[int64][]OutputLine{
+			expectLines: map[int64][]daemonapi.OutputLine{
 				1: {
 					{Text: strings.Repeat("d", 20), Type: "text"},
 					{Text: strings.Repeat("e", 20), Type: "text"},
@@ -202,7 +204,7 @@ func TestOutputBuffer_Limits(t *testing.T) {
 				// Existing line preserved
 				{1, strings.Repeat("c", 25)},
 			},
-			expectLines: map[int64][]OutputLine{
+			expectLines: map[int64][]daemonapi.OutputLine{
 				1: {{Text: strings.Repeat("a", 20), Type: "text"}},
 				2: {{Text: strings.Repeat("b", 20), Type: "text"}},
 			},
@@ -213,7 +215,7 @@ func TestOutputBuffer_Limits(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ob := NewOutputBuffer(tt.jobLimit, tt.globalLimit)
 			for _, act := range tt.actions {
-				ob.Append(act.jobID, OutputLine{Text: act.text, Type: "text"})
+				ob.Append(act.jobID, daemonapi.OutputLine{Text: act.text, Type: "text"})
 			}
 
 			for jobID, want := range tt.expectLines {
@@ -228,7 +230,7 @@ func TestOutputBuffer_CloseJob(t *testing.T) {
 
 	ob := NewOutputBuffer(1024, 4096)
 
-	ob.Append(1, OutputLine{Text: "test", Type: "text"})
+	ob.Append(1, daemonapi.OutputLine{Text: "test", Type: "text"})
 	assert.True(ob.IsActive(1), "expected job to be active")
 
 	ob.CloseJob(1)
@@ -245,7 +247,7 @@ func TestOutputBuffer_Subscribe(t *testing.T) {
 	ob := NewOutputBuffer(1024, 4096)
 
 	// Add initial line
-	ob.Append(1, OutputLine{Text: "initial", Type: "text"})
+	ob.Append(1, daemonapi.OutputLine{Text: "initial", Type: "text"})
 
 	// Subscribe
 	initial, ch, cancel := ob.Subscribe(1)
@@ -254,8 +256,8 @@ func TestOutputBuffer_Subscribe(t *testing.T) {
 	require.Len(initial, 1)
 	assert.Equal("initial", initial[0].Text)
 
-	ob.Append(1, OutputLine{Text: "new", Type: "text"})
-	var line OutputLine
+	ob.Append(1, daemonapi.OutputLine{Text: "new", Type: "text"})
+	var line daemonapi.OutputLine
 	select {
 	case line = <-ch:
 	default:
@@ -287,7 +289,7 @@ func TestOutputBuffer_CloseJobClosesSubscribers(t *testing.T) {
 
 	ob := NewOutputBuffer(1024, 4096)
 
-	ob.Append(1, OutputLine{Text: "test", Type: "text"})
+	ob.Append(1, daemonapi.OutputLine{Text: "test", Type: "text"})
 	_, ch, _ := ob.Subscribe(1)
 
 	ob.CloseJob(1)
@@ -305,11 +307,11 @@ func TestOutputWriter_NormalizeFilters(t *testing.T) {
 
 	ob := NewOutputBuffer(1024, 4096)
 	// Normalizer that filters out empty lines
-	normalize := func(line string) *OutputLine {
+	normalize := func(line string) *daemonapi.OutputLine {
 		if line == "" {
 			return nil
 		}
-		return &OutputLine{Text: line, Type: "text"}
+		return &daemonapi.OutputLine{Text: line, Type: "text"}
 	}
 
 	w := ob.Writer(1, normalize)
@@ -326,9 +328,9 @@ func TestOutputWriterNormalizesCompleteLargeRecords(t *testing.T) {
 	defer cancel()
 	content := strings.Repeat("x", 200)
 	var normalized string
-	w := ob.Writer(1, func(line string) *OutputLine {
+	w := ob.Writer(1, func(line string) *daemonapi.OutputLine {
 		normalized = line
-		return &OutputLine{Text: line, Type: "text"}
+		return &daemonapi.OutputLine{Text: line, Type: "text"}
 	})
 	for range 4 {
 		_, err := w.Write([]byte(strings.Repeat("x", 50)))
@@ -353,7 +355,7 @@ func TestOutputBuffer_Concurrent(t *testing.T) {
 		go func(jobID int64) {
 			defer wg.Done()
 			for range 100 {
-				ob.Append(jobID, OutputLine{Text: "test", Type: "text"})
+				ob.Append(jobID, daemonapi.OutputLine{Text: "test", Type: "text"})
 			}
 		}(int64(i))
 	}

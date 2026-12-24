@@ -5,6 +5,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -15,7 +16,7 @@ func remoteBrowserPrincipal(ctx context.Context) bool {
 
 // eventForMutationPrincipal keeps remote browser mutations visible to live UI
 // subscribers without allowing them to trigger privileged local hooks.
-func eventForMutationPrincipal(ctx context.Context, event Event) Event {
+func eventForMutationPrincipal(ctx context.Context, event daemonapi.Event) daemonapi.Event {
 	event.SuppressHooks = event.SuppressHooks || remoteBrowserPrincipal(ctx)
 	return event
 }

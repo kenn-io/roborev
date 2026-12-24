@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestSyncNowFailsWithoutCompletion(t *testing.T) {
@@ -90,14 +90,14 @@ func TestSyncStatusUsesDaemon(t *testing.T) {
 		assert.Equal(t, "/api/sync/status", r.URL.Path)
 		assert.Equal(t, http.MethodGet, r.Method)
 		w.Header().Set("Content-Type", "application/json")
-		response := daemon.SyncStatusOutput{}
+		response := daemonapi.SyncStatusOutput{}
 		response.Body.Enabled = true
 		response.Body.Message = "waiting for connection"
 		response.Body.Interval = "7m"
 		response.Body.MachineName = "test-machine"
 		response.Body.MachineID = &machineID
 		response.Body.Warnings = []string{"configuration warning"}
-		response.Body.PendingPush = daemon.SyncPendingCounts{Jobs: 1000, Reviews: 2, Comments: 3}
+		response.Body.PendingPush = daemonapi.SyncPendingCounts{Jobs: 1000, Reviews: 2, Comments: 3}
 		response.Body.PendingLimit = 1000
 		response.Body.PendingIncomplete = true
 		assert.NoError(t, json.MarshalWrite(w, response.Body))
@@ -113,7 +113,7 @@ func TestSyncStatusUsesDaemon(t *testing.T) {
 func TestSyncStatusDisabled(t *testing.T) {
 	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		response := daemon.SyncStatusOutput{}
+		response := daemonapi.SyncStatusOutput{}
 		response.Body.Message = "sync not enabled"
 		assert.NoError(t, json.MarshalWrite(w, response.Body))
 	}))

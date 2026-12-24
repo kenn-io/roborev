@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	reviewpkg "go.kenn.io/roborev/internal/review"
@@ -89,8 +90,8 @@ func TestPanelCommentLookupErrorDoesNotPostFallback(t *testing.T) {
 }
 
 // ciEvent builds a review.completed/failed Event for a synthesis or member job.
-func ciEvent(jobID int64, eventType string) Event {
-	return Event{Type: eventType, JobID: jobID}
+func ciEvent(jobID int64, eventType string) daemonapi.Event {
+	return daemonapi.Event{Type: eventType, JobID: jobID}
 }
 
 // seedCIPanelRun creates a ci_pr_panels mapping with a member + synthesis run
@@ -517,7 +518,7 @@ func TestSynthesisCanceledDoesNotPostRawFallback(t *testing.T) {
 		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Stale member finding"}})
 	h.markJobCanceled(t, synth.ID, "superseded by newer PR head")
 
-	eventCh := make(chan Event, 1)
+	eventCh := make(chan daemonapi.Event, 1)
 	eventCh <- ciEvent(synth.ID, "review.canceled")
 	close(eventCh)
 	doneCh := make(chan struct{})

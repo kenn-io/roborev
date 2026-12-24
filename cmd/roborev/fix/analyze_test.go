@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -925,7 +925,7 @@ func TestEnqueueAnalysisJob(t *testing.T) {
 			ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 				JobIDStart: 42,
 				OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
-					var req daemon.EnqueueRequest
+					var req daemonapi.EnqueueRequest
 					_ = json.NewDecoder(r.Body).Decode(&req)
 					assert.False(t, req.Agentic, "analysis must not request edit access")
 					assert.NotEmpty(t, req.CustomPrompt, "custom_prompt should be set")
@@ -948,7 +948,7 @@ func TestEnqueueAnalysisJob(t *testing.T) {
 }
 
 func TestEnqueueAnalysisJobRecordsMetadata(t *testing.T) {
-	var got daemon.EnqueueRequest
+	var got daemonapi.EnqueueRequest
 	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
@@ -990,7 +990,7 @@ func TestRunAnalysisFromSymlinkedSubdir(t *testing.T) {
 	}
 	t.Chdir(link)
 
-	var got daemon.EnqueueRequest
+	var got daemonapi.EnqueueRequest
 	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
@@ -1010,12 +1010,12 @@ func TestRunAnalysisFromSymlinkedSubdir(t *testing.T) {
 }
 
 func TestAnalysisAttributionModes(t *testing.T) {
-	capture := func(t *testing.T, run func(daemon.DaemonEndpoint) error) []daemon.EnqueueRequest {
+	capture := func(t *testing.T, run func(daemonapi.DaemonEndpoint) error) []daemonapi.EnqueueRequest {
 		t.Helper()
-		requests := make([]daemon.EnqueueRequest, 0, 2)
+		requests := make([]daemonapi.EnqueueRequest, 0, 2)
 		ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 			OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
-				var req daemon.EnqueueRequest
+				var req daemonapi.EnqueueRequest
 				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
 					http.Error(w, "invalid request", http.StatusBadRequest)
 					return
@@ -1033,7 +1033,7 @@ func TestAnalysisAttributionModes(t *testing.T) {
 	t.Run("single embedded", func(t *testing.T) {
 		repo := clitest.NewGitRepo(t)
 		sha := repo.CommitFile("a.go", "package a\n", "add a")
-		requests := capture(t, func(ep daemon.DaemonEndpoint) error {
+		requests := capture(t, func(ep daemonapi.DaemonEndpoint) error {
 			cmd, _ := clitest.NewTestCmd(t)
 			return runSingleAnalysis(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), map[string]string{"a.go": "package a\n"}, analyzeOptions{quiet: true}, config.DefaultMaxPromptSize)
 		})
@@ -1047,7 +1047,7 @@ func TestAnalysisAttributionModes(t *testing.T) {
 		repo.CommitFile("a.go", "package a\n", "add a")
 		repo.CommitFile("b.go", "package b\n", "add b")
 		sha := repo.HeadSHA()
-		requests := capture(t, func(ep daemon.DaemonEndpoint) error {
+		requests := capture(t, func(ep daemonapi.DaemonEndpoint) error {
 			cmd, _ := clitest.NewTestCmd(t)
 			return runPerFileAnalysis(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), map[string]string{
 				"a.go": "package a\n",
@@ -1075,7 +1075,7 @@ func TestAnalysisAttributionModes(t *testing.T) {
 			if perFile {
 				run = runPerFileAnalysis
 			}
-			requests := capture(t, func(ep daemon.DaemonEndpoint) error {
+			requests := capture(t, func(ep daemonapi.DaemonEndpoint) error {
 				return run(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), files, opts, 128)
 			})
 			require.Len(t, requests, 1)
@@ -1101,7 +1101,7 @@ func TestAnalysisAttributionModes(t *testing.T) {
 			{name: "path-only", files: map[string]string{"a.go": strings.Repeat("x", 1024)}, max: 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				requests := capture(t, func(ep daemon.DaemonEndpoint) error {
+				requests := capture(t, func(ep daemonapi.DaemonEndpoint) error {
 					cmd, _ := clitest.NewTestCmd(t)
 					return runSingleAnalysis(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), tc.files, analyzeOptions{analysisCommitSHA: sha, quiet: true}, tc.max)
 				})
@@ -1119,7 +1119,7 @@ func TestEnqueueSecurityAnalysisJobUsesSecurityReviewType(t *testing.T) {
 	var gotReviewType string
 	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
-			var req daemon.EnqueueRequest
+			var req daemonapi.EnqueueRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			gotReviewType = req.ReviewType
 
@@ -1148,7 +1148,7 @@ model = "type-model"
 reasoning = "low"
 `), 0o644))
 
-	var got daemon.EnqueueRequest
+	var got daemonapi.EnqueueRequest
 	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
 			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&got)) {
@@ -1183,7 +1183,7 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 		var branch string
 		ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 			OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
-				var req daemon.EnqueueRequest
+				var req daemonapi.EnqueueRequest
 				_ = json.NewDecoder(r.Body).Decode(&req)
 				branch = req.Branch
 				w.WriteHeader(http.StatusCreated)
@@ -1558,7 +1558,7 @@ func assertFilesExist(t *testing.T, files map[string]string, wantKeys []string) 
 func TestEnqueueAnalysisJobInvalidUTF8(t *testing.T) {
 	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{
 		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
-			var req daemon.EnqueueRequest
+			var req daemonapi.EnqueueRequest
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			assert.Equal(t, "caf�", req.CustomPrompt)
 			assert.Equal(t, []string{"b�.go"}, req.AnalysisFiles)

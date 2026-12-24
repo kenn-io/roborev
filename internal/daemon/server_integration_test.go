@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -41,7 +42,7 @@ func TestHandleEnqueueReviewTypeNormalization(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			server, _, _ := newTestServer(t)
 
-			reqData := EnqueueRequest{
+			reqData := daemonapi.EnqueueRequest{
 				RepoPath:   repoDir,
 				GitRef:     headSHA,
 				Agent:      "test",

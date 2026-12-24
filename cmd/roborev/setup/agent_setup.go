@@ -23,7 +23,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agenthook"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/mcpconfig"
 	"go.kenn.io/roborev/internal/skills"
@@ -140,7 +140,7 @@ func setupArg(s string) string {
 	if runtime.GOOS == "windows" {
 		return `"` + s + `"`
 	}
-	return daemon.ShellEscape(s)
+	return daemonapi.ShellEscape(s)
 }
 
 // withCodexExecutable adds the executable to the retry command. cmd.exe expands

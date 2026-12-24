@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/prompt"
@@ -28,18 +29,18 @@ import (
 // uses goalreview.RunPrepared's concrete safe-agent allowlist.
 type goalReviewRunner func(context.Context, agent.Agent, string, goalreview.Snapshot, prompt.SnapshotResult, io.Writer) ([]goalreview.Finding, error)
 
-func (s *Server) enqueueGoalReview(ctx context.Context, req EnqueueRequest) (*RawJSONOutput, error) {
+func (s *Server) enqueueGoalReview(ctx context.Context, req daemonapi.EnqueueRequest) (*daemonapi.RawJSONOutput, error) {
 	return s.enqueueGoalReviewWithConfig(ctx, req, "", nil)
 }
 
-func (s *Server) enqueueGoalGateReview(ctx context.Context, root string, snapshot *goalreview.Snapshot) (*RawJSONOutput, error) {
+func (s *Server) enqueueGoalGateReview(ctx context.Context, root string, snapshot *goalreview.Snapshot) (*daemonapi.RawJSONOutput, error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	return s.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: root, ReviewType: config.ReviewTypeGoal, Source: "goal_gate"}, root, snapshot)
+	return s.enqueueGoalReviewWithConfig(ctx, daemonapi.EnqueueRequest{RepoPath: root, ReviewType: config.ReviewTypeGoal, Source: "goal_gate"}, root, snapshot)
 }
 
-func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueRequest, configRoot string, captured *goalreview.Snapshot) (*RawJSONOutput, error) {
-	bad := func(err error) (*RawJSONOutput, error) {
+func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req daemonapi.EnqueueRequest, configRoot string, captured *goalreview.Snapshot) (*daemonapi.RawJSONOutput, error) {
+	bad := func(err error) (*daemonapi.RawJSONOutput, error) {
 		return errorJSON(http.StatusBadRequest, err.Error()), nil
 	}
 	if req.RepoPath == "" || req.CustomPrompt != "" || req.Agentic || req.GitRef != "" || req.CommitSHA != "" || req.Branch != "" || req.Since != "" || req.Panel != "" || req.DiffContent != "" || len(req.DirtyFiles) > 0 || req.MinSeverity != "" || req.OutputPrefix != "" || (req.JobType != "" && req.JobType != storage.JobTypeGoalReview) {
@@ -107,9 +108,9 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	}
 	job.RepoPath = repo.RootPath
 	job.RepoName = repo.Name
-	s.broadcaster.Broadcast(Event{Type: "goal_review.enqueued", TS: time.Now(), JobID: job.ID, JobUUID: job.UUID, Repo: repo.RootPath, RepoName: repo.Name, SHA: job.GitRef, Branch: job.Branch, Agent: job.Agent, WorktreePath: worktree})
+	s.broadcaster.Broadcast(daemonapi.Event{Type: "goal_review.enqueued", TS: time.Now(), JobID: job.ID, JobUUID: job.UUID, Repo: repo.RootPath, RepoName: repo.Name, SHA: job.GitRef, Branch: job.Branch, Agent: job.Agent, WorktreePath: worktree})
 	s.workerPool.wake()
-	return rawJSONOutput(http.StatusCreated, EnqueueCreatedResponse{ReviewJob: job, UUID: *job.UUID})
+	return rawJSONOutput(http.StatusCreated, daemonapi.EnqueueCreatedResponse{ReviewJob: job, UUID: *job.UUID})
 }
 
 func jobEventType(job *storage.ReviewJob, event string) string {
@@ -119,21 +120,9 @@ func jobEventType(job *storage.ReviewJob, event string) string {
 	return "review." + event
 }
 
-// GoalReviewConfigRepoPath selects the policy for a captured goal review.
-// Watcher jobs use the registered main checkout; explicit requests use their
-// checkout while it still exists.
-func GoalReviewConfigRepoPath(job *storage.ReviewJob) string {
-	if job.Source != "goal_watch" {
-		if root := validatedWorktreePath(job.WorktreePath, job.RepoPath); root != "" {
-			return root
-		}
-	}
-	return job.RepoPath
-}
-
 func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, job *storage.ReviewJob, cfg *config.Config) {
 	root := job.RepoPath
-	if worktreePath := validatedWorktreePath(job.WorktreePath, job.RepoPath); worktreePath != "" {
+	if worktreePath := daemonapi.ValidatedWorktreePath(job.WorktreePath, job.RepoPath); worktreePath != "" {
 		root = worktreePath
 	}
 	fail := func(err error) { wp.failOrRetryContext(ctx, workerID, job, job.Agent, err.Error()) }
@@ -148,7 +137,7 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 	}
 	prepared, err := prompt.NewBuilderWithConfig(wp.db, cfg).ForRepo(root, job.RepoID).Prepare(
 		goalreview.BuildPrompt(snapshot),
-		prompt.SnapshotTarget{RepoPath: root, ConfigRepoPath: GoalReviewConfigRepoPath(job)},
+		prompt.SnapshotTarget{RepoPath: root, ConfigRepoPath: daemonapi.GoalReviewConfigRepoPath(job)},
 	)
 	if err != nil {
 		fail(fmt.Errorf("prepare goal review prompt: %w", err))
@@ -172,7 +161,7 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 		fail(err)
 		return
 	}
-	event := Event{Type: "goal_review.started", TS: time.Now(), JobID: job.ID, JobUUID: job.UUID, Repo: job.RepoPath, RepoName: job.RepoName, SHA: job.GitRef, Branch: job.Branch, Agent: a.Name(), WorktreePath: job.WorktreePath}
+	event := daemonapi.Event{Type: "goal_review.started", TS: time.Now(), JobID: job.ID, JobUUID: job.UUID, Repo: job.RepoPath, RepoName: job.RepoName, SHA: job.GitRef, Branch: job.Branch, Agent: a.Name(), WorktreePath: job.WorktreePath}
 	wp.broadcaster.Broadcast(event)
 	wp.markAgentInvoked(workerID, job, a)
 	runner := wp.goalReviewRunner

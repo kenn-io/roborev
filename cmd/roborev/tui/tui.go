@@ -28,7 +28,7 @@ import (
 	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -130,7 +130,7 @@ func sanitizeForDisplay(s string) string {
 }
 
 type model struct {
-	endpoint             daemon.DaemonEndpoint
+	endpoint             daemonapi.DaemonEndpoint
 	daemonVersion        string
 	client               *http.Client
 	api                  *roborevclient.Client
@@ -791,7 +791,7 @@ func detectCwdRepoContext(
 		gitrepo.CurrentBranch(ctx, worktreeRoot)
 }
 
-func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
+func newModel(ep daemonapi.DaemonEndpoint, opts ...option) model {
 	var opt options
 	for _, o := range opts {
 		o(&opt)
@@ -818,7 +818,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 
 	if !opt.disableExternalIO {
 		// Read daemon version from runtime file
-		if info, err := daemon.GetAnyRunningDaemon(); err == nil && info.Version != "" {
+		if info, err := daemonapi.GetAnyRunningDaemon(); err == nil && info.Version != "" {
 			daemonVersion = info.Version
 		}
 
@@ -1449,7 +1449,7 @@ func (m model) View() tea.View {
 
 // Config holds resolved parameters for running the TUI.
 type Config struct {
-	Endpoint      daemon.DaemonEndpoint
+	Endpoint      daemonapi.DaemonEndpoint
 	RepoFilter    string
 	BranchFilter  string
 	ControlSocket string // Unix socket path for external control (default: auto)

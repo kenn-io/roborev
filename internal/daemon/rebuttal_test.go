@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -140,7 +141,7 @@ func TestRebuttalEnqueuePreservesOriginalSession(t *testing.T) {
 	_, events := s.broadcaster.Subscribe("")
 	rr := serveHuma(t, s, http.MethodPost, "/api/rebuttal", body)
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
-	broadcast := map[string]Event{}
+	broadcast := map[string]daemonapi.Event{}
 	for len(events) > 0 {
 		e := <-events
 		broadcast[e.Type] = e
@@ -200,7 +201,7 @@ func TestRebuttalFindingMatchIgnoresWhitespaceWraps(t *testing.T) {
 func TestGuardedMutationsReturnNotFoundForMissingJobs(t *testing.T) {
 	s, _, _ := newTestServer(t)
 	expectedUUID := uuid.New()
-	commentBody, err := json.Marshal(AddCommentRequest{
+	commentBody, err := json.Marshal(daemonapi.AddCommentRequest{
 		JobID: 99999, Commenter: "test", Comment: "assessment",
 		ExpectedReviewUUID: &expectedUUID,
 	})
@@ -208,7 +209,7 @@ func TestGuardedMutationsReturnNotFoundForMissingJobs(t *testing.T) {
 	comment := serveHuma(t, s, http.MethodPost, "/api/comment", commentBody)
 	assert.Equal(t, http.StatusNotFound, comment.Code, comment.Body.String())
 
-	closeBody, err := json.Marshal(CloseReviewRequest{
+	closeBody, err := json.Marshal(daemonapi.CloseReviewRequest{
 		JobID: 99999, Closed: true, ExpectedReviewUUID: &expectedUUID,
 	})
 	require.NoError(t, err)
@@ -237,7 +238,7 @@ func TestRebuttalRejectsAssessmentAndCloseAfterReviewReplacement(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET uuid = ?, closed = 0 WHERE job_id = ?`, replacementUUID, parent.ID)
 	require.NoError(t, err)
 
-	commentBody, err := json.Marshal(AddCommentRequest{
+	commentBody, err := json.Marshal(daemonapi.AddCommentRequest{
 		JobID: parent.ID, Commenter: "test", Comment: "stale assessment",
 		ExpectedReviewUUID: review.UUID,
 	})
@@ -249,7 +250,7 @@ func TestRebuttalRejectsAssessmentAndCloseAfterReviewReplacement(t *testing.T) {
 	assert.Len(t, comments, 1)
 	assert.Equal(t, "The caller checks it.", comments[0].Response)
 
-	closeBody, err := json.Marshal(CloseReviewRequest{
+	closeBody, err := json.Marshal(daemonapi.CloseReviewRequest{
 		JobID: parent.ID, Closed: true, ExpectedReviewUUID: review.UUID,
 	})
 	require.NoError(t, err)
@@ -260,14 +261,14 @@ func TestRebuttalRejectsAssessmentAndCloseAfterReviewReplacement(t *testing.T) {
 	assert.Equal(t, replacementUUID, *replacement.UUID)
 	assert.False(t, replacement.Closed)
 
-	commentBody, err = json.Marshal(AddCommentRequest{
+	commentBody, err = json.Marshal(daemonapi.AddCommentRequest{
 		JobID: parent.ID, Commenter: "test", Comment: "current assessment",
 		ExpectedReviewUUID: &replacementUUID,
 	})
 	require.NoError(t, err)
 	currentComment := serveHuma(t, s, http.MethodPost, "/api/comment", commentBody)
 	assert.Equal(t, http.StatusCreated, currentComment.Code, currentComment.Body.String())
-	closeBody, err = json.Marshal(CloseReviewRequest{
+	closeBody, err = json.Marshal(daemonapi.CloseReviewRequest{
 		JobID: parent.ID, Closed: true, ExpectedReviewUUID: &replacementUUID,
 	})
 	require.NoError(t, err)
@@ -355,7 +356,7 @@ func TestRebuttalWorkerNeverStartsFreshOrRetries(t *testing.T) {
 			env.Pool.processJob("worker", claimed)
 			got, err := env.DB.GetJobByID(j.ID)
 			require.NoError(t, err)
-			terminal := map[string]Event{}
+			terminal := map[string]daemonapi.Event{}
 			for len(events) > 0 {
 				e := <-events
 				assert.True(t, e.SuppressHooks, "rebuttal %s event must not run hooks", e.Type)

@@ -13,14 +13,14 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 var (
 	uiEnsureDaemon        = ensureUIDaemon
 	uiGetAnyRunningDaemon = lifecycle.GetAnyRunningDaemon
-	uiListAllRuntimes     = daemon.ListAllRuntimes
-	uiProbeDaemon         = daemon.ProbeDaemon
+	uiListAllRuntimes     = daemonapi.ListAllRuntimes
+	uiProbeDaemon         = daemonapi.ProbeDaemon
 )
 
 func UICmd() *cobra.Command {
@@ -54,10 +54,10 @@ func UICmd() *cobra.Command {
 
 func webUIDisabledError(reason string) error {
 	switch reason {
-	case daemon.WebDisabledReasonMissingAssets:
+	case daemonapi.WebDisabledReasonMissingAssets:
 		return fmt.Errorf("this roborev build has no embedded web assets; " +
 			"reinstall from an official release (or build with 'make build'), then run 'roborev daemon restart'")
-	case daemon.WebDisabledReasonConfig:
+	case daemonapi.WebDisabledReasonConfig:
 		return fmt.Errorf("the browser UI is disabled in config; " +
 			"set enabled = true under [web] and run 'roborev daemon restart'")
 	}
@@ -68,14 +68,14 @@ func ensureUIDaemon() error {
 	if lifecycle.ServerAddr == "" {
 		return lifecycle.EnsureDaemon()
 	}
-	_, err := daemon.ProbeDaemon(lifecycle.GetDaemonEndpoint(), 2*time.Second)
+	_, err := daemonapi.ProbeDaemon(lifecycle.GetDaemonEndpoint(), 2*time.Second)
 	if err != nil {
 		return fmt.Errorf("daemon error: %w", err)
 	}
 	return nil
 }
 
-func uiRuntimeInfo() (*daemon.RuntimeInfo, error) {
+func uiRuntimeInfo() (*daemonapi.RuntimeInfo, error) {
 	if lifecycle.ServerAddr == "" {
 		return uiGetAnyRunningDaemon()
 	}

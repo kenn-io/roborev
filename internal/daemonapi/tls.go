@@ -1,4 +1,4 @@
-package daemon
+package daemonapi
 
 import (
 	"crypto/tls"
@@ -12,13 +12,13 @@ import (
 	"go.kenn.io/roborev/internal/secretfile"
 )
 
-// serverTLSConfig requires every TCP client to present a certificate signed
+// ServerTLSConfig requires every TCP client to present a certificate signed
 // by the configured CA.
-func serverTLSConfig(c config.DaemonTLSConfig) (*tls.Config, error) {
+func ServerTLSConfig(c config.DaemonTLSConfig) (*tls.Config, error) {
 	if c.CertFile == "" || c.KeyFile == "" {
 		return nil, errors.New("daemon_tls.cert_file and key_file are required for the daemon")
 	}
-	certificate, err := loadKeyPair("daemon_tls.cert_file", c.CertFile, "daemon_tls.key_file", c.KeyFile)
+	certificate, err := LoadKeyPair("daemon_tls.cert_file", c.CertFile, "daemon_tls.key_file", c.KeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("load daemon_tls server certificate: %w", err)
 	}
@@ -36,10 +36,10 @@ func serverTLSConfig(c config.DaemonTLSConfig) (*tls.Config, error) {
 	}, nil
 }
 
-// clientTLSConfig trusts only the configured CA and presents the client
+// ClientTLSConfig trusts only the configured CA and presents the client
 // certificate.
-func clientTLSConfig(c config.DaemonTLSConfig) (*tls.Config, error) {
-	certificate, err := loadKeyPair("daemon_tls.client_cert_file", c.ClientCertFile,
+func ClientTLSConfig(c config.DaemonTLSConfig) (*tls.Config, error) {
+	certificate, err := LoadKeyPair("daemon_tls.client_cert_file", c.ClientCertFile,
 		"daemon_tls.client_key_file", c.ClientKeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("load daemon_tls client certificate: %w", err)
@@ -55,9 +55,9 @@ func clientTLSConfig(c config.DaemonTLSConfig) (*tls.Config, error) {
 	}, nil
 }
 
-// loadKeyPair loads a certificate and its private key, which must be a private
+// LoadKeyPair loads a certificate and its private key, which must be a private
 // secret file. Errors name the setting and never the path or contents.
-func loadKeyPair(certSetting, certFile, keySetting, keyFile string) (tls.Certificate, error) {
+func LoadKeyPair(certSetting, certFile, keySetting, keyFile string) (tls.Certificate, error) {
 	certFile, err := secretfile.ExpandHome(certFile)
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("%s: home directory is unavailable", certSetting)
@@ -98,11 +98,11 @@ func CheckTLSFiles(c config.DaemonTLSConfig) error {
 	if !c.Enabled() {
 		return nil
 	}
-	if _, err := clientTLSConfig(c); err != nil {
+	if _, err := ClientTLSConfig(c); err != nil {
 		return err
 	}
 	if c.CertFile != "" {
-		if _, err := serverTLSConfig(c); err != nil {
+		if _, err := ServerTLSConfig(c); err != nil {
 			return err
 		}
 	}

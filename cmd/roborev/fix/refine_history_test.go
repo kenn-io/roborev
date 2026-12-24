@@ -18,7 +18,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -267,9 +267,9 @@ func TestRefineWaitStopsAfterOutage(t *testing.T) {
 	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 	d := newRefineHistoryDaemon(t, initial)
 	d.unreachableReview = true
-	old := daemon.WaitOutageLimit
-	daemon.WaitOutageLimit = time.Nanosecond
-	t.Cleanup(func() { daemon.WaitOutageLimit = old })
+	old := daemonapi.WaitOutageLimit
+	daemonapi.WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { daemonapi.WaitOutageLimit = old })
 	calls := 0
 	err := runRefineHistoryTest(t, repo, base, 2, &agent.FakeAgent{
 		NameStr: "refine-wait-test",
@@ -279,7 +279,7 @@ func TestRefineWaitStopsAfterOutage(t *testing.T) {
 			return "Fixed", nil
 		},
 	})
-	var unreachable *daemon.DaemonUnreachableError
+	var unreachable *daemonapi.DaemonUnreachableError
 	require.ErrorAs(t, err, &unreachable)
 	assert.EqualValues(t, 8, unreachable.JobID)
 	assert.Equal(t, 1, calls)
@@ -300,9 +300,9 @@ func TestRefineBranchWaitStopsAfterOutage(t *testing.T) {
 			d.unreachableReview = true
 		}
 	}
-	old := daemon.WaitOutageLimit
-	daemon.WaitOutageLimit = time.Nanosecond
-	t.Cleanup(func() { daemon.WaitOutageLimit = old })
+	old := daemonapi.WaitOutageLimit
+	daemonapi.WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { daemonapi.WaitOutageLimit = old })
 	err := runRefineHistoryTest(t, repo, base, 2, &agent.FakeAgent{
 		NameStr: "refine-branch-wait-test",
 		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
@@ -310,7 +310,7 @@ func TestRefineBranchWaitStopsAfterOutage(t *testing.T) {
 			return "Fixed", nil
 		},
 	})
-	var unreachable *daemon.DaemonUnreachableError
+	var unreachable *daemonapi.DaemonUnreachableError
 	require.ErrorAs(t, err, &unreachable)
 	assert.EqualValues(t, 10, unreachable.JobID)
 	assert.NotContains(t, err.Error(), "branch review failed")

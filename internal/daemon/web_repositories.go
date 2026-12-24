@@ -15,6 +15,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -330,15 +331,15 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	if !isCheckoutRoot(ctx, repo.RootPath) {
 		return nil, huma.Error404NotFound("checkout not found")
 	}
-	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD", Receipt: receipt}})
+	result, err := s.humaEnqueue(ctx, &daemonapi.EnqueueInput{Body: daemonapi.EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD", Receipt: receipt}})
 	if err != nil {
 		return nil, err
 	}
 	out := &WebReviewOutput{}
 	switch body := result.Body.(type) {
-	case EnqueueSkippedResponse:
+	case daemonapi.EnqueueSkippedResponse:
 		out.Body.Reason = body.Reason
-	case ErrorResponse:
+	case daemonapi.ErrorResponse:
 		if result.Status >= http.StatusInternalServerError {
 			// An overlapping request with the same ID fails to save its
 			// receipt, so it reports the other request's outcome.

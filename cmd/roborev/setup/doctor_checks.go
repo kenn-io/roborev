@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/postcommit"
 )
 
@@ -41,7 +41,7 @@ type doctorEnv struct {
 
 	daemon          doctorDaemon
 	initialPingErr  error
-	ping            *daemon.PingInfo
+	ping            *daemonapi.PingInfo
 	pingErr         error
 	daemonAgents    *doctorDaemonAgents
 	daemonAgentsErr error
@@ -79,7 +79,7 @@ func loadDoctorEnv(ctx context.Context, repoPath string, d doctorDaemon) *doctor
 	env.ping, env.pingErr = d.Ping()
 	if env.pingErr == nil {
 		env.daemonAgents, env.daemonAgentsErr = d.Agents(ctx, repoPath, doctorAgentNames(env))
-		if errors.Is(env.daemonAgentsErr, daemon.ErrDaemonAccessDenied) {
+		if errors.Is(env.daemonAgentsErr, daemonapi.ErrDaemonAccessDenied) {
 			env.pingErr = env.daemonAgentsErr
 		}
 	}

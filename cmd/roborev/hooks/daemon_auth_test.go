@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestAuthHookKeepsCapturedEndpoint(t *testing.T) {
@@ -32,7 +32,7 @@ func TestAuthHookKeepsCapturedEndpoint(t *testing.T) {
 	other := httptest.NewServer(http.NotFoundHandler())
 	defer other.Close()
 	original := hookHTTPClient
-	hookHTTPClient = func(endpoint daemon.DaemonEndpoint, timeout time.Duration) *http.Client {
+	hookHTTPClient = func(endpoint daemonapi.DaemonEndpoint, timeout time.Duration) *http.Client {
 		oldAddr, oldParsed := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
 		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = strings.TrimPrefix(other.URL, "http://"), nil
 		defer func() { lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldParsed }()

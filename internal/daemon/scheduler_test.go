@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -534,7 +535,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 				require.NoError(t, err)
 				watcher.poll(t.Context(), now.Add(time.Hour))
 				if rerun {
-					_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: jobs[0].ID}})
+					_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: jobs[0].ID}})
 					require.NoError(t, err)
 					setJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
 					watcher = &analysisScheduler{server: server, lastRun: map[int64]time.Time{}, openCommit: watcher.openCommit}
@@ -573,7 +574,7 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 				case "removed type":
 					cfg.Schedule.Types = []string{"complexity"}
 				}
-				_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: jobs[0].ID}})
+				_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: jobs[0].ID}})
 				require.NoError(t, err)
 				retry, err := db.AnalysisScheduleRetry(t.Context(), registered.ID)
 				require.NoError(t, err)

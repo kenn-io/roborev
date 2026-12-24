@@ -1,4 +1,4 @@
-package daemon
+package daemonapi
 
 import (
 	"errors"
@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 )
 
-func checkUnixSocketDirectory(ep DaemonEndpoint) error {
+func CheckUnixSocketDirectory(ep DaemonEndpoint) error {
 	socketDir := filepath.Dir(ep.Address)
 	fi, err := os.Stat(socketDir)
 	if errors.Is(err, os.ErrNotExist) {

@@ -24,7 +24,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -43,7 +43,7 @@ func TestGetDaemonEndpointIgnoresCachedDefaultFromEmptyServerFlagInTests(t *test
 	origGetAnyRunningDaemon := GetAnyRunningDaemon
 	ServerAddr = ""
 	ParsedServerEndpoint = nil
-	GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 		return nil, os.ErrNotExist
 	}
 	t.Cleanup(func() {
@@ -65,16 +65,16 @@ func TestStartDaemonUsesAlternateAwareDiscoveryInsideStartLock(t *testing.T) {
 	}
 	testenv.SetDataDir(t)
 
-	primary := daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}
-	alternate := daemon.DaemonEndpoint{
+	primary := daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}
+	alternate := daemonapi.DaemonEndpoint{
 		Network: "unix",
 		Address: filepath.Join(t.TempDir(), "daemon.sock"),
 	}
-	require.NoError(t, daemon.WriteRuntime(primary, &alternate, version.Version, nil))
+	require.NoError(t, daemonapi.WriteRuntime(primary, &alternate, version.Version, nil))
 
 	origGet := GetAnyRunningDaemonForStart
-	GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{
+	GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
+		return &daemonapi.RuntimeInfo{
 			PID:     os.Getpid(),
 			Network: alternate.Network,
 			Address: alternate.Address,
@@ -92,8 +92,8 @@ func TestStartDaemonDoesNotSpawnAfterAccessDeniedDiscoveryInsideStartLock(t *tes
 	origGet := GetAnyRunningDaemonForStart
 	origStart := StartDaemonDetached
 	spawnCalls := 0
-	GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
-		return nil, daemon.ErrDaemonAccessDenied
+	GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
+		return nil, daemonapi.ErrDaemonAccessDenied
 	}
 	StartDaemonDetached = func(context.Context, DetachedDaemonOptions) error {
 		spawnCalls++
@@ -105,7 +105,7 @@ func TestStartDaemonDoesNotSpawnAfterAccessDeniedDiscoveryInsideStartLock(t *tes
 	})
 
 	err := StartDaemon()
-	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
+	require.ErrorIs(t, err, daemonapi.ErrDaemonAccessDenied)
 	assert.Zero(t, spawnCalls)
 }
 
@@ -116,12 +116,12 @@ func TestStartDaemonUsesAlternateAwareDiscoveryWhileWaiting(t *testing.T) {
 	origStart := StartDaemonDetached
 	discoveryCalls := 0
 	spawnCalls := 0
-	GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+	GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 		discoveryCalls++
 		if discoveryCalls <= 2 {
 			return nil, os.ErrNotExist
 		}
-		return &daemon.RuntimeInfo{
+		return &daemonapi.RuntimeInfo{
 			PID:     os.Getpid(),
 			Network: "unix",
 			Address: filepath.Join(t.TempDir(), "daemon.sock"),
@@ -188,11 +188,11 @@ func TestStartDaemonReportsStartupProgress(t *testing.T) {
 				var progress bytes.Buffer
 				cli.LifecycleOut = &progress
 				var readyAt time.Time
-				GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+				GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 					if readyAt.IsZero() || time.Now().Before(readyAt) {
 						return nil, os.ErrNotExist
 					}
-					return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
+					return &daemonapi.RuntimeInfo{PID: os.Getpid()}, nil
 				}
 				spawnCalls := 0
 				StartDaemonDetached = func(_ context.Context, opts DetachedDaemonOptions) error {
@@ -243,9 +243,9 @@ func TestStartDaemonChildExitRecovery(t *testing.T) {
 				cli.LifecycleOut = &output
 				var exited atomic.Bool
 				failure := errors.New("synthetic child failure")
-				GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+				GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 					if exited.Load() && takeover {
-						return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
+						return &daemonapi.RuntimeInfo{PID: os.Getpid()}, nil
 					}
 					return nil, os.ErrNotExist
 				}
@@ -287,9 +287,9 @@ func TestStartDaemonWaitsForDatabaseOwnerAfterChildExit(t *testing.T) {
 	t.Cleanup(func() { GetAnyRunningDaemonForStart, StartDaemonDetached = oldGet, oldStart })
 	synctest.Test(t, func(t *testing.T) {
 		readyAt := time.Now().Add(time.Second)
-		GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+		GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 			if !time.Now().Before(readyAt) {
-				return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
+				return &daemonapi.RuntimeInfo{PID: os.Getpid()}, nil
 			}
 			return nil, os.ErrNotExist
 		}
@@ -315,13 +315,13 @@ func TestStartDaemonWaitsForLogOwnerAfterChildExit(t *testing.T) {
 	})
 	synctest.Test(t, func(t *testing.T) {
 		readyAt := time.Now().Add(time.Second)
-		GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+		GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 			if !time.Now().Before(readyAt) {
-				return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
+				return &daemonapi.RuntimeInfo{PID: os.Getpid()}, nil
 			}
 			return nil, os.ErrNotExist
 		}
-		ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return nil, nil }
+		ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) { return nil, nil }
 		StartDaemonDetached = func(_ context.Context, opts DetachedDaemonOptions) error {
 			require.NotNil(t, opts.Exited)
 			opts.Exited(errors.New("synthetic duplicate daemon could not acquire logging ownership"))
@@ -344,7 +344,7 @@ func TestStartDaemonReportsChildExitWithLegacyRuntime(t *testing.T) {
 		GetAnyRunningDaemonForStart, StartDaemonDetached = oldGet, oldStart
 	})
 	synctest.Test(t, func(t *testing.T) {
-		GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+		GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 			return nil, os.ErrNotExist
 		}
 		failure := errors.New("replacement could not bind the legacy daemon endpoint")
@@ -366,11 +366,11 @@ func TestStartDaemonExitAfterTransientReady(t *testing.T) {
 		var options *DetachedDaemonOptions
 		sawReady := false
 		failure := errors.New("synthetic child exited after readiness")
-		GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+		GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 			if options != nil && !sawReady {
 				sawReady = true
 				options.Exited(failure)
-				return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
+				return &daemonapi.RuntimeInfo{PID: os.Getpid()}, nil
 			}
 			return nil, os.ErrNotExist
 		}
@@ -384,11 +384,11 @@ func TestStartDaemonExitAfterTransientReady(t *testing.T) {
 func TestFindDaemonForStartPreservesMissingCredentialError(t *testing.T) {
 	oldGet := GetAnyRunningDaemonForStart
 	t.Cleanup(func() { GetAnyRunningDaemonForStart = oldGet })
-	failure := fmt.Errorf("%w: %w", daemon.ErrClientConfig, os.ErrNotExist)
-	GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return nil, failure }
+	failure := fmt.Errorf("%w: %w", daemonapi.ErrClientConfig, os.ErrNotExist)
+	GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) { return nil, failure }
 	ready, err := findDaemonForStart(t.Context())
 	assert.Nil(t, ready)
-	require.ErrorIs(t, err, daemon.ErrClientConfig)
+	require.ErrorIs(t, err, daemonapi.ErrClientConfig)
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
@@ -399,19 +399,19 @@ func TestStartDaemonTakeoverAfterTransientReady(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var options *DetachedDaemonOptions
 		probes := 0
-		GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+		GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 			if options == nil {
 				return nil, os.ErrNotExist
 			}
 			probes++
 			switch probes {
 			case 1:
-				return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
+				return &daemonapi.RuntimeInfo{PID: os.Getpid()}, nil
 			case 2:
 				options.Exited(errors.New("synthetic losing starter"))
 				return nil, os.ErrNotExist
 			default:
-				return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
+				return &daemonapi.RuntimeInfo{PID: os.Getpid()}, nil
 			}
 		}
 		StartDaemonDetached = func(_ context.Context, opts DetachedDaemonOptions) error { options = &opts; return nil }
@@ -478,9 +478,9 @@ func TestAuthStartUsesAuthenticatedDiscovery(t *testing.T) {
 		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, os.Getpid())
 	}))
 	defer server.Close()
-	ep, err := daemon.ParseEndpoint(server.Listener.Addr().String())
+	ep, err := daemonapi.ParseEndpoint(server.Listener.Addr().String())
 	require.NoError(t, err)
-	require.NoError(t, daemon.WriteRuntime(ep, nil, "test-version", nil))
+	require.NoError(t, daemonapi.WriteRuntime(ep, nil, "test-version", nil))
 	require.NoError(t, StartDaemon())
 	assert.EqualValues(t, 1, requests.Load())
 }

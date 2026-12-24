@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // isPIDAliveForUpdateDefault returns true when pid exists.
@@ -19,7 +19,7 @@ func isPIDAliveForUpdateDefault(pid int) bool {
 		return false
 	}
 
-	if !daemon.ProcessExists(pid) {
+	if !daemonapi.ProcessExists(pid) {
 		return false
 	}
 
@@ -56,7 +56,7 @@ func identifyPIDForUpdate(pid int) updatePIDIdentity {
 
 func getCommandLineWmicForUpdate(ctx context.Context, pidStr string) string {
 	// Use an absolute path to avoid PATH/CWD binary hijacking.
-	cmd := daemon.HiddenCommand(
+	cmd := daemonapi.HiddenCommand(
 		ctx, wmicPath(), "process", "where", "ProcessId="+pidStr, "get", "commandline",
 	)
 	output, err := cmd.Output()
@@ -70,7 +70,7 @@ func getCommandLinePowerShellForUpdate(ctx context.Context, pidStr string) strin
 	// Force UTF-8 output to avoid UTF-16LE capture issues.
 	script := `[Console]::OutputEncoding=[Text.Encoding]::UTF8;` +
 		`(Get-CimInstance Win32_Process -Filter "ProcessId=` + pidStr + `").CommandLine`
-	cmd := daemon.HiddenCommand(
+	cmd := daemonapi.HiddenCommand(
 		ctx, powershellPath(), "-NoProfile", "-NonInteractive", "-Command", script,
 	)
 	output, err := cmd.Output()

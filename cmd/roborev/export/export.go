@@ -19,7 +19,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -160,7 +160,7 @@ unstructured Markdown reviews).`),
 		&opts.schemaVersionRaw,
 		"schema-version",
 		"",
-		fmt.Sprintf("export schema version (supported: %s; omit for daemon default %d)", daemon.FormatSupportedExportReviewsSchemaVersions(), daemon.ExportReviewsSchemaVersion),
+		fmt.Sprintf("export schema version (supported: %s; omit for daemon default %d)", daemonapi.FormatSupportedExportReviewsSchemaVersions(), daemonapi.ExportReviewsSchemaVersion),
 	)
 	cmd.Flags().StringVar(&opts.since, "since", "", "inclusive completed_at lower bound (RFC3339 or YYYY-MM-DD)")
 	cmd.Flags().StringVar(&opts.until, "until", "", "completed_at upper bound (RFC3339 exclusive; YYYY-MM-DD includes that UTC day)")
@@ -243,7 +243,7 @@ func exportCommandError(err error) error {
 	return err
 }
 
-func fetchAllExportReviews(ctx context.Context, ep daemon.DaemonEndpoint, opts exportReviewsOpts, limitSet bool) (map[string]jsontext.Value, error) {
+func fetchAllExportReviews(ctx context.Context, ep daemonapi.DaemonEndpoint, opts exportReviewsOpts, limitSet bool) (map[string]jsontext.Value, error) {
 	var out *exportReviewsRawPage
 	cursor := opts.cursor
 	remaining := opts.limit
@@ -351,7 +351,7 @@ func isDaemonSchemaVersionError(bodyText string) bool {
 		strings.HasPrefix(detail, "duplicate export schema_version")
 }
 
-func fetchExportReviewsPage(ctx context.Context, ep daemon.DaemonEndpoint, opts exportReviewsOpts, cursor string, limit int) (exportReviewsRawPage, error) {
+func fetchExportReviewsPage(ctx context.Context, ep daemonapi.DaemonEndpoint, opts exportReviewsOpts, cursor string, limit int) (exportReviewsRawPage, error) {
 	params := url.Values{}
 	params.Set("format", opts.format)
 	params.Set("profile", opts.profile)

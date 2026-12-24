@@ -19,7 +19,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/version"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -65,22 +65,22 @@ type doctorReport struct {
 // doctorDaemonAgents is the daemon's view of agents, hook tools, and the
 // usage provider.
 type doctorDaemonAgents struct {
-	PathEnv         string                       `json:"path_env"`
-	Agents          []agent.Diagnosis            `json:"agents"`
-	Requested       []agent.Diagnosis            `json:"requested"`
-	HookTools       []agent.Diagnosis            `json:"hook_tools"`
-	Panels          []daemon.DoctorPanel         `json:"panels"`
-	PanelsError     string                       `json:"panels_error,omitempty"`
-	RubricSetup     *daemon.DoctorRubricSetup    `json:"rubric_setup,omitempty"`
-	KataConnection  *daemon.DoctorKataConnection `json:"kata_connection,omitempty"`
-	UsageProvider   *daemon.DoctorUsageProvider  `json:"usage_provider,omitempty"`
-	RepoConfigError string                       `json:"repo_config_error,omitempty"`
+	PathEnv         string                          `json:"path_env"`
+	Agents          []agent.Diagnosis               `json:"agents"`
+	Requested       []agent.Diagnosis               `json:"requested"`
+	HookTools       []agent.Diagnosis               `json:"hook_tools"`
+	Panels          []daemonapi.DoctorPanel         `json:"panels"`
+	PanelsError     string                          `json:"panels_error,omitempty"`
+	RubricSetup     *daemonapi.DoctorRubricSetup    `json:"rubric_setup,omitempty"`
+	KataConnection  *daemonapi.DoctorKataConnection `json:"kata_connection,omitempty"`
+	UsageProvider   *daemonapi.DoctorUsageProvider  `json:"usage_provider,omitempty"`
+	RepoConfigError string                          `json:"repo_config_error,omitempty"`
 }
 
 // doctorDaemon is the read-only daemon surface the doctor uses. None of these
 // calls may start, restart, or register anything.
 type doctorDaemon interface {
-	Ping() (*daemon.PingInfo, error)
+	Ping() (*daemonapi.PingInfo, error)
 	Agents(ctx context.Context, repo string, names []string) (*doctorDaemonAgents, error)
 	Status(ctx context.Context) (*generated.DaemonStatus, error)
 	Health(ctx context.Context) (*generated.HealthStatus, error)
@@ -262,15 +262,15 @@ func doctorDisplay(s string) string {
 // other commands it never calls EnsureDaemon: diagnosing must not start or
 // restart the daemon, so a daemon that is down is reported, not started.
 type liveDoctorDaemon struct {
-	ep daemon.DaemonEndpoint
+	ep daemonapi.DaemonEndpoint
 }
 
-func newDoctorDaemon(ep daemon.DaemonEndpoint) doctorDaemon {
+func newDoctorDaemon(ep daemonapi.DaemonEndpoint) doctorDaemon {
 	return liveDoctorDaemon{ep: ep}
 }
 
-func (d liveDoctorDaemon) Ping() (*daemon.PingInfo, error) {
-	return daemon.ProbeDaemon(d.ep, 2*time.Second)
+func (d liveDoctorDaemon) Ping() (*daemonapi.PingInfo, error) {
+	return daemonapi.ProbeDaemon(d.ep, 2*time.Second)
 }
 
 // client has no total deadline; requests stop when the command's context
@@ -312,22 +312,22 @@ func doctorAgentsFromAPI(resp *generated.DoctorAgentsResponse) *doctorDaemonAgen
 		PanelsError:     deref(resp.PanelsError),
 	}
 	if p := resp.RubricSetup; p != nil {
-		out.RubricSetup = &daemon.DoctorRubricSetup{Mode: p.Mode, State: p.State, Project: deref(p.Project), Error: deref(p.ErrorData)}
+		out.RubricSetup = &daemonapi.DoctorRubricSetup{Mode: p.Mode, State: p.State, Project: deref(p.Project), Error: deref(p.ErrorData)}
 	}
 	if p := resp.KataConnection; p != nil {
-		out.KataConnection = &daemon.DoctorKataConnection{
+		out.KataConnection = &daemonapi.DoctorKataConnection{
 			Enabled: p.Enabled, State: p.State, Project: deref(p.Project), DefaultProject: deref(p.DefaultProject),
 			ServerVersion: deref(p.ServerVersion), APISchemaVersion: deref(p.APISchemaVersion),
 			Message: p.Message, SecurityNote: deref(p.SecurityNote),
 		}
 	}
 	if p := resp.UsageProvider; p != nil {
-		out.UsageProvider = &daemon.DoctorUsageProvider{
+		out.UsageProvider = &daemonapi.DoctorUsageProvider{
 			Provider: p.Provider, URL: deref(p.URL), Error: deref(p.ErrorData),
 		}
 	}
 	for _, p := range resp.Panels {
-		panel := daemon.DoctorPanel{
+		panel := daemonapi.DoctorPanel{
 			Name:       p.Name,
 			UsedFor:    p.UsedFor,
 			Experiment: deref(p.Experiment),
@@ -335,7 +335,7 @@ func doctorAgentsFromAPI(resp *generated.DoctorAgentsResponse) *doctorDaemonAgen
 			Synthesis:  diagnosisFromAPI(p.Synthesis),
 		}
 		for _, m := range p.Members {
-			panel.Members = append(panel.Members, daemon.DoctorPanelMember{Name: m.Name, Agent: m.Agent})
+			panel.Members = append(panel.Members, daemonapi.DoctorPanelMember{Name: m.Name, Agent: m.Agent})
 		}
 		out.Panels = append(out.Panels, panel)
 	}

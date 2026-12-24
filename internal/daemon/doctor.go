@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
@@ -36,11 +37,11 @@ var hookTools = map[string]string{
 // run, and probes its usage provider. The CLI compares this with its own view to find
 // commands that are on the user's PATH but not on the daemon's.
 func (s *Server) humaDoctorAgents(
-	ctx context.Context, input *DoctorAgentsInput,
-) (*DoctorAgentsOutput, error) {
+	ctx context.Context, input *daemonapi.DoctorAgentsInput,
+) (*daemonapi.DoctorAgentsOutput, error) {
 	repo := strings.TrimSpace(input.Repo)
 	cfg := s.configWatcher.Config()
-	resp := &DoctorAgentsOutput{}
+	resp := &daemonapi.DoctorAgentsOutput{}
 	usage := ResolveDoctorUsageProvider(ctx, cfg)
 	resp.Body.UsageProvider = &usage
 	var repoCfg *config.RepoConfig
@@ -93,7 +94,7 @@ func (s *Server) humaDoctorAgents(
 		}
 	}
 	if repo != "" {
-		result := &DoctorRubricSetup{Mode: mode, State: "off"}
+		result := &daemonapi.DoctorRubricSetup{Mode: mode, State: "off"}
 		resp.Body.RubricSetup = result
 		if result.Mode == "current" {
 			c := kata.NewCLIClient(repo)
@@ -146,12 +147,12 @@ func (s *Server) humaDoctorAgents(
 // without writing to Kata. The daemon holds the credential and runs the hooks,
 // so only its answer says whether they can file. It checks every project a
 // kata hook files into and reports the first one that is not usable.
-func (s *Server) doctorKataConnection(ctx context.Context, repo string, hooks []config.HookConfig) *DoctorKataConnection {
+func (s *Server) doctorKataConnection(ctx context.Context, repo string, hooks []config.HookConfig) *daemonapi.DoctorKataConnection {
 	cfg := s.configWatcher.Config().Integrations.Kata
 	probeCtx, cancel := context.WithTimeout(ctx, doctorKataHealthTimeout)
 	defer cancel()
-	report := func(status kata.Status) *DoctorKataConnection {
-		return &DoctorKataConnection{
+	report := func(status kata.Status) *daemonapi.DoctorKataConnection {
+		return &daemonapi.DoctorKataConnection{
 			Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject,
 			State: string(status.State), Project: status.Project,
 			ServerVersion: status.ServerVersion, APISchemaVersion: status.APISchemaVersion,
@@ -215,12 +216,12 @@ var doctorPanelSources = []struct{ use, source string }{
 // asked.
 func ResolveDoctorPanels(
 	repo string, repoCfg *config.RepoConfig, rawRepo map[string]any, cfg *config.Config,
-) ([]DoctorPanel, error) {
+) ([]daemonapi.DoctorPanel, error) {
 	arms, err := config.WorkflowExperimentArms(config.ExperimentWorkflowReview, cfg, repoCfg, rawRepo)
 	if err != nil {
 		return nil, err
 	}
-	var panels []DoctorPanel
+	var panels []daemonapi.DoctorPanel
 	for _, arm := range arms {
 		for _, src := range doctorPanelSources {
 			name := arm.PanelName(src.source)
@@ -239,8 +240,8 @@ func ResolveDoctorPanels(
 
 // planDoctorPanel plans one panel with planPanelRun and resolves its
 // synthesis agent with the worker's resolution.
-func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.RepoConfig, cfg *config.Config) DoctorPanel {
-	p := DoctorPanel{Name: name}
+func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.RepoConfig, cfg *config.Config) daemonapi.DoctorPanel {
+	p := daemonapi.DoctorPanel{Name: name}
 	plan, err := planPanelRun(targetDescriptor{}, name, uuid.UUID{}, repoCfg, cfg)
 	if err != nil {
 		p.Error = err.Error()
@@ -248,7 +249,7 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 	}
 	for _, o := range plan.memberOpts {
 		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model}, signInProbeTarget{o.BackupAgent, o.BackupModel})
-		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
+		p.Members = append(p.Members, daemonapi.DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
 		if agent.SignInNeededForModel(o.Agent, o.Model) && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
 			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent))
 			return p
@@ -307,7 +308,7 @@ func selectedSignInModel(name string, primary, backup signInProbeTarget) string 
 // mergeDoctorPanel adds p for the given kind of review, merging it into an
 // existing entry with the same outcome. The default arm is planned first, so
 // an experimental arm that changes nothing merges into it.
-func mergeDoctorPanel(panels []DoctorPanel, p DoctorPanel, use string) []DoctorPanel {
+func mergeDoctorPanel(panels []daemonapi.DoctorPanel, p daemonapi.DoctorPanel, use string) []daemonapi.DoctorPanel {
 	for i := range panels {
 		if sameDoctorPanelOutcome(panels[i], p) {
 			if !slices.Contains(panels[i].UsedFor, use) {
@@ -320,15 +321,15 @@ func mergeDoctorPanel(panels []DoctorPanel, p DoctorPanel, use string) []DoctorP
 	return append(panels, p)
 }
 
-func sameDoctorPanelOutcome(a, b DoctorPanel) bool {
+func sameDoctorPanelOutcome(a, b daemonapi.DoctorPanel) bool {
 	return a.Name == b.Name && a.Error == b.Error &&
 		slices.Equal(a.Members, b.Members) && a.Synthesis == b.Synthesis
 }
 
 // ResolveDoctorUsageProvider diagnoses the provider in the calling process.
 // Doctor uses the daemon result when available, and labels a CLI fallback.
-func ResolveDoctorUsageProvider(ctx context.Context, cfg *config.Config) DoctorUsageProvider {
-	result := DoctorUsageProvider{Provider: "local_cli"}
+func ResolveDoctorUsageProvider(ctx context.Context, cfg *config.Config) daemonapi.DoctorUsageProvider {
+	result := daemonapi.DoctorUsageProvider{Provider: "local_cli"}
 	if cfg.AgentsView.URL != "" {
 		result.Provider, result.URL = "agentsview", cfg.AgentsView.URL
 	} else if cfg.Cost.Endpoint != "" {

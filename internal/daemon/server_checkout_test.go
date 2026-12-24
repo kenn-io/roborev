@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -30,14 +31,14 @@ func TestHandleEnqueueIsolationDisablesReuse(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.SaveJobSessionID(prior.ID, testWorkerID, "prior-session"))
 	require.NoError(t, testutil.CompleteReviewFixture(db, prior.ID, "test", "prompt", "No issues found."))
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Branch: "main", Agent: "test"}))
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Branch: "main", Agent: "test"}))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	var job storage.ReviewJob
 	testutil.DecodeJSON(t, w, &job)
 	assert.Empty(t, job.SessionID)
 	assert.Nil(t, job.ResumeSourceJobUUID)
 	cfg.IsolateReviews = false
-	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Branch: "main", Agent: "test"}))
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Branch: "main", Agent: "test"}))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	var reused storage.ReviewJob
 	testutil.DecodeJSON(t, w, &reused)

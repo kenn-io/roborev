@@ -8,7 +8,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestDaemonStartAdvice(t *testing.T) {
@@ -52,9 +52,9 @@ func TestDaemonStartAdvice(t *testing.T) {
 		clitest.IsolateDaemonSelection(t)
 		t.Setenv("ROBOREV_NO_AUTOSTART", "")
 		lifecycle.ServerAddr = "http://127.0.0.1:7373"
-		q := checkDaemon(&url.Error{Op: "Get", URL: lifecycle.ServerAddr + "/api/ping", Err: daemon.ErrDaemonAccessDenied})
+		q := checkDaemon(&url.Error{Op: "Get", URL: lifecycle.ServerAddr + "/api/ping", Err: daemonapi.ErrDaemonAccessDenied})
 		assert.Contains(t, q.Details, "refused the key")
 		assert.NotContains(t, q.Details, "/api/ping")
-		assert.Equal(t, daemon.LocalAuthKeyHint, q.FixCommand)
+		assert.Equal(t, daemonapi.LocalAuthKeyHint, q.FixCommand)
 	})
 }

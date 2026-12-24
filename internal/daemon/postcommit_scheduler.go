@@ -12,16 +12,11 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
-type PostCommitScheduleRequest struct {
-	RepoPath string `json:"repo_path" minLength:"1"`
-	Branch   string `json:"branch" minLength:"1"`
-	Head     string `json:"head" minLength:"1"`
-}
-
 type PostCommitScheduleInput struct {
-	Body PostCommitScheduleRequest
+	Body daemonapi.PostCommitScheduleRequest
 }
 type PostCommitScheduleOutput struct{}
 
@@ -139,7 +134,7 @@ func (s *Server) flushPostCommitBatch(ctx context.Context, root, branch, head st
 	s.endpointMu.Lock()
 	endpoint := s.endpoint
 	s.endpointMu.Unlock()
-	cmd := HiddenCommand(ctx, binary, "post-commit", "--repo", root,
+	cmd := daemonapi.HiddenCommand(ctx, binary, "post-commit", "--repo", root,
 		"--flush", "--flush-branch", branch, "--quiet-head", head, "--server", endpoint.ConfigAddr())
 	output, err := cmd.CombinedOutput()
 	if err != nil || len(output) > 0 {
