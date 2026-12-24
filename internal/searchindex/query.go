@@ -136,7 +136,7 @@ func lexicalTerms(words []string) (string, []any) {
 	folded AS MATERIALIZED (
 		SELECT terms.key, review_fts.rowid AS rid FROM terms CROSS JOIN review_fts
 		 WHERE terms.fold != '' AND review_fts MATCH terms.fold
-	),`, []any{string(data)}
+	), `, []any{string(data)}
 }
 
 func lexicalPredicate(alias, match string) sqlquery.Predicate {
@@ -276,7 +276,7 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	         ORDER BY score DESC, finished_key DESC, d.job_id DESC, d.doc_key ASC`
 	terms, args := lexicalTerms(words)
 	statement := `
-	WITH ` + terms + ` ident AS MATERIALIZED (
+	WITH ` + terms + `ident AS MATERIALIZED (
 		SELECT d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key
 		  FROM review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid
 		 WHERE review_fts MATCH ? AND (` + exact + `) AND (` + predicate.SQL + `)
