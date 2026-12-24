@@ -22,41 +22,6 @@ type repoIdentifier struct {
 	arg, root, pathCand string
 }
 
-func lookupBareRepo(ctx context.Context, api *roborevclient.Client, ref repoIdentifier) (*generated.GetRepoResponse, error) {
-	byName, nameErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
-		Query: &generated.GetRepoQuery{Identifier: ref.arg, ByPath: new(false)},
-	})
-	if nameErr != nil && !repopath.NotFound(nameErr) {
-		return nil, nameErr
-	}
-
-	byPath, pathErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
-		Query: &generated.GetRepoQuery{Identifier: ref.pathCand, ByPath: new(true)},
-	})
-	if pathErr != nil && !repopath.NotFound(pathErr) {
-		return nil, pathErr
-	}
-
-	switch {
-	case nameErr == nil && pathErr == nil:
-		if byName.Repo.ID == byPath.Repo.ID {
-			return byName, nil
-		}
-		return nil, fmt.Errorf(
-			"repository %q is ambiguous; matches both a name and a local repository path; use a repository path:\n  %s (name: %s)\n  %s (name: %s)",
-			ref.arg,
-			byName.Repo.RootPath, byName.Repo.Name,
-			byPath.Repo.RootPath, byPath.Repo.Name,
-		)
-	case nameErr == nil:
-		return byName, nil
-	case pathErr == nil:
-		return byPath, nil
-	default:
-		return nil, nameErr
-	}
-}
-
 func resolveRepoIdentifier(ctx context.Context, arg string) (repoIdentifier, error) {
 	if repopath.IsExplicit(arg) {
 		root, err := repopath.Root(ctx, arg)
@@ -75,7 +40,7 @@ func getManagedRepo(ctx context.Context, api *roborevclient.Client, id repoIdent
 
 func lookupRepo(ctx context.Context, api *roborevclient.Client, id repoIdentifier) (*generated.GetRepoResponse, error) {
 	if id.pathCand != "" {
-		return lookupBareRepo(ctx, api, id)
+		return repopath.LookupBare(ctx, api, id.arg, id.pathCand)
 	}
 	return repopath.Lookup(ctx, api, id.arg, id.root)
 }

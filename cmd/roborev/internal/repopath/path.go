@@ -50,6 +50,42 @@ func BareCandidate(ctx context.Context, identifier string) (string, bool) {
 	return repoRoot, true
 }
 
+// LookupBare checks both the repository name and the local path for a bare argument.
+func LookupBare(ctx context.Context, api *roborevclient.Client, arg, pathCandidate string) (*generated.GetRepoResponse, error) {
+	byName, nameErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
+		Query: &generated.GetRepoQuery{Identifier: arg, ByPath: new(false)},
+	})
+	if nameErr != nil && !NotFound(nameErr) {
+		return nil, nameErr
+	}
+
+	byPath, pathErr := api.GetRepo(ctx, &generated.GetRepoRequestOptions{
+		Query: &generated.GetRepoQuery{Identifier: pathCandidate, ByPath: new(true)},
+	})
+	if pathErr != nil && !NotFound(pathErr) {
+		return nil, pathErr
+	}
+
+	switch {
+	case nameErr == nil && pathErr == nil:
+		if byName.Repo.ID == byPath.Repo.ID {
+			return byName, nil
+		}
+		return nil, fmt.Errorf(
+			"repository %q is ambiguous; matches both a name and a local repository path; use a repository path:\n  %s (name: %s)\n  %s (name: %s)",
+			arg,
+			byName.Repo.RootPath, byName.Repo.Name,
+			byPath.Repo.RootPath, byPath.Repo.Name,
+		)
+	case nameErr == nil:
+		return byName, nil
+	case pathErr == nil:
+		return byPath, nil
+	default:
+		return nil, nameErr
+	}
+}
+
 func Root(ctx context.Context, arg string) (string, error) {
 	path, err := filepath.Abs(arg)
 	if err != nil {
