@@ -436,15 +436,9 @@ Check the rows that apply to your installation:
     | `make install` | Delete `~/.local/bin/roborev` |
     | PowerShell install script (Windows) | Delete `roborev.exe` from `%USERPROFILE%\.roborev\bin`, or from your `ROBOREV_INSTALL_DIR`. Remove the folder from your user PATH only if the installer added it and nothing else uses it |
 
-1. If you used the install script on macOS, Linux, or Git Bash, it may have
-    added a line with the install folder to your shell startup files. If
-    nothing else uses that folder, delete the line:
-
-    | Shell | Files | Line starts with |
-    | --- | --- | --- |
-    | bash | `~/.bashrc`, and `~/.bash_profile`, `~/.bash_login`, or `~/.profile` | `case ":$PATH:" in` |
-    | zsh | `~/.zshenv`, and `.zshenv` in `$ZDOTDIR` if you set it | `case ":$PATH:" in` |
-    | fish | `~/.config/fish/config.fish`, or `fish/config.fish` in `$XDG_CONFIG_HOME` if you set it | `fish_add_path --append --path` |
+1. If you used the install script on macOS, Linux, or Git Bash and nothing else
+    uses the install folder, delete the line naming that folder from your bash,
+    zsh (`.zshenv`), or fish (`config.fish`) startup files.
 
 These steps leave:
 
