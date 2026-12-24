@@ -158,11 +158,7 @@ func TestDaemonEndpoint_Listener_TCP(t *testing.T) {
 }
 
 func TestDaemonEndpoint_Listener_Unix(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix sockets not supported on Windows")
-	}
-	sockPath := filepath.Join("/tmp", fmt.Sprintf("roborev-test-%d.sock", os.Getpid()))
-	t.Cleanup(func() { os.Remove(sockPath) })
+	sockPath := filepath.Join(setShortRuntimeDir(t), "daemon.sock")
 
 	ep := DaemonEndpoint{Network: "unix", Address: sockPath}
 	ln, err := ep.Listener()
@@ -172,11 +168,7 @@ func TestDaemonEndpoint_Listener_Unix(t *testing.T) {
 }
 
 func TestDaemonEndpoint_HTTPClient_UnixIgnoresProxy(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix sockets not supported on Windows")
-	}
-	sockPath := filepath.Join("/tmp", fmt.Sprintf("roborev-test-%d.sock", os.Getpid()))
-	t.Cleanup(func() { os.Remove(sockPath) })
+	sockPath := filepath.Join(setShortRuntimeDir(t), "daemon.sock")
 
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", sockPath)
 	require.NoError(t, err)

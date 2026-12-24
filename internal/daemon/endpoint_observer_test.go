@@ -1,14 +1,11 @@
 package daemon
 
 import (
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -106,12 +103,8 @@ func TestClientResponseObserver(t *testing.T) {
 }
 
 func TestClientResponseObserverUnixSocket(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix sockets not supported on Windows")
-	}
 	assert := assert.New(t)
-	sockPath := filepath.Join("/tmp", fmt.Sprintf("roborev-observer-%d.sock", os.Getpid()))
-	t.Cleanup(func() { os.Remove(sockPath) })
+	sockPath := filepath.Join(setShortRuntimeDir(t), "daemon.sock")
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", sockPath)
 	require.NoError(t, err)
 	defer ln.Close()
