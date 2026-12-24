@@ -3444,6 +3444,16 @@ func (s *Server) humaEnqueue(
 		}
 	}
 
+	// Manual reviews default to the checkout branch even for an explicit
+	// ref. Leave unrelated targets branchless so fix can check reachability.
+	if currentBranch != "" && descriptor.branch == currentBranch && descriptor.sessionSHA != "" &&
+		req.Source != "post_commit" {
+		if onBranch, err := gitrepo.IsAncestor(ctx, checkoutRoot, descriptor.sessionSHA, "refs/heads/"+currentBranch); err != nil || !onBranch {
+			descriptor.branch = ""
+			req.Branch = ""
+		}
+	}
+
 	var experiment *config.ExperimentAssignment
 	if descriptor.prompt == "" {
 		selection, selectErr := config.SelectReviewExperiment(config.ExperimentSelectionInput{

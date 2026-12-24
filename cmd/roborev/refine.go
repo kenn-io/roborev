@@ -1254,13 +1254,16 @@ func refineMainRoot(ctx context.Context, root string) string {
 
 // Refine discovers failures in the same committed history as its per-SHA
 // lookup. The daemon keeps uncommitted reviews scoped to this checkout.
-func queryRefineFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
+func refineRoots(ctx context.Context, root string) currentRepoRoots {
 	// The worktree supplies the branch, but the main checkout owns its jobs.
-	mainRoot := refineMainRoot(ctx, root)
-	if !utf8.ValidString(root) || !utf8.ValidString(mainRoot) || !utf8.ValidString(branch) {
+	return currentRepoRoots{mainRepoRoot: refineMainRoot(ctx, root), worktreeRoot: root}
+}
+
+func queryRefineFailures(ctx context.Context, roots currentRepoRoots, branch string) ([]storage.ReviewJob, error) {
+	if !utf8.ValidString(roots.worktreeRoot) || !utf8.ValidString(roots.mainRepoRoot) || !utf8.ValidString(branch) {
 		return nil, fmt.Errorf("invalid UTF-8 in repository path or branch")
 	}
-	jobs, err := queryOpenJobMetadata(ctx, mainRoot, branch, generated.ListJobsQuery{SharedHistory: new(true), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue)})
+	jobs, err := queryOpenJobMetadata(ctx, roots.mainRepoRoot, branch, generated.ListJobsQuery{SharedHistory: new(true), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue)})
 	if err != nil {
 		return nil, err
 	}
@@ -1269,28 +1272,41 @@ func queryRefineFailures(ctx context.Context, root, branch string) ([]storage.Re
 	}), nil
 }
 
-// Previews and branch discovery also skip other clones' reviews that don't
-// apply here. Planning selects by commit history alone.
-func queryRefineLocalFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
-	jobs, err := queryRefineFailures(ctx, root, branch)
-	if err != nil {
-		return nil, err
-	}
-	roots := currentRepoRoots{mainRepoRoot: refineMainRoot(ctx, root), worktreeRoot: root}
-	return dropOtherCloneJobsMissingHere(ctx, roots, jobs)
-}
-
 // A branch recorded by a review may be absent or point to unrelated work
 // here. Preview and branch discovery must agree before attempting checkout.
 func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
-	jobs, err := queryRefineLocalFailures(ctx, root, branch)
+	roots := refineRoots(ctx, root)
+	jobs, err := queryRefineFailures(ctx, roots, branch)
 	if err != nil {
 		return nil, err
 	}
+	isLocal := localJobMatcher(ctx, roots.mainRepoRoot)
 	eligible := jobs[:0]
 	for _, job := range jobs {
-		if job.Branch != "" && !job.IsDirtyJob() {
-			target, err := refineBranchTarget(ctx, root, job)
+		// A review without a branch belongs to the requested branch only
+		// if that branch contains its commit.
+		candidate := job
+		dirty := job.IsDirtyJob() || job.GitRef == "dirty"
+		if candidate.Branch == "" && job.JobType != storage.JobTypeCompact && !dirty {
+			candidate.Branch = branch
+		}
+		local := true
+		if job.JobType == storage.JobTypeCompact || candidate.Branch == "" || dirty {
+			local, err = isLocal(job)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !local {
+			applies, err := otherCloneJobApplies(ctx, root, candidate)
+			if err != nil {
+				return nil, err
+			}
+			if !applies {
+				continue
+			}
+		} else if candidate.Branch != "" && !dirty {
+			target, err := refineBranchTarget(ctx, root, candidate)
 			if err != nil {
 				return nil, err
 			}
@@ -1300,7 +1316,7 @@ func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]stor
 		}
 		eligible = append(eligible, job)
 	}
-	return eligible, nil
+	return eligible, ctx.Err()
 }
 
 // A detached HEAD has no branch to select by, so only reviews of commits in its

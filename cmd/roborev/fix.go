@@ -882,28 +882,16 @@ func discoverOpenJobIDs(
 func dropOtherCloneJobsMissingHere(
 	ctx context.Context, roots currentRepoRoots, jobs []storage.ReviewJob,
 ) ([]storage.ReviewJob, error) {
-	here := filepath.ToSlash(filepath.Clean(roots.mainRepoRoot))
-	var status *generated.DaemonStatus
+	isLocal := localJobMatcher(ctx, roots.mainRepoRoot)
 	var checkErr error
 	jobs = slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
 		if checkErr != nil {
 			return false
 		}
-		if filepath.ToSlash(filepath.Clean(job.RepoPath)) == here {
-			if job.SourceMachineID == nil {
-				return false
-			}
-			if status == nil {
-				var err error
-				status, err = fetchDaemonStatus(ctx, getDaemonEndpoint())
-				if err != nil {
-					checkErr = err
-					return false
-				}
-			}
-			if status.MachineID != nil && *status.MachineID == *job.SourceMachineID {
-				return false
-			}
+		local, err := isLocal(job)
+		if err != nil || local {
+			checkErr = err
+			return false
 		}
 		applies, err := otherCloneJobApplies(ctx, roots.worktreeRoot, job)
 		checkErr = err
@@ -911,6 +899,28 @@ func dropOtherCloneJobsMissingHere(
 	})
 	// A canceled context fails every check, which would look like no jobs.
 	return jobs, errors.Join(checkErr, ctx.Err())
+}
+
+// Only fetch the daemon's machine ID when a synced job has the same path.
+func localJobMatcher(ctx context.Context, mainRoot string) func(storage.ReviewJob) (bool, error) {
+	here := filepath.ToSlash(filepath.Clean(mainRoot))
+	var status *generated.DaemonStatus
+	return func(job storage.ReviewJob) (bool, error) {
+		if filepath.ToSlash(filepath.Clean(job.RepoPath)) != here {
+			return false, nil
+		}
+		if job.SourceMachineID == nil {
+			return true, nil
+		}
+		if status == nil {
+			var err error
+			status, err = fetchDaemonStatus(ctx, getDaemonEndpoint())
+			if err != nil {
+				return false, err
+			}
+		}
+		return status.MachineID != nil && *status.MachineID == *job.SourceMachineID, nil
+	}
 }
 
 // otherCloneJobApplies reports whether another clone's review applies here. A
