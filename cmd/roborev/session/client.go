@@ -22,13 +22,13 @@ import (
 
 // WaitForJob polls until a job completes and displays the review
 // Uses the provided ServerAddr to ensure we poll the same daemon that received the job.
-func WaitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
+func WaitForJob(cmd *cobra.Command, ep daemonapi.DaemonEndpoint, jobID int64, quiet, all bool) error {
 	_, err := WaitForJobResult(cmd, ep, jobID, quiet, all)
 	return err
 }
 
 // WaitForJobResult is WaitForJob for callers that also need the finished job.
-func WaitForJobResult(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) (*storage.ReviewJob, error) {
+func WaitForJobResult(cmd *cobra.Command, ep daemonapi.DaemonEndpoint, jobID int64, quiet, all bool) (*storage.ReviewJob, error) {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()

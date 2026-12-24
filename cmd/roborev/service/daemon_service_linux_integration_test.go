@@ -363,7 +363,7 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 				err = cli.Run()
 				require.NoError(t, err, "%s", stderr.String())
 			}
-			replacement, err := daemon.GetAnyRunningDaemon()
+			replacement, err := daemonapi.GetAnyRunningDaemon()
 			require.NoError(t, err)
 			assert.NotEqual(t, original.PID, replacement.PID)
 			expectedVersion := "v-new"
