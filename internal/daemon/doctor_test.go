@@ -612,3 +612,41 @@ synthesis_backup_model = "native"`, "claude auth login"},
 		})
 	}
 }
+
+func TestDoctorPanelFallbacks(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	cfg := config.DefaultConfig()
+	for _, tc := range []struct {
+		name, member, synthesis            string
+		voterOnly, memberError, synthError bool
+	}{
+		{"both use fallback", "test", "test", false, false, false},
+		{"member unavailable", "gemini", "test", false, true, false},
+		{"synthesis unavailable", "test", "gemini", false, false, true},
+		{"one voter", "test", "gemini", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			members := `["one", "two"]`
+			if tc.voterOnly {
+				members = `["one"]`
+			}
+			body := fmt.Sprintf(`[review.subagents.one]
+agent = "codex"
+fallbacks = [{agent = %q}]
+[review.subagents.two]
+agent = "test"
+[review.panels.p]
+members = %s
+synthesis_agent = "codex"
+synthesis_fallbacks = [{agent = %q}]`, tc.member, members, tc.synthesis)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(body), 0o600))
+			repoCfg, _, err := config.LoadRepoConfigWithRaw(dir)
+			require.NoError(t, err)
+			panel := planDoctorPanel(t.Context(), dir, "p", repoCfg, cfg)
+			assert.Equal(t, tc.memberError, panel.Error != "", panel.Error)
+			assert.Equal(t, tc.synthError, panel.Synthesis.Error != "", panel.Synthesis.Error)
+			assert.Equal(t, !tc.voterOnly && !tc.memberError && !tc.synthError, panel.Synthesis.Available)
+		})
+	}
+}

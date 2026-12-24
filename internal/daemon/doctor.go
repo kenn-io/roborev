@@ -247,8 +247,15 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 		return p
 	}
 	for _, o := range plan.memberOpts {
-		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model}, signInProbeTarget{o.BackupAgent, o.BackupModel})
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
+		if d, ok := doctorFallbacks(ctx, repoCfg, cfg, o); ok {
+			if !d.Available {
+				p.Error = fmt.Sprintf("panel member %q: %s", o.PanelMemberName, d.Error)
+				return p
+			}
+			continue
+		}
+		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model}, signInProbeTarget{o.BackupAgent, o.BackupModel})
 		if agent.SignInNeededForModel(o.Agent, o.Model) && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
 			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent))
 			return p
@@ -270,18 +277,52 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 			return p
 		}
 	}
-	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model}, signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel})
-	p.Synthesis = doctorSynthesis(ctx, repo, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model}, signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel}, cfg)
+	p.Synthesis = doctorSynthesis(ctx, repo, plan.synthOpts, cfg)
 	return p
 }
 
+// doctorFallbacks diagnoses an explicit list in the order the worker tries it.
+func doctorFallbacks(ctx context.Context, repoCfg *config.RepoConfig, cfg *config.Config, o storage.EnqueueOpts) (agent.Diagnosis, bool) {
+	fallbacks := jobFallbacks(&storage.ReviewJob{PanelMemberConfigJSON: o.PanelMemberConfigJSON}).Fallbacks
+	if len(fallbacks) == 0 {
+		return agent.Diagnosis{}, false
+	}
+	d := agent.Diagnosis{Name: o.Agent}
+	targets := []signInProbeTarget{{o.Agent, o.Model}}
+	for _, f := range fallbacks {
+		targets = append(targets, signInProbeTarget{f.Agent, f.Model})
+	}
+	targets = append(targets, signInProbeTarget{o.BackupAgent, o.BackupModel})
+	for _, target := range targets {
+		if target.name == "" {
+			continue
+		}
+		probeSignInIfRelevant(ctx, repoCfg, cfg, target)
+		if backupCanRun(repoCfg, target.name, target.model, cfg) {
+			return agent.Diagnosis{Name: o.Agent, Available: true}, true
+		}
+		if d.Error == "" && agent.SignInNeededForModel(target.name, target.model) {
+			d.Error = signInNeededMarker + agent.SignInMessage(target.name)
+		}
+	}
+	if d.Error == "" {
+		d.Error = fmt.Sprintf("agent %q and its fallbacks are unavailable", o.Agent)
+	}
+	return d, true
+}
+
 // doctorSynthesis resolves the synthesis agent the way the worker does.
-func doctorSynthesis(ctx context.Context, repo string, primary, backup signInProbeTarget, cfg *config.Config) agent.Diagnosis {
-	d := agent.Diagnosis{Name: primary.name}
+func doctorSynthesis(ctx context.Context, repo string, o storage.EnqueueOpts, cfg *config.Config) agent.Diagnosis {
 	var synthRepoCfg *config.RepoConfig
 	if strings.TrimSpace(repo) != "" {
 		synthRepoCfg, _, _ = config.LoadRepoConfigWithRawCtx(ctx, repo)
 	}
+	if d, ok := doctorFallbacks(ctx, synthRepoCfg, cfg, o); ok {
+		return d
+	}
+	primary, backup := signInProbeTarget{o.Agent, o.Model}, signInProbeTarget{o.BackupAgent, o.BackupModel}
+	probeSignInIfRelevant(ctx, synthRepoCfg, cfg, primary, backup)
+	d := agent.Diagnosis{Name: primary.name}
 	if a, err := agent.GetPreferredOrBackupWithConfigFromConfig(synthRepoCfg, primary.name, cfg, backup.name); err != nil {
 		d.Error = err.Error()
 	} else {

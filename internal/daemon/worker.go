@@ -2712,7 +2712,7 @@ func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
 	if job.IsGoalReviewJob() && goalreview.ValidateAgent(resolved) != nil {
 		return ""
 	}
-	if resolution.AgentMatches(resolved.Name(), job.Agent) {
+	if resolution.AgentMatches(resolved.Name(), job.Agent) && len(jobFallbacks(job).Fallbacks) == 0 {
 		return ""
 	}
 	return resolved.Name()

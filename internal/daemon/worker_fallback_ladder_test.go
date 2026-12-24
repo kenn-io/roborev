@@ -143,3 +143,24 @@ func TestSynthesisBackupAfterQuota(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalPanelFallbackThenWorkflowBackup(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := tc.Pool.cfgGetter.Config()
+	cfg.ReviewBackupAgent, cfg.ReviewBackupModel = "test", "last"
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: "abc1234", PanelRole: storage.PanelRoleMember,
+		Agent: "codex", Model: "primary", PanelMemberConfigJSON: `{"fallbacks":[{"agent":"test","model":"second"}]}`,
+	})
+	require.NoError(t, err)
+	for _, want := range []string{"second", "last"} {
+		claimed, err := tc.DB.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		require.True(t, tc.Pool.tryFailoverLocked(testWorkerID, claimed, claimed.Agent))
+		next, err := tc.DB.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "test", next.Agent)
+		assert.Equal(t, want, next.Model)
+	}
+}
