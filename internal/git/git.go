@@ -452,6 +452,50 @@ func LocalBranchSet(
 	return branches, nil
 }
 
+// UnheldBranchTips reports missing commits and tips outside every local branch.
+func UnheldBranchTips(ctx context.Context, repoPath string, tips []string) (map[string]bool, error) {
+	// rev-list --ignore-missing silently skips garbage-collected commits.
+	refs := make([]string, 0, len(tips))
+	for _, tip := range tips {
+		if !isFullObjectID(tip) {
+			return nil, fmt.Errorf("invalid branch tip %q", tip)
+		}
+		refs = append(refs, tip+"^{commit}")
+	}
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	ids, err := resolveObjectIDsCtx(ctx, repoPath, refs)
+	if err != nil {
+		return nil, err
+	}
+	unheld := make(map[string]bool, len(refs))
+	var existing []string
+	for i, id := range ids {
+		unheld[tips[i]] = id == ""
+		if id != "" {
+			existing = append(existing, id)
+		}
+	}
+	if len(existing) == 0 {
+		return unheld, nil
+	}
+	args := append([]string{"rev-list", "--ignore-missing"}, existing...)
+	cmd := newGitCmdContext(ctx, append(args, "--not", "--branches")...)
+	cmd.Dir = repoPath
+	out, err := gitOutput(cmd)
+	if err != nil {
+		return nil, err
+	}
+	for sha := range strings.Lines(string(out)) {
+		sha = strings.TrimSpace(sha)
+		if _, ok := unheld[sha]; ok {
+			unheld[sha] = true
+		}
+	}
+	return unheld, nil
+}
+
 // BranchesContaining returns the names of local branches whose history
 // contains sha, sorted by name.
 func BranchesContaining(

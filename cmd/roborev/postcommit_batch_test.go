@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/git"
 )
 
 func TestAcquirePostCommitBatchLockWaitsForHolder(t *testing.T) {
@@ -590,11 +592,29 @@ func TestPlanPostCommitBatchPrunesSquashMergedBranch(t *testing.T) {
 	repo.Run("branch", "-D", "topic")
 	planPostCommitBatch(t.Context(), repo.Dir, 3, false)
 
-	path, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	state, exists, err := loadPostCommitBatchState(path)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
+	assert.NotContains(t, state.Branches, "topic")
+	assert.Contains(t, state.Branches, "target")
+}
+
+func TestPlanPostCommitBatchPrunesGarbageCollectedTip(t *testing.T) {
+	repo := newTestGitRepo(t)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.CheckoutNewBranch("topic")
+	tip := repo.CommitFile("one.txt", "one", "one")
+	require.Equal(t, 1, planPostCommitBatch(t.Context(), repo.Dir, 3, false).Pending)
+
+	repo.Run("checkout", "-b", "target", base)
+	repo.Run("branch", "-D", "topic")
+	repo.Run("reflog", "expire", "--expire=now", "--all")
+	repo.Run("prune", "--expire=now")
+	_, err := git.ResolveSHACtx(t.Context(), repo.Dir, tip+"^{commit}")
+	require.Error(t, err)
+
+	repo.CommitFile("two.txt", "two", "two")
+	planPostCommitBatch(t.Context(), repo.Dir, 3, false)
+
+	state := loadBatchState(t, repo.Dir)
 	assert.NotContains(t, state.Branches, "topic")
 	assert.Contains(t, state.Branches, "target")
 }
