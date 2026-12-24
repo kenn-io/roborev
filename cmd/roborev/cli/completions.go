@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"errors"
@@ -11,25 +11,25 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-// registerAgentCompletion registers shell completion for the --agent flag.
+// RegisterAgentCompletion registers shell completion for the --agent flag.
 // Panics if the flag doesn't exist on the command (programming error).
-func registerAgentCompletion(cmd *cobra.Command) {
+func RegisterAgentCompletion(cmd *cobra.Command) {
 	if err := cmd.RegisterFlagCompletionFunc("agent", func(cmd *cobra.Command, _ []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
 		cfg, err := config.LoadGlobal()
 		if err != nil {
 			return agent.Available(), cobra.ShellCompDirectiveNoFileComp
 		}
-		repoCfg, _, _ := loadCommandRepoConfig(cmd)
+		repoCfg, _, _ := LoadCommandRepoConfig(cmd)
 		return agent.AvailableNamesFromConfig(repoCfg, cfg), cobra.ShellCompDirectiveNoFileComp
 	}); err != nil {
 		panic(fmt.Sprintf("registering agent completion for %s: %v", cmd.Name(), err))
 	}
 }
 
-// loadCommandRepoConfig resolves an explicit command --repo first, then the
+// LoadCommandRepoConfig resolves an explicit command --repo first, then the
 // repository containing the current directory. Outside a repository it
 // returns a nil repo config so callers naturally use global configuration.
-func loadCommandRepoConfig(cmd *cobra.Command) (*config.RepoConfig, string, error) {
+func LoadCommandRepoConfig(cmd *cobra.Command) (*config.RepoConfig, string, error) {
 	repoPath := ""
 	if cmd != nil && cmd.Flags().Lookup("repo") != nil {
 		value, err := cmd.Flags().GetString("repo")
@@ -45,9 +45,9 @@ func loadCommandRepoConfig(cmd *cobra.Command) (*config.RepoConfig, string, erro
 		}
 		repoPath = cwd
 	}
-	root, err := findRepoRootFrom(repoPath)
+	root, err := FindRepoRoot(repoPath)
 	if err != nil {
-		if errors.Is(err, errNotGitRepository) {
+		if errors.Is(err, ErrNotGitRepository) {
 			return nil, repoPath, nil
 		}
 		return nil, "", err
@@ -57,9 +57,9 @@ func loadCommandRepoConfig(cmd *cobra.Command) (*config.RepoConfig, string, erro
 	return repoCfg, repoPath, err
 }
 
-// registerReasoningCompletion registers shell completion for the --reasoning flag.
+// RegisterReasoningCompletion registers shell completion for the --reasoning flag.
 // Panics if the flag doesn't exist on the command (programming error).
-func registerReasoningCompletion(cmd *cobra.Command) {
+func RegisterReasoningCompletion(cmd *cobra.Command) {
 	if err := cmd.RegisterFlagCompletionFunc("reasoning", func(_ *cobra.Command, _ []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
 		return agent.ReasoningLevels(), cobra.ShellCompDirectiveNoFileComp
 	}); err != nil {
@@ -67,12 +67,12 @@ func registerReasoningCompletion(cmd *cobra.Command) {
 	}
 }
 
-// registerReviewTypeCompletion registers shell completion for the --type flag.
+// RegisterReviewTypeCompletion registers shell completion for the --type flag.
 // Panics if the flag doesn't exist on the command (programming error).
-func registerReviewTypeCompletion(cmd *cobra.Command) {
+func RegisterReviewTypeCompletion(cmd *cobra.Command) {
 	if err := cmd.RegisterFlagCompletionFunc("type", func(cmd *cobra.Command, _ []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
 		globalCfg, _ := config.LoadGlobal()
-		repoCfg, _, _ := loadCommandRepoConfig(cmd)
+		repoCfg, _, _ := LoadCommandRepoConfig(cmd)
 		types := append(config.ReviewTypesFromConfig(repoCfg, globalCfg), config.ReviewTypeGoal)
 		completions := make([]cobra.Completion, len(types))
 		for i, t := range types {

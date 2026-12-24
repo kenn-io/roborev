@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -311,7 +312,7 @@ func printSearchResults(out io.Writer, response generated.SearchResponse) {
 
 	if len(response.Hits) == 0 {
 		fmt.Fprintln(out, "No matching reviews.")
-		reportCLIActionOutput(out, telemetry.EventSearchEmpty)
+		session.ReportActionOutput(out, telemetry.EventSearchEmpty)
 		return
 	}
 	fmt.Fprintln(out)

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
@@ -28,7 +29,7 @@ func TestWaitForJobNoticesLongReviewWithinOneSecond(t *testing.T) {
 		{
 			name: "waitForJob",
 			wait: func(_ context.Context, ep daemon.DaemonEndpoint) error {
-				return waitForJob(&cobra.Command{}, ep, 7, true, false)
+				return session.WaitForJob(&cobra.Command{}, ep, 7, true, false)
 			},
 		},
 		{
@@ -40,7 +41,7 @@ func TestWaitForJobNoticesLongReviewWithinOneSecond(t *testing.T) {
 		{
 			name: "waitForJobCompletion",
 			wait: func(ctx context.Context, ep daemon.DaemonEndpoint) error {
-				_, err := waitForJobCompletion(ctx, ep.BaseURL(), 7, nil)
+				_, err := session.WaitForJobCompletion(ctx, ep.BaseURL(), 7, nil)
 				return err
 			},
 		},
@@ -110,7 +111,7 @@ func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
 	}))
 	defer server.Close()
 	cmd := &cobra.Command{}
-	err := waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false)
+	err := session.WaitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false)
 	require.NoError(t, err, "one failed poll should not end the wait")
 	assert.GreaterOrEqual(t, int(polls.Load()), 3)
 }
@@ -131,7 +132,7 @@ func TestWaitForJobCancellationDuringHealthyPoll(t *testing.T) {
 	cmd.SetContext(ctx)
 	ep := mustParseEndpoint(t, server.URL)
 	done := make(chan error, 1)
-	go func() { done <- waitForJob(cmd, ep, 7, true, false) }()
+	go func() { done <- session.WaitForJob(cmd, ep, 7, true, false) }()
 	<-served
 	// Let the response cross the real socket before canceling the poll wait.
 	time.Sleep(50 * time.Millisecond)
@@ -155,7 +156,7 @@ func TestWaitForJobRecoversReviewFetch(t *testing.T) {
 	}))
 	defer server.Close()
 	cmd := &cobra.Command{}
-	require.NoError(t, waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false))
+	require.NoError(t, session.WaitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false))
 	assert.EqualValues(t, 2, reviews.Load())
 }
 
@@ -171,7 +172,7 @@ func TestWaitForJobReviewFetchOutage(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
-	err := waitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
+	err := session.WaitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
 	require.ErrorContains(t, err, "fetch the review for job 7")
 	assert.NotContains(t, err.Error(), "may still be running")
 }
@@ -220,7 +221,7 @@ func TestWaitForJobInterruptedResponseBody(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			err := waitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
+			err := session.WaitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
 			require.NoError(t, err)
 			assert.EqualValues(t, 2, calls.Load())
 		})
@@ -303,15 +304,15 @@ func TestWaitPausedQueue(t *testing.T) {
 			case "slow status":
 				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel()
-				_, err := waitForJobCompletion(ctx, server.URL, 7, out)
+				_, err := session.WaitForJobCompletion(ctx, server.URL, 7, out)
 				require.NoError(t, err)
 			case "compact":
-				_, err := waitForJobCompletion(t.Context(), server.URL, 7, out)
+				_, err := session.WaitForJobCompletion(t.Context(), server.URL, 7, out)
 				require.NoError(t, err)
 			case "analysis":
 				require.ErrorContains(t, runAnalyzeAndFix(cmd, ep, t.TempDir(), 7, nil, analyzeOptions{}), "job failed")
 			default:
-				require.NoError(t, waitForJob(cmd, ep, 7, false, false))
+				require.NoError(t, session.WaitForJob(cmd, ep, 7, false, false))
 			}
 			assert.Equal(t, int32(1), checks.Load())
 			if mode != "unpaused" && mode != "slow status" {
@@ -346,7 +347,7 @@ func TestCompactPauseAfterQueueing(t *testing.T) {
 		lifecycle.PollStartInterval = 6 * time.Second
 		defer func() { lifecycle.PollStartInterval = old }()
 		var out strings.Builder
-		_, err := waitForJobCompletion(t.Context(), server.URL, 7, &out)
+		_, err := session.WaitForJobCompletion(t.Context(), server.URL, 7, &out)
 		require.NoError(t, err)
 		assert.Contains(t, out.String(), "daemon resume")
 	})

@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -106,8 +107,8 @@ Examples:
 	cmd.Flags().BoolVar(&agentic, "yolo", false, "alias for --agentic")
 	cmd.Flags().StringVar(&label, "label", "", "custom label to display in TUI (default: run)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "emit a machine-readable launch receipt")
-	registerAgentCompletion(cmd)
-	registerReasoningCompletion(cmd)
+	cli.RegisterAgentCompletion(cmd)
+	cli.RegisterReasoningCompletion(cmd)
 
 	return cmd
 }
@@ -230,7 +231,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	if opts.label != "" {
 		gitRef = strings.ToValidUTF8(opts.label, "\uFFFD")
 	}
-	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
+	reqBody, err := session.EncodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:     repoRoot,
 		GitRef:       gitRef,
 		Agent:        opts.agentName,
@@ -248,12 +249,12 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	if err != nil {
 		return fmt.Errorf("failed to connect to daemon: %w", err)
 	}
-	result, err := decodeEnqueueResponse(resp)
+	result, err := session.DecodeEnqueueResponse(resp)
 	if err != nil {
 		return err
 	}
-	if result.skip.Skipped {
-		return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, result.skip)
+	if result.Skip.Skipped {
+		return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, result.Skip)
 	}
 	job := result.ReviewJob
 
@@ -282,14 +283,14 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 var promptPollInterval = 500 * time.Millisecond
 
 // waitForPromptJob waits for a prompt job to complete and displays the result.
-// Unlike waitForJob, this doesn't apply verdict-based exit codes since prompt
+// Unlike WaitForJob, this doesn't apply verdict-based exit codes since prompt
 // jobs don't have PASS/FAIL verdicts.
 func waitForPromptJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet bool, pollInterval time.Duration) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	api := newDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second))
+	api := session.NewDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second))
 
 	if pollInterval <= 0 {
 		pollInterval = promptPollInterval
@@ -299,8 +300,8 @@ func waitForPromptJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64,
 		cmd.Printf("Waiting for task to complete...")
 	}
 
-	job, err := pollJobStatus(ctx, cmd, ep, quiet, pollInterval, lifecycle.PollStartInterval, func() (*storage.ReviewJob, error) {
-		job, err := api.getJob(ctx, jobID)
+	job, err := session.PollJobStatus(ctx, cmd, ep, quiet, pollInterval, lifecycle.PollStartInterval, func() (*storage.ReviewJob, error) {
+		job, err := api.GetJob(ctx, jobID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check job status: %w", err)
 		}
@@ -333,16 +334,16 @@ func waitForPromptJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64,
 }
 
 // showPromptResult fetches and displays the result of a prompt job.
-// Unlike showReview, this doesn't apply verdict-based exit codes.
+// Unlike ShowReview, this doesn't apply verdict-based exit codes.
 // The doneMsg parameter is printed before the result on success (used for "done!" message).
 func showPromptResult(cmd *cobra.Command, addr string, jobID int64, quiet bool, doneMsg string) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	api := newDaemonReviewAPI(addr, lifecycle.GetDaemonHTTPClientForURL(addr, 5*time.Second))
-	review, err := api.getReview(ctx, jobID, "result")
-	if errors.Is(err, errReviewNotFound) {
+	api := session.NewDaemonReviewAPI(addr, lifecycle.GetDaemonHTTPClientForURL(addr, 5*time.Second))
+	review, err := api.GetReview(ctx, jobID, "result")
+	if errors.Is(err, session.ErrReviewNotFound) {
 		return fmt.Errorf("no result found for job %d", jobID)
 	}
 	if err != nil {

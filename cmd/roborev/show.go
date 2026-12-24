@@ -22,6 +22,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -186,7 +187,7 @@ Examples:
 			}
 			if len(args) == 0 && !ep.IsRemote() {
 				if _, err := gitrepo.Root(ctx, "."); err != nil {
-					return outsideRepositoryError("show")
+					return session.OutsideRepositoryError("show")
 				}
 			}
 			if ep.IsRemote() {
@@ -285,14 +286,14 @@ Examples:
 					query.Set("repo", root)
 				}
 			}
-			resp, err := newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
+			resp, err := session.NewDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")
 			}
 			var job *storage.ReviewJob
 			if resp.StatusCode == http.StatusNotFound && numericRefJobID > 0 {
 				fmt.Fprintf(cli.WarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
-				job, err = newDaemonReviewAPI(addr, client).getJob(ctx, numericRefJobID)
+				job, err = session.NewDaemonReviewAPI(addr, client).GetJob(ctx, numericRefJobID)
 				if errors.Is(err, lifecycle.ErrJobNotFound) {
 					err = nil
 				} else {
@@ -303,7 +304,7 @@ Examples:
 					query.Set("job_id", numericRefArg)
 					displayRef = "job " + numericRefArg
 					jobIDForPromptFallback = numericRefJobID
-					resp, err = newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
+					resp, err = session.NewDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
 					if err != nil {
 						return fmt.Errorf("failed to connect to daemon while looking up %s", displayRef)
 					}
@@ -311,17 +312,17 @@ Examples:
 			}
 			defer resp.Body.Close()
 
-			command := followupCommand(ep)
+			command := session.FollowupCommand(ep)
 
 			var review storage.Review
 			skipped := false
 			if resp.StatusCode == http.StatusNotFound {
 				if jobIDForPromptFallback < 0 {
 					if query.Has("repo") {
-						job, err = findJobForCommitMatching(ctx, query.Get("repo"), query.Get("sha"), isCommitReviewLookupJob)
+						job, err = session.FindJobForCommitMatching(ctx, query.Get("repo"), query.Get("sha"), isCommitReviewLookupJob)
 					}
 				} else if job == nil {
-					job, err = newDaemonReviewAPI(addr, client).getJob(ctx, jobIDForPromptFallback)
+					job, err = session.NewDaemonReviewAPI(addr, client).GetJob(ctx, jobIDForPromptFallback)
 				}
 				switch {
 				case errors.Is(err, lifecycle.ErrJobNotFound):
@@ -372,7 +373,7 @@ Examples:
 			var allComments []storage.Response
 			if ep.IsRemote() {
 				// Remote job comments already include eligible legacy comments.
-				allComments, err = getCommentsForJob(review.JobID)
+				allComments, err = session.GetCommentsForJob(review.JobID)
 				if err != nil {
 					return err
 				}
@@ -402,14 +403,14 @@ Examples:
 					return err
 				}
 				if !showPrompt && review.Job != nil && review.Job.IsReadableReview() {
-					reportCLIActionOutput(cmd.OutOrStdout(), telemetry.EventReviewViewed)
+					session.ReportActionOutput(cmd.OutOrStdout(), telemetry.EventReviewViewed)
 				}
 				return nil
 			}
 
 			if skipped {
 				fmt.Printf("Job %d was skipped: %s\n", review.JobID, review.Job.SkipReason)
-				if line := reviewedRangeLine(review.Job); line != "" {
+				if line := session.ReviewedRangeLine(review.Job); line != "" {
 					fmt.Println(line)
 				}
 				return nil
@@ -421,7 +422,7 @@ Examples:
 			} else {
 				fmt.Printf("Review for %s (job %d, by %s)\n", displayRef, review.JobID, review.Agent)
 			}
-			if line := reviewedRangeLine(review.Job); line != "" {
+			if line := session.ReviewedRangeLine(review.Job); line != "" {
 				fmt.Println(line)
 			}
 			if review.Job != nil {
@@ -444,7 +445,7 @@ Examples:
 			if showPrompt {
 				fmt.Println(streamfmt.SanitizeBlock(review.Prompt))
 			} else {
-				fmt.Println(streamfmt.SanitizeBlock(reviewText(&review, all, ep)))
+				fmt.Println(streamfmt.SanitizeBlock(session.ReviewText(&review, all, ep)))
 			}
 
 			// Fetch and display comments (including legacy commit-based)
@@ -466,7 +467,7 @@ Examples:
 			}
 
 			if !showPrompt && review.Job != nil && review.Job.IsReadableReview() {
-				reportCLIActionOutput(os.Stdout, telemetry.EventReviewViewed)
+				session.ReportActionOutput(os.Stdout, telemetry.EventReviewViewed)
 			}
 			return nil
 		},
@@ -477,15 +478,6 @@ Examples:
 	cmd.Flags().BoolVar(&showPrompt, "prompt", false, "show the prompt sent to the agent instead of the review output")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output as JSON")
 	return cmd
-}
-
-// reviewedRangeLine names the commits a range review covers, so a result found
-// by one of them is not read as that commit's alone. It is empty otherwise.
-func reviewedRangeLine(job *storage.ReviewJob) string {
-	if job == nil || !job.IsReadableReview() || !git.IsRange(job.GitRef) {
-		return ""
-	}
-	return "Range: " + git.ShortRef(job.GitRef)
 }
 
 // isCommitReviewLookupJob matches the jobs the daemon considers when it looks
@@ -541,11 +533,11 @@ func jobWithoutReviewError(job *storage.ReviewJob, command string) error {
 // with >=50 rows is not truncated (the synthesis row also counts toward the
 // default cap).
 func fetchPanelRun(ctx context.Context, client *http.Client, addr string, runUUID uuid.UUID) ([]storage.ReviewJob, *storage.ReviewJob, error) {
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), PanelRun: new(runUUID), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue), Limit: new(int64(0))}})
+	resp, err := session.NewDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), PanelRun: new(runUUID), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue), Limit: new(int64(0))}})
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := decodeDaemonResponse[jobsResponse](resp, "list panel run")
+	result, err := session.DecodeDaemonResponse[session.JobsResponse](resp, "list panel run")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -572,9 +564,9 @@ func fetchShowComments(client *http.Client, addr string, review storage.Review) 
 	var responses []storage.Response
 
 	// Fetch by job ID
-	if resp, err := newDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &review.JobID}}); err != nil {
+	if resp, err := session.NewDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &review.JobID}}); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not fetch comments for job %d: %v\n", review.JobID, err)
-	} else if result, err := decodeDaemonResponse[commentsResponse](resp, "fetch comments"); err == nil {
+	} else if result, err := session.DecodeDaemonResponse[session.CommentsResponse](resp, "fetch comments"); err == nil {
 		responses = result.Responses
 	}
 
@@ -590,9 +582,9 @@ func fetchShowComments(client *http.Client, addr string, review storage.Review) 
 		}
 	}
 	if legacyQuery != nil {
-		if resp, err := newDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: legacyQuery}); err != nil {
+		if resp, err := session.NewDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: legacyQuery}); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not fetch legacy comments: %v\n", err)
-		} else if result, err := decodeDaemonResponse[commentsResponse](resp, "fetch legacy comments"); err == nil {
+		} else if result, err := session.DecodeDaemonResponse[session.CommentsResponse](resp, "fetch legacy comments"); err == nil {
 			responses = storage.MergeResponses(responses, result.Responses)
 		}
 	}

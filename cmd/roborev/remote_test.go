@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/requestsigning"
 )
@@ -126,7 +127,7 @@ func TestRemoteCLIPureCommandsDoNotNeedDaemonCredentials(t *testing.T) {
 	for _, args := range [][]string{{"help", "version"}, {"version"}, {"completion", "bash"}, {"completion", "zsh"}, {"completion", "fish"}, {"completion", "powershell"}} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			root := &cobra.Command{Use: "roborev", PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-				return validateRemoteCommandFor(cmd)
+				return session.ValidateRemoteCommandFor(cmd)
 			}}
 			root.PersistentFlags().StringVar(&lifecycle.ServerAddr, "server", "", "daemon endpoint")
 			root.AddCommand(versionCmd())

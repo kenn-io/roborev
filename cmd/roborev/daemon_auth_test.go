@@ -46,31 +46,6 @@ func TestAuthDaemonRunRejectsBrokenConfig(t *testing.T) {
 	}
 }
 
-func TestAuthCLIJobLookup(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`), 0o600))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"jobs":[{"id":23,"status":"done"}]}`))
-	}))
-	defer server.Close()
-	oldAddr, oldEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
-	lifecycle.ServerAddr = strings.TrimPrefix(server.URL, "http://")
-	lifecycle.ParsedServerEndpoint = nil
-	t.Cleanup(func() { lifecycle.ServerAddr = oldAddr; lifecycle.ParsedServerEndpoint = oldEndpoint })
-	job, err := findJobForCommit(t.Context(), t.TempDir(), "abc123")
-	require.NoError(t, err)
-	require.NotNil(t, job)
-	assert.EqualValues(t, 23, job.ID)
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"`), 0o600))
-	_, err = findJobForCommit(t.Context(), t.TempDir(), "abc123")
-	require.ErrorContains(t, err, "401 Unauthorized")
-}
-
 func TestAuthExplicitURLHelpers(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`), 0o600))
