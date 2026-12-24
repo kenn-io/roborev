@@ -247,7 +247,10 @@ func TestGoalReviewCLIFindingsAndMalformedOutput(t *testing.T) {
 					if malformed {
 						return nil, fmt.Errorf("findings array is malformed")
 					}
-					return goalreview.Check(snapshot), nil
+					findings := goalreview.Check(snapshot)
+					require.NotEmpty(t, findings)
+					findings[0].Message = "missing\u202e task"
+					return findings, nil
 				}))
 			if malformed {
 				require.ErrorContains(t, err, "findings array")
@@ -256,6 +259,7 @@ func TestGoalReviewCLIFindingsAndMalformedOutput(t *testing.T) {
 				require.ErrorAs(t, err, &exit)
 				assert.Equal(t, 1, exit.Code)
 				assert.Contains(t, output.String(), "medium:")
+				assert.Contains(t, output.String(), "missing task")
 			}
 		})
 	}

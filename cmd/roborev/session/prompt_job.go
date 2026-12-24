@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 // WaitForPromptJob waits for a prompt job to complete and displays the result.
@@ -89,7 +90,7 @@ func ShowPromptResult(cmd *cobra.Command, addr string, jobID int64, quiet bool, 
 		}
 		cmd.Printf("Result (by %s)\n", review.Agent)
 		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(review.Output)
+		cmd.Println(streamfmt.SanitizeBlock(review.Output))
 	}
 
 	// Prompt jobs always exit 0 on success (no verdict-based exit codes)
