@@ -2678,14 +2678,10 @@ func (wp *WorkerPool) failNonRetryableJobLocked(
 	}
 }
 
-// failoverWorkflow returns the config workflow key for backup
-// agent/model resolution. Fix jobs map to "fix"; specialized review
-// jobs use their review-type workflow mapping.
+// failoverWorkflow returns the config workflow key for backup agent/model
+// resolution. It matches the workflow that chose the job's primary agent.
 func failoverWorkflow(job *storage.ReviewJob) string {
-	if job.IsFixJob() {
-		return "fix"
-	}
-	return config.WorkflowForReviewType(job.ReviewType)
+	return workflowForJob(job.JobType, job.ReviewType)
 }
 
 // resolveBackupAgent determines the backup agent for a job. A frozen

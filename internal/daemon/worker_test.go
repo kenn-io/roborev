@@ -2850,6 +2850,18 @@ func TestResolveBackupAgent_AliasMatchesPrimary(t *testing.T) {
 	assert.Empty(t, got, "resolveBackupAgent() = %q, want empty (alias match)", got)
 }
 
+func TestResolveBackupUsesFixSettingsForCompactJobs(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ReviewBackupAgent = "missing-review-backup"
+	cfg.FixBackupAgent = "test"
+	cfg.FixBackupModel = "fix-backup-model"
+	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	job := &storage.ReviewJob{Agent: "codex", RepoPath: t.TempDir(), JobType: storage.JobTypeCompact}
+
+	assert.Equal(t, "test", pool.resolveBackupAgent(job))
+	assert.Equal(t, "fix-backup-model", pool.resolveBackupModel(job))
+}
+
 func TestResolveBackupIgnoresMalformedRepoConfig(t *testing.T) {
 	repoPath := t.TempDir()
 	err := os.WriteFile(
