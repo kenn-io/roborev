@@ -61,9 +61,10 @@ its subdirectories.
 
 Stored absolute paths work even after a checkout has been removed. If a path,
 absolute or relative, is stored as one repository but is now inside another
-tracked one, these commands stop and name both. To select the removed checkout,
-temporarily rename the directory at its stored path and retry with that full
-path. To select the other repository, pass its root path.
+tracked one, these commands stop and name both. To select the saved repository,
+pass its name. If both repositories share that name, first run
+`roborev repo rename <enclosing-full-path> <new-name>`, using the enclosing
+repository's root path. To select the enclosing repository, pass its root path.
 
 The merge confirmation shows both paths. `--yes` skips confirmation only; it
 does not allow ambiguous names. Renaming one checkout to an existing display
