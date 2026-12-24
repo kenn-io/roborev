@@ -4513,11 +4513,11 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 
 func TestOtherCloneJobAppliesRequiresEndpoint(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"file": "text"})
-	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: "HEAD...HEAD"})
+	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: "HEAD...HEAD"}, newBranchAncestry(nil))
 	require.NoError(t, err)
 	assert.True(t, applies)
 	for _, ref := range []string{"", "dirty", "task"} {
-		applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: ref})
+		applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: ref}, newBranchAncestry(nil))
 		require.NoError(t, err)
 		assert.False(t, applies, ref)
 	}
@@ -4526,11 +4526,11 @@ func TestOtherCloneJobAppliesRequiresEndpoint(t *testing.T) {
 func TestOtherCloneJobAppliesSkipsCompact(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"file": "text"})
 	job := storage.ReviewJob{GitRef: repo.HeadSHA(), JobType: storage.JobTypeReview}
-	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, job)
+	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, job, newBranchAncestry(nil))
 	require.NoError(t, err)
 	assert.True(t, applies)
 	job.JobType = storage.JobTypeCompact
-	applies, err = otherCloneJobApplies(t.Context(), repo.Dir, job)
+	applies, err = otherCloneJobApplies(t.Context(), repo.Dir, job, newBranchAncestry(nil))
 	require.NoError(t, err)
 	assert.False(t, applies)
 }
