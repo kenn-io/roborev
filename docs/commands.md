@@ -773,9 +773,12 @@ by more than your sync delay so those changes are not missed.
 
 After upgrading, run one full export without `--cursor` or `--updated-since` to
 correct reviews exported by older releases: `source_machine_id` on any review,
-`repo`, which held the raw remote address, and `commit_sha`, which was `null` on
-panel reviews of a single commit. Reviews already stamped with the local machine
-remain indistinguishable from local reviews.
+`repo`, which held the raw remote address, `commit_sha`, which was `null` on
+panel reviews of a single commit, and `agent` and `model`, which named the unused
+synthesis agent and its model on panel reviews copied from a single reviewer.
+Copied reviews now name that reviewer in `agent` and have a `null` `model`.
+Reviews already stamped with the local machine remain indistinguishable from
+local reviews.
 
 That full export also adds goal reviews, which older releases left out. Resuming
 from a saved `next_cursor` skips any goal review that completed before the
