@@ -192,7 +192,7 @@ func resolveWaitRef(ctx context.Context, root, ref string) (string, error) {
 		return "", err
 	}
 	// Peel annotated tags, but keep full SHAs known only to the daemon.
-	if commit, err := git.ResolveCommitCtx(ctx, root, sha); err == nil {
+	if commit, err := git.PeelCommit(ctx, root, sha); err == nil {
 		return commit, nil
 	}
 	return sha, nil

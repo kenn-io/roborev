@@ -190,36 +190,7 @@ Examples:
 				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
 			}
 
-			// Skip during rebase to avoid reviewing every replayed commit
-			if git.IsRebaseInProgress(root) {
-				if !quiet {
-					cmd.Println("Skipping: rebase in progress")
-				}
-				return nil // Intentional skip, exit 0
-			}
-
-			// Validate --type against the effective global and repository config.
-			if reviewType != "" {
-				globalCfg, loadErr := loadClientConfig()
-				if loadErr != nil {
-					return fmt.Errorf("load config: %w", loadErr)
-				}
-				repoCfg, loadErr := config.LoadRepoConfig(root)
-				if loadErr != nil {
-					return fmt.Errorf("load repository config: %w", loadErr)
-				}
-				canonical, reviewTypeErr := config.ValidateReviewTypesFromConfig(
-					[]string{reviewType}, repoCfg, globalCfg,
-				)
-				if reviewTypeErr != nil {
-					return validationErr(cmd, fmt.Errorf(
-						"invalid --type %q: %w", reviewType, reviewTypeErr,
-					))
-				}
-				reviewType = canonical[0]
-			}
-
-			gitRef := sha
+			gitRef, frozenRange := sha, false
 			switch len(args) {
 			case 1:
 				gitRef = args[0]
@@ -252,8 +223,37 @@ Examples:
 					if len(commits) == 0 {
 						return usageErr(cmd, fmt.Errorf("no commits in range %s (pass the older commit first)", gitRef))
 					}
-					gitRef = frozen
+					gitRef, frozenRange = frozen, true
 				}
+			}
+
+			// Skip during rebase to avoid reviewing every replayed commit
+			if git.IsRebaseInProgress(root) {
+				if !quiet {
+					cmd.Println("Skipping: rebase in progress")
+				}
+				return nil // Intentional skip, exit 0
+			}
+
+			// Validate --type against the effective global and repository config.
+			if reviewType != "" {
+				globalCfg, loadErr := loadClientConfig()
+				if loadErr != nil {
+					return fmt.Errorf("load config: %w", loadErr)
+				}
+				repoCfg, loadErr := config.LoadRepoConfig(root)
+				if loadErr != nil {
+					return fmt.Errorf("load repository config: %w", loadErr)
+				}
+				canonical, reviewTypeErr := config.ValidateReviewTypesFromConfig(
+					[]string{reviewType}, repoCfg, globalCfg,
+				)
+				if reviewTypeErr != nil {
+					return validationErr(cmd, fmt.Errorf(
+						"invalid --type %q: %w", reviewType, reviewTypeErr,
+					))
+				}
+				reviewType = canonical[0]
 			}
 
 			// Auto-install/upgrade hooks when running from CLI
@@ -428,7 +428,7 @@ Examples:
 				if panel != "" && panel != "none" && !quiet {
 					cmd.PrintErrf("Note: --panel %q is ignored with --local (panels require the daemon); running a single-agent review.\n", panel)
 				}
-				return runLocalReview(cmd, root, gitRef, diffContent, dirtyFiles, agent, model, provider, reasoning, reviewType, quiet, minSeverity)
+				return runLocalReview(cmd, root, frozenRange, gitRef, diffContent, dirtyFiles, agent, model, provider, reasoning, reviewType, quiet, minSeverity)
 			}
 
 			// Build request body
@@ -564,10 +564,10 @@ func applyCodexReviewSettings(a agent.Agent, repoPath string, cfg *config.Config
 }
 
 // runLocalReview runs a review directly without the daemon
-func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
+func runLocalReview(cmd *cobra.Command, repoPath string, frozenRange bool, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
 	ctx := cmd.Context()
 	dirty := diffContent != "" || len(dirtyFiles) > 0
-	if !dirty {
+	if !dirty && !frozenRange {
 		frozen, err := freezeReviewRef(ctx, repoPath, gitRef)
 		if err != nil {
 			return fmt.Errorf("resolve %s: %w", gitRef, err)

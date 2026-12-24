@@ -850,9 +850,15 @@ func TestReviewInclusiveEndpoints(t *testing.T) {
 
 func TestReviewRebaseValidation(t *testing.T) {
 	repo, _ := setupTestEnvironment(t)
+	repo.CommitFile("one", "one", "first")
+	repo.CommitFile("two", "two", "second")
 	require.NoError(t, os.Mkdir(filepath.Join(repo.Dir, ".git", "rebase-merge"), 0o755))
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "HEAD")
 	require.ErrorContains(t, err, "cannot specify commits with --dirty")
+	_, _, err = executeReviewCmd("--repo", repo.Dir, "HEAD", "HEAD~1")
+	require.ErrorContains(t, err, "HEAD is not an ancestor of HEAD~1")
+	_, _, err = executeReviewCmd("--repo", repo.Dir, "HEAD..HEAD")
+	require.ErrorContains(t, err, "no commits in range HEAD..HEAD")
 	_, _, err = executeReviewCmd("--repo", repo.Dir, "HEAD")
 	require.NoError(t, err)
 }

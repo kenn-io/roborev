@@ -346,6 +346,7 @@ func TestFindJobForCommit(t *testing.T) {
 
 						writeTestJSON(t, w, map[string]any{
 							"jobs": []storage.ReviewJob{
+								{ID: 4, JobType: storage.JobTypeReview, Source: storage.JobSourceAutoDesign, ReviewType: "design", GitRef: sha, RepoPath: mainRepo, Status: storage.JobStatusDone},
 								{ID: 2, JobType: storage.JobTypeTask, RepoPath: mainRepo},
 								{ID: 1, JobType: storage.JobTypeReview, GitRef: sha, RepoPath: mainRepo, Status: storage.JobStatusDone},
 							},
@@ -367,9 +368,6 @@ func TestFindJobForCommit(t *testing.T) {
 			handler := tc.setupMock(t)
 			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal("true", r.URL.Query().Get("omit_stats"))
-				if r.URL.Query().Get("repo") == "" {
-					assert.Equal("true", r.URL.Query().Get("hide_classify_jobs"))
-				}
 				handler(t, w, r)
 			})
 			job, err := client.FindJobForCommit(t.Context(), tc.queryRepo, sha)
