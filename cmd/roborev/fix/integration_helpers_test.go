@@ -19,10 +19,10 @@ func gitRevParse(t *testing.T, dir string, ref string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func defaultTestRunContext(t *testing.T, repoDir string) RunContext {
+func defaultTestRunContext(t *testing.T, repoDir string) runContext {
 	t.Helper()
 
-	return RunContext{
+	return runContext{
 		WorkingDir:      repoDir,
 		PollInterval:    1 * time.Millisecond,
 		PostCommitDelay: 1 * time.Millisecond,

@@ -429,7 +429,7 @@ func TestRefinePlanStopsAfterCallerChangesDuringPlanning(t *testing.T) {
 			var runErr error
 			stdout := clitest.CaptureOutput(t, func() error {
 				runErr = runRefine(
-					t.Context(), RunContext{WorkingDir: repo.Dir},
+					t.Context(), runContext{WorkingDir: repo.Dir},
 					refineOptions{plan: true, since: base, agentName: name, maxIterations: 4, unsafeFlagChanged: true, allowUnsafeAgents: false},
 				)
 				return nil
@@ -531,7 +531,7 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 	t.Cleanup(func() { agent.Unregister(name) })
 	var runErr error
 	stdout := clitest.CaptureOutput(t, func() error {
-		runErr = runRefine(t.Context(), RunContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond}, refineOptions{plan: true, since: base, agentName: name, maxIterations: 4, unsafeFlagChanged: true, allowUnsafeAgents: false})
+		runErr = runRefine(t.Context(), runContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond}, refineOptions{plan: true, since: base, agentName: name, maxIterations: 4, unsafeFlagChanged: true, allowUnsafeAgents: false})
 		return nil
 	})
 	require.ErrorContains(t, runErr, "max iterations")
@@ -586,7 +586,7 @@ func TestRefineBackupAgentUsesCleanWorktree(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(path, "next.go"), []byte("package source\n// fixed\n"), 0o600))
 		return "fixed", nil
 	}})
-	err := runRefine(t.Context(), RunContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond}, refineOptions{plan: true, since: base, agentName: "refine-primary", maxIterations: 1, unsafeFlagChanged: true})
+	err := runRefine(t.Context(), runContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond}, refineOptions{plan: true, since: base, agentName: "refine-primary", maxIterations: 1, unsafeFlagChanged: true})
 	require.ErrorContains(t, err, "max iterations")
 	assert.Contains(t, repo.Run("show", "HEAD:next.go"), "// fixed")
 	assert.NoFileExists(t, filepath.Join(repo.Dir, "partial"))

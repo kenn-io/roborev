@@ -57,10 +57,10 @@ func setupRefineRepo(t *testing.T) (string, string) {
 	return repo.Dir, headSHA
 }
 
-func newFastRunContext(t *testing.T, repoDir string) RunContext {
+func newFastRunContext(t *testing.T, repoDir string) runContext {
 	t.Helper()
 
-	return RunContext{
+	return runContext{
 		WorkingDir:      repoDir,
 		PollInterval:    1 * time.Millisecond,
 		PostCommitDelay: 1 * time.Millisecond,

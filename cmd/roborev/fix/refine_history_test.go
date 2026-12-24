@@ -325,7 +325,7 @@ func runRefineHistoryTest(t *testing.T, repo *clitest.GitRepo, base string, roun
 	var runErr error
 	clitest.CaptureOutput(t, func() error {
 		runErr = runRefine(
-			t.Context(), RunContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond},
+			t.Context(), runContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond},
 			refineOptions{since: base, agentName: review.Name(), maxIterations: rounds, quiet: true, unsafeFlagChanged: true},
 		)
 		return nil

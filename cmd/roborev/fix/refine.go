@@ -153,7 +153,7 @@ Use --all-branches to discover and refine all branches with failed reviews.`,
 				return fmt.Errorf("get working directory: %w", err)
 			}
 
-			return runRefine(cmd.Context(), RunContext{
+			return runRefine(cmd.Context(), runContext{
 				WorkingDir: cwd,
 			}, opts)
 		},
@@ -373,9 +373,9 @@ func validateRefineContext(
 	return repoPath, currentBranch, base, mergeBase, nil
 }
 
-// RunContext encapsulates the runtime context for the refine command,
+// runContext encapsulates the runtime context for the refine command,
 // allowing tests to override the working directory and polling interval.
-type RunContext struct {
+type runContext struct {
 	WorkingDir      string
 	PollInterval    time.Duration
 	PostCommitDelay time.Duration
@@ -390,7 +390,7 @@ func appendRefineFixGuidelines(addressPrompt, guidelines string) string {
 	return autofix.AppendGuidelines(addressPrompt, guidelines)
 }
 
-func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error {
+func runRefine(ctx context.Context, runCtx runContext, opts refineOptions) error {
 	// 1. Validate git and branch context (before touching daemon)
 	repoPath, currentBranch, base, mergeBase, err := validateRefineContext(
 		ctx, runCtx.WorkingDir, opts.since, opts.branch,
@@ -1451,7 +1451,7 @@ func runRefineAllBranches(
 		branchOpts.branch = b
 		branchOpts.allBranches = false
 
-		if err := runRefine(ctx, RunContext{
+		if err := runRefine(ctx, runContext{
 			WorkingDir: repoPath,
 		}, branchOpts); err != nil {
 			if _, changed := errors.AsType[*planningStateError](err); changed {

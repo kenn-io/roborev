@@ -1481,7 +1481,7 @@ func TestAnalyzeJSONOutput(t *testing.T) {
 			}
 			cmd, output := clitest.NewTestCmd(t)
 			require.NoError(t, run(t.Context(), cmd, ep, t.TempDir(), analyze.GetType("refactor"), files, analyzeOptions{jsonOutput: true}, config.DefaultMaxPromptSize))
-			var result AnalyzeResult
+			var result analyzeResult
 			require.NoError(t, json.Unmarshal(output.Bytes(), &result))
 			assert.Equal(t, []string{"b�.go"}, result.Files)
 			if perFile {
@@ -1504,7 +1504,7 @@ func TestAnalyzeJSONOutput(t *testing.T) {
 		err := runSingleAnalysis(t.Context(), cmd, clitest.MustParseEndpoint(t, ts.URL), tmpDir, analysisType, files, analyzeOptions{jsonOutput: true}, config.DefaultMaxPromptSize)
 		require.NoError(t, err, "runSingleAnalysis: %v")
 
-		var result AnalyzeResult
+		var result analyzeResult
 		require.NoError(t, json.Unmarshal(output.Bytes(), &result), "failed to parse JSON output")
 
 		assert.Len(t, result.Jobs, 1, "expected 1 job")
@@ -1531,7 +1531,7 @@ func TestAnalyzeJSONOutput(t *testing.T) {
 		err := runPerFileAnalysis(t.Context(), cmd, clitest.MustParseEndpoint(t, ts.URL), tmpDir, analysisType, files, analyzeOptions{jsonOutput: true}, config.DefaultMaxPromptSize)
 		require.NoError(t, err, "runPerFileAnalysis")
 
-		var result AnalyzeResult
+		var result analyzeResult
 		require.NoError(t, json.Unmarshal(output.Bytes(), &result), "failed to parse JSON output")
 
 		assert.Len(t, result.Jobs, 3, "expected 3 jobs")

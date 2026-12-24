@@ -236,21 +236,21 @@ type analyzeOptions struct {
 	analysisCommitSHA string
 }
 
-// AnalyzeResult is the JSON output format for analyze command
-type AnalyzeResult struct {
-	Jobs         []AnalyzeJobInfo `json:"jobs"`
+// analyzeResult is the JSON output format for analyze command
+type analyzeResult struct {
+	Jobs         []analyzeJobInfo `json:"jobs"`
 	AnalysisType string           `json:"analysis_type"`
 	Files        []string         `json:"files"`
 }
 
-// AnalyzeJobInfo contains job details for JSON output
-type AnalyzeJobInfo struct {
+// analyzeJobInfo contains job details for JSON output
+type analyzeJobInfo struct {
 	ID    int64  `json:"id"`
 	Agent string `json:"agent"`
 	File  string `json:"file,omitempty"` // Only set in per-file mode
 }
 
-func (result AnalyzeResult) writeJSON(cmd *cobra.Command) error {
+func (result analyzeResult) writeJSON(cmd *cobra.Command) error {
 	for i, path := range result.Files {
 		result.Files[i] = strings.ToValidUTF8(path, "\uFFFD")
 	}
@@ -396,8 +396,8 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 	// JSON output mode
 	if opts.jsonOutput {
 		sort.Strings(relPaths)
-		result := AnalyzeResult{
-			Jobs:         []AnalyzeJobInfo{{ID: job.ID, Agent: job.Agent}},
+		result := analyzeResult{
+			Jobs:         []analyzeJobInfo{{ID: job.ID, Agent: job.Agent}},
 			AnalysisType: analysisType.Name,
 			Files:        relPaths,
 		}
@@ -434,7 +434,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 		cmd.Printf("Creating %d analysis jobs (%q, one per file)...\n", len(files), analysisType.Name)
 	}
 
-	var jobInfos []AnalyzeJobInfo
+	var jobInfos []analyzeJobInfo
 	var commitContext analysisCommitContext
 	commitContextReady := false
 
@@ -477,7 +477,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 			return fmt.Errorf("enqueue job for %s: %w", fileName, err)
 		}
 
-		jobInfos = append(jobInfos, AnalyzeJobInfo{ID: job.ID, Agent: job.Agent, File: fileName})
+		jobInfos = append(jobInfos, analyzeJobInfo{ID: job.ID, Agent: job.Agent, File: fileName})
 
 		if !opts.quiet && !opts.jsonOutput {
 			cmd.Printf("  [%d/%d] Job %d: %s (agent: %s)\n", i+1, len(files), job.ID, fileName, job.Agent)
@@ -486,7 +486,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 
 	// JSON output mode
 	if opts.jsonOutput {
-		result := AnalyzeResult{
+		result := analyzeResult{
 			Jobs:         jobInfos,
 			AnalysisType: analysisType.Name,
 			Files:        fileNames,
