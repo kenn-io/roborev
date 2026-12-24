@@ -351,8 +351,10 @@ func (m model) triggerFix(parentJobID int64, prompt, gitRef string, planFirst bo
 
 // applyFixPatch fetches and applies the patch for a completed fix job.
 // It resolves the target directory from the branch's worktree, or signals
-// needWorktree if the branch is not checked out anywhere.
-func (m model) applyFixPatch(jobID int64) tea.Cmd {
+// needWorktree if the branch is not checked out anywhere. A target other than
+// the TUI's own folder needs confirmation first; confirmedDir is the folder the
+// user approved.
+func (m model) applyFixPatch(jobID int64, confirmedDir string) tea.Cmd {
 	return func() tea.Msg {
 		ctx := m.apiContext()
 		patch, jobDetail, err := m.loadPatchAndJob(jobID)
@@ -370,8 +372,13 @@ func (m model) applyFixPatch(jobID int64) tea.Cmd {
 			return applyPatchResultMsg{
 				jobID:        jobID,
 				needWorktree: true,
+				confirmDir:   jobDetail.RepoPath,
 				branch:       jobDetail.Branch,
 			}
+		}
+
+		if targetDir != confirmedDir && !sameDir(targetDir, m.cwdWorktreePath) {
+			return applyPatchResultMsg{jobID: jobID, confirmDir: targetDir, branch: jobDetail.Branch}
 		}
 
 		return m.checkApplyCommitPatch(ctx, jobID, jobDetail, targetDir, patch)
@@ -380,12 +387,19 @@ func (m model) applyFixPatch(jobID int64) tea.Cmd {
 
 // applyFixPatchInWorktree creates a temporary worktree for the branch, applies the
 // patch there, commits, and removes the worktree. The commit persists on the branch.
-func (m model) applyFixPatchInWorktree(jobID int64) tea.Cmd {
+// confirmedDir is the clone the user approved.
+func (m model) applyFixPatchInWorktree(jobID int64, confirmedDir string) tea.Cmd {
 	return func() tea.Msg {
 		ctx := m.apiContext()
 		patch, jobDetail, err := m.loadPatchAndJob(jobID)
 		if err != nil {
 			return applyPatchResultMsg{jobID: jobID, err: err}
+		}
+		if jobDetail.RepoPath != confirmedDir {
+			return applyPatchResultMsg{
+				jobID: jobID, needWorktree: true,
+				confirmDir: jobDetail.RepoPath, branch: jobDetail.Branch,
+			}
 		}
 
 		// Create a temporary worktree on the branch.
@@ -421,6 +435,13 @@ func (m model) applyFixPatchInWorktree(jobID int64) tea.Cmd {
 
 		return result
 	}
+}
+
+// sameDir reports whether two paths name the same existing folder.
+func sameDir(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
 // loadPatchAndJob fetches the patch content and job details for a fix job.

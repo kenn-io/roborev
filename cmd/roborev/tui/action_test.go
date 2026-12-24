@@ -1062,3 +1062,92 @@ func assertJobStats(t *testing.T, m model, closed, open int) {
 	require.Equal(t, m.jobStats.Closed, closed, "expected Closed=%d, got %d", closed, m.jobStats.Closed)
 	require.Equal(t, m.jobStats.Open, open, "expected Open=%d, got %d", open, m.jobStats.Open)
 }
+
+func TestApplyFixPatchConfirmsOtherFolder(t *testing.T) {
+	t.Parallel()
+	cases := []string{
+		"own folder", "second clone", "linked worktree", "changed target",
+		"temporary worktree", "temporary worktree, changed clone",
+	}
+	for _, name := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reviewed, other, third := testutil.InitTestRepo(t), testutil.InitTestRepo(t), testutil.InitTestRepo(t)
+			reviewed.WriteFile("base.txt", "fixed\n")
+			patch := reviewed.Run("diff") + "\n"
+			reviewed.Run("restore", "base.txt")
+
+			branch, target, cwd := "main", reviewed.Root, other.Root
+			temporary := strings.HasPrefix(name, "temporary")
+			switch {
+			case name == "own folder":
+				cwd = reviewed.Root
+			case name == "linked worktree":
+				branch, target, cwd = "feature", filepath.Join(t.TempDir(), "linked"), reviewed.Root
+				reviewed.Run("worktree", "add", "-q", "-b", branch, target)
+			case temporary:
+				branch = "feature"
+				reviewed.Run("branch", branch)
+				third.Run("branch", branch)
+			}
+
+			job := storage.ReviewJob{ID: 2, RepoPath: reviewed.Root, Branch: branch, JobType: storage.JobTypeFix}
+			_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/job/patch":
+					fmt.Fprint(w, patch)
+				case "/api/jobs":
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{job}}))
+				default:
+					fmt.Fprint(w, "{}")
+				}
+			})
+			m.cwdWorktreePath = filepath.ToSlash(cwd)
+			head := reviewed.Run("rev-parse", branch)
+			assertCommitted := func(result applyPatchResultMsg) {
+				require.NoError(t, result.err)
+				require.True(t, result.success)
+				assert.Equal(t, "fixed", reviewed.Run("show", branch+":base.txt"))
+			}
+
+			result := assertMsgType[applyPatchResultMsg](t, m.applyFixPatch(2, "")())
+			if name == "own folder" {
+				assert.Empty(t, result.confirmDir)
+				assertCommitted(result)
+				return
+			}
+
+			require.True(t, sameDir(target, result.confirmDir), "confirm %q", result.confirmDir)
+			assert.Equal(t, temporary, result.needWorktree)
+			asked, _ := m.handleApplyPatchResultMsg(result)
+			confirm := asked.(model)
+			require.Equal(t, viewKindWorktreeConfirm, confirm.currentView)
+			wantLine := fmt.Sprintf("Branch %q is checked out in:", branch)
+			if temporary {
+				wantLine = fmt.Sprintf("Branch %q is not checked out in any worktree of:", branch)
+			}
+			assert.Contains(t, confirm.renderWorktreeConfirmView(), wantLine+"\n  "+result.confirmDir)
+
+			canceled, cmd := pressSpecial(confirm, tea.KeyEscape)
+			assert.Nil(t, cmd)
+			assert.Equal(t, viewTasks, canceled.currentView)
+			assert.Equal(t, head, reviewed.Run("rev-parse", branch))
+
+			changed := strings.Contains(name, "changed")
+			if changed {
+				job.RepoPath = third.Root
+			}
+			_, cmd = pressSpecial(confirm, tea.KeyEnter)
+			result = assertMsgType[applyPatchResultMsg](t, cmd())
+			if changed {
+				assert.True(t, sameDir(third.Root, result.confirmDir), "confirm %q", result.confirmDir)
+				assert.Equal(t, temporary, result.needWorktree)
+				assert.Equal(t, head, reviewed.Run("rev-parse", branch))
+				assert.Equal(t, "base", third.Run("show", branch+":base.txt"))
+				return
+			}
+			assert.Empty(t, result.confirmDir)
+			assertCommitted(result)
+		})
+	}
+}

@@ -328,13 +328,18 @@ func (m model) handleWorktreeConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.currentView = viewTasks
 		m.worktreeConfirmJobID = 0
 		m.worktreeConfirmBranch = ""
+		m.worktreeConfirmDir = ""
 		return m, nil
 	case "enter", "y":
-		jobID := m.worktreeConfirmJobID
+		jobID, dir := m.worktreeConfirmJobID, m.worktreeConfirmDir
 		m.currentView = viewTasks
 		m.worktreeConfirmJobID = 0
 		m.worktreeConfirmBranch = ""
-		return m, m.applyFixPatchInWorktree(jobID)
+		m.worktreeConfirmDir = ""
+		if m.worktreeConfirmTemp {
+			return m, m.applyFixPatchInWorktree(jobID, dir)
+		}
+		return m, m.applyFixPatch(jobID, dir)
 	}
 	return m, nil
 }
@@ -472,7 +477,7 @@ func (m model) handleTasksKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.fixJobs) > 0 && m.fixSelectedIdx < len(m.fixJobs) {
 			job := m.fixJobs[m.fixSelectedIdx]
 			if job.Status == storage.JobStatusDone {
-				return m, m.applyFixPatch(job.ID)
+				return m, m.applyFixPatch(job.ID, "")
 			}
 		}
 		return m, nil

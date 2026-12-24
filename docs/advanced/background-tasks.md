@@ -60,9 +60,14 @@ double-click to view its output.
 
 ## Applying and Rebasing Patches
 
-Press `A` on a completed fix job to apply the generated patch and commit it to
-your working tree. The parent review is automatically closed when the patch is
-applied.
+Press `A` on a completed fix job to apply the generated patch and commit it in
+the reviewed clone, on the review's branch. The parent review is automatically
+closed when the patch is applied.
+
+If the commit would go to a folder other than the one the TUI runs in, such as
+another clone or worktree, the TUI names that folder and waits for `y` or
+`Enter`. To fix in your current clone instead, cancel and run
+`roborev fix <review-job-id>` there.
 
 If the patch conflicts with the current state of your working tree (e.g. because
 new commits landed after the review), `A` starts a new fix job by itself,
