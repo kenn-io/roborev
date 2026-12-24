@@ -29,6 +29,11 @@ func TestRebaseDuringReviewMovesTheFinishedReview(t *testing.T) {
 		}))
 		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	}
+	repo, err := db.GetOrCreateRepo(repoDir)
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(repo.ID, oldSHA, "Test", "original", time.Now())
+	require.NoError(t, err)
+	var laterID int64
 	const agentName = "rebase-during-review"
 	agent.RegisterForTest(t, &structuredWorkerTestAgent{
 		name:   agentName,
@@ -36,12 +41,15 @@ func TestRebaseDuringReviewMovesTheFinishedReview(t *testing.T) {
 		onPrompt: func(string, string) {
 			remap(oldSHA, firstRebase)
 			remap(firstRebase, secondRebase)
+			// Someone asks for the old commit again. It stays where it is.
+			later, err := db.EnqueueJob(storage.EnqueueOpts{
+				RepoID: repo.ID, CommitID: commit.ID, GitRef: oldSHA, Agent: "test", PatchID: "patch",
+			})
+			assert.NoError(t, err)
+			assert.NoError(t, db.CancelJob(later.ID))
+			laterID = later.ID
 		},
 	})
-	repo, err := db.GetOrCreateRepo(repoDir)
-	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repo.ID, oldSHA, "Test", "original", time.Now())
-	require.NoError(t, err)
 	job, err := db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: repo.ID, CommitID: commit.ID, GitRef: oldSHA, Agent: agentName, PatchID: "patch",
 	})
@@ -64,5 +72,7 @@ func TestRebaseDuringReviewMovesTheFinishedReview(t *testing.T) {
 	review, err := db.GetReviewByCommitSHA(secondRebase)
 	require.NoError(t, err)
 	assert.Equal(t, job.ID, review.JobID)
-	assert.Empty(t, server.workerPool.pendingRemaps)
+	later, err := db.GetJobByID(laterID)
+	require.NoError(t, err)
+	assert.Equal(t, oldSHA, later.GitRef)
 }

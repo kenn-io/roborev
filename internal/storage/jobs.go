@@ -3203,30 +3203,62 @@ func (db *DB) RemapJobGitRef(
 // row, and updates git_ref — all in a single transaction to prevent
 // orphan commit rows or races between concurrent remaps.
 // Supplied-prompt reviews keep their original revision even for identical patches.
-// Running jobs keep oldSHA, which their prompt names. running counts them, so
-// the caller can remap again once they finish.
+// Running jobs keep oldSHA, which their prompt names. running holds their IDs,
+// so the caller can move each with RemapEndedJob later.
 func (db *DB) RemapJob(
 	repoID int64, oldSHA, newSHA, patchID string,
 	author, subject string, timestamp time.Time,
-) (remapped, running int, err error) {
+) (remapped int, running []int64, err error) {
+	return db.remapJobs(0, repoID, oldSHA, newSHA, patchID, author, subject, timestamp)
+}
+
+// RemapEndedJob is RemapJob for one job that was running when its commit was
+// rebased. Other jobs of oldSHA stay: they may have been requested since.
+func (db *DB) RemapEndedJob(
+	jobID, repoID int64, oldSHA, newSHA, patchID string,
+	author, subject string, timestamp time.Time,
+) (remapped int, running []int64, err error) {
+	return db.remapJobs(jobID, repoID, oldSHA, newSHA, patchID, author, subject, timestamp)
+}
+
+// remapJobs remaps the matching jobs, or only jobID when it is not zero.
+func (db *DB) remapJobs(
+	jobID, repoID int64, oldSHA, newSHA, patchID string,
+	author, subject string, timestamp time.Time,
+) (remapped int, running []int64, err error) {
 	tx, err := db.Begin()
 	if err != nil {
-		return 0, 0, fmt.Errorf("begin remap tx: %w", err)
+		return 0, nil, fmt.Errorf("begin remap tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	var matchCount int
-	err = tx.QueryRow(`
-		SELECT COUNT(*) FILTER (WHERE status != 'running'), COUNT(*) FILTER (WHERE status = 'running')
-		FROM review_jobs
-		WHERE git_ref = ? AND repo_id = ?
+	rows, err := tx.Query(`
+		SELECT id, status = 'running' FROM review_jobs
+		WHERE git_ref = ? AND repo_id = ? AND (? = 0 OR id = ?)
 		AND COALESCE(source, '') != ?
 		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
-	`, oldSHA, repoID, JobSourceReviewPrompt, patchID).Scan(&matchCount, &running)
+	`, oldSHA, repoID, jobID, jobID, JobSourceReviewPrompt, patchID)
 	if err != nil {
-		return 0, 0, fmt.Errorf("count matching jobs: %w", err)
+		return 0, nil, fmt.Errorf("find matching jobs: %w", err)
 	}
-	if matchCount == 0 {
+	matched := false
+	for rows.Next() {
+		var id int64
+		var isRunning bool
+		if err := rows.Scan(&id, &isRunning); err != nil {
+			_ = rows.Close()
+			return 0, nil, fmt.Errorf("scan matching job: %w", err)
+		}
+		if isRunning {
+			running = append(running, id)
+		} else {
+			matched = true
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, nil, fmt.Errorf("find matching jobs: %w", err)
+	}
+	if !matched {
 		return 0, running, nil
 	}
 
@@ -3243,33 +3275,33 @@ func (db *DB) RemapJob(
 		`, repoID, newSHA, author, subject,
 			timestamp.Format(time.RFC3339))
 		if insertErr != nil {
-			return 0, 0, fmt.Errorf("create commit: %w", insertErr)
+			return 0, nil, fmt.Errorf("create commit: %w", insertErr)
 		}
 		commitID, _ = result.LastInsertId()
 	} else if err != nil {
-		return 0, 0, fmt.Errorf("find commit: %w", err)
+		return 0, nil, fmt.Errorf("find commit: %w", err)
 	}
 
 	now := time.Now().Format(time.RFC3339)
 	result, err := tx.Exec(`
 		UPDATE review_jobs
 		SET git_ref = ?, commit_id = ?, patch_id = ?, updated_at = ?
-		WHERE git_ref = ? AND repo_id = ?
+		WHERE git_ref = ? AND repo_id = ? AND (? = 0 OR id = ?)
 		AND status != 'running'
 		AND COALESCE(source, '') != ?
 		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
 	`, newSHA, commitID, nullString(patchID), now,
-		oldSHA, repoID, JobSourceReviewPrompt, patchID)
+		oldSHA, repoID, jobID, jobID, JobSourceReviewPrompt, patchID)
 	if err != nil {
-		return 0, 0, fmt.Errorf("remap job git_ref: %w", err)
+		return 0, nil, fmt.Errorf("remap job git_ref: %w", err)
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, 0, fmt.Errorf("commit remap tx: %w", err)
+		return 0, nil, fmt.Errorf("commit remap tx: %w", err)
 	}
 	return int(n), running, nil
 }
