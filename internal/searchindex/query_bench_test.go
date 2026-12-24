@@ -19,7 +19,7 @@ func BenchmarkSearchLexicalHistory(b *testing.B) {
 			b.Cleanup(func() { require.NoError(b, index.Close()) })
 			docs := make([]searchdoc.Document, reviews)
 			for i := range docs {
-				body := fmt.Sprintf("## Review %d\n\n", i+1) + strings.Repeat(
+				body := fmt.Sprintf("## Review %d\n处理请求超时后重试\n\n", i+1) + strings.Repeat(
 					"Finding: the needle lookup uses the previous request's cached result. "+
 						"When the caller switches repositories, the handler can return a review from the previous repository. "+
 						"Include the repository key in the cache lookup and cover two consecutive requests for different repositories.\n\n", 8)
@@ -27,7 +27,7 @@ func BenchmarkSearchLexicalHistory(b *testing.B) {
 			}
 			_, err = index.RefreshMirrorPage(b.Context(), docs, nil)
 			require.NoError(b, err)
-			for _, query := range []struct{ name, text string }{{"common", "needle"}, {"identifier", "main"}, {"no-match", "zzqxv"}} {
+			for _, query := range []struct{ name, text string }{{"common", "needle"}, {"unspaced", "超时"}, {"identifier", "main"}, {"no-match", "zzqxv"}} {
 				b.Run(query.name, func(b *testing.B) {
 					for b.Loop() {
 						_, err := index.SearchLexical(b.Context(), query.text, SearchFilters{}, 60)

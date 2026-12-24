@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/kit/search/lexical"
 	"go.kenn.io/kit/search/rrf"
+	"go.kenn.io/kit/search/sqlitefts"
 	"go.kenn.io/kit/search/sqlquery"
 	"go.kenn.io/kit/vector"
 	"go.kenn.io/kit/vector/sqlitevec"
@@ -81,6 +82,39 @@ func literalFTSQuery(query string) string {
 		return ""
 	}
 	return prepared.Match
+}
+
+// unicode61 indexes a sentence without spaces as one token. Match those
+// words against the original text, leaving ordinary words to FTS5.
+func splitQuery(query string) (string, []string) {
+	if !lexical.ContainsUnspaced(query) {
+		return literalFTSQuery(query), nil
+	}
+	var ordinary, unspaced []string
+	for field := range strings.FieldsSeq(query) {
+		words, parts := lexical.SplitUnspaced(field)
+		ordinary = append(ordinary, words...)
+		unspaced = append(unspaced, parts...)
+	}
+	return literalFTSQuery(strings.Join(ordinary, " ")), unspaced
+}
+
+func lexicalPredicate(alias, match string, words []string) sqlquery.Predicate {
+	var clauses []string
+	var args []any
+	if match != "" {
+		clauses = append(clauses, "review_fts MATCH ?")
+		args = append(args, match)
+	}
+	lower := func(expr string) string { return "lower(" + expr + ")" }
+	for _, word := range words {
+		content := sqlitefts.Contains(alias+".content", word, lower)
+		identifiers := sqlitefts.Contains(alias+".identifiers", word, lower)
+		clauses = append(clauses, "("+content.SQL+" OR "+identifiers.SQL+")")
+		args = append(args, content.Args...)
+		args = append(args, identifiers.Args...)
+	}
+	return sqlquery.Predicate{SQL: strings.Join(clauses, " AND "), Args: args}
 }
 
 // LiteralWordCount counts whitespace fields that contribute lexical tokens.
@@ -157,8 +191,8 @@ func identifierFTSQuery(query string) string {
 // lexicalLeg scores FTS hits only when identifier hits don't fill groupLimit
 // groups. It then loads every matching member of the selected groups.
 func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, window int) sqlquery.Query {
-	match := literalFTSQuery(query)
-	if match == "" {
+	match, words := splitQuery(query)
+	if match == "" && len(words) == 0 {
 		return sqlquery.Query{SQL: `SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL WHERE 0`}
 	}
 	predicate := filterPredicate(filters)
@@ -171,11 +205,28 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	finished := finishedTime("d.finished_at")
 	lexOrder := `score DESC, finished_key DESC, job_id DESC, doc_key ASC`
 	order := `identifier DESC, ` + lexOrder
+	win := lexicalPredicate("d", match, words)
+	hits := lexicalPredicate("mates", match, words)
+	source := "review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid"
+	members := "review_fts JOIN mates ON mates.rid = review_fts.rowid"
+	score := "-bm25(review_fts)"
+	excerpt := "snippet(review_fts, 1, '', '', ' … ', 32)"
+	extraColumns := ""
+	if len(words) > 0 {
+		extraColumns = "d.identifiers,"
+	}
+	if match == "" {
+		source, members, score = "review_mirror AS d", "mates", "0"
+		// Keep 80 characters of context, or start at the top for identifier-only hits.
+		excerpt = fmt.Sprintf(`CASE WHEN instr(lower(mates.content), lower(?)) > 81 THEN '… ' ELSE '' END ||
+    substr(mates.content, max(1, instr(lower(mates.content), lower(?)) - 80), %d)`, excerptRuneLimit)
+		hits.Args = append([]any{words[0], words[0]}, hits.Args...)
+	}
 	hit := `SELECT d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key,
-	               -bm25(review_fts) AS score
-	          FROM review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid
-	         WHERE (SELECT n FROM idg) < ? AND review_fts MATCH ? AND (` + predicate.SQL + `)
-	         ORDER BY score DESC, finished_key DESC, d.job_id DESC, d.doc_key ASC`
+                ` + score + ` AS score
+           FROM ` + source + `
+          WHERE (SELECT n FROM idg) < ? AND ` + win.SQL + ` AND (` + predicate.SQL + `)
+          ORDER BY score DESC, finished_key DESC, d.job_id DESC, d.doc_key ASC`
 	var args []any
 	statement := `
 	WITH ident AS MATERIALIZED (
@@ -202,17 +253,17 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 		 WHERE member_rank = 1 ORDER BY group_rank LIMIT ?
 	),
 	mates AS MATERIALIZED (
-		SELECT d.rowid AS rid, d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key, d.content,
+		SELECT d.rowid AS rid, d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key, d.content, ` + extraColumns + `
 		       top_groups.group_rank, (` + exact + `) AS identifier
 		  FROM top_groups JOIN review_mirror AS d ON d.group_key = top_groups.group_key
 		 WHERE (` + predicate.SQL + `)
 	),
 	hits AS MATERIALIZED (
-		SELECT review_fts.rowid AS rid,
-		       CASE WHEN NOT mates.identifier THEN -bm25(review_fts) END AS score,
-		       CASE WHEN NOT mates.identifier THEN snippet(review_fts, 1, '', '', ' … ', 32) END AS excerpt
-		  FROM review_fts JOIN mates ON mates.rid = review_fts.rowid
-		 WHERE review_fts MATCH ?
+		SELECT mates.rid,
+		       CASE WHEN NOT mates.identifier THEN ` + score + ` END AS score,
+		       CASE WHEN NOT mates.identifier THEN ` + excerpt + ` END AS excerpt
+		  FROM ` + members + `
+		 WHERE ` + hits.SQL + `
 	),
 	members AS MATERIALIZED (
 		SELECT mates.group_key, mates.doc_key, mates.job_id, mates.finished_key, mates.group_rank,
@@ -229,12 +280,13 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	args = append(args, exactArgs...)
 	args = append(args, predicate.Args...)
 	args = append(args, window)
-	args = append(args, groupLimit, match)
+	args = append(args, groupLimit)
+	args = append(args, win.Args...)
 	args = append(args, predicate.Args...)
 	args = append(args, window, window, groupLimit, window, groupLimit, groupLimit)
 	args = append(args, exactArgs...)
 	args = append(args, predicate.Args...)
-	args = append(args, match)
+	args = append(args, hits.Args...)
 	return sqlquery.Query{SQL: statement, Args: args}
 }
 

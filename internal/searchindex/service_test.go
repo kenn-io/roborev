@@ -793,3 +793,18 @@ func TestServiceHybridDeletedReviewContributesNoEvidence(t *testing.T) {
 	assert.Equal(t, map[int64]struct{}{deleted.Source.JobID: {}}, runtime.wokenJobs)
 	assert.Zero(t, runtime.changeWakes)
 }
+
+func TestServiceSearchUnspacedResponse(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	source := queryTestDocument(1, "group", strings.Repeat("前文", excerptRuneLimit), queryDocOptions{}).Source
+	source.Responses = []storage.Response{{Responder: "alice", Response: "请联系李小龙确认。"}}
+	doc := searchdoc.Render(source)
+	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	service := NewService(newServiceStore(doc), index, nil, &serviceRuntime{health: HealthSnapshot{MirrorComplete: true, VectorState: "unconfigured"}})
+	result, err := service.Search(t.Context(), SearchParams{Query: "小龙", Mode: ModeLexical, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, result.Hits, 1)
+	assert.Contains(t, result.Hits[0].Excerpt, "李小龙")
+	assert.True(t, strings.HasPrefix(result.Hits[0].Excerpt, "… "))
+}
