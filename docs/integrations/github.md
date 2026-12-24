@@ -1276,17 +1276,9 @@ PR, set this in `~/.roborev/config.toml`:
 complete_merged_reviews = true   # default: false
 ```
 
-- **Only reviews queued before the merge finish.** A commit that was never
-    queued gets no review. For example, if you merge while a new push is still
-    waiting out `throttle_interval`, that push is not reviewed.
-- **Retries keep the original commit range.** They review the PR's own changes
-    after a merge commit, squash, or rebase. If roborev no longer has the
-    original range, it drops the retry.
-- **Reviews of older commits are dropped, except during quiet hours.** If a push
-    before the merge was deferred only by [quiet hours](#quiet-hours), the
-    review already running on the older commit still finishes and posts. Retries
-    always need the PR's head to be unchanged.
-- **Closing a PR without merging still cancels its reviews and retries.**
+Closing a PR without merging still cancels its reviews and retries. A push that
+was not yet queued when the PR merged, for example one waiting out
+`throttle_interval`, is normally not reviewed.
 
 ## Per-Repo Overrides
 
