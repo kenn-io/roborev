@@ -351,8 +351,8 @@ ACP agents run as subprocesses with the following guardrails:
 - **Mode enforcement**: Write and terminal operations are blocked at the
     operation boundary in read-only mode, independent of what the agent
     requests.
-- **Bounded reads**: File reads are capped at 10 MB. Terminal output is capped
-    at 1 MB.
+- **Full reads**: File reads and terminal output have no size limit. An agent
+    can request a smaller read or cap a terminal's retained output itself.
 
 ## Troubleshooting
 
