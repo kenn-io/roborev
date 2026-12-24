@@ -566,6 +566,24 @@ func TestInitNoDaemon(t *testing.T) {
 			expectNot: []string{"Ready!"},
 		},
 		{
+			name:          "Warns On Non-Executable Companion Hook",
+			serverHandler: okHandler,
+			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
+				if runtime.GOOS == "windows" {
+					t.Skip("Unix executable bit")
+				}
+				require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo.HooksDir, "post-applypatch"), []byte("#!/bin/sh\n"), 0o644))
+			},
+			expectContains: []string{"Git can't run your post-applypatch hook", "chmod +rx"},
+			expectNot:      []string{"Ready!"},
+			postCheck: func(t *testing.T, repo *testutil.TestRepo) {
+				info, err := os.Stat(filepath.Join(repo.HooksDir, "post-applypatch"))
+				require.NoError(t, err)
+				assert.Zero(t, info.Mode().Perm()&0o111)
+			},
+		},
+		{
 			name:          "Fails On Hook Write Error",
 			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {

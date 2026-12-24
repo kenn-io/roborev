@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -153,18 +154,8 @@ func initCmd() *cobra.Command {
 				fmt.Println("Run 'roborev doctor' to see why.")
 			} else if warning != "" {
 				fmt.Println("Reviews may not run: Git uses another hooks directory. See the warning above.")
-			} else if !githook.HookActive(ctx, root, "post-commit") {
-				if githook.NotInstalled(ctx, root, "post-commit") {
-					fmt.Println("Not reviewing yet: your post-commit hook isn't a shell script, so roborev couldn't add itself.")
-					fmt.Println("Make the hook run 'roborev post-commit'.")
-				} else {
-					fmt.Println("Not reviewing yet: Git can't run your post-commit hook.")
-					if dir, err := gitrepo.HooksPath(ctx, root); err == nil && runtime.GOOS != "windows" {
-						fmt.Printf("Make the hook readable and executable (chmod +rx): %s\n", filepath.Join(dir, "post-commit"))
-					}
-				}
 			} else {
-				fmt.Println("Ready! Automatic review is enabled for git commit.")
+				printInitHookStatus(ctx, root)
 			}
 			fmt.Println()
 			fmt.Println("Commands:")
@@ -185,6 +176,34 @@ func initCmd() *cobra.Command {
 	cmd.AddCommand(ghActionCmd())
 
 	return cmd
+}
+
+func printInitHookStatus(ctx context.Context, root string) {
+	ready := true
+	for _, name := range githook.HookNames {
+		if githook.HookActive(ctx, root, name) {
+			continue
+		}
+		if githook.NotInstalled(ctx, root, name) {
+			if name == "post-commit" {
+				ready = false
+				fmt.Println("Not reviewing yet: your post-commit hook isn't a shell script, so roborev couldn't add itself.")
+				fmt.Println("Make the hook run 'roborev post-commit'.")
+			}
+			continue
+		}
+		ready = false
+		if name == "post-commit" {
+			fmt.Print("Not reviewing yet: ")
+		}
+		fmt.Printf("Git can't run your %s hook.\n", name)
+		if dir, err := gitrepo.HooksPath(ctx, root); err == nil && runtime.GOOS != "windows" {
+			fmt.Printf("Make the hook readable and executable (chmod +rx): %s\n", filepath.Join(dir, name))
+		}
+	}
+	if ready {
+		fmt.Println("Ready! Automatic review is enabled for git commit.")
+	}
 }
 
 func ensureSnapshotDirIgnored(root string) error {
