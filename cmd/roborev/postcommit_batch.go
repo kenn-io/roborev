@@ -316,24 +316,31 @@ func orphanedBatchEntries(ctx context.Context, root, branch string, state postCo
 // a pending range that no local branch holds.
 func planCommitCheckpoint(ctx context.Context, root, branch, head string, state *postCommitBatchState) (string, bool, bool) {
 	orphans := orphanedBatchEntries(ctx, root, branch, *state)
-	var tips []string
-	for _, entry := range orphans {
-		if entry.Tip != "" && entry.Tip != head {
-			tips = append(tips, entry.Tip)
+	pruned := pruneOrphanedBatches(ctx, root, state, orphans)
+	checkpoint, found, changed := resolvePostCommitCheckpoint(ctx, root, branch, head, state, orphans)
+	return checkpoint, found, changed || pruned
+}
+
+func pruneOrphanedBatches(ctx context.Context, root string, state *postCommitBatchState, orphans map[string]postCommitBatchEntry) bool {
+	oldest := make(map[string]string, len(orphans))
+	var commits []string
+	for name, entry := range orphans {
+		if entry.Tip != "" {
+			oldest[name] = git.OldestFirstParentCommit(ctx, root, entry.Checkpoint, entry.Tip)
+			commits = append(commits, oldest[name])
 		}
 	}
 	pruned := false
-	if unheld, err := git.UnheldBranchTips(ctx, root, tips); err == nil {
-		for name, entry := range orphans {
-			if unheld[entry.Tip] {
+	if unheld, err := git.UnheldCommits(ctx, root, commits); err == nil {
+		for name, commit := range oldest {
+			if unheld[commit] {
 				delete(state.Branches, name)
 				delete(orphans, name)
 				pruned = true
 			}
 		}
 	}
-	checkpoint, found, changed := resolvePostCommitCheckpoint(ctx, root, branch, head, state, orphans)
-	return checkpoint, found, changed || pruned
+	return pruned
 }
 
 // resolvePostCommitCheckpoint returns the branch's checkpoint, adopting
