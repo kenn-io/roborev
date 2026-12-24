@@ -527,14 +527,8 @@ func (c *HTTPClient) FindPostCommitRangeReviewForHead(
 	}
 
 	var newest *storage.ReviewJob
-	// Search range heads on the daemon so an absent match doesn't page
-	// through the branch's history. Hooks can also leave a literal HEAD.
-	for _, filter := range []struct{ jobType, head string }{
-		{storage.JobTypeRange, headSHA},
-		{storage.JobTypeSynthesis, headSHA},
-		{storage.JobTypeRange, "HEAD"},
-		{storage.JobTypeSynthesis, "HEAD"},
-	} {
+	// A later error leaves the match usable for deduplication, but it may not be the newest.
+	for _, jobType := range []string{storage.JobTypeRange, storage.JobTypeSynthesis} {
 		cursor := ""
 		for {
 			omitPrompt := generated.ListJobsQueryOmitPromptTrue
@@ -542,8 +536,8 @@ func (c *HTTPClient) FindPostCommitRangeReviewForHead(
 				Repo:          []string{normalizedRepo},
 				SharedHistory: new(true),
 				Branch:        &branch,
-				JobType:       &filter.jobType,
-				Search:        &filter.head,
+				JobType:       &jobType,
+				Search:        &headSHA,
 				OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
 				OmitPrompt:    &omitPrompt,
 			}
@@ -552,11 +546,11 @@ func (c *HTTPClient) FindPostCommitRangeReviewForHead(
 			}
 			resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: query})
 			if err != nil {
-				return nil, err
+				return newest, err
 			}
 			if resp.StatusCode != http.StatusOK {
 				resp.Body.Close()
-				return nil, fmt.Errorf("query post-commit range reviews for %s: server returned %s", branch, resp.Status)
+				return newest, fmt.Errorf("query post-commit range reviews for %s: server returned %s", branch, resp.Status)
 			}
 
 			var result struct {
@@ -567,7 +561,7 @@ func (c *HTTPClient) FindPostCommitRangeReviewForHead(
 			decodeErr := json.UnmarshalRead(resp.Body, &result)
 			resp.Body.Close()
 			if decodeErr != nil {
-				return nil, fmt.Errorf("query post-commit range reviews for %s: decode error: %w", branch, decodeErr)
+				return newest, fmt.Errorf("query post-commit range reviews for %s: decode error: %w", branch, decodeErr)
 			}
 
 			foundForType := false
@@ -594,7 +588,7 @@ func (c *HTTPClient) FindPostCommitRangeReviewForHead(
 				break
 			}
 			if result.NextCursor == nil || *result.NextCursor == "" || *result.NextCursor == cursor {
-				return nil, fmt.Errorf("query post-commit range reviews for %s: invalid server response: more results reported without a next page", branch)
+				return newest, fmt.Errorf("query post-commit range reviews for %s: invalid server response: more results reported without a next page", branch)
 			}
 			cursor = *result.NextCursor
 		}

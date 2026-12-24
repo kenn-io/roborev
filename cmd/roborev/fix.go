@@ -2402,8 +2402,8 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 
 	if config.RefineNeedsRangeReview(ctx, repoPath) {
 		client := daemon.NewHTTPClient(getDaemonEndpoint())
-		job, err := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, sha)
-		if err == nil && job != nil {
+		job, _ := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, sha)
+		if job != nil {
 			return nil
 		}
 	}

@@ -4867,7 +4867,7 @@ func TestEnqueueIfNeededSkipsHookRange(t *testing.T) {
 		}
 		q := r.URL.Query()
 		if q.Get("job_type") != "" {
-			assert.Contains(t, []string{sha, "HEAD"}, q.Get("search"))
+			assert.Equal(t, sha, q.Get("search"))
 		}
 		if q.Get("job_type") == storage.JobTypeRange && q.Get("search") == sha {
 			writeJobs(w, []storage.ReviewJob{{ID: 42, JobType: storage.JobTypeRange, GitRef: "base.." + sha, Source: storage.JobSourcePostCommit, Status: storage.JobStatusQueued}})
@@ -4877,6 +4877,28 @@ func TestEnqueueIfNeededSkipsHookRange(t *testing.T) {
 	}))
 	defer ts.Close()
 	patchServerAddr(t, ts.URL)
+	require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Dir, sha))
+	assert.Zero(t, calls.Load())
+}
+
+func TestEnqueueIfNeededKeepsRangeAfterSynthesisError(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{".roborev.toml": `post_commit_review = "branch"`})
+	sha := repo.HeadSHA()
+	var calls atomic.Int32
+	ts := newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("job_type") {
+		case storage.JobTypeRange:
+			writeJobs(w, []storage.ReviewJob{{ID: 42, JobType: storage.JobTypeRange, GitRef: "base.." + sha, Source: storage.JobSourcePostCommit, Status: storage.JobStatusQueued}})
+		case storage.JobTypeSynthesis:
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			writeJobs(w, nil)
+		}
+	}).WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, map[string]int{"id": 99})
+	}).Build()
 	require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Dir, sha))
 	assert.Zero(t, calls.Load())
 }
