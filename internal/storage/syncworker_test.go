@@ -488,6 +488,7 @@ func TestSyncPullWritesNotifyAfterEachCommittedMutation(t *testing.T) {
 		UpdatedAt: now,
 	}
 	require.NoError(t, worker.pullJob(t.Context(), session, job))
+	require.NoError(t, session.commit(t.Context()))
 	assert.Equal(t, int64(1), notifications.Load(), "repo, commit, and job commit together")
 
 	review := PulledReview{
@@ -497,6 +498,7 @@ func TestSyncPullWritesNotifyAfterEachCommittedMutation(t *testing.T) {
 		UpdatedByMachineID: testUUID("search-wake-review-machine"), CreatedAt: now, UpdatedAt: now,
 	}
 	require.NoError(t, worker.pullReview(t.Context(), session, review))
+	require.NoError(t, session.commit(t.Context()))
 	assert.Equal(t, int64(2), notifications.Load())
 
 	response := PulledResponse{
@@ -505,12 +507,16 @@ func TestSyncPullWritesNotifyAfterEachCommittedMutation(t *testing.T) {
 		CreatedAt: now,
 	}
 	require.NoError(t, worker.pullResponse(t.Context(), session, response))
+	require.NoError(t, session.commit(t.Context()))
 	assert.Equal(t, int64(3), notifications.Load())
 
 	// Replaying the cursor lookback window must not schedule redundant work.
 	require.NoError(t, worker.pullJob(t.Context(), session, job))
+	require.NoError(t, session.commit(t.Context()))
 	require.NoError(t, worker.pullReview(t.Context(), session, review))
+	require.NoError(t, session.commit(t.Context()))
 	require.NoError(t, worker.pullResponse(t.Context(), session, response))
+	require.NoError(t, session.commit(t.Context()))
 	assert.Equal(t, int64(3), notifications.Load())
 }
 
@@ -534,6 +540,7 @@ func TestSyncPullWritesDoNotNotifyRejectedRolledBackOrOrphanRows(t *testing.T) {
 		Responder: "human", Response: "orphan", SourceMachineID: testUUID("orphan-response-machine"),
 		CreatedAt: now,
 	}))
+	require.NoError(t, session.commit(t.Context()))
 	assert.Zero(t, notifications.Load())
 
 	job := PulledJob{
@@ -543,6 +550,7 @@ func TestSyncPullWritesDoNotNotifyRejectedRolledBackOrOrphanRows(t *testing.T) {
 		SourceMachineID: testUUID("invalid-review-parent-machine"), UpdatedAt: now,
 	}
 	require.NoError(t, worker.pullJob(t.Context(), session, job))
+	require.NoError(t, session.commit(t.Context()))
 	before := notifications.Load()
 	err := worker.pullReview(t.Context(), session, PulledReview{
 		JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID,
@@ -562,6 +570,7 @@ func TestSyncPullWritesDoNotNotifyRejectedRolledBackOrOrphanRows(t *testing.T) {
 		SourceMachineID: job.SourceMachineID, UpdatedAt: now.Add(-time.Hour),
 	}
 	require.NoError(t, worker.pullJob(t.Context(), session, stale))
+	require.NoError(t, session.commit(t.Context()))
 	assert.Equal(t, before, notifications.Load(), "rejected stale job must not notify")
 }
 
@@ -581,6 +590,7 @@ func TestSyncPullReviewRollsBackIntermediateWriteWithoutNotification(t *testing.
 		SourceMachineID: testUUID("rollback-review-parent-machine"), UpdatedAt: now,
 	}
 	require.NoError(t, worker.pullJob(t.Context(), session, job))
+	require.NoError(t, session.commit(t.Context()))
 	before := notifications.Load()
 
 	var jobID int64

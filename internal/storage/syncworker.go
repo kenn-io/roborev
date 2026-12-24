@@ -1468,7 +1468,6 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 		w.sourcesChecked = true
 	}
 
-	session.paged = true
 	if err := pullCursorPages(ctx, w, session, SyncStateLastJobCursor, "jobs", timestampIDCursors,
 		func(cursor string) ([]PulledJob, string, error) {
 			return pool.PullJobs(ctx, machineID, cursor, pullPageSize)
@@ -1710,7 +1709,7 @@ func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool
 		return &syncSourceError{err}
 	}
 	for _, id := range identities {
-		if err := s.begin(ctx, false); err != nil {
+		if err := s.beginRow(ctx, false); err != nil {
 			return err
 		}
 		_, err := s.observePlaceholder(ctx, id)
@@ -1723,7 +1722,7 @@ func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool
 
 // pullJob inserts a pulled job into SQLite, creating repo/commit as needed
 func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) error {
-	if err := s.begin(ctx, true); err != nil {
+	if err := s.beginRow(ctx, true); err != nil {
 		return err
 	}
 	var owner int64
@@ -1752,7 +1751,7 @@ func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) e
 }
 
 func (w *SyncWorker) pullReview(ctx context.Context, s *pullSession, review PulledReview) error {
-	if err := s.begin(ctx, false); err != nil {
+	if err := s.beginRow(ctx, false); err != nil {
 		return err
 	}
 	changed, err := s.upsertPulledReview(ctx, review)
@@ -1760,7 +1759,7 @@ func (w *SyncWorker) pullReview(ctx context.Context, s *pullSession, review Pull
 }
 
 func (w *SyncWorker) pullResponse(ctx context.Context, s *pullSession, response PulledResponse) error {
-	if err := s.begin(ctx, false); err != nil {
+	if err := s.beginRow(ctx, false); err != nil {
 		return err
 	}
 	changed, err := s.upsertPulledResponse(ctx, response)

@@ -3,21 +3,15 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"time"
+	"errors"
 )
-
-// A queued foreground write waits at most one budget plus the current row
-// and its commit before the pull yields the write gate.
-const pullTxBudget = 500 * time.Microsecond
 
 // pullSession reuses one connection across pages.
 // All writes in an open transaction, including parent creation, use this conn.
 type pullSession struct {
 	db      *DB
 	conn    *sql.Conn
-	started time.Time
-	budget  time.Duration
-	paged   bool
+	active  bool
 	jobs    bool
 	changed bool
 	cancels []func()
@@ -29,7 +23,7 @@ func (db *DB) newPullSession(ctx context.Context) (*pullSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pullSession{db: db, conn: conn, budget: pullTxBudget}, nil
+	return &pullSession{db: db, conn: conn}, nil
 }
 
 // pullOne runs one row in its own transaction for callers outside the sync worker.
@@ -58,7 +52,7 @@ func (s *pullSession) close() {
 }
 
 func (s *pullSession) begin(ctx context.Context, jobs bool) error {
-	if !s.started.IsZero() {
+	if s.active {
 		return nil
 	}
 	// Attempt changes always lock attempts before entering the write gate.
@@ -75,7 +69,7 @@ func (s *pullSession) begin(ctx context.Context, jobs bool) error {
 		return err
 	}
 	s.jobs = jobs
-	s.started = time.Now()
+	s.active = true
 	return nil
 }
 
@@ -84,13 +78,13 @@ func (s *pullSession) reset() {
 		s.db.attempts.mu.Unlock()
 	}
 	s.jobs = false
-	s.started = time.Time{}
+	s.active = false
 	s.changed = false
 	s.cancels = nil
 }
 
 func (s *pullSession) rollback() {
-	if !s.started.IsZero() {
+	if s.active {
 		// rollbackConn discards the connection if SQLite cannot roll back.
 		_ = rollbackConn(s.conn)
 		s.reset()
@@ -98,7 +92,7 @@ func (s *pullSession) rollback() {
 }
 
 func (s *pullSession) commit(ctx context.Context) error {
-	if s.started.IsZero() {
+	if !s.active {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -121,21 +115,31 @@ func (s *pullSession) commit(ctx context.Context) error {
 	return nil
 }
 
+// A failed row may already have created parents or changed review content.
+// Keep earlier rows visible even if every retry stops at this same row.
+func (s *pullSession) beginRow(ctx context.Context, jobs bool) error {
+	if err := s.begin(ctx, jobs); err != nil {
+		return err
+	}
+	_, err := s.exec(ctx, "SAVEPOINT pull_row")
+	return err
+}
+
 func (s *pullSession) finishRow(ctx context.Context, changed bool, err error) error {
 	if err != nil {
+		if _, undoErr := s.exec(ctx, "ROLLBACK TO pull_row"); undoErr != nil {
+			s.rollback()
+			return errors.Join(err, undoErr)
+		}
+		return errors.Join(err, s.commit(ctx))
+	}
+	if _, err := s.exec(ctx, "RELEASE pull_row"); err != nil {
 		s.rollback()
 		return err
 	}
 	s.changed = s.changed || changed
-	// A page bounds an uncontended transaction. Yield at the first row
-	// boundary when a writer or job transition needs either lock.
-	if s.paged {
-		if s.db.writeGate.waiting.Load() == 0 && (!s.jobs || !s.db.attempts.mu.hasWaiters()) {
-			return nil
-		}
-		return s.commit(ctx)
-	}
-	if time.Since(s.started) >= s.budget {
+	// Yield at the next row boundary when a writer needs either lock.
+	if s.db.writeGate.waiting.Load() > 0 || (s.jobs && s.db.attempts.mu.hasWaiters()) {
 		return s.commit(ctx)
 	}
 	return nil
