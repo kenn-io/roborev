@@ -6,13 +6,13 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/internal/clihelp"
+	"go.kenn.io/roborev/cmd/roborev/internal/helptest"
 )
 
 func walkVisibleHelp(cmd *cobra.Command, visit func(*cobra.Command)) {
@@ -32,7 +32,7 @@ func TestHelpCoverage(t *testing.T) {
 		assert.NotEmpty(cmd.Long, "%s needs conceptual help", cmd.CommandPath())
 		assert.NotEqual(cmd.Short, cmd.Long, "%s needs more than its summary", cmd.CommandPath())
 		assert.NotEmpty(cmd.Example, "%s needs a runnable example", cmd.CommandPath())
-		examples, err := advertisedCommands(helpShellLines(cmd.Example, true))
+		examples, err := helptest.AdvertisedCommands(helpShellLines(cmd.Example, true))
 		require.NoError(t, err, "%s example shell syntax", cmd.CommandPath())
 		assert.NotEmpty(examples, "%s needs an executable example", cmd.CommandPath())
 		assert.NotContains(cmd.Long, "\nExamples:", "%s should use Cobra Example", cmd.CommandPath())
@@ -67,104 +67,6 @@ func TestHelpCompactInheritedFlags(t *testing.T) {
 	for _, group := range []string{"Review code:", "Fix findings:", "Set up and diagnose:", "Manage daemon and data:", "Maintain roborev:"} {
 		assert.Contains(out.String(), group)
 	}
-}
-
-// advertisedCommands tokenizes documented shell snippets without starting a
-// shell. Quoted words, placeholders, comments, pipelines, and continuations are
-// preserved; </dev/null is dropped and other input redirections are errors. Only roborev invocations are returned. No expansion is performed.
-func advertisedCommands(source string) ([][]string, error) {
-	var commands [][]string
-	var words []string
-	var word strings.Builder
-	var quote rune
-	started, comment, escaped := false, false, false
-	flushWord := func() {
-		if started {
-			words = append(words, word.String())
-			word.Reset()
-			started = false
-		}
-	}
-	flushCommand := func() {
-		flushWord()
-		if len(words) > 0 && words[0] == "roborev" {
-			commands = append(commands, words[1:])
-		}
-		words = nil
-	}
-	runes := []rune(source)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if comment {
-			if r == '\n' {
-				comment = false
-				flushCommand()
-			}
-			continue
-		}
-		if escaped {
-			if r != '\n' {
-				word.WriteRune(r)
-				started = true
-			}
-			escaped = false
-			continue
-		}
-		if r == '\\' && quote != '\'' {
-			escaped = true
-			continue
-		}
-		if quote != 0 {
-			if r == quote {
-				quote = 0
-			} else {
-				word.WriteRune(r)
-			}
-			started = true
-			continue
-		}
-		if r == '\'' || r == '"' {
-			quote = r
-			started = true
-			continue
-		}
-		if r == '#' && !started {
-			comment = true
-			continue
-		}
-		if r == '<' && !started { // Angle-bracket placeholders are argument text, not redirections.
-			end := i + 1
-			for end < len(runes) && runes[end] != '>' && !unicode.IsSpace(runes[end]) {
-				end++
-			}
-			if string(runes[i:end]) == "</dev/null" { // The shell consumes this; it is not an argument.
-				i = end - 1
-				continue
-			}
-			if end >= len(runes) || runes[end] != '>' {
-				return nil, fmt.Errorf("unsupported shell redirection")
-			}
-			word.WriteString(string(runes[i : end+1]))
-			started = true
-			i = end
-			continue
-		}
-		if r == '\n' || r == ';' || r == '|' || r == '&' {
-			flushCommand()
-			continue
-		}
-		if unicode.IsSpace(r) {
-			flushWord()
-			continue
-		}
-		word.WriteRune(r)
-		started = true
-	}
-	if quote != 0 || escaped {
-		return nil, fmt.Errorf("unterminated shell quote or escape")
-	}
-	flushCommand()
-	return commands, nil
 }
 
 func validateHelpInvocation(args []string) error {
@@ -248,7 +150,7 @@ func TestHelpAdvertisedCommands(t *testing.T) {
 	}
 	for name, source := range sources {
 		t.Run(name, func(t *testing.T) {
-			commands, err := advertisedCommands(source)
+			commands, err := helptest.AdvertisedCommands(source)
 			require.NoError(t, err)
 			for _, args := range commands {
 				assert.NoError(t, validateHelpInvocation(args), "roborev %s", strings.Join(args, " "))
@@ -274,12 +176,12 @@ func TestHelpShellParsing(t *testing.T) {
 		{{"run", "explain"}, {"show", "42"}},
 	}
 	for i, source := range snippets {
-		got, err := advertisedCommands(source)
+		got, err := helptest.AdvertisedCommands(source)
 		require.NoError(t, err)
 		assert.Equal(expected[i], got)
 	}
 	for _, source := range []string{"roborev search 'broken", "roborev show \\", "roborev run <task.txt"} {
-		_, err := advertisedCommands(source)
+		_, err := helptest.AdvertisedCommands(source)
 		require.Error(t, err)
 	}
 	for _, args := range [][]string{{"missing"}, {"config", "missing"}, {"show", "--missing"}, {"close"}, {"cancel", "42", "43"}, {"review", "--wait", "--missing"}, {"ci", "review", "--gh-repo", "example/repo", "--gl-repo", "example/repo"}} {

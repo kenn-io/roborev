@@ -12,6 +12,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/cmd/roborev/internal/helptest"
 )
 
 type cliSearchDocument struct {
@@ -42,7 +44,7 @@ func TestCLISearchDiscovery(t *testing.T) {
 	assert.Equal(`Agents: find the right command with: roborev cli search "<what you want to do>"`, firstLine)
 	_, invocation, found := strings.Cut(firstLine, "with: ")
 	require.True(t, found)
-	commands, err := advertisedCommands(invocation)
+	commands, err := helptest.AdvertisedCommands(invocation)
 	require.NoError(t, err)
 	require.Len(t, commands, 1)
 	require.NoError(t, validateHelpInvocation(commands[0]))
