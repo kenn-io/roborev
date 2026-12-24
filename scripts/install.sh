@@ -76,6 +76,7 @@ fallback() {
     if [ "$os" = windows ]; then
         install_dir=$(cygpath -u "$install_dir") || return 1
     fi
+    case "$install_dir" in *:*) fail "Install directory cannot contain ':': $install_dir" ;; esac
 }
 
 install_release() {
