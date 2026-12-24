@@ -30,8 +30,13 @@ The install script downloads the latest release binary for your platform:
     ```
 
     This installs to `/usr/local/bin` if you can write to it, otherwise to
-    `~/.local/bin`. If the release download fails and Go is installed, the script
+    `~/.local/bin`. If the release can't be installed and you have Go, the script
     falls back to [`go install`](#go-install). It prints the folder it used.
+
+    If that folder isn't in your PATH, the script adds it to your bash, zsh, or fish
+    startup files, so new terminals find `roborev`. It also prints a line to run in
+    the current terminal. For another shell, or if it can't write a startup file, it
+    prints the line to add yourself.
 
 === "Windows"
 
@@ -42,13 +47,16 @@ The install script downloads the latest release binary for your platform:
     This installs to `%USERPROFILE%\.roborev\bin` and adds it to your PATH. Both x64
     and ARM64 are supported.
 
-    The installer verifies SHA256 checksums by default. To customize installation:
+    The installer verifies SHA256 checksums by default.
 
-    | Environment Variable | Description |
-    |---------------------|-------------|
-    | `ROBOREV_INSTALL_DIR` | Custom install directory (default: `%USERPROFILE%\.roborev\bin`) |
-    | `ROBOREV_NO_MODIFY_PATH` | Set to skip adding install dir to PATH |
-    | `ROBOREV_SKIP_CHECKSUM` | Set to skip checksum verification (not recommended) |
+To customize installation, set these environment variables before running the
+script. On macOS or Linux, use `export` so that `bash` receives them:
+
+| Environment Variable | Platforms | Description |
+| --- | --- | --- |
+| `ROBOREV_INSTALL_DIR` | All | Install to this folder instead of the default |
+| `ROBOREV_NO_MODIFY_PATH` | All | Set to `1`, `true`, or `yes` to leave PATH unchanged. On macOS and Linux, the script prints the line to add yourself |
+| `ROBOREV_SKIP_CHECKSUM` | Windows | Set to `1`, `true`, or `yes` to skip checksum verification (not recommended) |
 
 ## Python (PyPI)
 
@@ -423,10 +431,20 @@ Check the rows that apply to your installation:
     | Homebrew | `brew uninstall roborev` |
     | `uv`, `pipx`, or `pip` | `uv tool uninstall roborev`, `pipx uninstall roborev`, or `pip uninstall roborev` |
     | DEB or RPM package | `sudo apt remove roborev` or `sudo dnf remove roborev` |
-    | Install script (macOS, Linux, or Git Bash on Windows) | Delete `roborev` (`roborev.exe` on Windows) from `/usr/local/bin` or `~/.local/bin`, whichever has it. If the script fell back to `go install`, use the next row |
+    | Install script (macOS, Linux, or Git Bash on Windows) | Delete `roborev` (`roborev.exe` on Windows) from your `ROBOREV_INSTALL_DIR`, or from `/usr/local/bin` or `~/.local/bin`, whichever has it. If the script fell back to `go install` without `ROBOREV_INSTALL_DIR` set, delete it from [Go's install folder](#go-install) |
     | `go install` | Delete `roborev` (`roborev.exe` on Windows) from [Go's install folder](#go-install) |
     | `make install` | Delete `~/.local/bin/roborev` |
     | PowerShell install script (Windows) | Delete `roborev.exe` from `%USERPROFILE%\.roborev\bin`, or from your `ROBOREV_INSTALL_DIR`. Remove the folder from your user PATH only if the installer added it and nothing else uses it |
+
+1. If you used the install script on macOS, Linux, or Git Bash, it may have
+    added a line with the install folder to your shell startup files. If
+    nothing else uses that folder, delete the line:
+
+    | Shell | Files | Line starts with |
+    | --- | --- | --- |
+    | bash | `~/.bashrc`, and `~/.bash_profile`, `~/.bash_login`, or `~/.profile` | `case ":$PATH:" in` |
+    | zsh | `~/.zshenv`, and `.zshenv` in `$ZDOTDIR` if you set it | `case ":$PATH:" in` |
+    | fish | `~/.config/fish/config.fish`, or `fish/config.fish` in `$XDG_CONFIG_HOME` if you set it | `fish_add_path --append --path` |
 
 These steps leave:
 
