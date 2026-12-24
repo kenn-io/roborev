@@ -132,13 +132,18 @@ var jobReviewTypeLabelExpr = func() string {
 		" ELSE COALESCE(j.job_type, '') || ' ' || char(183) || ' ' || " + label + " END"
 }()
 
+// Live refreshes use today's verdict rules without changing migration 26.
+func liveSortRefreshSQL(where string) string {
+	return strings.Replace(v26SortRefreshSQL(where), v26VerdictSortExpr(), "CASE WHEN j.job_type = 'fix' THEN '' ELSE "+v26VerdictSortExpr()+" END", 1)
+}
+
 // jobVerdictSortExpr is the verdict ListJobs reports ('P', 'F', or ” for
 // none), following applyJobVerdict. Free-form job types have no stored
 // verdict, so their review text is parsed as the listing does.
 func jobVerdictSortExpr() string {
 	// The listing loads a legacy row's diff only with finding counts, and
 	// IsTaskJob treats a loaded diff as a review.
-	isTask := "CASE WHEN COALESCE(j.job_type, '') != '' THEN j.job_type IN ('" + JobTypeTask + "', '" + JobTypeInsights + "')" +
+	isTask := "CASE WHEN COALESCE(j.job_type, '') != '' THEN j.job_type IN ('" + JobTypeFix + "', '" + JobTypeTask + "', '" + JobTypeInsights + "')" +
 		" ELSE j.commit_id IS NULL" +
 		" AND COALESCE(j.git_ref, '') NOT IN ('', 'dirty') AND instr(j.git_ref, '..') = 0 END"
 	reviewDocumentTypes := []string{"", JobTypeReview, JobTypeRange, JobTypeDirty, JobTypeSynthesis, JobTypeCompact, JobTypeGoalReview}

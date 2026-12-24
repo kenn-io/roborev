@@ -1418,13 +1418,9 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 		return err
 	}
 
-	// Only store a verdict for non-empty output, matching CompleteJob:
-	// listings treat a non-NULL verdict_bool as proof that a non-empty
-	// review output exists and skip reading the output column.
-	verdictBoolVal := verdictBoolFromOutput(finalOutput)
 	_, err = conn.ExecContext(ctx,
-		`INSERT INTO reviews (job_id, agent, output, verdict_bool, uuid, updated_by_machine_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		jobID, agent, finalOutput, verdictBoolVal, reviewUUID, machineID, now)
+		`INSERT INTO reviews (job_id, agent, output, uuid, updated_by_machine_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		jobID, agent, finalOutput, reviewUUID, machineID, now)
 	if err != nil {
 		return err
 	}
@@ -2908,7 +2904,7 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 			if err != nil {
 				return nil, err
 			}
-			if _, err = tx.ExecContext(ctx, v26SortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
+			if _, err = tx.ExecContext(ctx, liveSortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
 				return nil, err
 			}
 		}

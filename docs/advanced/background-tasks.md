@@ -64,6 +64,14 @@ Press `A` on a completed fix job to apply the generated patch and commit it to
 your working tree. The parent review is automatically closed when the patch is
 applied.
 
+If the review's branch is checked out in a folder other than the one the TUI
+runs in, such as another clone or worktree, the TUI names the folder and asks
+before committing there. If the branch isn't checked out anywhere in the
+reviewed clone, the TUI asks before creating a temporary worktree for the
+commit. Press `y` or `Enter` to continue, or `n` or `Esc` to cancel. To fix the
+code in your current folder instead, cancel and run
+`roborev fix <review-job-id>` there.
+
 If the patch conflicts with the current state of your working tree (e.g. because
 new commits landed after the review), `A` starts a new fix job by itself,
 against the current tip of the review's branch. The agent receives the original

@@ -2203,7 +2203,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 
 		// Broadcast completion event
 		eventVerdict := string(verdict)
-		if job.IsTaskJob() || job.Source == storage.JobSourceRebuttal {
+		if job.IsTaskJob() || job.IsFixJob() || job.Source == storage.JobSourceRebuttal {
 			eventVerdict = ""
 		}
 		event := eventForJob("review.completed", job, job.ID)

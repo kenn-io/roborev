@@ -2526,45 +2526,22 @@ func TestEnqueuePostCommitJobAbandonedByCallerInsertsNothing(t *testing.T) {
 // CompleteJob.
 func TestCompleteFixJobLeavesVerdictNull(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name   string
-		repo   string
-		sha    string
-		output string
-	}{
-		{
-			name:   "empty output",
-			repo:   "/tmp/fix-empty-output-repo",
-			sha:    "fix123",
-			output: "",
-		},
-		{
-			name:   "unknown output",
-			repo:   "/tmp/fix-unknown-output-repo",
-			sha:    "fix456",
-			output: "I am unable to read the diff file because it is ignored by configured ignore patterns.",
-		},
-	}
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/fix-output-repo")
+	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "fix456", Agent: "test", JobType: JobTypeFix})
+	require.NoError(t, err)
+	claimJob(t, db, "w1")
+	require.NoError(t, db.CompleteFixJob(job.ID, "test", "Fixed it", "patch content"))
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			db := openTestDB(t)
+	var verdict sql.NullInt64
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT verdict_bool FROM reviews WHERE job_id = ?", job.ID).Scan(&verdict))
+	assert.False(t, verdict.Valid)
 
-			repo := createRepo(t, db, tt.repo)
-			commit := createCommit(t, db, repo.ID, tt.sha)
-			job := enqueueJob(t, db, repo.ID, commit.ID, tt.sha)
-			claimJob(t, db, "w1")
-
-			require.NoError(t, db.CompleteFixJob(job.ID, "codex", tt.output, "patch content"))
-
-			var verdict sql.NullInt64
-			require.NoError(t, db.QueryRowContext(t.Context(),
-				`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID,
-			).Scan(&verdict))
-			assert.False(t, verdict.Valid)
-		})
-	}
+	jobs, err := db.ListJobs("done", "", 0, 0, WithJobType(JobTypeFix))
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.Equal(t, job.ID, jobs[0].ID)
+	assert.Nil(t, jobs[0].Verdict)
 }
 
 func TestClaimableForegroundReviews(t *testing.T) {
