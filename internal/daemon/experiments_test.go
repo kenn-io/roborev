@@ -331,7 +331,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	require.NotNil(t, claimed)
 	require.Equal(t, job.ID, claimed.ID)
 	assert.Equal(t, "claude-code", claimed.Agent)
-	assert.Empty(t, claimed.Provider)
+	assert.Equal(t, "openai", claimed.Provider)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, claimed.Agent, "prompt", "No issues found."))
 
 	cfg.ReviewModel = "changed-model"
