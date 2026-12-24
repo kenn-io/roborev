@@ -1043,7 +1043,7 @@ func readRefineRepoState(ctx context.Context, repoPath string) (refineRepoState,
 
 func refineSignals() []os.Signal {
 	var signals []os.Signal
-	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGHUP} {
 		if !signal.Ignored(sig) {
 			signals = append(signals, sig)
 		}
@@ -1054,12 +1054,9 @@ func refineSignals() []os.Signal {
 // holdSignals lets Git and the agent stop before we remove the checkout.
 // Release only after cleanup, before applying changes or retrying.
 func holdSignals(parent context.Context) (context.Context, func()) {
-	// A downstream reader may exit first on Ctrl-C.
-	pipe := make(chan os.Signal, 1)
-	signal.Notify(pipe, syscall.SIGPIPE)
 	signals := refineSignals()
 	if len(signals) == 0 {
-		return parent, func() { signal.Stop(pipe) }
+		return parent, func() {}
 	}
 	// Keep a copy in case release runs before NotifyContext cancels ctx.
 	pending := make(chan os.Signal, 1)
@@ -1068,7 +1065,6 @@ func holdSignals(parent context.Context) (context.Context, func()) {
 	return ctx, func() {
 		stop()
 		signal.Stop(pending)
-		signal.Stop(pipe)
 		if len(pending) != 0 {
 			os.Exit(130)
 		}
@@ -1080,7 +1076,10 @@ func holdSignals(parent context.Context) (context.Context, func()) {
 func fixInWorktree(parent context.Context, step refineFixStep) (refineFixResult, error) {
 	before, fixer := step.before, step.agent
 retryImplementation:
-	ctx, release := holdSignals(parent)
+	ctx, stopSignals := holdSignals(parent)
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE) // `| tee` can exit first on Ctrl-C
+	release := func() { signal.Stop(pipe); stopSignals() }
 	// Create temp worktree to isolate agent from user's working tree
 	wt, err := createRefineWorktreeAtRef(ctx, step.repoPath, before.head)
 	if err != nil {
@@ -1142,18 +1141,17 @@ retryImplementation:
 	if prepared.Cleanup != nil {
 		prepared.Cleanup()
 	}
-	if step.liveTimer {
-		timer.stopLive()
-	}
-	if err := ctx.Err(); err != nil {
-		cleanup()
-		return refineFixResult{}, err
-	}
 	if fmtr != nil {
 		fmtr.Flush()
-		_, err = fmt.Printf("Agent completed %s\n", timer.elapsed())
-	} else if !step.liveTimer {
+	}
+
+	// Show elapsed time
+	if step.liveTimer {
+		timer.stopLive()
+	} else if step.quiet {
 		_, err = fmt.Printf("Addressing review (job %d)... %s\n", step.jobID, timer.elapsed())
+	} else {
+		_, err = fmt.Printf("Agent completed %s\n", timer.elapsed())
 	}
 	if isBrokenPipe(err) {
 		cleanup()
@@ -1161,7 +1159,7 @@ retryImplementation:
 	}
 
 	// Safety checks on main repo (before applying any changes)
-	if before.clean && !git.IsWorkingTreeCleanCtx(ctx, step.repoPath) {
+	if before.clean && !git.IsWorkingTreeClean(step.repoPath) {
 		cleanup()
 		return refineFixResult{}, fmt.Errorf("working tree changed during refine - aborting to prevent data loss")
 	}
@@ -1213,7 +1211,7 @@ retryImplementation:
 	}
 
 	// A clean checkout only counts if HEAD includes a new commit.
-	capture := !git.IsWorkingTreeCleanCtx(ctx, worktreePath)
+	capture := !git.IsWorkingTreeClean(worktreePath)
 	if !capture {
 		commits, _, err := runner.Run(ctx, worktreePath, bytes.NewReader(exclusions), "rev-list", "-1", "HEAD", "--stdin")
 		if err != nil {

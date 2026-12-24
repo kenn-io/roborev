@@ -1368,7 +1368,7 @@ func TestRefineInterruptedAgent(t *testing.T) {
 	if phase == "" {
 		exe, err := os.Executable()
 		require.NoError(t, err)
-		for _, phase := range []string{"fix", "hup", "closed-pipe", "timer", "plan", "plan-only"} {
+		for _, phase := range []string{"fix", "hup", "closed-pipe", "plan", "plan-only"} {
 			t.Run(phase, func(t *testing.T) {
 				t.Parallel()
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -1408,9 +1408,6 @@ func TestRefineInterruptedAgent(t *testing.T) {
 					require.NoError(t, err, out)
 				} else {
 					require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
-				}
-				if phase == "timer" {
-					assert.Regexp(t, `\rAddressing review \(job \d+\)\.\.\. \S+\n$`, out)
 				}
 				assert.Equal(t, 1, strings.Count(out, "agent started"))
 				assert.Equal(t, 1, strings.Count(repo.Run("worktree", "list", "--porcelain"), "worktree "))
@@ -1471,13 +1468,6 @@ func TestRefineInterruptedAgent(t *testing.T) {
 		<-ctx.Done()
 		return "", ctx.Err()
 	}})
-	if phase == "timer" {
-		runRefineFix = func(ctx context.Context, step refineFixStep) (refineFixResult, error) {
-			step.quiet = true
-			step.liveTimer = true
-			return fixInWorktree(ctx, step)
-		}
-	}
 	cmd := refineCmd()
 	args := []string{"--since", base, "--agent", name}
 	switch phase {
@@ -1512,7 +1502,7 @@ func TestRefineInterruptAtRelease(t *testing.T) {
 	self, err := os.FindProcess(os.Getpid())
 	require.NoError(t, err)
 	_, release := holdSignals(t.Context())
-	if err := self.Signal(syscall.SIGTERM); err != nil {
+	if err := self.Signal(syscall.SIGHUP); err != nil {
 		t.Fatal(err)
 	}
 	release()
