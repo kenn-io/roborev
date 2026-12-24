@@ -3453,16 +3453,22 @@ func TestCodexMissingCredentialsFailsWithSignInMessage(t *testing.T) {
 func TestOpenRouterAuthenticationFailureDoesNotMarkOpenAISignedOut(t *testing.T) {
 	agent.ClearSignInNeeded("codex")
 	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	t.Setenv("OPENROUTER_API_KEY", "sk-or-secret")
 	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.Agent.Codex.Providers = map[string]config.CodexProviderProfile{"openrouter": {EnvKey: "OPENROUTER_API_KEY"}}
+	tc.reconfigurePool(cfg)
 	job := tc.createAndClaimJobWithAgent(t, "openrouter-401", testWorkerID, "codex")
 	job.Provider = "openrouter"
 	job.RequestedProvider = "openrouter"
 	tc.Pool.failOrRetryAgentExecutionContext(
 		t.Context(), testWorkerID, job, "codex", "codex",
-		errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication"),
+		errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication (key sk-or-secret)"),
 	)
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.NotContains(t, updated.Error, "sk-or-secret")
 	assert.Contains(t, updated.Error, `provider "openrouter" authentication failed`)
+	assert.Contains(t, updated.Error, "401 Unauthorized: Missing bearer or basic authentication")
 	assert.False(t, agent.SignInNeeded("codex"))
 }
 

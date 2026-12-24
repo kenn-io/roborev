@@ -2394,6 +2394,14 @@ func separateCodexProvider(agentName, provider string, cfg *config.Config) bool 
 		(provider != "openai" || (defaultProvider != "" && defaultProvider != "openai"))
 }
 
+// providerAuthError keeps Codex's error as details, without the profile's key.
+func providerAuthError(provider, details string, cfg *config.Config) string {
+	if key := strings.TrimSpace(os.Getenv(cfg.Agent.Codex.Providers[provider].EnvKey)); key != "" {
+		details = strings.ReplaceAll(details, key, "[redacted]")
+	}
+	return fmt.Sprintf("Codex provider %q authentication failed; check the daemon credential\n\nDetails: %s", provider, details)
+}
+
 func (wp *WorkerPool) isJobCoolingDown(job *storage.ReviewJob, cfg *config.Config) bool {
 	return wp.isAgentCoolingDown(providerCooldownKey(job.Agent, job.Provider, cfg))
 }
@@ -2506,7 +2514,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 		(classification.SignIn || agent.IsSignInError(errorMsg)) {
 		if separateCodexProvider(agentName, job.Provider, wp.cfgGetter.Config()) {
 			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName,
-				fmt.Sprintf("Codex provider %q authentication failed; check the daemon credential", job.Provider))
+				providerAuthError(job.Provider, errorMsg, wp.cfgGetter.Config()))
 			return
 		}
 		// Retrying cannot help until the person signs in.
