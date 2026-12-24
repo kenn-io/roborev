@@ -923,6 +923,38 @@ exit 1
 	assert.Equal(t, gitlinkBefore, parent.Run("ls-files", "--stage", "--", "vendor/sub"))
 }
 
+func TestCommitWithHookRetryRestoresSubmoduleBranch(t *testing.T) {
+	for _, start := range []string{"attached", "detached"} {
+		t.Run(start, func(t *testing.T) {
+			parent, source := newRepoWithSubmodule(t)
+			sub := func(args ...string) string {
+				return parent.Run(append([]string{"-C", "vendor/sub"}, args...)...)
+			}
+			if start == "detached" {
+				sub("checkout", "--detach")
+			}
+			head := sub("rev-parse", "HEAD")
+			branch := sub("branch", "--show-current")
+			source.CommitFile("sub.txt", "next\n", "feature commit")
+			sub("fetch", "origin", "HEAD")
+			sub("branch", "feature", "FETCH_HEAD")
+			feature := sub("rev-parse", "feature")
+			hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout feature
+exit 1
+`
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+			requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
+			assert.Equal(t, feature, sub("rev-parse", "feature"))
+			assert.Equal(t, head, sub("rev-parse", "HEAD"))
+			assert.Equal(t, branch, sub("branch", "--show-current"))
+		})
+	}
+}
+
 func TestCommitWithHookRetryRestoresSubmoduleWorktreeFromFailedHook(t *testing.T) {
 	parent, _ := newRepoWithSubmodule(t)
 	submoduleFile := filepath.Join(parent.Dir, "vendor", "sub", "sub.txt")

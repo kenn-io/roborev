@@ -20,6 +20,7 @@ type refineSubmoduleState struct {
 	gitlink     string
 	initialized bool
 	head        string
+	branch      string
 	status      string
 	artifacts   bool
 }
@@ -65,6 +66,12 @@ func SnapshotSubmodules(ctx context.Context, repoPath string) (SubmoduleSnapshot
 			if err != nil {
 				return SubmoduleSnapshot{}, err
 			}
+			branch := refineGitCmd(ctx, "-C", filepath.Join(repoPath, filepath.FromSlash(path)), "branch", "--show-current")
+			out, err := branch.Output()
+			if err != nil {
+				return SubmoduleSnapshot{}, fmt.Errorf("read branch for submodule %s: %w", path, err)
+			}
+			state.branch = strings.TrimSpace(string(out))
 			status, err := refineSubmoduleStatus(ctx, repoPath, path)
 			if err != nil {
 				return SubmoduleSnapshot{}, err
@@ -330,7 +337,14 @@ func restoreRefineSubmoduleWorktree(
 	state refineSubmoduleState,
 ) error {
 	submodulePath := filepath.Join(repoPath, filepath.FromSlash(path))
-	reset := refineGitCmd(ctx, "-C", submodulePath, "reset", "--hard", state.head)
+	// A hook may have switched branches. Reset only the original branch.
+	args := []string{"-C", submodulePath, "checkout", "--force"}
+	if state.branch == "" {
+		args = append(args, "--detach")
+	} else {
+		args = append(args, "-B", state.branch)
+	}
+	reset := refineGitCmd(ctx, append(args, state.head)...)
 	out, err := reset.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf(
