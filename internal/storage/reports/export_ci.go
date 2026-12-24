@@ -13,6 +13,7 @@ import (
 	"uuid"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 const (
@@ -152,7 +153,7 @@ func exportCIMetricsPanels(db *storage.DB, opts ExportCIMetricsOptions, cursor *
 	query := `
 		SELECT cp.id, cp.github_repo, cp.pr_number, cp.head_sha,
 		       cp.created_at, cp.posted_at, cp.first_attempt_at,
-		       cp.attempt_count, COALESCE(cp.outcome, '` + storage.PanelOutcomeUnknown + `'),
+		       cp.attempt_count, COALESCE(cp.outcome, '` + cistore.PanelOutcomeUnknown + `'),
 		       cp.panel_run_uuid,
 		       COALESCE(NULLIF(cp.synthesis_agent, ''), sj.agent),
 		       COALESCE(NULLIF(cp.synthesis_model, ''), sj.model)
@@ -349,7 +350,7 @@ func exportCIMetricsLegacy(db *storage.DB, opts ExportCIMetricsOptions, cursor *
 		}
 		u.panel.GithubRepo = legacyGithubRepo(repoIdentity)
 		u.panel.HeadSHA = legacyHeadSHA(gitRef)
-		u.panel.Outcome = storage.PanelOutcomeLegacyReview
+		u.panel.Outcome = cistore.PanelOutcomeLegacyReview
 		u.panel.PostedAt = posted.String
 		if first.Valid {
 			v := first.String

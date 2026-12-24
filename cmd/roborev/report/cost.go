@@ -12,7 +12,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -84,7 +84,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)
 			}
-			cost, err := session.DecodeDaemonResponse[storage.CostAggregate](resp, "fetch cost")
+			cost, err := session.DecodeDaemonResponse[jobcost.CostAggregate](resp, "fetch cost")
 			if err != nil {
 				return err
 			}
@@ -111,7 +111,7 @@ Examples:
 
 // formatCostLine renders the human-readable cost summary. Coverage is shown only
 // when the aggregate is partial.
-func formatCostLine(c storage.CostAggregate) string {
+func formatCostLine(c jobcost.CostAggregate) string {
 	if c.JobsTotal == 0 {
 		return "No eligible agent-spend jobs in scope yet."
 	}

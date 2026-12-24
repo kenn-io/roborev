@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 )
 
 func TestFormatCostLine(t *testing.T) {
@@ -13,14 +13,14 @@ func TestFormatCostLine(t *testing.T) {
 
 	assert.Equal(
 		"Approx cost: ~$1.75  (3/4 jobs fully priced)",
-		formatCostLine(storage.CostAggregate{TotalUSD: 1.75, JobsWithCost: 3, JobsTotal: 4}),
+		formatCostLine(jobcost.CostAggregate{TotalUSD: 1.75, JobsWithCost: 3, JobsTotal: 4}),
 	)
 	assert.Equal(
 		"Approx cost: ~$0.25",
-		formatCostLine(storage.CostAggregate{TotalUSD: 0.25, JobsWithCost: 1, JobsTotal: 1, Complete: true}),
+		formatCostLine(jobcost.CostAggregate{TotalUSD: 0.25, JobsWithCost: 1, JobsTotal: 1, Complete: true}),
 	)
 	assert.Equal(
 		"No eligible agent-spend jobs in scope yet.",
-		formatCostLine(storage.CostAggregate{}),
+		formatCostLine(jobcost.CostAggregate{}),
 	)
 }

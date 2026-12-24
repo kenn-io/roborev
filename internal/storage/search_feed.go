@@ -196,7 +196,7 @@ func (db *DB) GetSearchReviews(ctx context.Context, docKeys []string) (map[strin
 	return result, nil
 }
 
-func scanSearchReviewSource(scanner sqlScanner) (SearchReviewSource, ReviewJob, sql.NullInt64, error) {
+func scanSearchReviewSource(scanner SqlScanner) (SearchReviewSource, ReviewJob, sql.NullInt64, error) {
 	var source SearchReviewSource
 	var job ReviewJob
 	var closed int

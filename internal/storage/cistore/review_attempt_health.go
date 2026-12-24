@@ -1,9 +1,11 @@
-package storage
+package cistore
 
 import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"go.kenn.io/roborev/internal/storage"
 )
 
 // FailedReviewAttemptState is the durable work associated with an unresolved
@@ -11,15 +13,15 @@ import (
 type FailedReviewAttemptState struct {
 	Attempt        ReviewAttempt
 	Panel          *CIPanel
-	Synthesis      *ReviewJob
+	Synthesis      *storage.ReviewJob
 	HasLiveMembers bool
-	Members        []BatchReviewResult
+	Members        []storage.BatchReviewResult
 }
 
 // GetFailedReviewAttemptStates reads only the monitored repositories. A read
 // transaction keeps delivery or retry finalization from producing an impossible
 // combination of an old failed attempt and its newly posted or retired panel.
-func GetFailedReviewAttemptStates(db *DB, repos []string) ([]FailedReviewAttemptState, error) {
+func GetFailedReviewAttemptStates(db *storage.DB, repos []string) ([]FailedReviewAttemptState, error) {
 	// This storage API has no caller context yet.
 	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -45,7 +47,7 @@ func GetFailedReviewAttemptStates(db *DB, repos []string) ([]FailedReviewAttempt
 	return states, tx.Commit()
 }
 
-func readFailedReviewWork(q Querier, state *FailedReviewAttemptState) error {
+func readFailedReviewWork(q storage.Querier, state *FailedReviewAttemptState) error {
 	a := state.Attempt
 	panel, err := getActiveCIPanelByPRSHA(q, a.GithubRepo, a.PRNumber, a.HeadSHA)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -55,7 +57,7 @@ func readFailedReviewWork(q Querier, state *FailedReviewAttemptState) error {
 		return err
 	}
 	state.Panel = panel
-	var synth ReviewJob
+	var synth storage.ReviewJob
 	err = q.QueryRow(`SELECT status, agent, COALESCE(error, ''), claim_blocked
 		FROM review_jobs WHERE panel_run_uuid = ? AND panel_role = 'synthesis'`, panel.PanelRunUUID).
 		Scan(&synth.Status, &synth.Agent, &synth.Error, &synth.ClaimBlocked)
@@ -66,13 +68,13 @@ func readFailedReviewWork(q Querier, state *FailedReviewAttemptState) error {
 		return err
 	}
 	state.Synthesis = &synth
-	if synth.Status == JobStatusQueued && synth.ClaimBlocked {
+	if synth.Status == storage.JobStatusQueued && synth.ClaimBlocked {
 		return q.QueryRow(`SELECT EXISTS (SELECT 1 FROM review_jobs
 			WHERE panel_run_uuid = ? AND panel_role = 'member' AND status IN ('queued', 'running'))`,
 			panel.PanelRunUUID).Scan(&state.HasLiveMembers)
 	}
-	if synth.Status == JobStatusDone || synth.Status == JobStatusFailed {
-		state.Members, err = getPanelMemberReviews(q, panel.PanelRunUUID)
+	if synth.Status == storage.JobStatusDone || synth.Status == storage.JobStatusFailed {
+		state.Members, err = storage.GetPanelMemberReviews(q, panel.PanelRunUUID)
 	}
 	return err
 }

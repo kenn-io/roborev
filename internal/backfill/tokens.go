@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/tokens"
 )
 
@@ -303,7 +304,7 @@ func StoreCapturedTokenUsage(
 
 // TokenUsageProviderSessions returns the distinct provider sessions represented
 // by a candidate and the number of phases expected in its aggregate.
-func TokenUsageProviderSessions(candidate storage.TokenCostCandidate) ([]string, int) {
+func TokenUsageProviderSessions(candidate jobcost.TokenCostCandidate) ([]string, int) {
 	var sessionIDs []string
 	expectedSessions := 0
 	if usage := tokens.ParseJSON(candidate.TokenUsage); usage != nil {
@@ -391,12 +392,12 @@ func hasTokenCounts(usage tokens.Usage) bool {
 func ApplyTokenUsage(
 	db *storage.DB, sessions []SessionUsage, dryRun bool,
 ) (TokenSummary, error) {
-	candidates := make(map[int64]storage.TokenCostCandidate)
+	candidates := make(map[int64]jobcost.TokenCostCandidate)
 	candidatesBySession := make(map[string]int64)
 	ambiguousSessions := make(map[string]bool)
 	var cursor int64
 	for {
-		page, err := storage.ListTokenCostCandidates(db, cursor, 1000, time.Time{})
+		page, err := jobcost.ListTokenCostCandidates(db, cursor, 1000, time.Time{})
 		if err != nil {
 			return TokenSummary{}, fmt.Errorf("list token cost candidates: %w", err)
 		}
@@ -422,7 +423,7 @@ func ApplyTokenUsage(
 		Results: make([]TokenResult, len(sessions)),
 	}
 	type usageImportGroup struct {
-		candidate storage.TokenCostCandidate
+		candidate jobcost.TokenCostCandidate
 		usageByID map[string]*tokens.Usage
 		indexes   []int
 	}

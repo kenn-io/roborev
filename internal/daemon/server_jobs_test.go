@@ -26,6 +26,7 @@ import (
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testenv"
@@ -285,7 +286,7 @@ func TestListJobsWithSearch(t *testing.T) {
 	require.NoError(t, err)
 	members := []storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test", PanelMemberIndex: 0}}
 	synthesis := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test"}
-	_, _, synth, err := storage.CreateCIPanelRun(db, "o/r", 4242, "cafe000", members, synthesis)
+	_, _, synth, err := cistore.CreateCIPanelRun(db, "o/r", 4242, "cafe000", members, synthesis)
 	require.NoError(t, err)
 
 	t.Run("ref prefix", func(t *testing.T) {

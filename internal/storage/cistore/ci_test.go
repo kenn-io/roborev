@@ -1,4 +1,4 @@
-package storage
+package cistore
 
 import (
 	"database/sql"
@@ -6,6 +6,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 const (
@@ -13,9 +17,9 @@ const (
 	testReview = "security"
 )
 
-func mustEnqueueReviewJob(t *testing.T, db *DB, repoID int64, gitRef, agent, reviewType string) *ReviewJob {
+func mustEnqueueReviewJob(t *testing.T, db *storage.DB, repoID int64, gitRef, agent, reviewType string) *storage.ReviewJob {
 	t.Helper()
-	job, err := db.EnqueueJob(EnqueueOpts{
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: repoID, GitRef: gitRef, Agent: agent, ReviewType: reviewType,
 	})
 	require.NoError(t, err, "EnqueueJob")
@@ -24,7 +28,7 @@ func mustEnqueueReviewJob(t *testing.T, db *DB, repoID int64, gitRef, agent, rev
 
 func TestCancelJobWithError(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	repo, err := db.GetOrCreateRepo("/tmp/test-cancel-err")
 	require.NoError(t, err)
@@ -36,13 +40,13 @@ func TestCancelJobWithError(t *testing.T) {
 
 		updated, err := db.GetJobByID(job.ID)
 		require.NoError(t, err)
-		assert.Equal(t, JobStatusCanceled, updated.Status)
+		assert.Equal(t, storage.JobStatusCanceled, updated.Status)
 		assert.Equal(t, "timeout: posted early", updated.Error)
 	})
 
 	t.Run("returns ErrNoRows for terminal job", func(t *testing.T) {
 		job := mustEnqueueReviewJob(t, db, repo.ID, "a..b", testAgent, testReview)
-		setJobStatus(t, db, job.ID, JobStatusDone)
+		storagetest.SetJobStatus(t, db, job.ID, storage.JobStatusDone)
 
 		err := CancelJobWithError(db, job.ID, "timeout: posted early")
 		require.ErrorIs(t, err, sql.ErrNoRows)

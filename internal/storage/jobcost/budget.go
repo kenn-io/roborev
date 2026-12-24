@@ -1,21 +1,22 @@
-package storage
+package jobcost
 
 import (
 	"math"
 	"time"
 
+	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
 )
 
 // GetBudgetSpend measures retained terminal-row costs completed on the UTC day.
 // It intentionally does not change enqueue-time cost reporting or retain costs
 // that have been replaced by an explicit rerun, retry, or failover.
-func GetBudgetSpend(db *DB, day time.Time) (CostAggregate, error) {
+func GetBudgetSpend(db *storage.DB, day time.Time) (CostAggregate, error) {
 	day = day.UTC()
 	start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
 	rows, err := db.Query(`SELECT COALESCE(j.token_usage, '')
   FROM review_jobs j
-  WHERE `+CostEligible+`
+  WHERE `+storage.CostEligible+`
    AND datetime(j.finished_at) >= datetime(?) AND datetime(j.finished_at) < datetime(?)`,
 		start.Format(time.RFC3339), start.AddDate(0, 0, 1).Format(time.RFC3339))
 	if err != nil {
@@ -54,7 +55,7 @@ func completeCount(usage tokens.Usage) int {
 
 // SetJobBudgetAgent records a substitution only while the worker owns the job.
 // The lock survives automatic retries and failover; explicit reruns reset it.
-func SetJobBudgetAgent(db *DB, jobID int64, workerID, name, model, fallbackAgent, fallbackModel string) (bool, error) {
+func SetJobBudgetAgent(db *storage.DB, jobID int64, workerID, name, model, fallbackAgent, fallbackModel string) (bool, error) {
 	result, err := db.Exec(`UPDATE review_jobs
   SET agent=?,model=?,provider=NULL,session_id=NULL,budget_routing_locked=1,
       budget_original_agent=agent,
@@ -64,7 +65,7 @@ func SetJobBudgetAgent(db *DB, jobID int64, workerID, name, model, fallbackAgent
       backup_model=CASE WHEN ?='' THEN backup_model ELSE ? END,
       updated_at=?,synced_at=NULL
   WHERE id=? AND status='running' AND worker_id=? AND budget_routing_locked=0`,
-		name, NullString(model), fallbackAgent, fallbackAgent, fallbackAgent, fallbackModel,
+		name, storage.NullString(model), fallbackAgent, fallbackAgent, fallbackAgent, fallbackModel,
 		time.Now().UTC().Format(time.RFC3339), jobID, workerID)
 	if err != nil {
 		return false, err

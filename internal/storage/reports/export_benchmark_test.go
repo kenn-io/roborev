@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 // openPanelHistoryDB seeds posted CI panels, each with three members, a
@@ -45,7 +46,7 @@ func openPanelHistoryDB(b *testing.B, panels int) *storage.DB {
 		FROM review_jobs`, nil},
 		{`INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, synthesis_job_id, posted_at, outcome)
 		SELECT 'acme/api', id, 'head-' || id, panel_run_uuid, id, finished_at, ?
-		FROM review_jobs WHERE panel_role = 'synthesis'`, []any{storage.PanelOutcomeReviewPosted}},
+		FROM review_jobs WHERE panel_role = 'synthesis'`, []any{cistore.PanelOutcomeReviewPosted}},
 		{`INSERT INTO experiment_assignments
 		SELECT ?, panel_run_uuid, 'exp', 'experiment', 'subject', 'config', '{}', '2026-01-01', 'machine', NULL
 		FROM review_jobs WHERE panel_role = 'synthesis'`, []any{storage.ReviewUnitPanel}},

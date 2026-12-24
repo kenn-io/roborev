@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemonapi"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -336,7 +336,7 @@ func printCISummary(cmd *cobra.Command, ci reports.CISummary) {
 	cmd.Println()
 }
 
-func formatCICost(cost storage.CostAggregate) string {
+func formatCICost(cost jobcost.CostAggregate) string {
 	amount := "unavailable"
 	if cost.HasUsableSpend() {
 		amount = fmt.Sprintf("$%.2f", cost.TotalUSD)
@@ -614,7 +614,7 @@ func printFindingSummary(cmd *cobra.Command, f *reports.FindingStats) {
 	cmd.Println()
 }
 
-func formatFindingSpend(cost storage.CostAggregate, amount float64) string {
+func formatFindingSpend(cost jobcost.CostAggregate, amount float64) string {
 	if cost.Complete {
 		return fmt.Sprintf("~$%.2f", amount)
 	}

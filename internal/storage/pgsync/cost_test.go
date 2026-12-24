@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -51,7 +52,7 @@ func TestGetCostAggregateCountsPulledUnpricedJob(t *testing.T) {
 	noAgent.AgentInvoked = false
 	require.NoError(t, UpsertPulledJob(db, noAgent, repo.ID, nil))
 
-	got, err := storage.GetCostAggregate(db, storage.CostOptions{RepoPaths: []string{repo.RootPath}})
+	got, err := jobcost.GetCostAggregate(db, jobcost.CostOptions{RepoPaths: []string{repo.RootPath}})
 	require.NoError(t, err)
 	assert.Equal(1, got.JobsTotal, "pulled agent-invoked row counts; no-agent row excluded")
 	assert.Equal(0, got.JobsWithCost, "row ran an agent but reported no cost")

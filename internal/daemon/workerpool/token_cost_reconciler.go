@@ -11,7 +11,7 @@ import (
 
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/daemon/joblog"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/tokens"
 )
 
@@ -168,7 +168,7 @@ func (wp *WorkerPool) recoverTokenUsageLogs(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		candidates, err := storage.ListTokenUsageLogCandidates(wp.db,
+		candidates, err := jobcost.ListTokenUsageLogCandidates(wp.db,
 			cursor, wp.tokenUsageLogPageSize,
 			time.Now().Add(-wp.tokenCostMaxCandidateAge),
 		)
@@ -188,7 +188,7 @@ func (wp *WorkerPool) recoverTokenUsageLogs(ctx context.Context) {
 	}
 }
 
-func (wp *WorkerPool) recoverTokenUsageLog(candidate storage.TokenUsageLogCandidate) {
+func (wp *WorkerPool) recoverTokenUsageLog(candidate jobcost.TokenUsageLogCandidate) {
 	current, err := joblog.JobLogIsCurrentAttempt(candidate.JobID, &candidate.StartedAt)
 	if errors.Is(err, os.ErrNotExist) {
 		return
@@ -344,7 +344,7 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 		return 0, false
 	}
 	startedAfter := now.Add(-wp.tokenCostMaxCandidateAge)
-	candidates, err := storage.ListDueTokenCostCandidates(
+	candidates, err := jobcost.ListDueTokenCostCandidates(
 		ctx, wp.db, afterJobID, wp.tokenCostPageSize, startedAfter, now,
 	)
 	if err != nil {
@@ -355,7 +355,7 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 	}
 	if len(candidates) < wp.tokenCostPageSize {
 		// The scan wraps here, so drop state for jobs that left the scan.
-		if err := storage.PruneTokenCostLookups(ctx, wp.db, startedAfter); err != nil &&
+		if err := jobcost.PruneTokenCostLookups(ctx, wp.db, startedAfter); err != nil &&
 			!errors.Is(err, context.Canceled) {
 			log.Printf("token cost reconciliation: %v", err)
 		}
@@ -388,7 +388,7 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 		ids = append(ids, sessionIDs...)
 	}
 	fetch := wp.fetchTokenUsage
-	reconcile := func(ctx context.Context, candidate storage.DueTokenCostCandidate, fetch func(context.Context, string) (*tokens.Usage, error)) (bool, error) {
+	reconcile := func(ctx context.Context, candidate jobcost.DueTokenCostCandidate, fetch func(context.Context, string) (*tokens.Usage, error)) (bool, error) {
 		resolved, err := wp.reconcileTokenCostCandidate(ctx, candidate.TokenCostCandidate, fetch)
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || tokenCostProviderUnavailable(err) {
 			return resolved, err
@@ -450,16 +450,16 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 
 // recordTokenCostMiss schedules another lookup of an unpriced attempt.
 func (wp *WorkerPool) recordTokenCostMiss(
-	ctx context.Context, candidate storage.DueTokenCostCandidate, now time.Time,
+	ctx context.Context, candidate jobcost.DueTokenCostCandidate, now time.Time,
 ) {
-	lookup := storage.TokenCostLookup{
+	lookup := jobcost.TokenCostLookup{
 		JobID:     candidate.JobID,
 		StartedAt: candidate.StartedAtRaw,
 		SessionID: candidate.SessionID,
 		Misses:    candidate.LookupMisses + 1,
 	}
 	lookup.NextCheckAt = now.Add(wp.tokenCostMissDelay(lookup.Misses, now.Sub(candidate.StartedAt)))
-	if err := storage.SaveTokenCostLookup(ctx, wp.db, lookup); err != nil &&
+	if err := jobcost.SaveTokenCostLookup(ctx, wp.db, lookup); err != nil &&
 		!errors.Is(err, context.Canceled) {
 		log.Printf("token cost reconciliation: job %d: %v", candidate.JobID, err)
 	}
@@ -468,7 +468,7 @@ func (wp *WorkerPool) recordTokenCostMiss(
 func (wp *WorkerPool) reconcileTokenCostJob(
 	ctx context.Context, jobID int64,
 ) (bool, error) {
-	candidate, err := storage.GetTokenCostCandidate(wp.db, jobID)
+	candidate, err := jobcost.GetTokenCostCandidate(wp.db, jobID)
 	if err != nil {
 		return false, err
 	}
@@ -479,7 +479,7 @@ func (wp *WorkerPool) reconcileTokenCostJob(
 }
 
 func (wp *WorkerPool) reconcileTokenCostCandidate(
-	ctx context.Context, candidate storage.TokenCostCandidate,
+	ctx context.Context, candidate jobcost.TokenCostCandidate,
 	fetch func(context.Context, string) (*tokens.Usage, error),
 ) (bool, error) {
 	sessionIDs, expectedSessions := tokenUsageProviderSessions(candidate)
@@ -535,6 +535,6 @@ func setReconciledSessions(fetched *tokens.Usage, sessionID string, sessionIDs [
 	setTokenUsageSessions(fetched, sessionID, sessionIDs, len(sessionIDs))
 }
 
-func tokenUsageProviderSessions(candidate storage.TokenCostCandidate) ([]string, int) {
+func tokenUsageProviderSessions(candidate jobcost.TokenCostCandidate) ([]string, int) {
 	return backfill.TokenUsageProviderSessions(candidate)
 }

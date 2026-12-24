@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
 )
@@ -105,7 +106,7 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	t.Cleanup(hooks.Stop)
 	subscriber, _, events := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
-	candidate, err := storage.GetTokenCostCandidate(tc.DB, job.ID)
+	candidate, err := jobcost.GetTokenCostCandidate(tc.DB, job.ID)
 	require.NoError(t, err)
 	require.NotNil(t, candidate)
 	var fetchedSessions []string
@@ -147,7 +148,7 @@ func TestTokenCostUpdateUsesMetadataAndSkipsFailedFetch(t *testing.T) {
 	job := seedTokenCostCandidate(t, tc, "metadata-session", `{}`)
 	subscriber, _, events := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
-	candidate, err := storage.GetTokenCostCandidate(tc.DB, job.ID)
+	candidate, err := jobcost.GetTokenCostCandidate(tc.DB, job.ID)
 	require.NoError(t, err)
 	require.NotNil(t, candidate)
 
@@ -183,7 +184,7 @@ func TestTokenCostUpdateUsesMetadataAndSkipsFailedFetch(t *testing.T) {
 func TestTokenCostReconcilerPreservesStoredCountsWhenPlanPhaseHasNoCounts(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "implementation-session", `{"input_tokens":300,"total_output_tokens":40,"provider_session_ids":["planner-session","implementation-session"],"expected_provider_sessions":2}`)
-	candidate, err := storage.GetTokenCostCandidate(tc.DB, job.ID)
+	candidate, err := jobcost.GetTokenCostCandidate(tc.DB, job.ID)
 	require.NoError(t, err)
 	require.NotNil(t, candidate)
 	tc.Pool.TokenUsageFetcher = func(_ context.Context, sessionID string) (*tokens.Usage, error) {
@@ -209,7 +210,7 @@ func TestTokenCostReconcilerPreservesStoredCountsWhenPlanPhaseHasNoCounts(t *tes
 func TestTokenCostReconcilerPricesAvailableSessionWithMissingPlanSession(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "implementation-session", `{"input_tokens":300,"total_output_tokens":40,"provider_session_ids":["implementation-session"],"expected_provider_sessions":2}`)
-	candidate, err := storage.GetTokenCostCandidate(tc.DB, job.ID)
+	candidate, err := jobcost.GetTokenCostCandidate(tc.DB, job.ID)
 	require.NoError(t, err)
 	require.NotNil(t, candidate)
 	fetches := 0
@@ -254,7 +255,7 @@ func TestTokenCostReconcilerRecoversSessionFromJobLogAtStartup(t *testing.T) {
 	recovered, err := tc.DB.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "recovered-session", recovered.SessionID)
-	candidates, err := storage.ListTokenCostCandidates(tc.DB, 0, 10, time.Time{})
+	candidates, err := jobcost.ListTokenCostCandidates(tc.DB, 0, 10, time.Time{})
 	require.NoError(t, err)
 	require.Len(t, candidates, 1)
 
@@ -371,16 +372,16 @@ func TestTokenCostReconcilerBacksOffRepeatedMisses(t *testing.T) {
 	now := time.Now()
 	startedAfter := now.Add(-time.Hour)
 	for _, delay := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 30 * time.Minute} {
-		due, err := storage.ListDueTokenCostCandidates(t.Context(), tc.DB, 0, 1, startedAfter, now)
+		due, err := jobcost.ListDueTokenCostCandidates(t.Context(), tc.DB, 0, 1, startedAfter, now)
 		require.NoError(t, err)
 		require.Len(t, due, 1)
 		tc.Pool.recordTokenCostMiss(t.Context(), due[0], now)
-		due, err = storage.ListDueTokenCostCandidates(t.Context(), tc.DB, 0, 1, startedAfter, now)
+		due, err = jobcost.ListDueTokenCostCandidates(t.Context(), tc.DB, 0, 1, startedAfter, now)
 		require.NoError(t, err)
 		assert.Empty(t, due)
 		now = now.Add(delay)
 	}
-	due, err := storage.ListDueTokenCostCandidates(t.Context(), tc.DB, 0, 1, startedAfter, now)
+	due, err := jobcost.ListDueTokenCostCandidates(t.Context(), tc.DB, 0, 1, startedAfter, now)
 	require.NoError(t, err)
 	assert.Len(t, due, 1)
 }
@@ -659,7 +660,7 @@ func TestTokenCostPageHandlesBatchFailures(t *testing.T) {
 			if tc.logMessage != "" {
 				assert.Contains(t, logOutput.String(), tc.logMessage)
 			}
-			due, err := storage.ListDueTokenCostCandidates(
+			due, err := jobcost.ListDueTokenCostCandidates(
 				t.Context(), worker.DB, 0, 10,
 				time.Now().Add(-worker.Pool.tokenCostMaxCandidateAge), time.Now(),
 			)
@@ -877,11 +878,11 @@ func TestTokenCostReconcilerSavesWhileRetryLookupIsPending(t *testing.T) {
 		tc := newWorkerTestContext(t, 1)
 		slow := seedTokenCostCandidate(t, tc, "slow-retry", `{}`)
 		healthy := seedTokenCostCandidate(t, tc, "healthy", `{}`)
-		candidate, err := storage.GetTokenCostCandidate(tc.DB, slow.ID)
+		candidate, err := jobcost.GetTokenCostCandidate(tc.DB, slow.ID)
 		require.NoError(t, err)
 		require.NotNil(t, candidate)
-		lookup := storage.TokenCostLookup{JobID: slow.ID, StartedAt: candidate.StartedAtRaw, SessionID: "slow-retry", NextCheckAt: time.Now().Add(24 * time.Hour)}
-		require.NoError(t, storage.SaveTokenCostLookup(t.Context(), tc.DB, lookup))
+		lookup := jobcost.TokenCostLookup{JobID: slow.ID, StartedAt: candidate.StartedAtRaw, SessionID: "slow-retry", NextCheckAt: time.Now().Add(24 * time.Hour)}
+		require.NoError(t, jobcost.SaveTokenCostLookup(t.Context(), tc.DB, lookup))
 		var slowCalls atomic.Int32
 		var indexed atomic.Bool
 		tc.Pool.tokenUsageBatchFetcher = func(context.Context, []string) (map[string]tokens.SessionUsageResult, error) {
@@ -907,7 +908,7 @@ func TestTokenCostReconcilerSavesWhileRetryLookupIsPending(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, int32(1), slowCalls.Load())
 		lookup.NextCheckAt = time.Now()
-		require.NoError(t, storage.SaveTokenCostLookup(t.Context(), tc.DB, lookup))
+		require.NoError(t, jobcost.SaveTokenCostLookup(t.Context(), tc.DB, lookup))
 		time.Sleep(20 * time.Minute)
 		synctest.Wait()
 		indexed.Store(true)

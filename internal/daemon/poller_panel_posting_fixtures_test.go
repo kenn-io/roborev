@@ -7,6 +7,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 // seedCIPanelRun creates a ci_pr_panels mapping with a member + synthesis run
@@ -15,7 +16,7 @@ import (
 // the posting body source. Returns the panel row, synthesis job, and members.
 func (h *ciPollerHarness) seedCIPanelRun(
 	t *testing.T, ghRepo string, pr int, headSHA, gitRef string, specs []jobtest.JobSpec,
-) (*storage.CIPanel, *storage.ReviewJob, []*storage.ReviewJob) {
+) (*cistore.CIPanel, *storage.ReviewJob, []*storage.ReviewJob) {
 	t.Helper()
 	members := make([]storage.EnqueueOpts, 0, len(specs))
 	for i, s := range specs {
@@ -29,7 +30,7 @@ func (h *ciPollerHarness) seedCIPanelRun(
 	synthesis := storage.EnqueueOpts{
 		RepoID: h.Repo.ID, GitRef: gitRef, Agent: "test", PanelName: "ci",
 	}
-	created, memberJobs, synthJob, err := storage.CreateCIPanelRun(h.DB, ghRepo, pr, headSHA, members, synthesis)
+	created, memberJobs, synthJob, err := cistore.CreateCIPanelRun(h.DB, ghRepo, pr, headSHA, members, synthesis)
 	require.NoError(t, err)
 	require.True(t, created, "panel run should be created")
 
@@ -44,7 +45,7 @@ func (h *ciPollerHarness) seedCIPanelRun(
 		}
 	}
 
-	panel, err := storage.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
+	panel, err := cistore.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
 	require.NoError(t, err)
 	return panel, synthJob, memberJobs
 }

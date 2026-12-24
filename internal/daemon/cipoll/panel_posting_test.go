@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -74,7 +75,7 @@ func TestPanelCommentLookupErrorDoesNotPostFallback(t *testing.T) {
 	})
 	members, err := h.DB.GetPanelMemberReviews(panel.PanelRunUUID)
 	require.NoError(t, err)
-	won, err := storage.ClaimPanelForPosting(h.DB, panel.ID, panelPostingStaleWindow)
+	won, err := cistore.ClaimPanelForPosting(h.DB, panel.ID, panelPostingStaleWindow)
 	require.NoError(t, err)
 	require.True(t, won)
 	// Make the synthesis query fail while the posting-claim table stays usable.
@@ -85,7 +86,7 @@ func TestPanelCommentLookupErrorDoesNotPostFallback(t *testing.T) {
 	h.Poller.postPanelComment(panel, members)
 	assert.Empty(t, *comments)
 	assert.False(t, h.panelPostedAt(t, panel.ID))
-	won, err = storage.ClaimPanelForPosting(h.DB, panel.ID, panelPostingStaleWindow)
+	won, err = cistore.ClaimPanelForPosting(h.DB, panel.ID, panelPostingStaleWindow)
 	require.NoError(t, err)
 	assert.True(t, won, "lookup errors release the claim for retry")
 }
@@ -96,7 +97,7 @@ func TestPanelCommentLookupErrorDoesNotPostFallback(t *testing.T) {
 // the posting body source. Returns the panel row, synthesis job, and members.
 func (h *ciPollerHarness) seedCIPanelRun(
 	t *testing.T, ghRepo string, pr int, headSHA, gitRef string, specs []jobtest.JobSpec,
-) (*storage.CIPanel, *storage.ReviewJob, []*storage.ReviewJob) {
+) (*cistore.CIPanel, *storage.ReviewJob, []*storage.ReviewJob) {
 	t.Helper()
 	members := make([]storage.EnqueueOpts, 0, len(specs))
 	for i, s := range specs {
@@ -110,7 +111,7 @@ func (h *ciPollerHarness) seedCIPanelRun(
 	synthesis := storage.EnqueueOpts{
 		RepoID: h.Repo.ID, GitRef: gitRef, Agent: "test", PanelName: "ci",
 	}
-	created, memberJobs, synthJob, err := storage.CreateCIPanelRun(h.DB, ghRepo, pr, headSHA, members, synthesis)
+	created, memberJobs, synthJob, err := cistore.CreateCIPanelRun(h.DB, ghRepo, pr, headSHA, members, synthesis)
 	require.NoError(t, err)
 	require.True(t, created, "panel run should be created")
 
@@ -125,7 +126,7 @@ func (h *ciPollerHarness) seedCIPanelRun(
 		}
 	}
 
-	panel, err := storage.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
+	panel, err := cistore.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
 	require.NoError(t, err)
 	return panel, synthJob, memberJobs
 }
@@ -337,10 +338,10 @@ func TestSynthesisCompletedPostsOnce(t *testing.T) {
 	assert.True(h.panelPostedAt(t, panel.ID), "panel finalized (posted_at set)")
 	assert.NotEmpty(*statuses, "commit status set")
 
-	got, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 5, "headsha111")
+	got, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 5, "headsha111")
 	require.NoError(t, err)
 	require.NotNil(t, got.Outcome)
-	assert.Equal(storage.PanelOutcomeReviewPosted, *got.Outcome)
+	assert.Equal(cistore.PanelOutcomeReviewPosted, *got.Outcome)
 }
 
 func TestSynthesisCompletedReportsMemberExecutionStatus(t *testing.T) {
@@ -449,10 +450,10 @@ func TestSynthesisFailedPostsRawFallback(t *testing.T) {
 	assert.True(h.panelPostedAt(t, panel.ID), "panel finalized")
 	assert.NotEmpty(*statuses, "commit status set")
 
-	got, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 6, "headsha222")
+	got, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 6, "headsha222")
 	require.NoError(t, err)
 	require.NotNil(t, got.Outcome)
-	assert.Equal(storage.PanelOutcomeReviewPosted, *got.Outcome)
+	assert.Equal(cistore.PanelOutcomeReviewPosted, *got.Outcome)
 }
 
 // TestSynthesisRecoverableFailureDefersInsteadOfRawFallback covers synthesis
@@ -477,7 +478,7 @@ func TestSynthesisRecoverableFailureDefersInsteadOfRawFallback(t *testing.T) {
 			pr := 90 + i
 			headSHA := fmt.Sprintf("synth-recoverable-%d", i)
 
-			created, err := storage.ReserveReviewAttempt(h.DB, "acme/api", pr, headSHA, time.Now())
+			created, err := cistore.ReserveReviewAttempt(h.DB, "acme/api", pr, headSHA, time.Now())
 			require.NoError(t, err)
 			require.True(t, created, "attempt row reserved")
 
@@ -494,7 +495,7 @@ func TestSynthesisRecoverableFailureDefersInsteadOfRawFallback(t *testing.T) {
 			assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired")
 			jobtest.AssertPanelRetireReason(t, h.DB, panel.ID, "deferred_retry")
 
-			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr, headSHA)
+			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr, headSHA)
 			require.NoError(t, err)
 			require.NotNil(t, attempt)
 			assert.Equal("deferred", attempt.State, "attempt deferred for retry")
@@ -524,12 +525,12 @@ func TestSynthesisCanceledDoesNotPostRawFallback(t *testing.T) {
 	assert.Empty(*comments, "canceled synthesis must not post stale raw fallback")
 	assert.Empty(*statuses, "canceled synthesis must not set commit status")
 	assert.False(h.panelPostedAt(t, panel.ID), "canceled panel is not marked posted")
-	_, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 16, "headsha-canceled")
+	_, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 16, "headsha-canceled")
 	require.ErrorIs(t, err, sql.ErrNoRows, "canceled synthesis retires active panel mapping")
-	row, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 16, "headsha-canceled")
+	row, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 16, "headsha-canceled")
 	require.NoError(t, err)
 	assert.NotNil(row.RetiredAt, "canceled synthesis records retirement for throttle memory")
-	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 16, "headsha-canceled")
+	attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 16, "headsha-canceled")
 	require.NoError(t, err)
 	assert.Nil(attempt, "canceled synthesis deletes the reserved retry attempt")
 }
@@ -549,7 +550,7 @@ func TestPanelClosedPRPostsNothing(t *testing.T) {
 	h.Poller.HandleReviewCompleted(jobtest.CiEvent(synth.ID, "review.completed"))
 
 	assert.Empty(*comments, "no comment on a closed PR")
-	panel, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 7, "headsha333")
+	panel, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 7, "headsha333")
 	require.NoError(t, err)
 	assert.NotNil(panel.RetiredAt, "closed PR retains a non-postable delivery target")
 	jobtest.AssertPanelRetireReason(t, h.DB, panel.ID, "closed_pr")
@@ -589,7 +590,7 @@ func TestPanelUndeliverableTargetPostsNothing(t *testing.T) {
 			assert.Empty(*statuses, "must not set commit status")
 			assert.False(h.panelPostedAt(t, panel.ID), "panel is not marked posted")
 			assert.True(h.panelRetiredAt(t, panel.ID), "panel is retired")
-			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 18, reviewedHead)
+			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 18, reviewedHead)
 			require.NoError(t, err)
 			assert.Nil(attempt, "panel deletes its attempt row")
 		})
@@ -611,7 +612,7 @@ func TestPanelRefusedCommentAbandons(t *testing.T) {
 		}
 		return nil
 	}
-	var refusedPanel *storage.CIPanel
+	var refusedPanel *cistore.CIPanel
 	for _, pr := range []int{20, 21} {
 		head := fmt.Sprintf("head-%d", pr)
 		panel, synth, _ := h.seedCIPanelRun(t, "example-org/example-repo", pr, head, "base.."+head,
@@ -628,7 +629,7 @@ func TestPanelRefusedCommentAbandons(t *testing.T) {
 	h.Poller.SetCommitStatusFn = func(repo, sha, state, desc string) error {
 		if sha == "head-20" {
 			fallbackCalled = true
-			won, err := storage.ClaimPanelForPosting(h.DB, refusedPanel.ID, panelPostingStaleWindow)
+			won, err := cistore.ClaimPanelForPosting(h.DB, refusedPanel.ID, panelPostingStaleWindow)
 			require.NoError(t, err)
 			assert.False(t, won, "fallback status holds the posting claim")
 		}
@@ -637,24 +638,24 @@ func TestPanelRefusedCommentAbandons(t *testing.T) {
 	h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
 	require.True(t, fallbackCalled)
 	assert.Contains(t, *statuses, jobtest.CapturedStatus{Repo: "example-org/example-repo", SHA: "head-20", State: "error", Desc: "Review failed to post"})
-	won, err := storage.ClaimPanelForPosting(h.DB, refusedPanel.ID, panelPostingStaleWindow)
+	won, err := cistore.ClaimPanelForPosting(h.DB, refusedPanel.ID, panelPostingStaleWindow)
 	require.NoError(t, err)
 	require.True(t, won, "fallback status releases the posting claim")
-	require.NoError(t, storage.ReleasePanelPostClaim(h.DB, refusedPanel.ID))
+	require.NoError(t, cistore.ReleasePanelPostClaim(h.DB, refusedPanel.ID))
 	_, err = h.DB.ExecContext(t.Context(), "DROP TRIGGER fail_refusal")
 	require.NoError(t, err)
 	h.Poller.SetCommitStatusFn = captureStatus
 	h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
 	h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
 	assert.Equal(t, map[int]int{20: 1, 21: 1}, sends)
-	panel, err := storage.GetCIPanelByPRSHA(h.DB, "example-org/example-repo", 21, "head-21")
+	panel, err := cistore.GetCIPanelByPRSHA(h.DB, "example-org/example-repo", 21, "head-21")
 	require.NoError(t, err)
 	require.NotNil(t, panel.Outcome)
-	assert.Equal(t, storage.PanelOutcomeReviewPosted, *panel.Outcome)
-	panel, err = storage.GetCIPanelByPRSHA(h.DB, "example-org/example-repo", 20, "head-20")
+	assert.Equal(t, cistore.PanelOutcomeReviewPosted, *panel.Outcome)
+	panel, err = cistore.GetCIPanelByPRSHA(h.DB, "example-org/example-repo", 20, "head-20")
 	require.NoError(t, err)
 	require.NotNil(t, panel.Outcome)
-	assert.Equal(t, storage.PanelOutcomeAbandoned, *panel.Outcome)
+	assert.Equal(t, cistore.PanelOutcomeAbandoned, *panel.Outcome)
 }
 
 func TestPanelTransientPostErrorReleasesClaim(t *testing.T) {
@@ -672,10 +673,10 @@ func TestPanelTransientPostErrorReleasesClaim(t *testing.T) {
 				[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "F"}})
 			h.completeSynthesisWithReview(t, synth.ID, "## Combined\nfindings")
 			h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
-			got, err := storage.GetCIPanelByPRSHA(h.DB, "example-org/example-repo", 20, "head-20")
+			got, err := cistore.GetCIPanelByPRSHA(h.DB, "example-org/example-repo", 20, "head-20")
 			require.NoError(t, err)
 			assert.Nil(t, got.Outcome)
-			won, err := storage.ClaimPanelForPosting(h.DB, panel.ID, panelPostingStaleWindow)
+			won, err := cistore.ClaimPanelForPosting(h.DB, panel.ID, panelPostingStaleWindow)
 			require.NoError(t, err)
 			assert.True(t, won)
 		})
@@ -724,19 +725,19 @@ func TestPanelPermanentPostErrorAbandons(t *testing.T) {
 			require.NotEmpty(t, *statuses, "error status set on permanent failure")
 			assert.Equal("error", (*statuses)[len(*statuses)-1].State, "permanent error status")
 			assert.True(h.panelPostedAt(t, panel.ID), "permanent error abandons (posted_at set)")
-			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 8, "headsha444")
+			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 8, "headsha444")
 			require.NoError(t, err)
 			require.NotNil(t, attempt)
 			assert.Equal("done", attempt.State, "permanent error marks attempt terminal")
 
-			got, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 8, "headsha444")
+			got, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 8, "headsha444")
 			require.NoError(t, err)
 			require.NotNil(t, got.Outcome)
-			assert.Equal(storage.PanelOutcomeAbandoned, *got.Outcome)
+			assert.Equal(cistore.PanelOutcomeAbandoned, *got.Outcome)
 
 			// posted_at is set, so the CAS (posted_at IS NULL) bars any retry even
 			// though the claim is intentionally left in place.
-			won, err := storage.ClaimPanelForPosting(h.DB, panel.ID, panelPostingStaleWindow)
+			won, err := cistore.ClaimPanelForPosting(h.DB, panel.ID, panelPostingStaleWindow)
 			require.NoError(t, err)
 			assert.False(won, "abandoned panel cannot be reclaimed for posting")
 		})
@@ -1034,7 +1035,7 @@ func TestPostPanelRunDefers(t *testing.T) {
 			statuses := h.CaptureCommitStatuses()
 
 			const headSHA = "deferred1234567"
-			created, err := storage.ReserveReviewAttempt(h.DB, "acme/api", 80, headSHA, time.Now())
+			created, err := cistore.ReserveReviewAttempt(h.DB, "acme/api", 80, headSHA, time.Now())
 			require.NoError(t, err)
 			require.True(t, created, "attempt row reserved")
 			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 80, headSHA, "base.."+headSHA,
@@ -1051,7 +1052,7 @@ func TestPostPanelRunDefers(t *testing.T) {
 			assert.False(h.panelPostedAt(t, panel.ID), "deferred panel is not marked posted")
 			assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired from the active set")
 
-			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 80, headSHA)
+			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 80, headSHA)
 			require.NoError(t, err)
 			require.NotNil(t, attempt)
 			assert.Equal("deferred", attempt.State)
@@ -1070,7 +1071,7 @@ func TestPostPanelRunGenuineGiveUp(t *testing.T) {
 	statuses := h.CaptureCommitStatuses()
 
 	const headSHA = "giveup123456789"
-	_, err := storage.ReserveReviewAttempt(h.DB, "acme/api", 82, headSHA, time.Now())
+	_, err := cistore.ReserveReviewAttempt(h.DB, "acme/api", 82, headSHA, time.Now())
 	require.NoError(t, err)
 	// Drive the streak to one below the cap so this attempt (streak+1) hits it.
 	_, err = h.DB.ExecContext(t.Context(), `UPDATE ci_pr_review_attempts SET consecutive_genuine_attempts = ?
@@ -1091,15 +1092,15 @@ func TestPostPanelRunGenuineGiveUp(t *testing.T) {
 	assert.Equal("All reviews failed", (*statuses)[0].Desc)
 	assert.True(h.panelPostedAt(t, panel.ID), "give-up finalizes the panel")
 
-	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 82, headSHA)
+	attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 82, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	assert.Equal("done", attempt.State, "give-up marks the attempt done")
 
-	got, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 82, headSHA)
+	got, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 82, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, got.Outcome)
-	assert.Equal(storage.PanelOutcomeNoReviewPosted, *got.Outcome)
+	assert.Equal(cistore.PanelOutcomeNoReviewPosted, *got.Outcome)
 }
 
 // Exhausted provider retries also finish with an error and no comment.
@@ -1110,7 +1111,7 @@ func TestPostPanelRunTransientGiveUp(t *testing.T) {
 	statuses := h.CaptureCommitStatuses()
 
 	const headSHA = "transientgiveup1"
-	created, err := storage.ReserveReviewAttempt(h.DB, "acme/api", 85, headSHA, time.Now())
+	created, err := cistore.ReserveReviewAttempt(h.DB, "acme/api", 85, headSHA, time.Now())
 	require.NoError(t, err)
 	require.True(t, created, "attempt row reserved")
 	// Backdate first_attempt_at past the transient wall so TransientExhausted is
@@ -1137,15 +1138,15 @@ func TestPostPanelRunTransientGiveUp(t *testing.T) {
 	assert.True(h.panelPostedAt(t, panel.ID), "give-up finalizes the panel (posted_at set)")
 	assert.False(h.panelRetiredAt(t, panel.ID), "give-up finalizes the panel without scheduling another review")
 
-	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 85, headSHA)
+	attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 85, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	assert.Equal("done", attempt.State, "transient give-up marks the attempt done")
 
-	got, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 85, headSHA)
+	got, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 85, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, got.Outcome)
-	assert.Equal(storage.PanelOutcomeNoReviewPosted, *got.Outcome)
+	assert.Equal(cistore.PanelOutcomeNoReviewPosted, *got.Outcome)
 }
 
 // A panel of timeout skips has no review to post or count in review metrics.
@@ -1167,10 +1168,10 @@ func TestPostPanelRunAllSkipPersistsNoReviewOutcome(t *testing.T) {
 	assert.Equal("error", (*statuses)[0].State)
 	assert.True(h.panelPostedAt(t, panel.ID), "all-skip finalizes the panel (posted_at set)")
 
-	got, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 87, "allskip1234567")
+	got, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 87, "allskip1234567")
 	require.NoError(t, err)
 	require.NotNil(t, got.Outcome)
-	assert.Equal(storage.PanelOutcomeNoReviewPosted, *got.Outcome, "all-skip persists the no-review outcome")
+	assert.Equal(cistore.PanelOutcomeNoReviewPosted, *got.Outcome, "all-skip persists the no-review outcome")
 }
 
 func TestPanelWithoutReviewFinalizesAfterStatusError(t *testing.T) {
@@ -1196,11 +1197,11 @@ func TestPanelWithoutReviewFinalizesAfterStatusError(t *testing.T) {
 			assert.Equal(1, writes, "terminal panels do not retry status writes")
 			assert.True(h.panelPostedAt(t, panel.ID))
 			assert.Empty(*comments)
-			got, err := storage.GetCIPanelByRunUUID(h.DB, panel.PanelRunUUID)
+			got, err := cistore.GetCIPanelByRunUUID(h.DB, panel.PanelRunUUID)
 			require.NoError(t, err)
 			require.NotNil(t, got.Outcome)
-			assert.Equal(storage.PanelOutcomeNoReviewPosted, *got.Outcome)
-			attempt, err := storage.GetReviewAttempt(h.DB, "example/project", 1, "status-error")
+			assert.Equal(cistore.PanelOutcomeNoReviewPosted, *got.Outcome)
+			attempt, err := cistore.GetReviewAttempt(h.DB, "example/project", 1, "status-error")
 			require.NoError(t, err)
 			require.NotNil(t, attempt)
 			assert.Equal("done", attempt.State)
@@ -1223,8 +1224,8 @@ func TestFinalizePanelRunBackfillsMissingAttemptRow(t *testing.T) {
 	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nVerified.")
 
 	// Force the invariant violation: delete the reserve-on-enqueue attempt row.
-	require.NoError(t, storage.DeleteReviewAttempt(h.DB, "acme/api", 86, headSHA))
-	gone, err := storage.GetReviewAttempt(h.DB, "acme/api", 86, headSHA)
+	require.NoError(t, cistore.DeleteReviewAttempt(h.DB, "acme/api", 86, headSHA))
+	gone, err := cistore.GetReviewAttempt(h.DB, "acme/api", 86, headSHA)
 	require.NoError(t, err)
 	require.Nil(t, gone, "attempt row deleted to force the missing-row invariant")
 
@@ -1236,7 +1237,7 @@ func TestFinalizePanelRunBackfillsMissingAttemptRow(t *testing.T) {
 	assert.True(h.panelPostedAt(t, panel.ID), "panel finalized after backfill")
 	assert.False(h.panelRetiredAt(t, panel.ID), "posted panel is not retired")
 
-	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 86, headSHA)
+	attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 86, headSHA)
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	assert.Equal("done", attempt.State, "backfilled attempt is marked done")
@@ -1284,7 +1285,7 @@ func TestPanelCommentUnreadSplit(t *testing.T) {
 			suffix := reviewplan.MemberInstructionSuffix(job)
 			require.NotEmpty(t, suffix)
 			prompts := []string{tc.prompt + suffix, parts[1] + suffix}
-			split, parts, err := storage.SplitPanelMemberJob(t.Context(), h.DB, job, jobtest.TestWorkerID, prompts, tooLarge)
+			split, parts, err := cistore.SplitPanelMemberJob(t.Context(), h.DB, job, jobtest.TestWorkerID, prompts, tooLarge)
 			require.NoError(t, err)
 			require.True(t, split)
 			for i, part := range parts {

@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemon/reviewplan"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -96,7 +96,7 @@ func TestCIPollerProjectPanelOverrides(t *testing.T) {
 					Number: 1, HeadRefOid: head, BaseRefName: "main",
 				}, cfg)
 				require.NoError(t, err)
-				panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 1, head)
+				panel, err := cistore.GetCIPanelByPRSHA(db, "acme/api", 1, head)
 				require.NoError(t, err)
 				require.NotNil(t, panel)
 				members, err := db.GetPanelMembers(panel.PanelRunUUID)

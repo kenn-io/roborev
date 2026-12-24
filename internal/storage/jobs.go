@@ -136,7 +136,7 @@ type EnqueueOpts struct {
 // execer is satisfied by *DB (it embeds *sql.DB), *sql.Conn, and *sql.Tx.
 // It lets the single INSERT path run on either the pooled DB or a dedicated
 // transaction connection.
-type execer interface {
+type Execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
@@ -281,7 +281,7 @@ func JobTypeForEnqueue(opts EnqueueOpts) string {
 // InsertJobTx inserts one review_jobs row via exec and returns the built
 // ReviewJob. The caller supplies uid/machineID/now so a multi-row panel
 // transaction shares one timestamp/machine id and assigns one uuid per row.
-func (db *DB) InsertJobTx(ctx context.Context, exec execer, opts EnqueueOpts, uid, machineID uuid.UUID, now time.Time) (*ReviewJob, error) {
+func (db *DB) InsertJobTx(ctx context.Context, exec Execer, opts EnqueueOpts, uid, machineID uuid.UUID, now time.Time) (*ReviewJob, error) {
 	reasoning := opts.Reasoning
 	if reasoning == "" {
 		reasoning = "thorough"
@@ -569,7 +569,7 @@ func (db *DB) enqueuePanelRun(
 		}
 	}
 
-	memberJobs, synthJob, err := db.enqueuePanelRunTx(ctx, conn, members, synthesis, machineID, now)
+	memberJobs, synthJob, err := db.EnqueuePanelRunTx(ctx, conn, members, synthesis, machineID, now)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -598,16 +598,16 @@ func (db *DB) enqueuePanelRun(
 		return nil, nil, false, err
 	}
 	committed = true
-	if err := db.attachPanelExperimentAssignments(memberJobs, synthJob); err != nil {
+	if err := db.AttachPanelExperimentAssignments(memberJobs, synthJob); err != nil {
 		return nil, nil, false, err
 	}
 	return memberJobs, synthJob, false, nil
 }
 
-// enqueuePanelRunTx inserts members then synthesis via exec (caller owns the
+// EnqueuePanelRunTx inserts members then synthesis via exec (caller owns the
 // transaction). Returns on the first insert error so the caller can roll back.
 // Each row gets a fresh uuid while sharing one machineID/now.
-func (db *DB) enqueuePanelRunTx(ctx context.Context, exec execer, members []EnqueueOpts, synthesis EnqueueOpts, machineID uuid.UUID, now time.Time) ([]*ReviewJob, *ReviewJob, error) {
+func (db *DB) EnqueuePanelRunTx(ctx context.Context, exec Execer, members []EnqueueOpts, synthesis EnqueueOpts, machineID uuid.UUID, now time.Time) ([]*ReviewJob, *ReviewJob, error) {
 	memberJobs := make([]*ReviewJob, 0, len(members))
 	for _, m := range members {
 		// m is a loop copy; enforcing the role here does not mutate the
@@ -924,7 +924,7 @@ func (db *DB) MarkJobAgentInvoked(jobID int64, workerID, cmdLine string) error {
 }
 
 func insertJobSessionHistory(
-	ctx context.Context, exec execer, jobID int64,
+	ctx context.Context, exec Execer, jobID int64,
 ) error {
 	_, err := exec.ExecContext(ctx, `
 		INSERT OR IGNORE INTO review_job_session_history
@@ -1686,7 +1686,7 @@ func (db *DB) SkipJob(ctx context.Context, jobID int64, workerID, reason string)
 		UPDATE review_jobs
 		SET status = 'skipped', skip_reason = ?, finished_at = ?, updated_at = ?
 		WHERE id = ? AND status = 'running' AND worker_id = ?
-	`, sanitizeSkipReason(reason), PreciseTimestampAt(finished), finished.Format(time.RFC3339), jobID, workerID)
+	`, SanitizeSkipReason(reason), PreciseTimestampAt(finished), finished.Format(time.RFC3339), jobID, workerID)
 	if err != nil {
 		return false, err
 	}
@@ -2080,7 +2080,7 @@ func lookupPanelRerunBySource(
 }
 
 func recordRerunRequest(
-	ctx context.Context, exec execer, requestID uuid.UUID, sourceJobID, resultJobID int64, panelRunUUID *uuid.UUID,
+	ctx context.Context, exec Execer, requestID uuid.UUID, sourceJobID, resultJobID int64, panelRunUUID *uuid.UUID,
 ) error {
 	_, err := exec.ExecContext(ctx, `
 		INSERT INTO rerun_requests (request_id, source_job_id, result_job_id, panel_run_uuid)
@@ -2769,10 +2769,10 @@ const AutoDesignAgentSentinel = "auto-design"
 // messages built from raw stderr / model output.
 const skipReasonMaxLen = 200
 
-// sanitizeSkipReason strips control characters (folding newlines/tabs
+// SanitizeSkipReason strips control characters (folding newlines/tabs
 // to spaces) and caps length. Applied at every storage entry point
 // that writes to skip_reason so the column is always safe to render.
-func sanitizeSkipReason(s string) string {
+func SanitizeSkipReason(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
@@ -2838,7 +2838,7 @@ func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
 		SELECT ?, ?, ?, ?, ?, 'skipped', 'design', ?, 'review', 'auto_design',
 		        ?, ?, ?, ?, ?, ? WHERE `+autoDesignSlotAvailable+`
 	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
-		AutoDesignAgentSentinel, sanitizeSkipReason(p.SkipReason),
+		AutoDesignAgentSentinel, SanitizeSkipReason(p.SkipReason),
 		uuid.New(), machineID, now, now, now, NullString(p.WorktreePath), p.RepoID, "design", nullableCommitID(p.CommitID), p.RepoID, "design", p.GitRef)
 	if err != nil {
 		return fmt.Errorf("insert skipped design row: %w", err)
@@ -2967,7 +2967,7 @@ func (db *DB) MarkClassifyAsSkippedDesign(classifyJobID int64, workerID, reason,
 		  AND source = 'auto_design'
 		  AND status = 'running'
 		  AND worker_id = ?
-	`, sanitizeSkipReason(reason), NullString(errorDetail), PreciseTimestampAt(finished), now, classifyJobID, workerID)
+	`, SanitizeSkipReason(reason), NullString(errorDetail), PreciseTimestampAt(finished), now, classifyJobID, workerID)
 	if err != nil {
 		return err
 	}
@@ -3164,10 +3164,10 @@ func (db *DB) GetSynthesisJob(panelRunUUID uuid.UUID) (*ReviewJob, error) {
 // synthesis row and non-voting members are excluded, so synthesis, the PR
 // comment, and the commit status never see a non-voting review.
 func (db *DB) GetPanelMemberReviews(panelRunUUID uuid.UUID) ([]BatchReviewResult, error) {
-	return getPanelMemberReviews(db, panelRunUUID)
+	return GetPanelMemberReviews(db, panelRunUUID)
 }
 
-func getPanelMemberReviews(q Querier, panelRunUUID uuid.UUID) ([]BatchReviewResult, error) {
+func GetPanelMemberReviews(q Querier, panelRunUUID uuid.UUID) ([]BatchReviewResult, error) {
 	if panelRunUUID == uuid.Nil() {
 		return nil, nil
 	}

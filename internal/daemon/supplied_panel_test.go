@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
@@ -561,7 +562,7 @@ func TestSuppliedPanelRecordsStrictClaudeSynthesisUsage(t *testing.T) {
 			assert.Zero(t, sessionLookups, "restricted Claude must not need a saved session for usage")
 			assert.Empty(t, stored.SessionID)
 			assert.Empty(t, tokens.ParseJSON(stored.TokenUsage).ThreadID)
-			spend, err := storage.GetBudgetSpend(db, time.Now())
+			spend, err := jobcost.GetBudgetSpend(db, time.Now())
 			require.NoError(t, err)
 			assert.InDelta(t, 0.25, spend.TotalUSD, 1e-9)
 		})

@@ -11,10 +11,10 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/goalreview"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 )
 
-type budgetSpendSource func(day time.Time) (storage.CostAggregate, error)
+type budgetSpendSource func(day time.Time) (jobcost.CostAggregate, error)
 
 // BudgetRouter selects exact available agents using a global soft daily cap.
 // Config is supplied per decision so policy reloads never wait for cache expiry.
@@ -23,7 +23,7 @@ type BudgetRouter struct {
 	coolingDown func(string) bool
 	Now         func() time.Time
 	mu          sync.Mutex
-	spend       storage.CostAggregate
+	spend       jobcost.CostAggregate
 	day         time.Time
 	expires     time.Time
 }
@@ -39,7 +39,7 @@ func (r *BudgetRouter) Invalidate() {
 	r.expires = time.Time{}
 }
 
-func (r *BudgetRouter) dailySpend() (storage.CostAggregate, error) {
+func (r *BudgetRouter) dailySpend() (jobcost.CostAggregate, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.Now().UTC()
@@ -49,7 +49,7 @@ func (r *BudgetRouter) dailySpend() (storage.CostAggregate, error) {
 	}
 	spend, err := r.source(day)
 	if err != nil {
-		return storage.CostAggregate{}, err
+		return jobcost.CostAggregate{}, err
 	}
 	r.spend = spend
 	r.day = day

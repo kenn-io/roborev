@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 )
 
 // CISummary describes panels created in the selected summary window.
@@ -33,8 +35,8 @@ type CISummary struct {
 	TurnaroundSamples   int                   `json:"turnaround_samples"`
 	TurnaroundP50Secs   float64               `json:"turnaround_p50_secs"`
 	TurnaroundP90Secs   float64               `json:"turnaround_p90_secs"`
-	Cost                storage.CostAggregate `json:"cost"`
-	RetiredUnpostedCost storage.CostAggregate `json:"retired_unposted_cost"`
+	Cost                jobcost.CostAggregate `json:"cost"`
+	RetiredUnpostedCost jobcost.CostAggregate `json:"retired_unposted_cost"`
 }
 
 // CIPRSummary counts runs and recorded cost for one repository-scoped PR.
@@ -46,7 +48,7 @@ type CIPRSummary struct {
 	PRNumber     int                   `json:"pr_number"`
 	Runs         int                   `json:"runs"`
 	PeakHourRuns int                   `json:"peak_hour_runs"`
-	Cost         storage.CostAggregate `json:"cost"`
+	Cost         jobcost.CostAggregate `json:"cost"`
 }
 
 // ciPeakWindowSecs is the span PeakHourRuns counts runs within.
@@ -59,7 +61,7 @@ type ciSummaryPanel struct {
 	outcome, retireReason string
 	createdAt             sql.NullInt64 // Unix seconds
 	turnaround            sql.NullFloat64
-	cost                  storage.CostAggregate
+	cost                  jobcost.CostAggregate
 }
 
 // summaryCI aggregates jobs per panel before joining them to the panel cohort.
@@ -83,8 +85,8 @@ func summaryCI(q storage.Querier, opts SummaryOptions) (*CISummary, error) {
   WHERE `+strings.Join(conditions, " AND ")+`
  ), costs AS (
   SELECT j.panel_run_uuid,
-   SUM(CASE WHEN `+storage.AggregateEligible+` THEN 1 ELSE 0 END) AS eligible,
-   SUM(CASE WHEN `+storage.CostEligible+` AND j.attempt_dropped = 0 AND `+storage.CostComplete+` THEN 1 ELSE 0 END) AS priced,
+   SUM(CASE WHEN `+jobcost.AggregateEligible+` THEN 1 ELSE 0 END) AS eligible,
+   SUM(CASE WHEN `+storage.CostEligible+` AND j.attempt_dropped = 0 AND `+jobcost.CostComplete+` THEN 1 ELSE 0 END) AS priced,
    SUM(CASE WHEN `+storage.CostEligible+` AND `+storage.HasCost+` THEN json_extract(j.token_usage, '$.cost_usd') ELSE 0 END) AS usd
   FROM review_jobs j
   WHERE j.panel_run_uuid IN (SELECT panel_run_uuid FROM selected)
@@ -159,7 +161,7 @@ func aggregateCIPanels(panels []ciSummaryPanel) *CISummary {
 			s.RetiredByReason[reason]++
 			if !p.posted {
 				addCICost(&s.RetiredUnpostedCost, p.cost)
-				if reason == storage.PanelRetireReasonClosedPR {
+				if reason == cistore.PanelRetireReasonClosedPR {
 					s.ClosedBeforePost++
 				}
 			}
@@ -217,7 +219,7 @@ func peakRunsWithin(times []int64, window int64) int {
 	return peak
 }
 
-func addCICost(total *storage.CostAggregate, cost storage.CostAggregate) {
+func addCICost(total *jobcost.CostAggregate, cost jobcost.CostAggregate) {
 	total.TotalUSD += cost.TotalUSD
 	total.JobsTotal += cost.JobsTotal
 	total.JobsWithCost += cost.JobsWithCost

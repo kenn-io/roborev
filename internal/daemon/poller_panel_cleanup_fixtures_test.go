@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 // seedBlockedPanelRun creates a CI panel run whose synthesis is claim-blocked
@@ -17,7 +18,7 @@ import (
 // panel row, the synthesis job, and the member jobs.
 func (h *ciPollerHarness) seedBlockedPanelRun(
 	t *testing.T, ghRepo string, pr int, headSHA, gitRef string, specs []jobtest.JobSpec,
-) (*storage.CIPanel, *storage.ReviewJob, []*storage.ReviewJob) {
+) (*cistore.CIPanel, *storage.ReviewJob, []*storage.ReviewJob) {
 	t.Helper()
 	members := make([]storage.EnqueueOpts, 0, len(specs))
 	for i, s := range specs {
@@ -31,7 +32,7 @@ func (h *ciPollerHarness) seedBlockedPanelRun(
 		RepoID: h.Repo.ID, GitRef: gitRef, Agent: "test", PanelName: "ci",
 		JobType: storage.JobTypeSynthesis, ClaimBlocked: true,
 	}
-	created, memberJobs, synthJob, err := storage.CreateCIPanelRun(h.DB, ghRepo, pr, headSHA, members, synthesis)
+	created, memberJobs, synthJob, err := cistore.CreateCIPanelRun(h.DB, ghRepo, pr, headSHA, members, synthesis)
 	require.NoError(t, err)
 	require.True(t, created, "panel run should be created")
 
@@ -48,7 +49,7 @@ func (h *ciPollerHarness) seedBlockedPanelRun(
 		}
 	}
 
-	panel, err := storage.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
+	panel, err := cistore.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
 	require.NoError(t, err)
 	return panel, synthJob, memberJobs
 }

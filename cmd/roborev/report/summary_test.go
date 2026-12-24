@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemonapi"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/reports"
 )
 
@@ -189,11 +189,11 @@ func TestPrintFindingSummary(t *testing.T) {
 		EligibleFindings:  3,
 		Rebuttals:         reports.RebuttalCoverage{Valid: 2, Invalid: 1},
 		Total:             reports.FindingOutcomeCounts{Findings: 4, Labeled: 2, Confirmed: 1, Refuted: 1, Unlabeled: 2, FailingReviews: 1, ClosedReviews: 1},
-		Cost:              storage.CostAggregate{TotalUSD: 3, JobsTotal: 2, JobsWithCost: 1},
+		Cost:              jobcost.CostAggregate{TotalUSD: 3, JobsTotal: 2, JobsWithCost: 1},
 		Rows: []reports.FindingStatsRow{{
 			Key: "high", Reviews: 2, StructuredReviews: 2, Findings: 4, Labeled: 2, Confirmed: 1, Refuted: 1, Unlabeled: 2,
 			RateState: "below_minimum", FailingReviews: 1, ClosedReviews: 1,
-			Cost:             storage.CostAggregate{TotalUSD: 3, JobsTotal: 2, JobsWithCost: 1},
+			Cost:             jobcost.CostAggregate{TotalUSD: 3, JobsTotal: 2, JobsWithCost: 1},
 			CostPerConfirmed: new(3.0),
 		}},
 	}
@@ -240,17 +240,17 @@ func TestPrintFindingSummaryCleanReviewSpend(t *testing.T) {
 		MinSamples:        5,
 		LogicalReviews:    1,
 		StructuredReviews: 1,
-		Cost:              storage.CostAggregate{TotalUSD: 2, JobsTotal: 1},
+		Cost:              jobcost.CostAggregate{TotalUSD: 2, JobsTotal: 1},
 	}
 	printFindingSummary(cmd, &f)
 	assert.Contains(out.String(), "Total retained spend: ≥$2.00 (0/1 priced) (completed reviews only)")
 	assert.NotContains(out.String(), "Group")
 	out.Reset()
-	f.Cost = storage.CostAggregate{TotalUSD: 2, JobsTotal: 1, JobsWithCost: 1, Complete: true}
+	f.Cost = jobcost.CostAggregate{TotalUSD: 2, JobsTotal: 1, JobsWithCost: 1, Complete: true}
 	printFindingSummary(cmd, &f)
 	assert.Contains(out.String(), "Total retained spend: ~$2.00 (1/1 priced) (completed reviews only)")
 	out.Reset()
-	f.Cost = storage.CostAggregate{JobsTotal: 1}
+	f.Cost = jobcost.CostAggregate{JobsTotal: 1}
 	printFindingSummary(cmd, &f)
 	assert.Contains(out.String(), "Total retained spend: unavailable (0/1 priced) (completed reviews only)")
 }
@@ -323,7 +323,7 @@ func TestPrintMemberFindingSummary(t *testing.T) {
 				RepoPath: "/synthetic/alpha", PanelName: "careful", MemberName: "correctness",
 				Runs: 2, AttributedRuns: 1, SkippedRuns: 1, StructuredRuns: 1, FindingsRaised: 3,
 				Cited: 2, Agreed: 1, Solo: 1,
-				Cost:         storage.CostAggregate{TotalUSD: 1.50, JobsTotal: 2, JobsWithCost: 1},
+				Cost:         jobcost.CostAggregate{TotalUSD: 1.50, JobsTotal: 2, JobsWithCost: 1},
 				CostPerCited: new(0.75),
 			}},
 		},
@@ -430,7 +430,7 @@ func TestPrintSummaryOverview(t *testing.T) {
 		Overview: reports.OverviewStats{
 			Total: 21, Done: 1, Failed: 2, Canceled: 3, Skipped: 4, Queued: 5, Running: 6,
 		},
-		Cost: storage.CostAggregate{JobsTotal: 1, TotalUSD: 0.25},
+		Cost: jobcost.CostAggregate{JobsTotal: 1, TotalUSD: 0.25},
 	})
 	assert.Contains(t, out.String(),
 		"Total: 21 | Done: 1 | Failed: 2 | Canceled: 3 | Skipped: 4 | Queued: 5 | Running: 6\n")

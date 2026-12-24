@@ -40,6 +40,8 @@ import (
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -206,7 +208,7 @@ func NewWorkerPool(db *storage.DB, cfgGetter events.ConfigGetter, numWorkers int
 			broadcaster.Broadcast(event)
 		})
 	}
-	spend := func(day time.Time) (storage.CostAggregate, error) { return storage.GetBudgetSpend(db, day) }
+	spend := func(day time.Time) (jobcost.CostAggregate, error) { return jobcost.GetBudgetSpend(db, day) }
 	pool.BudgetRouter = NewBudgetRouter(spend, pool.isAgentCoolingDown)
 	return pool
 }
@@ -1011,7 +1013,7 @@ func (wp *WorkerPool) JobRequiresCIExactCheckout(job *storage.ReviewJob) (bool, 
 	if wp.db == nil {
 		return false, nil
 	}
-	if _, err := storage.GetCIPanelByRunUUID(wp.db, *job.PanelRunUUID); err != nil {
+	if _, err := cistore.GetCIPanelByRunUUID(wp.db, *job.PanelRunUUID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}

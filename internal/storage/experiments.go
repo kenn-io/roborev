@@ -58,7 +58,7 @@ type SyncableExperimentAssignment struct {
 }
 
 type experimentStore interface {
-	execer
+	Execer
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
@@ -311,7 +311,7 @@ func (db *DB) attachExperimentAssignmentsContext(ctx context.Context, job *Revie
 	return nil
 }
 
-func (db *DB) attachPanelExperimentAssignments(members []*ReviewJob, synthesis *ReviewJob) error {
+func (db *DB) AttachPanelExperimentAssignments(members []*ReviewJob, synthesis *ReviewJob) error {
 	if synthesis == nil || synthesis.PanelRunUUID == nil {
 		return nil
 	}

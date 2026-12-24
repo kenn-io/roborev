@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -144,7 +145,7 @@ func TestHealthCIPollerReviewRecovery(t *testing.T) {
 		h.Poller.Poll(t.Context())
 		assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 
-		_, err := storage.MakeTransientReviewAttemptsDue(h.DB, time.Now())
+		_, err := cistore.MakeTransientReviewAttemptsDue(h.DB, time.Now())
 		require.NoError(t, err)
 		// Observe health inside enqueue, before end-of-poll reconciliation can
 		// hide a premature recovery from a concurrent health request.
@@ -188,7 +189,7 @@ func TestHealthCIPollerFirstAttemptWithoutOutput(t *testing.T) {
 	h.Poller.Poll(t.Context())
 	assert.True(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 
-	panel, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+	panel, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
 	for _, member := range h.panelMembers(t, "acme/api", pr.Number, pr.HeadRefOid) {
 		h.markJobCanceled(t, member.ID, review.TimeoutErrorPrefix+"review deadline reached")
@@ -198,7 +199,7 @@ func TestHealthCIPollerFirstAttemptWithoutOutput(t *testing.T) {
 	h.Poller.HandleReviewFailed(jobtest.CiEvent(*panel.SynthesisJobID, "review.failed"))
 	h.Poller.Poll(t.Context())
 
-	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+	attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	assert.Equal(1, attempt.Attempt)
@@ -320,7 +321,7 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 			synthID := h.drivePanelOutcome(t, "acme/api", pr.Number, pr.HeadRefOid, "transient")
 			h.Poller.HandleReviewFailed(jobtest.CiEvent(synthID, "review.failed"))
 			h.Poller.Poll(t.Context())
-			failedPanel, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+			failedPanel, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 			require.NoError(t, err)
 			assert.Empty(*comments)
 			assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
@@ -335,7 +336,7 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 				require.NoError(t, err)
 				h.Poller.Poll(t.Context())
 				assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
-				panel, err := storage.GetCIPanelByRunUUID(h.DB, failedPanel.PanelRunUUID)
+				panel, err := cistore.GetCIPanelByRunUUID(h.DB, failedPanel.PanelRunUUID)
 				require.NoError(t, err)
 				assert.Nil(panel.RetiredAt, "failed cleanup must roll back panel retirement")
 				_, err = h.DB.ExecContext(t.Context(), `DROP TRIGGER fail_cleanup`)
@@ -351,7 +352,7 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 				}
 				require.NoError(t, h.Poller.ReconcileRetryHealth(t.Context(), "acme/api", []cipoll.GhPR{pr}, h.Cfg, nil),
 					"retiring an exhausted failure at an old head needs no ownership lookup")
-				attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, "head-a")
+				attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, "head-a")
 				require.NoError(t, err)
 				require.Nil(t, attempt)
 				return
@@ -369,7 +370,7 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 				h.Poller.Poll(t.Context())
 				assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
 					"failed check publishing must retain the failure for the next poll")
-				attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+				attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				require.NotNil(t, attempt, "publication failure retains retry state")
 				assert.Equal("done", attempt.State)
@@ -380,7 +381,7 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 				h.Poller.Poll(t.Context())
 				assert.False(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
 					"failed status publishing must retain the failure for the next poll")
-				attempt, err = storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+				attempt, err = cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				require.NotNil(t, attempt, "publication failure retains retry state")
 				assert.Equal("done", attempt.State)
@@ -390,7 +391,7 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 			assert.True(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy,
 				"a failed review no longer needed by the PR must not hold health unhealthy")
 			if recovery == "skipped" {
-				attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+				attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				assert.Nil(attempt, "successful publication removes the failed attempt")
 				var finalStatus string
@@ -412,7 +413,7 @@ func testHealthCIPollerExhaustedRetry(t *testing.T, draft bool) {
 			h.Poller.IsPROpenFn = func(string, int) bool { return true }
 			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
 			h.Poller.Poll(t.Context())
-			panel, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+			panel, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 			require.NoError(t, err)
 			require.NotEqual(t, failedPanel.PanelRunUUID, panel.PanelRunUUID)
 			synthID = h.drivePanelOutcome(t, "acme/api", pr.Number, pr.HeadRefOid, "done")
@@ -442,11 +443,11 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 			h.Cfg.CI.ReviewTypes = []string{"security"}
 			pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
 			now := time.Now()
-			created, err := storage.ReserveReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid, now.Add(-time.Hour))
+			created, err := cistore.ReserveReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid, now.Add(-time.Hour))
 			require.NoError(t, err)
 			require.True(t, created)
 			// A stranded enqueue has no provider failure to recover from.
-			_, err = storage.RearmStuckReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid, now.Add(-time.Minute))
+			_, err = cistore.RearmStuckReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid, now.Add(-time.Minute))
 			require.NoError(t, err)
 			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) {
 				return []cipoll.GhPR{pr}, nil
@@ -478,20 +479,20 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 			skipped := h.CaptureSkippedChecks()
 			comments := h.CaptureComments()
 			statuses := h.CaptureCommitStatuses()
-			var completedPanel *storage.CIPanel
+			var completedPanel *cistore.CIPanel
 			var completedReview *storage.Review
 			switch recovery {
 			case "new head":
 				pr.HeadRefOid = "head-b"
 			case "reviewed head":
 				pr.HeadRefOid = "head-b"
-				_, err := storage.ReserveReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid, now)
+				_, err := cistore.ReserveReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid, now)
 				require.NoError(t, err)
-				require.NoError(t, storage.MarkReviewAttemptDone(h.DB, "acme/api", pr.Number, pr.HeadRefOid))
+				require.NoError(t, cistore.MarkReviewAttemptDone(h.DB, "acme/api", pr.Number, pr.HeadRefOid))
 			case "active", "done":
 				// The retry was committed, but its caller did not observe success.
 				opts := storage.EnqueueOpts{RepoID: h.Repo.ID, GitRef: "base..head-a", Agent: "test"}
-				created, members, synth, err := storage.CreateCIPanelRun(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
+				created, members, synth, err := cistore.CreateCIPanelRun(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
 					[]storage.EnqueueOpts{opts}, opts)
 				require.NoError(t, err)
 				require.True(t, created)
@@ -505,7 +506,7 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 					h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
 					h.Poller.HandleReviewCompleted(jobtest.CiEvent(synth.ID, "review.completed"))
 					require.Equal(t, storage.JobStatusDone, h.jobStatus(t, synth.ID), "completed fixture must finish synthesis")
-					completedPanel, err = storage.GetCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+					completedPanel, err = cistore.GetCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 					require.NoError(t, err)
 					require.NotNil(t, completedPanel.PostedAt, "review is delivered before applying the skip input")
 					completedReview, err = h.DB.GetReviewByJobID(synth.ID)
@@ -538,9 +539,9 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 				// A worker can finish or remove the failed attempt before the next
 				// poll, after which the PR may already point at a newer commit.
 				if recovery == "older done" {
-					require.NoError(t, storage.MarkReviewAttemptDone(h.DB, "acme/api", pr.Number, pr.HeadRefOid))
+					require.NoError(t, cistore.MarkReviewAttemptDone(h.DB, "acme/api", pr.Number, pr.HeadRefOid))
 				} else {
-					require.NoError(t, storage.DeleteReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid))
+					require.NoError(t, cistore.DeleteReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid))
 				}
 				pr.HeadRefOid = "head-b"
 			}
@@ -558,7 +559,7 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 			assert.True(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 			if recovery == "skipped" || recovery == "disabled" {
 				h.Poller.Poll(t.Context())
-				attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+				attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				assert.Nil(t, attempt, "canceled attempts must not be re-armed")
 			}
@@ -566,7 +567,7 @@ func testHealthCIPollerEnqueueFailure(t *testing.T, draft bool) {
 				assert.True(t, h.hasPanel(t, "acme/api", pr.Number, pr.HeadRefOid))
 				assert.Empty(t, *skipped, "skip inputs leave active and completed reviews unchanged")
 				if recovery == "done" {
-					panel, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+					panel, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 					require.NoError(t, err)
 					assert.Equal(t, completedPanel.ID, panel.ID)
 					review, err := h.DB.GetReviewByJobID(completedReview.JobID)
@@ -593,9 +594,9 @@ func TestHealthCIPollerStartRestoresRetryHealth(t *testing.T) {
 		pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
 		nextAt := time.Now().Add(time.Hour).Truncate(time.Second)
 		for _, repo := range []string{"acme/api", "acme/unconfigured"} {
-			_, err := storage.ReserveReviewAttempt(h.DB, repo, pr.Number, pr.HeadRefOid, time.Now())
+			_, err := cistore.ReserveReviewAttempt(h.DB, repo, pr.Number, pr.HeadRefOid, time.Now())
 			require.NoError(t, err)
-			require.NoError(t, storage.DeferReviewAttempt(h.DB, repo, pr.Number, pr.HeadRefOid,
+			require.NoError(t, cistore.DeferReviewAttempt(h.DB, repo, pr.Number, pr.HeadRefOid,
 				"genuine", "review failed", nil, nextAt, true))
 		}
 		h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
@@ -612,7 +613,7 @@ func TestHealthCIPollerStartRestoresRetryHealth(t *testing.T) {
 			Name: "ci", Healthy: false, Message: "review failed for acme/api#1",
 		})
 		require.Len(t, health.RecentErrors, 1, "only configured repositories contribute retry health")
-		attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+		attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 		require.NoError(t, err)
 		require.NotNil(t, attempt)
 		assert.Equal("deferred", attempt.State)
@@ -625,7 +626,7 @@ func TestHealthCIPollerStartRestoresRetryHealth(t *testing.T) {
 		assert.False(health.Healthy)
 		assert.Len(health.RecentErrors, 1, "restoring the same failure must not duplicate error history")
 
-		require.NoError(t, storage.MarkReviewAttemptDone(h.DB, "acme/api", pr.Number, pr.HeadRefOid))
+		require.NoError(t, cistore.MarkReviewAttemptDone(h.DB, "acme/api", pr.Number, pr.HeadRefOid))
 		time.Sleep(30 * time.Second)
 		synctest.Wait()
 		health = decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
@@ -640,34 +641,34 @@ func TestHealthCIPollerRestartRecognizesRetryOutcome(t *testing.T) {
 			h, server := newCIHealthHarness(t)
 			h.Cfg.CI.Repos = []string{"acme/api"}
 			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
-			_, err := storage.ReserveReviewAttempt(h.DB, "acme/api", 1, "head-a", time.Now())
+			_, err := cistore.ReserveReviewAttempt(h.DB, "acme/api", 1, "head-a", time.Now())
 			require.NoError(t, err)
-			require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", 1, "head-a",
+			require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/api", 1, "head-a",
 				"genuine", "review failed", nil, time.Now().Add(-time.Minute), true))
 			switch recovery {
 			case "active", "posted", "exhausted", "abandoned":
-				claimed, _, _, err := storage.ClaimDueReviewAttempt(h.DB, "acme/api", 1, "head-a", time.Now())
+				claimed, _, _, err := cistore.ClaimDueReviewAttempt(h.DB, "acme/api", 1, "head-a", time.Now())
 				require.NoError(t, err)
 				require.True(t, claimed)
 				// Successful re-enqueue retains the previous attempt's error fields.
 				opts := storage.EnqueueOpts{RepoID: h.Repo.ID, GitRef: "base..head-a", Agent: "test"}
-				created, _, _, err := storage.CreateCIPanelRun(h.DB, "acme/api", 1, "head-a", []storage.EnqueueOpts{opts}, opts)
+				created, _, _, err := cistore.CreateCIPanelRun(h.DB, "acme/api", 1, "head-a", []storage.EnqueueOpts{opts}, opts)
 				require.NoError(t, err)
 				require.True(t, created)
 				if recovery != "active" {
-					panel, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 1, "head-a")
+					panel, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 1, "head-a")
 					require.NoError(t, err)
-					outcome := storage.PanelOutcomeReviewPosted
+					outcome := cistore.PanelOutcomeReviewPosted
 					switch recovery {
 					case "exhausted":
-						outcome = storage.PanelOutcomeNoReviewPosted
+						outcome = cistore.PanelOutcomeNoReviewPosted
 					case "abandoned":
-						outcome = storage.PanelOutcomeAbandoned
+						outcome = cistore.PanelOutcomeAbandoned
 					}
-					require.NoError(t, storage.MarkPanelPosted(h.DB, panel.ID, outcome, "", ""))
+					require.NoError(t, cistore.MarkPanelPosted(h.DB, panel.ID, outcome, "", ""))
 				}
 			case "removed":
-				require.NoError(t, storage.DeleteReviewAttempt(h.DB, "acme/api", 1, "head-a"))
+				require.NoError(t, cistore.DeleteReviewAttempt(h.DB, "acme/api", 1, "head-a"))
 			}
 			h.Poller.Poll(t.Context())
 			health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
@@ -689,19 +690,19 @@ func TestHealthCIPollerRetryErrorsBelongToHead(t *testing.T) {
 	pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-new", BaseRefName: "main"}
 	// The current retry fails before the sweep removes the older attempt.
 	for _, head := range []string{"head-new", "head-old"} {
-		_, err := storage.ReserveReviewAttempt(h.DB, "acme/api", pr.Number, head, time.Now())
+		_, err := cistore.ReserveReviewAttempt(h.DB, "acme/api", pr.Number, head, time.Now())
 		require.NoError(t, err)
-		require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", pr.Number, head,
+		require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/api", pr.Number, head,
 			"transient", "provider unavailable", nil, time.Now().Add(-time.Minute), false))
 	}
 	h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
 	h.Poller.GitFetchFn = func(context.Context, string, []string) error { return errors.New("fetch unavailable") }
 	h.Poller.Poll(t.Context())
 	assert.False(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
-	old, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, "head-old")
+	old, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, "head-old")
 	require.NoError(t, err)
 	assert.Nil(t, old)
-	current, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+	current, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
 	require.NotNil(t, current)
 	assert.Equal(t, "pending", current.State)
@@ -716,9 +717,9 @@ func TestHealthCIPollerRetrySweepFailures(t *testing.T) {
 			h.Cfg.CI.Agents = []string{"test"}
 			h.Cfg.CI.ReviewTypes = []string{"security"}
 			pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
-			_, err := storage.ReserveReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid, time.Now())
+			_, err := cistore.ReserveReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid, time.Now())
 			require.NoError(t, err)
-			require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
+			require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
 				"transient", "provider unavailable", nil, time.Now().Add(-time.Minute), false))
 			// The ordinary list can omit a PR; the retry sweep checks it directly.
 			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
@@ -805,8 +806,8 @@ func TestHealthCIPollerCleanupNonPullRequestTarget(t *testing.T) {
 				h.Cfg.CI.Repos = []string{"acme/api"}
 				panel, synth, members := h.seedBlockedPanelRun(t, "acme/api", 1, "head-a", "base..head-a",
 					[]jobtest.JobSpec{{Agent: "test", ReviewType: "review"}})
-				require.NoError(t, storage.MarkPanelRetired(h.DB, panel.ID, storage.PanelRetireReasonCanceled))
-				require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", 1, "head-a",
+				require.NoError(t, cistore.MarkPanelRetired(h.DB, panel.ID, cistore.PanelRetireReasonCanceled))
+				require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/api", 1, "head-a",
 					"genuine", "review failed", &panel.PanelRunUUID, time.Now().Add(time.Hour), true))
 				api := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(http.MethodGet, r.Method, "cleanup must not publish to an issue")
@@ -833,9 +834,9 @@ func TestHealthCIPollerCleanupNonPullRequestTarget(t *testing.T) {
 					h.Poller.Poll(t.Context())
 					assert.Equal(tc.wantCleanup, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 				}
-				attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 1, "head-a")
+				attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 1, "head-a")
 				require.NoError(t, err)
-				panel, panelErr := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 1, "head-a")
+				panel, panelErr := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 1, "head-a")
 				if tc.wantCleanup {
 					assert.Nil(attempt, "confirmed issue must no longer reserve a review attempt")
 					require.NoError(t, panelErr)
@@ -911,10 +912,10 @@ func TestHealthCIPollerClosedPRCleanupFailure(t *testing.T) {
 				assert.Equal(storage.JobStatusQueued, h.jobStatus(t, members[0].ID))
 			}
 			if failure == "member cancellation" {
-				attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 1, "head-a")
+				attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 1, "head-a")
 				require.NoError(t, err)
 				assert.Nil(attempt, "the cancellation event has removed the attempt")
-				panel, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 1, "head-a")
+				panel, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 1, "head-a")
 				require.NoError(t, err, "unfinished cleanup must retain its mapping")
 				assert.NotNil(panel.RetiredAt, "the canceled run must not post")
 			}
@@ -925,10 +926,10 @@ func TestHealthCIPollerClosedPRCleanupFailure(t *testing.T) {
 			assert.True(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 			assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, synth.ID))
 			assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, members[0].ID))
-			panel, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 1, "head-a")
+			panel, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 1, "head-a")
 			require.NoError(t, err)
 			assert.NotNil(panel.RetiredAt)
-			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 1, "head-a")
+			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 1, "head-a")
 			require.NoError(t, err)
 			assert.Nil(attempt)
 		})
@@ -992,10 +993,10 @@ func TestHealthCIPollerSupersededCleanupFailure(t *testing.T) {
 			assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, oldMembers[0].ID))
 			assert.Equal(storage.JobStatusQueued, h.jobStatus(t, newSynth.ID))
 			assert.Equal(storage.JobStatusQueued, h.jobStatus(t, newMembers[0].ID))
-			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 1, "head-old")
+			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 1, "head-old")
 			require.NoError(t, err)
 			assert.Nil(attempt)
-			panel, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", 1, "head-old")
+			panel, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 1, "head-old")
 			require.NoError(t, err)
 			assert.Equal(oldPanel.CreatedAt, panel.CreatedAt, "cleanup retains the throttle clock")
 		})
@@ -1009,14 +1010,14 @@ func TestHealthCIPollerRetiredCurrentRetryKeepsBackoff(t *testing.T) {
 	panel, synth, _ := h.seedBlockedPanelRun(t, "acme/api", pr.Number, pr.HeadRefOid, "base..head-a",
 		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "provider unavailable"}})
 	h.markJobFailed(t, synth.ID, "provider unavailable")
-	require.NoError(t, storage.MarkPanelRetired(h.DB, panel.ID, storage.PanelRetireReasonCanceled))
+	require.NoError(t, cistore.MarkPanelRetired(h.DB, panel.ID, cistore.PanelRetireReasonCanceled))
 	nextAt := time.Now().Add(time.Hour).Truncate(time.Second)
-	require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
+	require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
 		"transient", "provider unavailable", &panel.PanelRunUUID, nextAt, false))
 	h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return []cipoll.GhPR{pr}, nil }
 	h.Poller.Poll(t.Context())
 	assert.False(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
-	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+	attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
 	require.NotNil(t, attempt)
 	assert.Equal(t, "deferred", attempt.State)
@@ -1031,7 +1032,7 @@ func TestHealthCIPollerStuckAttemptFailure(t *testing.T) {
 			h, server := newCIHealthHarness(t)
 			h.Cfg.CI.Repos = []string{"acme/api"}
 			pr := cipoll.GhPR{Number: 1, HeadRefOid: "head-a", BaseRefName: "main"}
-			_, err := storage.ReserveReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid, time.Now())
+			_, err := cistore.ReserveReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid, time.Now())
 			require.NoError(t, err)
 			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
 			switch failure {
@@ -1055,7 +1056,7 @@ func TestHealthCIPollerStuckAttemptFailure(t *testing.T) {
 			require.NoError(t, err)
 			h.Poller.Poll(t.Context())
 			assert.True(decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
-			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 			require.NoError(t, err)
 			require.NotNil(t, attempt)
 			assert.Equal("deferred", attempt.State)
@@ -1196,7 +1197,7 @@ func TestHealthCIPollerForkHeadWithStalePullRef(t *testing.T) {
 
 			if tc.headPublished {
 				assert.True(health.Healthy)
-				panel, err := storage.GetCIPanelByPRSHA(h.DB, "acme/api", pr.Number, newHead)
+				panel, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", pr.Number, newHead)
 				require.NoError(t, err)
 				members, err := h.DB.GetPanelMembers(panel.PanelRunUUID)
 				require.NoError(t, err)

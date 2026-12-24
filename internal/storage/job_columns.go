@@ -228,7 +228,7 @@ const HasCost = "json_valid(j.token_usage) AND " +
 
 const (
 	AgentRan     = "j.agent_invoked = 1 OR (" + AgentRanByUsage + ")"
-	CostEligible = costTerminal + " AND (" + AgentRan + ")"
+	CostEligible = CostTerminal + " AND (" + AgentRan + ")"
 )
 
 // AgentRanByUsage is the fallback agent-ran signal: a token_usage blob that
@@ -256,12 +256,12 @@ const AgentRanByUsage = "json_valid(j.token_usage) AND (" +
 // gate) carry neither signal and stay out of the denominator, so coverage is not
 // dragged below 100% by rows that could never report cost. Invoked classifier
 // attempts remain eligible when their terminal review row is marked skipped.
-const costTerminal = "j.started_at IS NOT NULL AND j.finished_at IS NOT NULL " +
+const CostTerminal = "j.started_at IS NOT NULL AND j.finished_at IS NOT NULL " +
 	"AND j.status IN ('done','applied','rebased','failed','canceled','skipped')"
 
-// ciPanelColumns is the canonical SELECT column list for scanCIPanel. Kept in
+// CiPanelColumns is the canonical SELECT column list for scanCIPanel. Kept in
 // one place so every Get* query and the scanner stay in lockstep.
-const ciPanelColumns = `id, github_repo, pr_number, head_sha, panel_run_uuid,
+const CiPanelColumns = `id, github_repo, pr_number, head_sha, panel_run_uuid,
 	synthesis_job_id, created_at, posting_claimed_at, posted_at, retired_at,
 	outcome, first_attempt_at, attempt_count, synthesis_agent, synthesis_model,
 	allow_stale_post`

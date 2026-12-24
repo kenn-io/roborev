@@ -17,27 +17,28 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 func TestCIPanelRerunPublishesReview(t *testing.T) {
-	for _, outcome := range []string{storage.PanelOutcomeNoReviewPosted, storage.PanelOutcomeReviewPosted} {
+	for _, outcome := range []string{cistore.PanelOutcomeNoReviewPosted, cistore.PanelOutcomeReviewPosted} {
 		t.Run(outcome, func(t *testing.T) {
 			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 			comments := h.CaptureComments()
 			statuses := h.CaptureCommitStatuses()
 			spec := jobtest.JobSpec{Agent: "test", Status: "failed", Error: "model unavailable"}
-			if outcome == storage.PanelOutcomeReviewPosted {
+			if outcome == cistore.PanelOutcomeReviewPosted {
 				spec = jobtest.JobSpec{Agent: "test", Status: "done", Output: "No issues found."}
 			}
 			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 7, "reviewed-head", "base..reviewed-head",
 				[]jobtest.JobSpec{spec})
-			if outcome == storage.PanelOutcomeReviewPosted {
+			if outcome == cistore.PanelOutcomeReviewPosted {
 				h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
 			} else {
 				h.markJobFailed(t, synth.ID, "no member output")
 			}
-			require.NoError(t, storage.MarkPanelPosted(h.DB, panel.ID, outcome, "", ""))
+			require.NoError(t, cistore.MarkPanelPosted(h.DB, panel.ID, outcome, "", ""))
 			server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 			t.Cleanup(func() { require.NoError(t, server.Close()) })
 
@@ -46,7 +47,7 @@ func TestCIPanelRerunPublishesReview(t *testing.T) {
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			var rerun daemonapi.RerunJobOutput
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &rerun.Body))
-			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 7, "reviewed-head")
+			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 7, "reviewed-head")
 			require.NoError(t, err)
 			assert.Equal(t, "pending", attempt.State, "explicit rerun reopens the CI attempt")
 			members, err := h.DB.GetPanelMembers(*rerun.Body.RunUUID)
@@ -73,12 +74,12 @@ func TestCIPanelRerunPublishesReview(t *testing.T) {
 			require.Len(t, *statuses, 1)
 			assert.Equal(t, "reviewed-head", (*statuses)[0].SHA)
 			assert.Contains(t, (*comments)[0].Body, "No issues found.")
-			original, err := storage.GetCIPanelByRunUUID(h.DB, panel.PanelRunUUID)
+			original, err := cistore.GetCIPanelByRunUUID(h.DB, panel.PanelRunUUID)
 			require.NoError(t, err)
 			assert.Equal(t, outcome, *original.Outcome)
 			assert.NotNil(t, original.RetiredAt)
 			jobtest.AssertPanelRetireReason(t, h.DB, original.ID, "")
-			failures, err := storage.GetFailedReviewAttempts(h.DB, "acme/api")
+			failures, err := cistore.GetFailedReviewAttempts(h.DB, "acme/api")
 			require.NoError(t, err)
 			assert.Empty(t, failures, "historical failures must not obscure delivered recovery")
 		})
@@ -91,7 +92,7 @@ func TestCIPanelRerunDoesNotPostToAdvancedHead(t *testing.T) {
 	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 7, "old-head", "base..old-head",
 		[]jobtest.JobSpec{{Agent: "test", Status: "failed", Error: "model unavailable"}})
 	h.markJobFailed(t, synth.ID, "no member output")
-	require.NoError(t, storage.MarkPanelPosted(h.DB, panel.ID, storage.PanelOutcomeNoReviewPosted, "", ""))
+	require.NoError(t, cistore.MarkPanelPosted(h.DB, panel.ID, cistore.PanelOutcomeNoReviewPosted, "", ""))
 	server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
@@ -107,7 +108,7 @@ func TestCIPanelRerunDoesNotPostToAdvancedHead(t *testing.T) {
 	}
 	h.Poller.HandleReviewCompleted(jobtest.CiEvent(rerun.Body.JobID, "review.completed"))
 	assert.Empty(t, *comments)
-	rerunPanel, err := storage.GetCIPanelByRunUUID(h.DB, *rerun.Body.RunUUID)
+	rerunPanel, err := cistore.GetCIPanelByRunUUID(h.DB, *rerun.Body.RunUUID)
 	require.NoError(t, err)
 	assert.Equal(t, "old-head", rerunPanel.HeadSHA)
 	assert.NotNil(t, rerunPanel.RetiredAt)
@@ -125,20 +126,20 @@ func TestCIPanelRerunIgnoresCanceledPredecessor(t *testing.T) {
 			rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: synth.ID}})
 			require.NoError(t, err)
 			if successorState == "done" {
-				panel, err := storage.GetCIPanelByRunUUID(h.DB, *rerun.Body.RunUUID)
+				panel, err := cistore.GetCIPanelByRunUUID(h.DB, *rerun.Body.RunUUID)
 				require.NoError(t, err)
-				require.NoError(t, storage.MarkPanelPosted(h.DB, panel.ID, storage.PanelOutcomeNoReviewPosted, "", ""))
+				require.NoError(t, cistore.MarkPanelPosted(h.DB, panel.ID, cistore.PanelOutcomeNoReviewPosted, "", ""))
 			}
 			// API cancellation broadcasts asynchronously; its event can arrive
 			// after a rerun has taken ownership of the same PR HEAD.
 			h.Poller.HandleReviewCanceled(jobtest.CiEvent(synth.ID, "review.canceled"))
 			server.retireCIPanelForCanceledSynthesis(synth)
 			jobtest.AssertPanelRetireReason(t, h.DB, panel.ID, "superseded")
-			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 7, "head-a")
+			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 7, "head-a")
 			require.NoError(t, err)
 			require.NotNil(t, attempt, "old cancellation must not remove the successor's attempt")
 			assert.Equal(t, successorState, attempt.State)
-			active, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 7, "head-a")
+			active, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 7, "head-a")
 			require.NoError(t, err)
 			assert.Equal(t, *rerun.Body.RunUUID, active.PanelRunUUID)
 		})
@@ -178,7 +179,7 @@ func TestCIPanelCanceledRerunKeepsPostedReview(t *testing.T) {
 				_, err = h.DB.ExecContext(t.Context(), `UPDATE ci_pr_review_attempts SET next_attempt_at = datetime('now', '-1 hour')`)
 				require.NoError(t, err)
 				require.NoError(t, h.Poller.RetryDueReviewAttempts(t.Context(), "acme/api", []cipoll.GhPR{pr}, h.Cfg))
-				retry, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 7, "head-a")
+				retry, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 7, "head-a")
 				require.NoError(t, err)
 				require.NotEqual(t, *rerun.Body.RunUUID, retry.PanelRunUUID)
 				cancelID = *retry.SynthesisJobID
@@ -199,7 +200,7 @@ func TestCIPanelCanceledRerunKeepsPostedReview(t *testing.T) {
 }
 
 func TestCIPanelRerunRetainsFailureHealthUntilDelivery(t *testing.T) {
-	for _, outcome := range []string{storage.PanelOutcomeNoReviewPosted, storage.PanelOutcomeAbandoned} {
+	for _, outcome := range []string{cistore.PanelOutcomeNoReviewPosted, cistore.PanelOutcomeAbandoned} {
 		t.Run(outcome, func(t *testing.T) {
 			h, server := newCIHealthHarness(t)
 			h.stubProcessPRGit()
@@ -211,7 +212,7 @@ func TestCIPanelRerunRetainsFailureHealthUntilDelivery(t *testing.T) {
 			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 7, "head-a", "base..head-a",
 				[]jobtest.JobSpec{{Agent: "test", Status: "canceled", Error: reviewpkg.TimeoutErrorPrefix + "deadline"}})
 			h.markJobFailed(t, synth.ID, "no member output")
-			if outcome == storage.PanelOutcomeAbandoned {
+			if outcome == cistore.PanelOutcomeAbandoned {
 				h.Poller.AbandonPanelPost(panel, "Review failed to post", "inaccessible GitHub repo/PR")
 			} else {
 				h.Poller.HandleReviewFailed(jobtest.CiEvent(synth.ID, "review.failed"))
