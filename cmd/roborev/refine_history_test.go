@@ -123,6 +123,16 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 			}
 			ref := r.URL.Query().Get("git_ref")
 			status := r.URL.Query().Get("status")
+			if ref == "" && status == "done" {
+				var open []storage.ReviewJob
+				for _, job := range jobs {
+					if job.Status == storage.JobStatusDone && !d.reviews[job.ID].Closed {
+						open = append(open, job)
+					}
+				}
+				writeJobs(w, open)
+				return
+			}
 			if d.completePendingFixReviewOnLookup && d.pendingFixReviewMissed && d.pendingFixReviewJobID > 0 && ref == d.pendingFixReviewRef && status == "" {
 				job := jobs[d.pendingFixReviewJobID]
 				job.Status = storage.JobStatusDone
@@ -599,4 +609,29 @@ func TestIncompletePanelRefine(t *testing.T) {
 	assert.Equal(t, 1, d.enqueues)
 	assert.Empty(t, d.posted)
 	assert.False(t, d.reviews[7].Closed)
+}
+
+func TestRefineCommitFailsDuringPassingBranchReview(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	base := repo.HeadSHA()
+	head := repo.CommitFile("next.go", "package source\n", "Add next source")
+	d := newRefineHistoryDaemon(t, head)
+	d.reviews[7].Closed = true
+	d.allowBranchReview = true
+	d.onReview = func(r *storage.Review) {
+		if r.Job.GitRef == base+".."+head {
+			r.VerdictBool = new(1)
+			d.addReview(100, head, "High: late cancellation failure")
+		}
+	}
+	var prompt string
+	err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{
+		NameStr: "refine-late-failure",
+		ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
+			prompt = p
+			return "No changes", nil
+		},
+	})
+	require.ErrorContains(t, err, "max iterations")
+	assert.Contains(t, prompt, "late cancellation failure")
 }

@@ -165,6 +165,11 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	}
 	fail(fork.ID, head, "feature")
 	want := fail(other.ID, head, "feature")
+	security, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: other.ID, GitRef: head, Branch: "feature", JobType: storage.JobTypeReview, ReviewType: "security", Agent: "test"})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, security.ID, "worker", "", "No issues found."))
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
 	daemonFromHandler(t, server.Handler())

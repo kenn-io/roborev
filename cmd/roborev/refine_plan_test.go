@@ -391,13 +391,14 @@ func TestRefinePlanStopsAfterCallerChangesDuringPlanning(t *testing.T) {
 			base := repo.HeadSHA()
 			initial := repo.CommitFile("next.go", "package source\n", "Add next source")
 			repo.Run("branch", "other")
-			job := storage.ReviewJob{ID: 7, GitRef: initial, Status: storage.JobStatusDone}
+			job := storage.ReviewJob{ID: 7, GitRef: initial, JobType: storage.JobTypeReview, Status: storage.JobStatusDone}
 			review := &storage.Review{
 				ID: 7, JobID: 7, Job: &job,
 				VerdictBool: testutil.ReviewFixtureVerdict("High: missing cancellation"),
 				Output:      "High: missing cancellation",
 			}
 			_ = newMockDaemonBuilder(t).
+				WithJobs([]storage.ReviewJob{job}).
 				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
 					writeJSON(w, review)
 				}).
@@ -447,7 +448,7 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
 	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
-	jobs := map[int64]storage.ReviewJob{7: {ID: 7, GitRef: initial, Status: storage.JobStatusDone}}
+	jobs := map[int64]storage.ReviewJob{7: {ID: 7, GitRef: initial, JobType: storage.JobTypeReview, Status: storage.JobStatusDone}}
 	reviews := map[int64]*storage.Review{7: {ID: 7, JobID: 7, Job: new(jobs[7]), VerdictBool: testutil.ReviewFixtureVerdict("High: missing cancellation"), Output: "High: missing cancellation"}}
 	comments := map[int64][]storage.Response{7: {
 		{Responder: "reviewer", Response: "Preserve cancellation invariants", Source: storage.ResponseSourceLocal},
@@ -461,10 +462,20 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 				writeJobs(w, []storage.ReviewJob{jobs[id]})
 				return
 			}
+			if r.URL.Query().Get("closed") == "false" {
+				var open []storage.ReviewJob
+				for id, review := range reviews {
+					if !review.Closed {
+						open = append(open, jobs[id])
+					}
+				}
+				writeJobs(w, open)
+				return
+			}
 			ref := r.URL.Query().Get("git_ref")
 			if r.URL.Query().Get("status") == "" && ref != "" && ref != initial {
 				latest++
-				job := storage.ReviewJob{ID: latest, GitRef: ref, Status: storage.JobStatusDone}
+				job := storage.ReviewJob{ID: latest, GitRef: ref, JobType: storage.JobTypeReview, Status: storage.JobStatusDone}
 				jobs[latest] = job
 				output := "High: cancellation still races"
 				if latest == 9 {

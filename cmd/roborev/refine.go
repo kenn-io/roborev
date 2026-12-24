@@ -552,6 +552,20 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			reviewCommits = slices.DeleteFunc(slices.Clone(commits), func(sha string) bool { return skippedFixes[sha] })
 		}
 
+		// A passing range can still leave individual commit reviews open.
+		afterRangePass := func() error {
+			currentFailedReview, err = findFailedReviewForBranch(ctx, client, repoPath, reviewCommits, skippedReviews)
+			if err != nil {
+				return fmt.Errorf("error finding reviews: %w", err)
+			}
+			if currentFailedReview == nil {
+				fmt.Println("\nAll reviews passed! Branch is ready.")
+			} else {
+				stall.reset()
+			}
+			return nil
+		}
+
 		// Recover and observe the pending fix before selecting any other
 		// failed commit, including when a previous review is still in memory.
 		if stall.pendingFixSHA != "" {
@@ -605,8 +619,10 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 					if pendingReview.Verdict() == "P" && reviewRangeCoversRefineRange(
 						ctx, repoPath, pendingRef, mergeBase, headSHA,
 					) {
-						fmt.Println("\nAll reviews passed! Branch is ready.")
-						return nil
+						if err := afterRangePass(); err != nil || currentFailedReview == nil {
+							return err
+						}
+						break
 					}
 					if currentFailedReview != nil && currentFailedReview.JobID == pendingReview.JobID {
 						currentFailedReview = nil
@@ -756,13 +772,13 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				}
 				verdict := review.Verdict()
 				if verdict == "P" {
-					fmt.Println("\nAll reviews passed! Branch is ready.")
-					return nil
+					if err := afterRangePass(); err != nil || currentFailedReview == nil {
+						return err
+					}
+				} else {
+					fmt.Printf("\nBranch review failed. Addressing findings...\n")
+					currentFailedReview = review
 				}
-
-				// Branch review failed - address its findings
-				fmt.Printf("\nBranch review failed. Addressing findings...\n")
-				currentFailedReview = review
 			}
 		}
 
@@ -1542,35 +1558,32 @@ func resolveAllowUnsafeAgents(flag bool, flagChanged bool, cfg *config.Config) b
 // Passing reviews are closed automatically.
 // Reviews in the skip set are ignored (used for reviews we've given up on this run).
 func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string, skip map[int64]bool) (*storage.Review, error) {
-	// Iterate oldest to newest (commits are in chronological order)
+	jobs, err := queryOpenJobMetadata(ctx, refineMainRoot(ctx, repoPath), "", generated.ListJobsQuery{SharedHistory: new(true)})
+	if err != nil {
+		return nil, err
+	}
+	byCommit := make(map[string][]int64)
+	for _, job := range slices.Backward(jobs) {
+		if job.IsReadableReview() && !job.IsGoalReviewJob() && !job.IsCIReview() {
+			byCommit[job.GitRef] = append(byCommit[job.GitRef], job.ID)
+		}
+	}
 	for _, sha := range commits {
-		review, err := client.GetReviewBySHA(ctx, repoPath, sha)
-		if err != nil {
-			return nil, fmt.Errorf("fetching review for %s: %w", gitrepo.ShortSHA(sha), err)
-		}
-		if review == nil {
-			continue
-		}
-
-		// Skip already closed reviews
-		if review.Closed {
-			continue
-		}
-
-		// Skip reviews we've given up on this run
-		if skip[review.ID] {
-			continue
-		}
-
-		verdict := review.Verdict()
-		if verdict == "F" {
-			return review, nil
-		}
-
-		// Close passing reviews so they don't need to be checked again
-		if verdict == "P" {
-			if err := client.MarkReviewClosed(ctx, review.JobID); err != nil {
-				return nil, fmt.Errorf("closing review (job %d): %w", review.JobID, err)
+		for _, id := range byCommit[sha] {
+			review, err := client.GetReviewByJobID(ctx, id)
+			if err != nil {
+				return nil, fmt.Errorf("fetching review for %s (job %d): %w", gitrepo.ShortSHA(sha), id, err)
+			}
+			if review == nil || review.Closed || skip[review.ID] {
+				continue
+			}
+			switch review.Verdict() {
+			case "F":
+				return review, nil
+			case "P":
+				if err := client.MarkReviewClosed(ctx, review.JobID); err != nil {
+					return nil, fmt.Errorf("closing review (job %d): %w", review.JobID, err)
+				}
 			}
 		}
 	}
