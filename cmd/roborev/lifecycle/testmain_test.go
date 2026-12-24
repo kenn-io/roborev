@@ -1,15 +1,18 @@
-package lifecycle
+package lifecycle_test
 
 import (
 	"os"
 	"testing"
 
-	kittelemetry "go.kenn.io/kit/telemetry/posthog"
+	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/testenv"
 )
 
 func TestMain(m *testing.M) {
-	kittelemetry.DisableProcess()
+	if clitest.RunHelperProcess(func() *cobra.Command { return clitest.NewRoot() }) {
+		return
+	}
 	os.Exit(testenv.RunIsolatedMain(m))
 }

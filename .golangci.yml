@@ -44,7 +44,6 @@ linters:
           # Packages above the limit of 30,000 lines. Lower a ceiling when a package shrinks; do not raise it.
           packagesize:
             ceilings:
-              - go.kenn.io/roborev/cmd/roborev=49500
               - go.kenn.io/roborev/cmd/roborev/tui=49000
               - go.kenn.io/roborev/internal/agent=31000
               - go.kenn.io/roborev/internal/daemon=117000

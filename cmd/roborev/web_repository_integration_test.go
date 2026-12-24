@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -25,13 +26,13 @@ import (
 // TestWebRepositoryAddCommitQueuesReview adds a checkout from Settings,
 // commits in it through the installed hook, and sees a review queued.
 func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
-	dbPath, configPath := setupTestDaemon(t)
+	dbPath, configPath := clitest.SetupTestDaemon(t)
 	dataDir := filepath.Dir(dbPath)
 	require.NoError(t, os.WriteFile(configPath, []byte("max_workers = 1\nreview_agent = \"test\"\n[web]\nenabled = true\nlisten = \"127.0.0.1:0\"\n"), 0o600))
-	binary := writeRoborev(t, t.TempDir(), "roborev", "")
+	binary := clitest.WriteRoborev(t, t.TempDir(), "roborev", "")
 	// Any origin works here. The flag serves the web API without built web assets.
 	const origin = "http://127.0.0.1:1"
-	running := startIsolatedUpdateDaemon(t, binary, dataDir, dbPath, configPath, "127.0.0.1:0", "--web-dev-origin", origin)
+	running := clitest.StartIsolatedUpdateDaemon(t, binary, dataDir, dbPath, configPath, "127.0.0.1:0", "--web-dev-origin", origin)
 	// Reviews only have to be queued, not run.
 	pause := exec.CommandContext(t.Context(), binary, "pause")
 	out, err := pause.CombinedOutput()
@@ -39,7 +40,7 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	settings := openWebSettings(t, running, origin)
 	postCommitJob := func(repo *testutil.TestRepo, sha string) func() bool {
 		return func() bool {
-			for _, job := range daemonJobs(t, running.endpoint, repo) {
+			for _, job := range daemonJobs(t, running.Endpoint, repo) {
 				if job.GitRef == sha && job.Source == storage.JobSourcePostCommit {
 					return true
 				}
@@ -57,12 +58,12 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	hookLog := filepath.Join(dataDir, "post-commit.log")
 	if !assert.Eventually(t, postCommitJob(repo, repo.HeadSHA()), 30*time.Second, 50*time.Millisecond) {
 		log, err := os.ReadFile(hookLog)
-		require.FailNow(t, "the commit queued no review", "hook log: %s (%v)\ndaemon: %s", log, err, running.output.String())
+		require.FailNow(t, "the commit queued no review", "hook log: %s (%v)\ndaemon: %s", log, err, running.Output.String())
 	}
-	assert.Len(t, daemonJobs(t, running.endpoint, repo), 1)
+	assert.Len(t, daemonJobs(t, running.Endpoint, repo), 1)
 
 	manual := testutil.NewGitRepo(t)
-	enqueueJob(t, running.endpoint, daemon.EnqueueRequest{RepoPath: manual.Path(), GitRef: manual.CommitFile("file.txt", "first\n", "first"), Agent: "test"})
+	clitest.EnqueueJob(t, running.Endpoint, daemon.EnqueueRequest{RepoPath: manual.Path(), GitRef: manual.CommitFile("file.txt", "first\n", "first"), Agent: "test"})
 	settings.post(t, "/api/ui/repositories", map[string]any{"path": manual.Path()})
 	settings.post(t, "/api/ui/repositories/paused", map[string]any{"root_path": manual.Path(), "paused": true})
 	settings.post(t, "/api/ui/repositories/paused", map[string]any{"root_path": manual.Path(), "paused": false})
@@ -71,7 +72,7 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	manual.Run("commit", "-m", "second")
 	assert.Eventually(t, postCommitJob(manual, manual.HeadSHA()), 30*time.Second, 50*time.Millisecond)
 
-	shutdownIsolatedUpdateDaemon(t, running)
+	clitest.ShutdownIsolatedUpdateDaemon(t, running)
 }
 
 func daemonJobs(t *testing.T, endpoint daemon.DaemonEndpoint, repo *testutil.TestRepo) []storage.ReviewJob {
@@ -98,11 +99,11 @@ type webSettings struct {
 	session daemon.WebSessionCredentials
 }
 
-func openWebSettings(t *testing.T, running *isolatedUpdateDaemon, origin string) *webSettings {
+func openWebSettings(t *testing.T, running *clitest.IsolatedUpdateDaemon, origin string) *webSettings {
 	t.Helper()
-	info, err := daemon.ReadRuntimeForPID(running.cmd.Process.Pid)
+	info, err := daemon.ReadRuntimeForPID(running.Cmd.Process.Pid)
 	require.NoError(t, err)
-	require.NotEmpty(t, info.WebAddress, "daemon output:\n%s", running.output.String())
+	require.NotEmpty(t, info.WebAddress, "daemon output:\n%s", running.Output.String())
 	jar, err := cookiejar.New(nil)
 	require.NoError(t, err)
 	web := &webSettings{client: &http.Client{Jar: jar, Timeout: 30 * time.Second}, base: "http://" + info.WebAddress}

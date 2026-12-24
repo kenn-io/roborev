@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/cmd/roborev/clitest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // tryBranchReview exercises BranchReviewRange against the current
@@ -26,28 +26,28 @@ func tryBranchReview(
 
 func TestTryBranchReview(t *testing.T) {
 	t.Run("returns false when no config", func(t *testing.T) {
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 
-		_, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		_, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		assert.False(t, ok)
 	})
 
 	t.Run("returns false when config is commit", func(t *testing.T) {
-		repo := clitest.NewGitRepo(t)
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "commit"`)
+		repo := testutil.NewGitRepo(t)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "commit"`)
 
-		_, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		_, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		assert.False(t, ok)
 	})
 
 	t.Run("returns merge-base range when config is branch", func(t *testing.T) {
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
 		repo.CommitFile("feature.txt", "feature", "feature commit")
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
-		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		ref, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		require.True(t, ok, "expected true with branch config")
 
 		assert.Contains(t, ref, mainSHA)
@@ -55,15 +55,15 @@ func TestTryBranchReview(t *testing.T) {
 	})
 
 	t.Run("covers multiple commits on feature branch", func(t *testing.T) {
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
 		repo.CommitFile("a.txt", "a", "first feature commit")
 		repo.CommitFile("b.txt", "b", "second feature commit")
 		repo.CommitFile("c.txt", "c", "third feature commit")
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
-		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		ref, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		require.True(t, ok, "expected true")
 
 		want := mainSHA + "..HEAD"
@@ -71,23 +71,23 @@ func TestTryBranchReview(t *testing.T) {
 	})
 
 	t.Run("returns false on base branch", func(t *testing.T) {
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		repo.CommitFile("file.txt", "content", "initial")
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
-		_, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		_, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		assert.False(t, ok)
 	})
 
 	t.Run("uses baseBranch override", func(t *testing.T) {
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		repo.SetHeadBranch("develop")
 		developSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
 		repo.CommitFile("feature.txt", "feature", "feature commit")
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
-		ref, ok := tryBranchReview(t.Context(), repo.Dir, "develop")
+		ref, ok := tryBranchReview(t.Context(), repo.Path(), "develop")
 		require.True(t, ok, "expected true with baseBranch override")
 
 		want := developSHA + "..HEAD"
@@ -95,22 +95,22 @@ func TestTryBranchReview(t *testing.T) {
 	})
 
 	t.Run("uses branch base before url upstream", func(t *testing.T) {
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
 		repo.SetBranchConfig("feature", "remote", "https://example.com/fork.git")
 		repo.SetBranchConfig("feature", "merge", "refs/heads/feature")
 		repo.SetBranchConfig("feature", "base", "main")
 		repo.CommitFile("feature.txt", "feature", "feature commit")
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
-		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		ref, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		require.True(t, ok, "expected branch base config to enable branch review")
 		assert.Equal(t, mainSHA+"..HEAD", ref)
 	})
 
 	t.Run("uses pushed branch config with immutable head", func(t *testing.T) {
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		repo.CommitFile("main.txt", "main", "main")
 		repo.CheckoutNewBranch("develop")
 		developHead := repo.CommitFile("develop.txt", "develop", "develop")
@@ -118,10 +118,10 @@ func TestTryBranchReview(t *testing.T) {
 		pushedHead := repo.CommitFile("feature.txt", "feature", "feature")
 		repo.SetBranchConfig("feature", "base", "develop")
 		repo.Run("checkout", "main")
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
 		ref, ok := BranchReviewRange(
-			t.Context(), repo.Dir, "", pushedHead, "feature",
+			t.Context(), repo.Path(), "", pushedHead, "feature",
 		)
 
 		require.True(t, ok)
@@ -129,12 +129,12 @@ func TestTryBranchReview(t *testing.T) {
 	})
 
 	t.Run("returns false on detached HEAD", func(t *testing.T) {
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		sha := repo.CommitFile("file.txt", "content", "initial")
 		repo.DetachHead(sha)
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
-		_, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		_, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		assert.False(t, ok)
 	})
 
@@ -145,7 +145,7 @@ func TestTryBranchReview(t *testing.T) {
 		// UpstreamIsTrunk gating, origin/feature (not trunk-named) is
 		// rejected and the review falls back to the repository's default
 		// branch for the merge base.
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", mainSHA)
@@ -156,9 +156,9 @@ func TestTryBranchReview(t *testing.T) {
 		repo.SetBranchConfig("feature", "remote", "origin")
 		repo.SetBranchConfig("feature", "merge", "refs/heads/feature")
 		repo.CommitFile("second.txt", "second", "unpushed commit")
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
-		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		ref, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		require.True(t, ok, "feature tracking origin/feature with unpushed commits must still enqueue a review")
 		// Merge-base range runs from origin/main (trunk), covering BOTH the
 		// pushed and unpushed feature commits — the documented --branch
@@ -173,16 +173,16 @@ func TestTryBranchReview(t *testing.T) {
 		// silently fall back to origin/main or local main — that fallback
 		// would enqueue a review against the wrong commit range in fork
 		// workflows.
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		repo.CommitFile("file.txt", "content", "initial")
 		repo.CheckoutNewBranch("feature")
 		repo.CommitFile("feature.txt", "feature", "feature commit")
 		// Configure tracking against an upstream that never resolves locally.
 		repo.SetBranchConfig("feature", "remote", "upstream")
 		repo.SetBranchConfig("feature", "merge", "refs/heads/main")
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
-		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		ref, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		assert.False(t, ok, "must skip when upstream is configured but missing")
 		assert.Empty(t, ref)
 	})
@@ -191,15 +191,15 @@ func TestTryBranchReview(t *testing.T) {
 		// Regression: LocalBranchName only stripped "origin/", so
 		// current="main" vs base="upstream/main" missed the guardrail
 		// and produced a branch review on the base branch itself.
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		mainSHA := repo.CommitFile("file.txt", "content", "initial")
 		repo.AddRemote("upstream", "/dev/null")
 		repo.SetRef("refs/remotes/upstream/main", mainSHA)
 		repo.SetBranchConfig("main", "remote", "upstream")
 		repo.SetBranchConfig("main", "merge", "refs/heads/main")
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
-		_, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		_, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		assert.False(t, ok, "local main tracking upstream/main must be treated as base branch")
 	})
 
@@ -208,7 +208,7 @@ func TestTryBranchReview(t *testing.T) {
 		// hook path (tryBranchReview): branch.<feature>.base = main with a
 		// stale local main must resolve to origin/main, not the rewound
 		// pointer, so the hook enqueues only the real branch commits.
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		staleMainSHA := repo.CommitFile("base.txt", "base", "initial")
 		freshOriginSHA := repo.CommitFile("trunk.txt", "t", "trunk advance")
 		repo.SetRef("refs/heads/main", staleMainSHA)
@@ -217,9 +217,9 @@ func TestTryBranchReview(t *testing.T) {
 		repo.CheckoutNewBranch("feature", freshOriginSHA)
 		repo.CommitFile("feature.txt", "f", "feature commit")
 		repo.SetBranchConfig("feature", "base", "main")
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
-		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		ref, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		require.True(t, ok, "expected branch review with stale local main")
 		assert.Equal(t, freshOriginSHA+"..HEAD", ref,
 			"range must start at origin/main, not stale local main")
@@ -231,7 +231,7 @@ func TestTryBranchReview(t *testing.T) {
 		// diverged from (e.g., upstream/main), the review must use the
 		// upstream tracking ref, not the default branch, so already-merged
 		// commits are not re-reviewed.
-		repo := clitest.NewGitRepo(t)
+		repo := testutil.NewGitRepo(t)
 		staleOriginSHA := repo.CommitFile("file.txt", "u1", "upstream c1")
 		repo.CommitFile("file.txt", "u1\nu2", "upstream c2")
 		upstreamSHA := repo.CommitFile("file.txt", "u1\nu2\nu3", "upstream c3")
@@ -247,9 +247,9 @@ func TestTryBranchReview(t *testing.T) {
 		repo.SetBranchConfig("feature", "remote", "upstream")
 		repo.SetBranchConfig("feature", "merge", "refs/heads/main")
 		repo.CommitFile("feature.txt", "only-new-commit", "feature commit")
-		clitest.WriteRoborevConfig(t, repo, `post_commit_review = "branch"`)
+		repo.WriteFile(".roborev.toml", `post_commit_review = "branch"`)
 
-		ref, ok := tryBranchReview(t.Context(), repo.Dir, "")
+		ref, ok := tryBranchReview(t.Context(), repo.Path(), "")
 		require.True(t, ok, "expected branch review to run")
 
 		want := upstreamSHA + "..HEAD"

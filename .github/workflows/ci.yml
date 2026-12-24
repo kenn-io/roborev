@@ -87,7 +87,7 @@ jobs:
             integration:
               - 'cmd/**/*integration*.go'
               - 'internal/{agent,daemon,git,goalreview,sandbox,testutil}/*integration*.go'
-              - 'cmd/roborev/list_test.go'
+              - 'cmd/roborev/jobs/list_test.go'
               - 'internal/agent/{kilo,opencode}_test.go'
               - 'internal/daemon/worker_snapshot_test.go'
             postgres:
@@ -522,7 +522,7 @@ jobs:
           if (-not '${{ matrix.package }}') {
             $packages = go list -tags integration ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $packages = @($packages | Where-Object { $_ -notin 'go.kenn.io/roborev/internal/daemon', 'go.kenn.io/roborev/cmd/roborev', 'go.kenn.io/roborev/cmd/roborev/fix' })
+            $packages = @($packages | Where-Object { $_ -notin 'go.kenn.io/roborev/internal/daemon', 'go.kenn.io/roborev/cmd/roborev/service', 'go.kenn.io/roborev/cmd/roborev/setup', 'go.kenn.io/roborev/cmd/roborev/fix' })
           }
           $testArgs = @()
           if ('${{ matrix.pattern }}') { $testArgs = @('-run', '${{ matrix.pattern }}') }
@@ -620,7 +620,7 @@ jobs:
           - os: windows-latest
             runner: windows-2025
             shard: windows-cli
-            package: ./cmd/roborev
+            package: ./cmd/roborev/service ./cmd/roborev/setup
           - os: windows-latest
             runner: windows-2025
             shard: windows-cli-fix

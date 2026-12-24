@@ -24,7 +24,9 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
+	"go.kenn.io/roborev/cmd/roborev/jobs"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/service"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -50,9 +52,9 @@ func runCLIFresh(t *testing.T, telemetryOn bool, args ...string) clitest.CLIRun 
 
 func stubStatusWebRuntime(t *testing.T) {
 	t.Helper()
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{}, nil
-	})
+	original := service.StatusDiscover
+	service.StatusDiscover = func() (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{}, nil }
+	t.Cleanup(func() { service.StatusDiscover = original })
 }
 
 func TestCLIUseLeavesOutputAndExitUnchanged(t *testing.T) {
@@ -575,7 +577,7 @@ func TestCoreActionCloseOutputStream(t *testing.T) {
 	session.CLIUseEndpoint.Store(&ep)
 	stdout, stderr := clitest.CaptureStdoutStderr(t, func() {
 		session.CLIOutputIsTerminal = func(out io.Writer) bool { return out == os.Stdout }
-		cmd := closeCmd()
+		cmd := jobs.CloseCmd()
 		cmd.SetOut(io.Discard)
 		cmd.SetContext(t.Context())
 		cmd.SetArgs([]string{"1"})

@@ -116,7 +116,8 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 |------|---------|
 | `cmd/roborev/main.go` | CLI entry point, Cobra command registration |
 | `cmd/roborev/cli/` | Exit errors, command identity and client config that every command shares |
-| `cmd/roborev/fix/` | Commands that change code to resolve findings: fix, refine, analyze, compact and kata |
+| `cmd/roborev/clitest/` | Test fixtures that command packages share: mock daemon, Git repositories, stand-in processes |
+| `cmd/roborev/fix/`, `review/`, `jobs/`, `hooks/`, `setup/`, `service/`, `report/`, `data/`, `export/`, `ci/` | One package per group of commands; each package comment names its commands |
 | `cmd/roborev/lifecycle/` | Choosing, starting, stopping and recovering the daemon a command talks to |
 | `cmd/roborev/session/` | Root flags, daemon requests, job polling and usage reporting that commands share |
 | `cmd/roborev/tui/tui.go` | Bubble Tea terminal UI entry point |
@@ -169,8 +170,8 @@ To add an agent:
     `internal/ghaction/ghaction.go`, and to the `AgentInstallCmd` switch (and
     `AgentEnvVar` if it needs an API key) in the same file. Leaving an agent
     out of `allowedAgents` is deliberate for agents that cannot run in Actions.
-1. Add the agent to the `--agent` help strings in `cmd/roborev/init_cmd.go` and
-    `cmd/roborev/review.go`.
+1. Add the agent to the `--agent` help strings in `cmd/roborev/setup/init_cmd.go`
+    and `cmd/roborev/review/review.go`.
 1. Add the agent to `expectedAgents` in
     `internal/agent/agent_test_assert_helpers_test.go` and to the fallback
     order in `internal/agent/spec_test.go`. If the spec has a
