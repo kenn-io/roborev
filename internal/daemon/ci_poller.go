@@ -1118,13 +1118,9 @@ func (p *CIPoller) ciPRSkip(ctx context.Context, ghRepo string, pr ghPR, ci *con
 	}
 	allowed := ci.IsPRAuthorAllowed(pr.Author.Login, pr.AuthorAssociation)
 	if !allowed && ci.AllowCodeowners && pr.Author.Login != "" {
-		ref := pr.BaseRefName
-		if pr.Merged {
-			ref = pr.BaseRefOid
-		}
-		owners, err := p.codeownerLogins(ctx, ghRepo, ref)
+		owners, err := p.codeownerLogins(ctx, ghRepo, pr.BaseRefName)
 		if err != nil {
-			return ciSkip{}, false, fmt.Errorf("read CODEOWNERS for %s@%s: %w", ghRepo, ref, err)
+			return ciSkip{}, false, fmt.Errorf("read CODEOWNERS for %s@%s: %w", ghRepo, pr.BaseRefName, err)
 		}
 		_, allowed = owners[strings.ToLower(pr.Author.Login)]
 	}
@@ -3494,20 +3490,22 @@ func (p *CIPoller) retryDueReviewAttempt(
 		}
 		return false // PR advanced; the new HEAD already has its own attempt
 	}
-	reason, skip, err := p.ciPRSkip(ctx, ghRepo, pr, &cfg.CI)
-	if err != nil {
-		log.Printf("CI poller: error checking review filters for deferred attempt %s#%d@%s: %v",
-			ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), err)
-		p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, err)
-		return false
-	}
-	if skip {
-		if err := p.skipPR(ghRepo, pr, reason, attempt); err != nil {
-			log.Printf("CI poller: error skipping deferred attempt for %s#%d@%s: %v",
+	if !pr.Merged {
+		reason, skip, err := p.ciPRSkip(ctx, ghRepo, pr, &cfg.CI)
+		if err != nil {
+			log.Printf("CI poller: error checking review filters for deferred attempt %s#%d@%s: %v",
 				ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), err)
 			p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, err)
+			return false
 		}
-		return false
+		if skip {
+			if err := p.skipPR(ghRepo, pr, reason, attempt); err != nil {
+				log.Printf("CI poller: error skipping deferred attempt for %s#%d@%s: %v",
+					ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), err)
+				p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, err)
+			}
+			return false
+		}
 	}
 	// Own the dispatch before its durable state changes to pending. Health can
 	// observe slow clone/fetch/prompt preparation before a panel exists.

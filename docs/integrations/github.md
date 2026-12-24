@@ -1284,9 +1284,6 @@ With this set:
     pushes supersede older reviews as usual.
 - If the PR changed target branch, newly queued reviews and retries leave out
     changes already on the new target.
-- With `allow_codeowners`, retries after the merge read `CODEOWNERS` from the
-    base commit GitHub records for the PR, so they work after the target branch
-    is deleted.
 - If a retry after the merge still can't start 72 hours after the first attempt,
     roborev stops retrying and sets an `error` status.
 

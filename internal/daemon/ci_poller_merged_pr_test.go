@@ -94,17 +94,6 @@ func TestMergedPanelRetry(t *testing.T) {
 				return target, nil
 			}
 			now := time.Now()
-			if tc.merged && !tc.listed && tc.retargeted {
-				h.Cfg.CI.AllowCodeowners = true
-				h.Poller.codeownersFn = func(_ context.Context, _, ref string) (map[string]struct{}, error) {
-					if ref == "target" {
-						// GitHub returns 404 for every path on a deleted branch.
-						return map[string]struct{}{}, nil
-					}
-					require.Equal(t, baseSHA, ref)
-					return map[string]struct{}{"alice": {}}, nil
-				}
-			}
 			panel, _, _ := h.seedCIPanelRun(t, repo, 7, head, base+".."+head, []jobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "unavailable"}})
 			require.NoError(t, h.DB.MarkPanelRetired(panel.ID, storage.PanelRetireReasonDeferredRetry))
 			require.NoError(t, h.DB.DeferReviewAttempt(repo, 7, head, "transient", "unavailable", &panel.PanelRunUUID, now.Add(-time.Minute), false))
@@ -153,8 +142,12 @@ func TestMergedPanelRetryEnqueueFailureExpires(t *testing.T) {
 	const repo = "acme/api"
 	h := newProcessPRHarness(t, "https://github.com/acme/api.git")
 	h.Cfg.CI.CompleteMergedReviews = true
+	h.Cfg.CI.AllowCodeowners = true
+	h.Poller.codeownersFn = func(context.Context, string, string) (map[string]struct{}, error) {
+		return nil, errors.New("CODEOWNERS unavailable")
+	}
 	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-		return panelPostTarget{Merged: true, HeadSHA: "head", BaseSHA: "base", BaseRefName: "main"}, nil
+		return panelPostTarget{Merged: true, AuthorLogin: "alice", HeadSHA: "head", BaseSHA: "base", BaseRefName: "main"}, nil
 	}
 	h.Poller.gitFetchFn = func(context.Context, string, []string) error { return errors.New("fetch failed") }
 	now := time.Now()
