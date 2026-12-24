@@ -39,6 +39,11 @@ import (
 	"go.kenn.io/roborev/internal/version"
 )
 
+func TestFirstLineStripsColorBeforeTruncation(t *testing.T) {
+	output := strings.Repeat("\x1b[31m", 20) + "Missing error check\x1b[0m\nDetails"
+	assert.Equal(t, "Missing error check", firstLine(output))
+}
+
 func patchFixDaemonRetryForTest(t *testing.T, ensure func() error) {
 	t.Helper()
 
@@ -2820,7 +2825,7 @@ func TestRunFixList(t *testing.T) {
 				RepoPath:      repo.Dir,
 				GitRef:        repo.HeadSHA(),
 				Branch:        "feature-branch",
-				CommitSubject: "Fix the widget",
+				CommitSubject: "Fix the \u202ewidget",
 				Agent:         "claude-code",
 				Model:         "claude-3-opus",
 				Status:        storage.JobStatusDone,
@@ -2828,7 +2833,7 @@ func TestRunFixList(t *testing.T) {
 				FinishedAt:    &finishedAt,
 				Verdict:       &verdict,
 			}}).
-			WithReview(42, "Found 3 issues:\n- Missing error handling\n- Unused variable").
+			WithReview(42, "Found \u202e3 issues:\n- Missing error handling\n- Unused variable").
 			Build()
 			// ServerAddr is patched by DaemonFromHandler called inside Build()
 
