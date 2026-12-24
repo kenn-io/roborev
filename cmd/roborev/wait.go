@@ -11,6 +11,11 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 )
 
+func outsideWaitRepository(ctx context.Context) bool {
+	_, err := gitrepo.GitDir(ctx, ".")
+	return err != nil
+}
+
 func waitCmd() *cobra.Command {
 	var (
 		shaFlag    string
@@ -98,17 +103,14 @@ Examples:
 					jobID = id
 				} else {
 					// Try to resolve as git ref first (handles numeric SHAs like "123456")
-					repoRoot, rootErr := gitrepo.Root(ctx, ".")
-					if rootErr == nil {
-						if _, err := gitrepo.Resolve(ctx, repoRoot, arg); err == nil {
-							ref = arg
-						}
+					if _, err := gitrepo.Resolve(ctx, ".", arg); err == nil {
+						ref = arg
 					}
 					if ref == "" {
 						// Not a valid git ref — try as numeric job ID
 						if id, err := strconv.ParseInt(arg, 10, 64); err == nil && id > 0 {
 							jobID = id
-						} else if rootErr != nil && err != nil {
+						} else if err != nil && outsideWaitRepository(ctx) {
 							return outsideRepositoryError("wait")
 						} else {
 							return validationErr(cmd, fmt.Errorf("argument %q is not a valid git ref or job ID", arg))
@@ -122,10 +124,9 @@ Examples:
 			// Validate git ref before contacting daemon
 			var sha string
 			if ref != "" {
-				repoRoot, rootErr := gitrepo.Root(ctx, ".")
-				resolved, err := gitrepo.Resolve(ctx, repoRoot, ref)
+				resolved, err := gitrepo.Resolve(ctx, ".", ref)
 				if err != nil {
-					if rootErr != nil {
+					if outsideWaitRepository(ctx) {
 						return outsideRepositoryError("wait")
 					}
 					return withHint(invalidValue(fmt.Errorf("invalid git ref: %s", ref)), "check the ref and commit first if the repository has no commits, or pass a job ID: roborev wait --job 42")
@@ -201,7 +202,7 @@ func waitMultiple(
 	forceJobID, quiet bool,
 ) error {
 	// Phase 1: Local validation (no daemon contact).
-	repoRoot, rootErr := gitrepo.Root(ctx, ".")
+	repoRoot, _ := gitrepo.Root(ctx, ".")
 	resolved := make([]resolvedArg, 0, len(args))
 	for _, arg := range args {
 		if forceJobID {
@@ -212,17 +213,11 @@ func waitMultiple(
 			resolved = append(resolved, resolvedArg{jobID: id})
 		} else {
 			// Try git ref first
-			var sha string
-			if repoRoot != "" {
-				if s, err := gitrepo.Resolve(ctx, repoRoot, arg); err == nil {
-					sha = s
-				}
-			}
-			if sha != "" {
+			if sha, err := gitrepo.Resolve(ctx, ".", arg); err == nil {
 				resolved = append(resolved, resolvedArg{sha: sha, ref: arg})
 			} else {
 				id, err := strconv.ParseInt(arg, 10, 64)
-				if rootErr != nil && err != nil {
+				if err != nil && outsideWaitRepository(ctx) {
 					return outsideRepositoryError("wait")
 				}
 				if err != nil || id <= 0 {

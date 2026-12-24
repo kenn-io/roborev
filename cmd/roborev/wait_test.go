@@ -520,9 +520,13 @@ func TestWaitBareRepository(t *testing.T) {
 	bare := t.TempDir()
 	env.repo.Run("clone", "--bare", env.repo.Dir, bare)
 	t.Chdir(bare)
-	for _, args := range [][]string{{}, {"--sha", "HEAD"}} {
+	for _, args := range [][]string{{}, {"HEAD"}, {"HEAD", "1"}, {"--sha", "HEAD"}} {
 		_, err := runWait(t, args...)
 		assert.NoError(t, err, "args: %v", args)
+	}
+	for _, args := range [][]string{{"missing"}, {"missing", "1"}, {"--sha", "missing"}} {
+		_, err := runWait(t, args...)
+		require.ErrorContains(t, err, "git ref", "args: %v", args)
 	}
 }
 
