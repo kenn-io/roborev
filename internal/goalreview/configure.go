@@ -42,6 +42,10 @@ func ResolveAgent(root string, cfg *config.Config, options AgentOptions) (agent.
 	if err != nil {
 		return nil, "", err
 	}
+	// A backup would run the review on a provider the user didn't choose.
+	if options.Provider != "" && agent.CanonicalName(resolution.PreferredAgent) == "codex" {
+		return nil, "", fmt.Errorf("goal review requires a tool-disabled schema agent (pi or claude-code)")
+	}
 	a, err := agent.GetPreferredOrBackupWithConfig(root, resolution.PreferredAgent, cfg, resolution.BackupAgent)
 	if err != nil {
 		return nil, "", err
@@ -54,6 +58,8 @@ func ResolveAgent(root string, cfg *config.Config, options AgentOptions) (agent.
 	if options.Provider != "" {
 		if pi, ok := a.(*agent.PiAgent); ok {
 			a = pi.WithProvider(options.Provider)
+		} else {
+			return nil, "", fmt.Errorf("agent %q does not support provider selection", a.Name())
 		}
 	}
 	return a, reasoning, ValidateAgent(a)

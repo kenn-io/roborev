@@ -64,6 +64,14 @@ reaches a route or repository its grants deny. `auth_key` does not isolate
 processes that run as the daemon owner or can read its config, so same-account
 access is not a bypass.
 
+## Agent and provider response text
+
+roborev stores and logs the text an agent or model provider sends back without
+scrubbing credentials from it, except that it redacts the selected Codex
+provider's key in the job's authentication error. By default this text stays on
+the machine that already holds the key. It leaves only through sharing the
+operator turns on, such as PostgreSQL sync, CI comments, hooks, and webhooks.
+
 ## Rubric archive source authority
 
 Rubric archiving is off by default and requires a global operator opt-in;

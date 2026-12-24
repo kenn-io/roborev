@@ -205,7 +205,7 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 	}
 	if err != nil {
 		if execution, ok := errors.AsType[*goalreview.ExecutionError](err); ok {
-			wp.failOrRetryAgentExecutionContext(ctx, workerID, job, a.Name(), agent.Executable(a), execution.Err)
+			wp.failOrRetryAgentExecutionContext(ctx, workerID, job, cfg, a.Name(), agent.Executable(a), execution.Err)
 		} else {
 			fail(err)
 		}

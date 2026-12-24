@@ -68,7 +68,8 @@ override pinning the signed-out agent), the setup step and sign-in-failed
 default or exhaustive commit, range, and dirty reviews offer a one-click switch
 that makes the other agent your default review agent, clears review model
 overrides, and rechecks or reruns. Rerunning an ordinary sign-in failure uses
-the repository's current agent (or backup).
+the repository's current agent (or backup), unless the job selected a Codex
+provider other than `openai`.
 
 ## Missing or unstructured reviews after upgrade
 

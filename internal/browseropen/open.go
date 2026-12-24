@@ -1,4 +1,5 @@
-package main
+// Package browseropen opens web pages in the default browser.
+package browseropen
 
 import (
 	"os/exec"
@@ -6,24 +7,24 @@ import (
 	"time"
 )
 
-const browserOpenerFailureWindow = 250 * time.Millisecond
+const failureWindow = 250 * time.Millisecond
 
 var (
-	browserGOOS         = runtime.GOOS
-	startBrowserCommand = func(name string, args ...string) (func() error, error) {
+	goos         = runtime.GOOS
+	startCommand = func(name string, args ...string) (func() error, error) {
 		command := exec.Command(name, args...)
 		if err := command.Start(); err != nil {
 			return nil, err
 		}
 		return command.Wait, nil
 	}
-	openBrowserURL = platformOpenBrowserURL
 )
 
-func platformOpenBrowserURL(target string) error {
+// URL opens target in the default browser.
+func URL(target string) error {
 	var name string
 	var args []string
-	switch browserGOOS {
+	switch goos {
 	case "darwin":
 		name, args = "open", []string{target}
 	case "windows":
@@ -32,7 +33,7 @@ func platformOpenBrowserURL(target string) error {
 		name, args = "xdg-open", []string{target}
 	}
 
-	wait, err := startBrowserCommand(name, args...)
+	wait, err := startCommand(name, args...)
 	if err != nil {
 		return err
 	}
@@ -41,7 +42,7 @@ func platformOpenBrowserURL(target string) error {
 	select {
 	case err := <-result:
 		return err
-	case <-time.After(browserOpenerFailureWindow):
+	case <-time.After(failureWindow):
 		return nil
 	}
 }

@@ -77,6 +77,29 @@ func (a *CodexAgent) WithModel(model string) Agent {
 	return cloneAgent(a, func(c *CodexAgent) { c.Model = model })
 }
 
+// WithProvider selects a daemon-owned Codex provider profile for this job.
+func (a *CodexAgent) WithProvider(provider string, cfg config.CodexConfig) (*CodexAgent, error) {
+	profile, err := cfg.ProviderProfile(provider)
+	if err != nil {
+		return nil, err
+	}
+	if profile.EnvKey != "" && strings.TrimSpace(os.Getenv(profile.EnvKey)) == "" {
+		return nil, fmt.Errorf("codex provider %q requires the %s environment variable", provider, profile.EnvKey)
+	}
+	overrides := profile.ProviderOverrideArgs()
+	clone := cloneAgent(a, func(*CodexAgent) {})
+	clone.ConfigOverrides = make([]string, 0, len(a.ConfigOverrides)+len(overrides))
+	defaultProvider, _ := cfg.Config["model_provider"].(string)
+	for _, override := range a.ConfigOverrides {
+		if !profile.ReplacesOverride(override, defaultProvider) {
+			clone.ConfigOverrides = append(clone.ConfigOverrides, override)
+		}
+	}
+	clone.ConfigOverrides = append(clone.ConfigOverrides, overrides...)
+	return clone, nil
+}
+
+// WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *CodexAgent) WithSessionID(sessionID string) Agent {
 	return cloneAgent(a, func(c *CodexAgent) { c.SessionID = sessionID })
 }

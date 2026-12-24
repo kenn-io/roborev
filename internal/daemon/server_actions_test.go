@@ -679,6 +679,53 @@ func TestHandleRerunJob(t *testing.T) {
 	})
 }
 
+func TestRerunRetainsBlankCodexProviderModel(t *testing.T) {
+	server, db, repoPath := newTestServer(t)
+	server.configWatcher.Config().CodexCmd = "go"
+	repo, err := db.GetOrCreateRepo(repoPath)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "fixture", Agent: "codex",
+		Provider: "openai", RequestedProvider: "openai",
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.CancelJob(job.ID))
+
+	server.configWatcher.Config().ReviewModel = "new-model"
+	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
+	require.NoError(t, err)
+	stored, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Empty(t, stored.Model)
+	assert.Equal(t, "openai", stored.Provider)
+}
+
+func TestRerunRetainsCodexProvider(t *testing.T) {
+	server, db, repoPath := newTestServer(t)
+	server.configWatcher.Config().Agent.Codex = openRouterConfig().Agent.Codex
+	server.configWatcher.Config().CodexCmd = "go"
+	repo, err := db.GetOrCreateRepo(repoPath)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "fixture", Agent: "codex", Model: "vendor/model", Provider: "openrouter", RequestedProvider: "openrouter"})
+	require.NoError(t, err)
+	require.NoError(t, db.CancelJob(job.ID))
+	input := &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}}
+	t.Setenv("OPENROUTER_API_KEY", "")
+	_, err = server.humaRerunJob(t.Context(), input)
+	require.ErrorContains(t, err, "OPENROUTER_API_KEY")
+	stored, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusCanceled, stored.Status)
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	input.Body.Agent = "codex"
+	_, err = server.humaRerunJob(t.Context(), input)
+	require.NoError(t, err)
+	stored, err = db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "vendor/model", stored.Model)
+	assert.Equal(t, "openrouter", stored.Provider)
+}
+
 func TestRerunJobBroadcastsOnlyAcceptedRequest(t *testing.T) {
 	server, db, tempDir := newTestServer(t)
 	repo, err := db.GetOrCreateRepo(tempDir)
@@ -1344,6 +1391,38 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	assert.Empty(t, updated.Provider)
 }
 
+func TestRerunExplicitPiUsesCurrentSettings(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.PiCmd = "go"
+	job := &storage.ReviewJob{Agent: "pi", RepoPath: t.TempDir(), Model: "old-model", Provider: "anthropic"}
+	opts, err := resolveRerunOpts(job, cfg, nil, "pi")
+	require.NoError(t, err)
+	assert.Empty(t, opts.Provider)
+	assert.NotEqual(t, "old-model", opts.Model)
+}
+
+func TestRerunSignInFailureKeepsPinnedOpenRouter(t *testing.T) {
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "rerun-backup"})
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent, cfg.CodexCmd = "rerun-backup", "go"
+	job := &storage.ReviewJob{
+		JobType: storage.JobTypeReview, Agent: "codex", RepoPath: t.TempDir(),
+		Provider: "openrouter", RequestedProvider: "openrouter",
+		Model: "openai/gpt-5-nano", RequestedModel: "openai/gpt-5-nano",
+		Error: agent.SignInErrorText("codex", "", "Not logged in"),
+	}
+	opts, err := resolveRerunOpts(job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Empty(t, opts.Agent)
+	assert.Equal(t, "openrouter", opts.Provider)
+	assert.Equal(t, "openai/gpt-5-nano", opts.Model)
+	cfg.Agent.Codex.Config = map[string]any{"model_provider": "azure"}
+	job.Provider, job.RequestedProvider = "openai", "openai"
+	opts, err = resolveRerunOpts(job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Empty(t, opts.Agent)
+}
+
 func TestResolveRerunAgentAfterFailure(t *testing.T) {
 	const stored, current = "rerun-kept", "rerun-current"
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: stored})
@@ -1386,4 +1465,17 @@ func TestResolveRerunAgentAfterFailure(t *testing.T) {
 			assert.Equal(tt.wantProvider, opts.Provider)
 		})
 	}
+}
+
+func TestRerunSignInFailureAfterPiFailoverToCodex(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent, cfg.PiCmd, cfg.CodexCmd = "pi", "go", "go"
+	job := &storage.ReviewJob{
+		JobType: storage.JobTypeReview, Agent: "codex", RepoPath: t.TempDir(),
+		RequestedProvider: "anthropic",
+		Error:             agent.SignInErrorText("codex", "", "Not logged in"),
+	}
+	opts, err := resolveRerunOpts(job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Equal(t, "pi", opts.Agent)
 }

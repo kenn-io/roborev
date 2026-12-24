@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -59,6 +60,52 @@ func TestCodexConfigOverrideArgsEmpty(t *testing.T) {
 	assert := assert.New(t)
 	assert.Nil(CodexConfig{}.ConfigOverrideArgs())
 	assert.Nil(CodexConfig{Config: map[string]any{}}.ConfigOverrideArgs())
+}
+
+func TestCodexProviderProfiles(t *testing.T) {
+	catalog := filepath.Join(t.TempDir(), "catalog.json")
+	require.NoError(t, os.WriteFile(catalog, []byte("{}"), 0o600))
+	cfg := CodexConfig{Providers: map[string]CodexProviderProfile{
+		"openrouter": {
+			ModelProvider: "openrouter", BaseURL: "https://openrouter.ai/api/v1",
+			WireAPI: "responses", EnvKey: "OPENROUTER_API_KEY", ModelCatalog: catalog,
+		},
+	}}
+	profile, err := cfg.ProviderProfile("openrouter")
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		fmt.Sprintf("model_catalog_json=%q", catalog), `model_provider="openrouter"`,
+		`model_providers.openrouter.base_url="https://openrouter.ai/api/v1"`,
+		`model_providers.openrouter.env_key="OPENROUTER_API_KEY"`,
+		`model_providers.openrouter.name="openrouter"`,
+		`model_providers.openrouter.wire_api="responses"`,
+	}, profile.ProviderOverrideArgs())
+	profile, err = cfg.ProviderProfile("openai")
+	require.NoError(t, err)
+	assert.Equal(t, []string{`model_provider="openai"`}, profile.ProviderOverrideArgs())
+	_, err = cfg.ProviderProfile("https://attacker.invalid")
+	require.ErrorContains(t, err, "unknown Codex provider profile")
+	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad"}
+	_, err = cfg.ProviderProfile("bad")
+	require.ErrorContains(t, err, "requires base_url")
+	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad", BaseURL: "https://example.invalid", WireAPI: "chat", EnvKey: "KEY"}
+	_, err = cfg.ProviderProfile("bad")
+	require.ErrorContains(t, err, "requires wire_api responses")
+	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad", BaseURL: "https://example.invalid"}
+	_, err = cfg.ProviderProfile("bad")
+	require.ErrorContains(t, err, "requires base_url, wire_api, and env_key")
+	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad", BaseURL: "https://user:secret@example.invalid", WireAPI: "responses", EnvKey: "KEY"}
+	_, err = cfg.ProviderProfile("bad")
+	require.ErrorContains(t, err, "invalid base_url")
+	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad", BaseURL: "https://example.invalid:65536", WireAPI: "responses", EnvKey: "KEY"}
+	_, err = cfg.ProviderProfile("bad")
+	require.ErrorContains(t, err, "invalid base_url")
+	encoded, err := tomlv2.Marshal(cfg)
+	require.NoError(t, err)
+	var decoded CodexConfig
+	_, err = toml.Decode(string(encoded), &decoded)
+	require.NoError(t, err)
+	assert.Equal(t, cfg.Providers, decoded.Providers)
 }
 
 func TestCodexConfigOverrideArgsQuotesNonBareKeys(t *testing.T) {
@@ -183,4 +230,35 @@ func TestCodexHomeDir(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(home, ".codex"), dir)
 	})
+}
+
+func TestProviderProfileRejectsUnusableSettings(t *testing.T) {
+	cfg := CodexConfig{Providers: map[string]CodexProviderProfile{}}
+	_, err := cfg.ProviderProfile("openrouter")
+	require.ErrorContains(t, err, "unknown Codex provider")
+	cfg.Providers["openai"] = CodexProviderProfile{ModelProvider: "openrouter", BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "KEY"}
+	_, err = cfg.ProviderProfile("openai")
+	require.ErrorContains(t, err, "reserved")
+	cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: "custom", BaseURL: "https://:443/v1", WireAPI: "responses", EnvKey: "KEY"}
+	_, err = cfg.ProviderProfile("custom")
+	require.ErrorContains(t, err, "invalid base_url")
+	cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: "vendor.name", BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "KEY"}
+	_, err = cfg.ProviderProfile("custom")
+	require.ErrorContains(t, err, "invalid model_provider")
+	for _, id := range []string{"openai", "ollama", "lmstudio", "amazon-bedrock"} {
+		cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: id, BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "KEY"}
+		_, err = cfg.ProviderProfile("custom")
+		require.ErrorContains(t, err, "reserved", id)
+	}
+	for _, path := range []string{"codex_test.go", t.TempDir(), filepath.Join(t.TempDir(), "missing.json")} {
+		cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: "custom", BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "KEY", ModelCatalog: path}
+		_, err = cfg.ProviderProfile("custom")
+		require.ErrorContains(t, err, "model_catalog_json", path)
+	}
+}
+
+func TestPanelMemberTrimsProvider(t *testing.T) {
+	m, err := resolveMemberFromConfig("reviewer", 0, SubagentSpec{Agent: "codex", Provider: " openai "}, nil, DefaultConfig())
+	require.NoError(t, err)
+	assert.Equal(t, "openai", m.Provider)
 }

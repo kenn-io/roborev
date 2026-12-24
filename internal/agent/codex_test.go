@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/sandbox"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func setupMockCodex(t *testing.T, unsafe bool, opts MockCLIOpts) (*CodexAgent, *MockCLIResult) {
@@ -314,6 +315,62 @@ func TestCodexCommandArgsUserAuthOverrides(t *testing.T) {
 			codexDisableHooksConfig,
 		}, codexConfigArgs(args))
 	})
+}
+
+func TestCodexProviderProfileSurvivesCloningAndPrecedesSafetyFlags(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	base := WithCodexUserConfigIgnored(NewCodexAgent("codex"), true).(*CodexAgent)
+	base.ConfigOverrides = []string{`model_providers.openrouter.http_headers.X="old"`, `model_provider="openai"`, `model_catalog_json="old-catalog.json"`, `skills.include_instructions=true`}
+	selected, err := base.WithProvider("openrouter", testutil.OpenRouterConfig())
+	require.NoError(t, err)
+	selected = WithCodexSkillsDisabled(selected.WithModel("openai/gpt-5-nano"), true).(*CodexAgent)
+	args := selected.buildArgsWithSchema("/repo", false, true, false, "")
+	assertContainsArg(t, args, `model_provider="openrouter"`)
+	assertContainsArg(t, args, `model_providers.openrouter.env_key="OPENROUTER_API_KEY"`)
+	assertContainsArg(t, args, "openai/gpt-5-nano")
+	assertContainsArg(t, args, codexIgnoreUserConfigFlag)
+	assert.NotContains(t, args, `model_provider="openai"`)
+	assert.NotContains(t, args, `model_catalog_json="old-catalog.json"`)
+	assert.NotContains(t, args, `model_providers.openrouter.http_headers.X="old"`)
+	native, err := base.WithProvider("openai", config.CodexConfig{})
+	require.NoError(t, err)
+	assert.Contains(t, native.ConfigOverrides, `model_catalog_json="old-catalog.json"`)
+	azure := config.CodexConfig{Config: map[string]any{"model_provider": "azure", "model_catalog_json": "azure.json"}}
+	native, err = (&CodexAgent{ConfigOverrides: azure.ConfigOverrideArgs()}).WithProvider("openai", azure)
+	require.NoError(t, err)
+	assert.Equal(t, []string{`model_provider="openai"`}, native.ConfigOverrides)
+	assert.Less(t, slices.Index(args, `skills.include_instructions=true`), slices.Index(args, codexDisableSkillsConfig))
+	assert.NotContains(t, base.ConfigOverrides, `model_provider="openrouter"`)
+	assert.NotContains(t, strings.Join(args, " "), "fixture-secret")
+	_, err = base.WithProvider("unknown", config.CodexConfig{})
+	require.Error(t, err)
+	t.Setenv("OPENROUTER_API_KEY", "")
+	_, err = base.WithProvider("openrouter", testutil.OpenRouterConfig())
+	require.ErrorContains(t, err, "OPENROUTER_API_KEY")
+}
+
+func TestCodexProviderProfileRunsWithFakeCodex(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	base, mock := setupMockCodex(t, false, MockCLIOpts{
+		HelpOutput:  "usage --sandbox --ignore-user-config --thread-source",
+		CaptureArgs: true,
+		CaptureEnv:  true,
+		StdoutLines: []string{`{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}`},
+	})
+	base = WithCodexUserConfigIgnored(base, true).(*CodexAgent)
+	selected, err := base.WithProvider("openrouter", testutil.OpenRouterConfig())
+	require.NoError(t, err)
+	selected = selected.WithModel("openai/gpt-5-nano").(*CodexAgent)
+	var output bytes.Buffer
+	result, err := selected.Review(t.Context(), t.TempDir(), "fixture", "review", &output)
+	require.NoError(t, err)
+	assert.Equal(t, "ok", result)
+	args := readMockArgs(t, mock.ArgsFile)
+	assertContainsArg(t, args, `model_provider="openrouter"`)
+	assertContainsArg(t, args, "openai/gpt-5-nano")
+	assertContainsArg(t, args, codexIgnoreUserConfigFlag)
+	assert.NotContains(t, strings.Join(args, " "), "fixture-secret")
+	assert.Contains(t, readMockEnv(t, mock.EnvFile), "OPENROUTER_API_KEY=fixture-secret")
 }
 
 func TestCodexCommandLineOmitsRuntimeOnlyArgs(t *testing.T) {

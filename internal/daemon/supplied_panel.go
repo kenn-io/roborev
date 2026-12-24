@@ -159,6 +159,11 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	if err != nil {
 		return errorJSON(http.StatusBadRequest, fmt.Sprintf("synthesis check: %v", err)), nil
 	}
+	if check != nil {
+		if err := validateCICheckProvider(synthesis.Agent, synthesis.Provider); err != nil {
+			return errorJSON(http.StatusBadRequest, err.Error()), nil
+		}
+	}
 	var frozen suppliedReviewSnapshot
 	if err := json.Unmarshal([]byte(synthesis.PanelMemberConfigJSON), &frozen); err != nil {
 		return nil, err
@@ -265,6 +270,9 @@ func suppliedPanelJobOpts(descriptor targetDescriptor, req EnqueueRequest, cfg *
 		req: req, cfg: cfg, workflow: config.WorkflowForReviewType(req.ReviewType), reasoning: reasoning, requestedModel: strings.TrimSpace(req.Model),
 	})
 	if err != nil {
+		return storage.EnqueueOpts{}, err
+	}
+	if err := validateExecutionProvider(execution.selected, cfg, execution.Agent, req.Provider, execution.Model); err != nil {
 		return storage.EnqueueOpts{}, err
 	}
 	opts := descriptor.baseOpts()

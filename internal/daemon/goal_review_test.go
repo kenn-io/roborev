@@ -438,3 +438,18 @@ func TestGoalReviewSuccessClearsSignInNeeded(t *testing.T) {
 	c.Pool.processJob(testWorkerID, claimed)
 	assert.False(t, agent.SignInNeeded("pi"))
 }
+
+func TestGoalWorkerRejectsStoredCodexProvider(t *testing.T) {
+	c := newWorkerTestContext(t, 1)
+	c.Pool.cfgGetter.Config().CodexCmd = "go"
+	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Feature\n"}}}
+	_, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, Agent: "codex", Provider: "openai", GitRef: snapshot.ID(), JobType: storage.JobTypeGoalReview, ReviewType: "goal", Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
+	require.NoError(t, err)
+	job, err := c.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	job = c.exhaustRetries(t, job, testWorkerID, "codex")
+	c.Pool.processJob(testWorkerID, job)
+	failed := c.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Contains(t, failed.Error, "goal review requires a tool-disabled schema agent")
+}

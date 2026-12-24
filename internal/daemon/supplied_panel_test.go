@@ -440,6 +440,9 @@ func TestSuppliedPanelRecordsUnavailablePrimarySynthesisModel(t *testing.T) {
 
 func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 	server, db, _ := newTestServer(t)
+	server.configWatcher.Config().Agent.Codex = openRouterConfig().Agent.Codex
+	server.configWatcher.Config().CodexCmd = "go"
+	t.Setenv("OPENROUTER_API_KEY", "")
 	repo := testutil.NewGitRepo(t)
 	head := repo.CommitFile("file.txt", "target", "target")
 	for _, tc := range []struct {
@@ -451,6 +454,16 @@ func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 		{"empty prompt", func(in *EnqueueSuppliedPanelInput) { in.Body.Members[1].ReviewPrompt = " " }},
 		{"mutable context", func(in *EnqueueSuppliedPanelInput) {
 			in.Body.Members[1].ReviewPrompt = prompt.PriorRangeReviewsFilePathPlaceholder
+		}},
+		{"member unsupported provider", func(in *EnqueueSuppliedPanelInput) { in.Body.Members[1].Provider = "unknown" }},
+		{"synthesis unsupported provider", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.Provider = "unknown" }},
+		{"member unknown profile", func(in *EnqueueSuppliedPanelInput) {
+			in.Body.Members[1].Agent, in.Body.Members[1].Provider, in.Body.Members[1].Model = "codex", "unknown", "vendor/model"
+		}},
+		{"unsupported checker provider", func(in *EnqueueSuppliedPanelInput) {
+			t.Setenv("OPENROUTER_API_KEY", "fixture")
+			in.Body.Synthesis.Agent, in.Body.Synthesis.Provider, in.Body.Synthesis.Model = "codex", "openrouter", "vendor/model"
+			in.Body.Synthesis.Check = &SuppliedPanelCheck{}
 		}},
 		{"synthesis agent", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.Agent = "no-such-agent" }},
 		{"synthesis severity", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.MinSeverity = "urgent" }},
@@ -472,6 +485,9 @@ func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 			w := httptest.NewRecorder()
 			server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/panel/enqueue", in.Body))
 			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			if tc.name == "member unknown profile" {
+				require.Contains(t, w.Body.String(), "unknown Codex provider profile")
+			}
 			jobs, err := db.ListJobs("", "", 10, 0)
 			require.NoError(t, err)
 			assert.Empty(t, jobs)
@@ -559,4 +575,14 @@ func TestSuppliedPanelRecordsStrictClaudeSynthesisUsage(t *testing.T) {
 			assert.InDelta(t, 0.25, spend.TotalUSD, 1e-9)
 		})
 	}
+}
+
+func TestSuppliedProviderRequiresBackupModel(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture")
+	cfg := openRouterConfig()
+	cfg.CodexCmd = "go"
+	cfg.ClaudeCodeCmd = filepath.Join(t.TempDir(), "missing")
+	req := EnqueueRequest{Agent: "claude-code", Model: "primary", Provider: "openrouter", ReviewPrompt: "Review.", ReviewSettings: &SuppliedReviewSettings{BackupAgent: "codex"}}
+	_, err := suppliedPanelJobOpts(targetDescriptor{}, req, cfg)
+	require.ErrorContains(t, err, "model is required")
 }

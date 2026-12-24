@@ -1272,7 +1272,8 @@ func resolveRerunOpts(
 	// An ordinary review that failed sign-in moves to the agent a new review
 	// would use now. If none is available, it keeps its stored agent.
 	if selectedAgent == "" && job.IsReviewJob() && !job.IsGoalReviewJob() &&
-		job.Source != storage.JobSourceReviewPrompt && agent.IsSignInFailure(job.Error) {
+		job.Source != storage.JobSourceReviewPrompt && agent.IsSignInFailure(job.Error) &&
+		!separateCodexProvider(job.Agent, job.Provider, cfg) {
 		picked, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 			resolution.RepoConfig, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
@@ -1307,7 +1308,7 @@ func resolveRerunOpts(
 		storageName := agent.StorageNameFromConfig(
 			agent.CanonicalName(selectedAgent), resolution.RepoConfig, cfg,
 		)
-		if job.AnalysisType != "" && storageName == job.Agent {
+		if storageName == job.Agent && (job.AnalysisType != "" || (job.Provider != "" && agent.CanonicalName(job.Agent) == "codex")) {
 			return storage.ReenqueueOpts{Agent: storageName, Model: job.Model, Provider: job.Provider}, nil
 		}
 		// Keep the original request as provenance, but do not carry its
@@ -1346,7 +1347,7 @@ func resolveRerunOpts(
 		provider = strings.TrimSpace(job.Provider)
 		model = strings.TrimSpace(job.Model)
 	}
-	if requested != "" {
+	if requested != "" || (agent.CanonicalName(job.Agent) == "codex" && provider != "" && rerunAgent == "") {
 		return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 	}
 
@@ -2999,6 +3000,13 @@ func (s *Server) humaRerunJob(
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	name := rerunOpts.Agent
+	if name == "" {
+		name = job.Agent
+	}
+	if err := validateSavedProvider(nil, s.configWatcher.Config(), name, rerunOpts.Provider, rerunOpts.Model); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	if job.Source == storage.JobSourceScheduled && job.AnalysisType != "" {
 		// Keep the scheduler from overwriting the watch added by the rerun.
 		s.scheduleRetryMu.Lock()
@@ -3516,6 +3524,9 @@ func (s *Server) humaEnqueue(
 	}
 
 	if panelName != "" {
+		if requestedProvider != "" {
+			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "provider overrides are not supported for panel reviews"})
+		}
 		return s.enqueuePanelRun(ctx, panelRunInputs{
 			descriptor:     descriptor,
 			req:            req,
@@ -3584,6 +3595,7 @@ type singleAgentInputs struct {
 }
 
 type resolvedSingleAgent struct {
+	selected    agent.Agent
 	Agent       string
 	Model       string
 	BackupAgent string
@@ -3613,9 +3625,14 @@ func (s *Server) resolveSingleAgent(
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err))
 	}
 	agentName := resolution.PreferredAgent
-	resolved, err := agent.GetPreferredOrBackupWithConfigFromConfig(
-		in.repoCfg, agentName, in.cfg, resolution.BackupAgent,
-	)
+	var resolved agent.Agent
+	if strings.TrimSpace(in.req.Provider) != "" && agent.CanonicalName(agentName) == "codex" {
+		resolved, err = agent.GetAvailableExactWithConfigFromConfig(in.repoCfg, agentName, in.cfg)
+	} else {
+		resolved, err = agent.GetPreferredOrBackupWithConfigFromConfig(
+			in.repoCfg, agentName, in.cfg, resolution.BackupAgent,
+		)
+	}
 	if err != nil {
 		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
 			return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
@@ -3633,16 +3650,19 @@ func (s *Server) resolveSingleAgent(
 	if err == nil {
 		err = agent.ValidateReviewToolSelection(settings.Tools, resolved, in.req.Agentic)
 	}
-	if err == nil {
+	validateBackup := !customCodexProvider(agentName, strings.TrimSpace(in.req.Provider))
+	if err == nil && validateBackup {
 		err = agent.ValidateReviewToolBackup(settings.Tools, resolution, agentName)
 	}
 	if err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, err.Error())
 	}
-	if err := agent.ValidateStructuredReviewBackup(
-		in.req.ReviewType, resolution, agentName,
-	); err != nil {
-		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
+	if validateBackup {
+		if err := agent.ValidateStructuredReviewBackup(
+			in.req.ReviewType, resolution, agentName,
+		); err != nil {
+			return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
+		}
 	}
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
 		resolution, agentName, in.repoCfg, in.cfg,
@@ -3652,8 +3672,7 @@ func (s *Server) resolveSingleAgent(
 		model = override
 	}
 	return resolvedSingleAgent{
-		Agent:       agentName,
-		Model:       model,
+		selected: resolved, Agent: agentName, Model: model,
 		BackupAgent: backupAgent,
 		BackupModel: backupModel,
 		Settings:    settings,
@@ -3670,6 +3689,9 @@ func (s *Server) enqueueSingleAgent(
 	execution, early := s.resolveSingleAgent(in)
 	if early != nil {
 		return early, nil
+	}
+	if err := validateExecutionProvider(execution.selected, in.cfg, execution.Agent, in.req.Provider, execution.Model); err != nil {
+		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
 
 	o := in.descriptor.baseOpts()

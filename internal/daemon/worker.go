@@ -1360,7 +1360,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// Skip immediately if the agent is in quota cooldown.
 	// Resolve alias so "claude" checks cooldown for "claude-code".
 	canonicalAgent := agent.CanonicalName(job.Agent)
-	if wp.jobCoolingDown(job, canonicalAgent) {
+	if wp.isJobCoolingDown(job, cfg) {
 		// A review with nothing to review needs no agent, so it is skipped
 		// rather than failed for the agent's cooldown.
 		if wp.skipUnreviewableWithoutAgent(ctx, workerID, job, cfg) {
@@ -1691,11 +1691,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 	}
 
-	// Apply provider if set and agent supports it (e.g. pi agent)
-	if job.Provider != "" {
-		if pa, ok := a.(*agent.PiAgent); ok {
-			a = pa.WithProvider(job.Provider)
-		}
+	a, err = applyJobProvider(a, job.Provider, job.Model, cfg)
+	if err != nil {
+		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, a.Name(), err.Error())
+		return
 	}
 
 	// A strict tool policy must never run unrestricted. An agent that cannot
@@ -2035,7 +2034,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				review.PromptTooLargeMessage(promptFileSize, unable), splitSource)
 			return
 		}
-		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
+		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, cfg, agentName, agent.Executable(a), err)
 		return
 	}
 	if wp.handleUpdateInterruption(ctx, workerID, job) {
@@ -2154,7 +2153,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				return
 			} else {
 				completed = true
-				agent.ClearSignInNeeded(agentName)
+				clearSignInOnSuccess(agentName, job.Provider, cfg)
 			}
 		}
 
@@ -2390,9 +2389,75 @@ func applyCodexReviewSettings(a agent.Agent, job *storage.ReviewJob, cfg *config
 	return a
 }
 
-// failOrRetryContext attempts to retry the job, or marks it as failed if max
-// retries reached. This is used for non-agent errors (e.g., prompt build
-// failures) where switching agents won't help.
+func separateCodexProvider(agentName, provider string, cfg *config.Config) bool {
+	defaultProvider, _ := cfg.Agent.Codex.Config["model_provider"].(string)
+	return agent.CanonicalName(agentName) == "codex" && provider != "" &&
+		(provider != "openai" || (defaultProvider != "" && defaultProvider != "openai"))
+}
+
+func redactProviderKey(agentName, provider, details string, cfg *config.Config) string {
+	provider = strings.TrimSpace(provider)
+	if key := strings.TrimSpace(os.Getenv(cfg.Agent.Codex.Providers[provider].EnvKey)); agent.CanonicalName(agentName) == "codex" && key != "" {
+		details = strings.ReplaceAll(details, key, "[redacted]")
+	}
+	return details
+}
+
+func (wp *WorkerPool) isJobCoolingDown(job *storage.ReviewJob, cfg *config.Config) bool {
+	if !wp.isAgentCoolingDown(quotaPauseKey(job.Agent, job.Provider, cfg)) {
+		return false
+	}
+	// A quota may apply to only one model. Let each explicit target run.
+	s := jobFallbacks(job)
+	return len(s.Fallbacks) == 0 && s.Progress == nil
+}
+
+// quotaPauseKey names the account a job's quota belongs to. It resolves the
+// default Codex provider, so a pause stays with its provider when the default
+// changes.
+func quotaPauseKey(agentName, provider string, cfg *config.Config) string {
+	name := agent.CanonicalName(agentName)
+	if name != "codex" {
+		return name
+	}
+	defaultProvider, _ := cfg.Agent.Codex.Config["model_provider"].(string)
+	provider = cmp.Or(strings.TrimSpace(provider), strings.TrimSpace(defaultProvider), "openai")
+	if provider == "openai" {
+		return name
+	}
+	return name + ":" + provider
+}
+
+func applyJobProvider(a agent.Agent, provider, model string, cfg *config.Config) (agent.Agent, error) {
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		return a, nil
+	}
+	switch selected := a.(type) {
+	case *agent.PiAgent:
+		return selected.WithProvider(provider), nil
+	case *agent.CodexAgent:
+		configured, err := selected.WithProvider(provider, cfg.Agent.Codex)
+		if err != nil {
+			return a, err
+		}
+		if provider != "openai" && strings.TrimSpace(model) == "" {
+			return a, fmt.Errorf("a model is required for the selected provider")
+		}
+		return configured, nil
+	default:
+		// Older jobs and panel settings can carry unused provider names.
+		return a, nil
+	}
+}
+
+func clearSignInOnSuccess(agentName, provider string, cfg *config.Config) {
+	if !separateCodexProvider(agentName, provider, cfg) {
+		agent.ClearSignInNeeded(agentName)
+	}
+}
+
+// failOrRetryContext retries a non-agent error or marks the job as failed.
 func (wp *WorkerPool) failOrRetryContext(
 	_ context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
 ) {
@@ -2436,6 +2501,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	ctx context.Context,
 	workerID string,
 	job *storage.ReviewJob,
+	cfg *config.Config,
 	agentName string,
 	executable string,
 	executionErr error,
@@ -2454,13 +2520,21 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 		)
 		return
 	}
-	errorMsg := fmt.Sprintf("agent: %v", executionErr)
+	errorMsg := redactProviderKey(agentName, job.Provider, fmt.Sprintf("agent: %v", executionErr), cfg)
 	classification, attached := agent.LimitClassificationFromError(executionErr)
 	if !attached {
 		classification = wp.classify(agent.CanonicalName(agentName), errorMsg)
 	}
+	separate := separateCodexProvider(agentName, job.Provider, cfg)
+	// Each provider words a rejected key its own way after the status.
+	rejectedKey := separate && strings.Contains(errorMsg, "401 Unauthorized:")
 	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
-		(classification.SignIn || agent.IsSignInError(errorMsg)) {
+		(classification.SignIn || agent.IsSignInError(errorMsg) || rejectedKey) {
+		if separate {
+			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName,
+				fmt.Sprintf("Codex provider %q authentication failed; check the daemon's Codex login or the provider's API key\n\nDetails: %s", strings.TrimSpace(job.Provider), errorMsg))
+			return
+		}
 		// Retrying cannot help until the person signs in.
 		agent.MarkSignInNeeded(agentName, executable)
 		wp.failoverOrFailNonRetryableAgentContext(
@@ -2501,7 +2575,7 @@ func (wp *WorkerPool) finalErrorMsg(agentName, errorMsg string, agentError bool)
 }
 
 func (wp *WorkerPool) cooldownAgentForLimit(
-	workerID, agentName string,
+	workerID, agentName string, job *storage.ReviewJob,
 	classification agent.LimitClassification,
 ) {
 	dur := wp.agentQuotaCooldown()
@@ -2513,7 +2587,7 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 			dur = until
 		}
 	}
-	wp.cooldownAgent(agentName, time.Now().Add(dur))
+	wp.cooldownAgent(quotaPauseKey(agentName, job.Provider, wp.cfgGetter.Config()), time.Now().Add(dur))
 	log.Printf("[%s] Agent %s limit exhausted, cooldown %v", workerID, agentName, dur)
 }
 
@@ -2533,7 +2607,7 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 				cls = *classificationOverride
 			}
 			if cls.Kind == agent.LimitKindQuota || cls.Kind == agent.LimitKindSession {
-				wp.cooldownAgentForLimit(workerID, agentName, cls)
+				wp.cooldownAgentForLimit(workerID, agentName, job, cls)
 			}
 		}
 		wp.failoverOrFailNonRetryableAgentLocked(workerID, job, agentName, errorMsg)
@@ -2553,7 +2627,7 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 			wp.failoverOrFailNonRetryableAgentLocked(workerID, job, agentName, errorMsg)
 			return
 		case agent.LimitKindQuota, agent.LimitKindSession:
-			wp.cooldownAgentForLimit(workerID, agentName, cls)
+			wp.cooldownAgentForLimit(workerID, agentName, job, cls)
 			prefix := review.QuotaErrorPrefix
 			label := "quota"
 			if cls.Kind == agent.LimitKindSession {
@@ -2668,7 +2742,11 @@ func failoverWorkflow(job *storage.ReviewJob) string {
 // experiment plan is authoritative, including an explicit empty backup.
 // Ordinary jobs retain the workflow-config fallback.
 func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
-	if job.Source == storage.JobSourceRebuttal {
+	primaryAgent, provider := job.Agent, job.Provider
+	if progress := jobFallbacks(job).Progress; progress != nil {
+		primaryAgent, provider = progress.Primary.Agent, progress.Primary.Provider
+	}
+	if job.Source == storage.JobSourceRebuttal || customCodexProvider(primaryAgent, provider) {
 		return ""
 	}
 	// An explicit per-job backup wins, for reliability: the enqueuer (e.g. a CI
@@ -3211,15 +3289,6 @@ func (wp *WorkerPool) handleAgentSelectionError(ctx context.Context, workerID st
 	wp.failOrRetryAgentContext(ctx, workerID, job, job.Agent, msg)
 }
 
-func (wp *WorkerPool) jobCoolingDown(job *storage.ReviewJob, name string) bool {
-	if !wp.isAgentCoolingDown(name) {
-		return false
-	}
-	// A quota may apply to only one model. Let each explicit target run.
-	s := jobFallbacks(job)
-	return len(s.Fallbacks) == 0 && s.Progress == nil
-}
-
 func normalizedFallback(target config.FallbackTarget) config.FallbackTarget {
 	target.Agent = agent.CanonicalName(strings.TrimSpace(target.Agent))
 	target.Model = strings.TrimSpace(target.Model)
@@ -3250,10 +3319,13 @@ func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob,
 	if target.Agent == "" {
 		backup := agent.CanonicalName(wp.resolveBackupAgent(job))
 		explicit = explicit || (job.JobType == storage.JobTypeSynthesis && backup == current.Agent)
-		if backup == "" || (!explicit && (backup == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(backup))) {
+		if backup == "" || (!explicit && (backup == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(quotaPauseKey(backup, "", wp.cfgGetter.Config())))) {
 			return false
 		}
 		target = config.FallbackTarget{Agent: backup, Model: wp.resolveBackupModel(job), Provider: s.Progress.Primary.Provider}
+		if backup == "codex" {
+			target.Provider = ""
+		}
 		primary := s.Progress.Primary
 		primary.Agent = agent.CanonicalName(primary.Agent)
 		for _, tried := range s.Fallbacks {

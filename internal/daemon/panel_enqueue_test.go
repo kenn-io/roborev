@@ -1065,3 +1065,109 @@ synthesis_agent = "test"
 	assert.True(strings.HasPrefix(review.Output, storage.NonVotingBanner), review.Output)
 	assert.Contains(review.Output, "bug in a.go:1")
 }
+
+func TestPanelRetainsUnusedMemberProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	m := config.ResolvedMember{Agent: "test", AgentExplicit: true, Provider: "openrouter"}
+	_, _, _, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+	require.NoError(t, err)
+	_, _, _, _, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, m)
+	require.NoError(t, err)
+}
+
+func TestPanelRejectsProviderOverrideWithExplicitAgent(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", panelTOML)
+	repo.CommitFile("a.txt", "a", "add a")
+	w := enqueueRaw(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Panel: "trio", Agent: "pi", Provider: "anthropic"})
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "provider overrides are not supported for panel reviews")
+}
+
+func TestPanelCodexProviderRequiresSelectedAgent(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = "missing-panel-codex"
+	cfg.PiCmd = "go"
+	cfg.DefaultBackupAgent = "pi"
+	m := config.ResolvedMember{Agent: "codex", AgentExplicit: true, Provider: "openrouter", Model: "vendor/model", ModelExplicit: true}
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	_, _, _, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+	require.ErrorIs(t, err, errNoCIAgent)
+	cfg.CodexCmd = "go"
+	m.Provider = "unknown"
+	_, _, _, _, err = resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+	require.ErrorContains(t, err, "unknown Codex provider")
+}
+
+func TestCodexProviderUsesConfiguredBackupModel(t *testing.T) {
+	cfg := openRouterConfig()
+	cfg.Review.Types = map[string]config.ReviewTypeSpec{"custom": {Template: "custom-review.md"}}
+	cfg.CodexCmd = "go"
+	cfg.PiCmd = "missing-panel-pi"
+	cfg.DefaultBackupAgent = "codex"
+	cfg.DefaultBackupModel = "vendor/backup"
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	m := config.ResolvedMember{Agent: "pi", AgentExplicit: true, Provider: "openrouter", Model: "vendor/model", ModelExplicit: true, ReviewType: "custom"}
+	_, model, _, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+	require.NoError(t, err)
+	require.Equal(t, cfg.DefaultBackupModel, model)
+	_, model, _, _, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, m)
+	require.NoError(t, err)
+	require.Equal(t, cfg.DefaultBackupModel, model)
+	execution, failure := (&Server{}).resolveSingleAgent(singleAgentInputs{
+		cfg: cfg, workflow: workflowForPanelReviewType(m.ReviewType),
+		req: EnqueueRequest{Agent: m.Agent, Provider: m.Provider, ReviewType: m.ReviewType},
+	})
+	require.Nil(t, failure)
+	require.Equal(t, cfg.DefaultBackupModel, execution.Model)
+}
+
+func TestCodexProviderPanelDropsUnusableBackup(t *testing.T) {
+	cfg := openRouterConfig()
+	cfg.CodexCmd, cfg.DefaultBackupAgent, cfg.DefaultBackupModel = "go", "acp.missing", "backup"
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	m := config.ResolvedMember{Agent: "codex", AgentExplicit: true, Provider: "openrouter", Model: "vendor/model", ModelExplicit: true, ReviewType: "default"}
+	for _, fallbacks := range [][]config.FallbackTarget{nil, {{Agent: "test"}}} {
+		m.Fallbacks = fallbacks
+		_, _, backup, model, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+		require.NoError(t, err)
+		assert.Empty(t, backup+model)
+		_, _, backup, model, err = (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, m)
+		require.NoError(t, err)
+		assert.Empty(t, backup+model)
+	}
+}
+
+func TestCodexProviderSkipsUnusedReviewBackup(t *testing.T) {
+	cfg := openRouterConfig()
+	cfg.CodexCmd, cfg.DefaultBackupAgent = "go", "copilot"
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	m := config.ResolvedMember{Agent: "codex", AgentExplicit: true, BackupAgent: "copilot", Model: "vendor/model", ModelExplicit: true, ReviewType: "custom"}
+	cfg.Review.Types = map[string]config.ReviewTypeSpec{"custom": {Template: "custom.md"}}
+	for _, provider := range []string{"openrouter", ""} {
+		m.Provider = provider
+		_, failure := (&Server{}).resolveSingleAgent(singleAgentInputs{
+			cfg: cfg, workflow: workflowForPanelReviewType(m.ReviewType),
+			req: EnqueueRequest{Agent: m.Agent, Provider: provider, ReviewType: m.ReviewType},
+		})
+		_, _, _, _, localErr := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+		_, _, _, _, ciErr := (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, m)
+		if provider == "" {
+			require.NotNil(t, failure)
+			require.ErrorContains(t, localErr, "invalid backup agent")
+			require.ErrorContains(t, ciErr, "invalid backup agent")
+			continue
+		}
+		require.Nil(t, failure)
+		require.NoError(t, localErr)
+		require.NoError(t, ciErr)
+	}
+
+	// Codex itself cannot enforce strict tools, even with a pinned provider.
+	m.Provider = "openrouter"
+	m.Tools = &config.ReviewToolPolicy{Mode: "read-only"}
+	_, _, _, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+	require.ErrorContains(t, err, "does not support strict review tools")
+	require.ErrorContains(t, validateMemberTools([]config.ResolvedMember{m}, nil, cfg), "does not support strict review tools")
+}

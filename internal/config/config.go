@@ -157,7 +157,16 @@ type CodexConfig struct {
 	IgnoreReviewUserConfig bool `toml:"ignore_review_user_config" comment:"Pass --ignore-user-config to Codex for reviews and non-agentic stored-prompt jobs."`
 	// Config holds passthrough Codex options that ConfigOverrideArgs flattens
 	// into `-c key=value` overrides on every Codex job (see ConfigOverrideArgs).
-	Config map[string]any `toml:"config" comment:"Codex config injected as -c overrides on every Codex job (e.g. model_provider and [agent.codex.config.model_providers.*]). Survives --ignore-user-config."`
+	Config    map[string]any                  `toml:"config" comment:"Codex config injected as -c overrides on every Codex job (e.g. model_provider and [agent.codex.config.model_providers.*]). Survives --ignore-user-config."`
+	Providers map[string]CodexProviderProfile `toml:"providers,omitempty" comment:"Trusted per-job Codex provider profiles."`
+}
+
+type CodexProviderProfile struct {
+	ModelProvider string `toml:"model_provider"`
+	BaseURL       string `toml:"base_url,omitempty"`
+	WireAPI       string `toml:"wire_api,omitempty"`
+	EnvKey        string `toml:"env_key,omitempty"`
+	ModelCatalog  string `toml:"model_catalog_json,omitempty"`
 }
 
 type PiConfig struct {

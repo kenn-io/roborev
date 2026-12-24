@@ -292,7 +292,8 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	ratio := 1.0
 	cfg := server.configWatcher.Config()
 	// Pair review_model with the job's agent so the experiment model applies.
-	cfg.ReviewAgent = "test"
+	cfg.ReviewAgent = "codex"
+	cfg.CodexCmd = "go"
 	cfg.Experiments = map[string]config.ExperimentDefinition{
 		"frozen-plan-v1": {
 			Enabled: &enabled, Ratio: &ratio,
@@ -311,7 +312,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	repo.CommitFile("review.go", "package review\n", "add review")
 	job := enqueueViaHTTP(t, server, EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Branch: "feature/frozen-rerun",
-		Agent: "test", Provider: "openai", Panel: config.PanelNone,
+		Agent: "codex", Provider: "openai", Panel: config.PanelNone,
 	})
 	require.Len(t, job.Experiments, 1)
 	frozenExperiments := job.Experiments
@@ -328,6 +329,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	require.NotNil(t, claimed)
 	require.Equal(t, job.ID, claimed.ID)
 	assert.Equal(t, "claude-code", claimed.Agent)
+	assert.Equal(t, "openai", claimed.Provider)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, claimed.Agent, "prompt", "No issues found."))
 
 	cfg.ReviewModel = "changed-model"
@@ -342,7 +344,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	rerun, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusQueued, rerun.Status)
-	assert.Equal(t, "test", rerun.Agent)
+	assert.Equal(t, "codex", rerun.Agent)
 	assert.Equal(t, "frozen-model", rerun.Model)
 	assert.Equal(t, "openai", rerun.Provider)
 	assert.Equal(t, "high", rerun.Reasoning)

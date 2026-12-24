@@ -42,6 +42,55 @@ import (
 
 const testWorkerID = "test-worker"
 
+func TestApplyJobProvider(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	cfg := openRouterConfig()
+	base := agent.NewCodexAgent("codex").WithModel("openai/gpt-5-nano")
+	selected, err := applyJobProvider(base, " openrouter ", "openai/gpt-5-nano", cfg)
+	require.NoError(t, err)
+	command := selected.CommandLine()
+	assert.Contains(t, command, `model_provider="openrouter"`)
+	assert.Contains(t, command, "openai/gpt-5-nano")
+	assert.NotContains(t, command, "fixture-secret")
+	pi, err := applyJobProvider(agent.NewPiAgent("pi"), "anthropic", "", cfg)
+	require.NoError(t, err)
+	assert.Equal(t, "anthropic", pi.(*agent.PiAgent).Provider)
+	_, err = applyJobProvider(base, "unknown", "", cfg)
+	require.ErrorContains(t, err, "unknown Codex provider")
+}
+
+func TestValidateExecutionProviderRequiresExplicitModelOnlyForCodex(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	cfg := openRouterConfig()
+	cfg.PiCmd = executable
+	cfg.CodexCmd = executable
+
+	require.NoError(t, validateExecutionProvider(nil, cfg, "pi", "anthropic", ""))
+	require.ErrorContains(t, validateExecutionProvider(nil, cfg, "codex", "openrouter", ""), "model is required")
+	require.NoError(t, validateExecutionProvider(nil, cfg, "codex", "openrouter", "openai/gpt-5-nano"))
+}
+
+func TestPinnedCodexProviderDoesNotFailOver(t *testing.T) {
+	pool := &WorkerPool{}
+	job := &storage.ReviewJob{Agent: "codex", Provider: "openrouter", RequestedProvider: "openrouter", BackupAgent: "test"}
+	assert.Empty(t, pool.resolveBackupAgent(job))
+}
+
+func TestSuccessfulCodexProviderOnlyClearsItsSignInStatus(t *testing.T) {
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	agent.MarkSignInNeeded("codex", "codex")
+	cfg := config.DefaultConfig()
+	cfg.Agent.Codex.Config = map[string]any{"model_provider": "azure"}
+	clearSignInOnSuccess("codex", "openrouter", cfg)
+	assert.True(t, agent.SignInNeeded("codex"))
+	clearSignInOnSuccess("codex", "openai", cfg)
+	assert.True(t, agent.SignInNeeded("codex"))
+	clearSignInOnSuccess("codex", "", cfg)
+	assert.False(t, agent.SignInNeeded("codex"))
+}
+
 // workerTestContext encapsulates the common setup for worker pool tests.
 type workerTestContext struct {
 	DB          *storage.DB
@@ -3359,7 +3408,7 @@ func TestNonRetryableAgentErrorsSkipRetries(t *testing.T) {
 			job.RepoPath = tc.TmpDir
 
 			tc.Pool.failOrRetryAgentExecutionContext(
-				t.Context(), testWorkerID, job, "codex", "", tt.executionErr,
+				t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "", tt.executionErr,
 			)
 
 			updated := tc.assertJobStatus(t, job.ID, tt.wantStatus)
@@ -3385,7 +3434,7 @@ func TestSignedOutAgentFailsWithSignInMessage(t *testing.T) {
 	stderr := "exit status 1 (parse error: no valid codex --json events parsed from output) stderr: Error: Not logged in"
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "codex",
+		t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "codex",
 		agent.MarkUnavailable(errors.New(stderr)),
 	)
 
@@ -3406,13 +3455,36 @@ func TestCodexMissingCredentialsFailsWithSignInMessage(t *testing.T) {
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "codex-nightly",
+		t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "codex-nightly",
 		errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication"),
 	)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.True(t, strings.HasPrefix(updated.Error, "codex isn't signed in. Sign in to its CLI."), updated.Error)
 	assert.True(t, agent.SignInNeeded("codex"))
+}
+
+func TestOpenRouterAuthenticationFailureDoesNotMarkOpenAISignedOut(t *testing.T) {
+	agent.ClearSignInNeeded("codex")
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	t.Setenv("OPENROUTER_API_KEY", "sk-or-secret")
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.Agent.Codex.Providers = map[string]config.CodexProviderProfile{"openrouter": {EnvKey: "OPENROUTER_API_KEY"}}
+	// The daemon has dropped the profile since the job launched.
+	tc.reconfigurePool(config.DefaultConfig())
+	job := tc.createAndClaimJobWithAgent(t, "openrouter-401", testWorkerID, "codex")
+	job.Provider = " openrouter "
+	job.RequestedProvider = "openrouter"
+	tc.Pool.failOrRetryAgentExecutionContext(
+		t.Context(), testWorkerID, job, cfg, "codex", "codex",
+		errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication (key sk-or-secret)"),
+	)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.NotContains(t, updated.Error, "sk-or-secret")
+	assert.Contains(t, updated.Error, `provider "openrouter" authentication failed; check the daemon's Codex login or the provider's API key`)
+	assert.Contains(t, updated.Error, "401 Unauthorized: Missing bearer or basic authentication")
+	assert.False(t, agent.SignInNeeded("codex"))
 }
 
 func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
@@ -3433,7 +3505,7 @@ func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
 	assert.Zero(t, classification.CooldownFor)
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "claude-code", "", executionErr,
+		t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "claude-code", "", executionErr,
 	)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
@@ -3460,7 +3532,7 @@ func TestUnavailableAgentErrorSkipsCoolingBackup(t *testing.T) {
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "",
+		t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "",
 		agent.MarkUnavailable(errors.New("native package missing")),
 	)
 
@@ -3586,7 +3658,7 @@ func TestUnavailableAgentErrorPreservesLimitClassification(t *testing.T) {
 			job.RepoPath = tc.TmpDir
 
 			tc.Pool.failOrRetryAgentExecutionContext(
-				t.Context(), testWorkerID, job, tt.agentName, "",
+				t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), tt.agentName, "",
 				agent.MarkUnavailable(errors.New(tt.errorText)),
 			)
 
@@ -3609,7 +3681,7 @@ func TestUnavailableAgentErrorUsesAttachedLimitClassification(t *testing.T) {
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "",
+		t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "",
 		agent.MarkUnavailable(agent.WithLimitClassification(
 			errors.New("bounded diagnostics"),
 			agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: "codex"},
@@ -4610,4 +4682,93 @@ func assertTimeoutFailsOver(t *testing.T, tc *workerTestContext, job *storage.Re
 	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.Equal("agent timeout after 2m0s", failed.Error)
 	assert.Zero(failed.RetryCount)
+}
+
+func TestRebuttalRejectsUnavailableProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = "go"
+	_, err := rebuttalAgent(&storage.ReviewJob{Agent: "codex", Provider: "unknown", RepoPath: t.TempDir(), SessionID: "fixture"}, cfg)
+	require.ErrorContains(t, err, "unknown Codex provider")
+}
+
+func TestSuppliedRerunRejectsNamedAgentWithoutProvider(t *testing.T) {
+	_, err := suppliedReviewRerunOpts(&storage.ReviewJob{Agent: "test"}, config.DefaultConfig(), "test")
+	require.ErrorContains(t, err, "cannot change agents")
+}
+
+func TestValidateAlreadySelectedProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = "go"
+	selected, err := agent.GetAvailableExactWithConfigFromConfig(nil, "codex", cfg)
+	require.NoError(t, err)
+	cfg.CodexCmd = filepath.Join(t.TempDir(), "missing")
+	require.NoError(t, validateExecutionProvider(selected, cfg, selected.Name(), "openai", ""))
+}
+
+func openRouterConfig() *config.Config {
+	cfg := config.DefaultConfig()
+	cfg.Agent.Codex = testutil.OpenRouterConfig()
+	return cfg
+}
+
+func TestCodexProviderQuotaIsolation(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := openRouterConfig()
+	cfg.Agent.Codex.Config = map[string]any{"model_provider": "azure"}
+	tc.reconfigurePool(cfg)
+	job := tc.createAndClaimJobWithAgent(t, "router-quota", testWorkerID, "codex")
+	job.Provider, job.RequestedProvider = "openrouter", "openrouter"
+	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, job, "codex", "resource exhausted: reset after 1h")
+	require.True(t, tc.Pool.isJobCoolingDown(job, cfg))
+	assert.False(t, tc.Pool.isJobCoolingDown(&storage.ReviewJob{Agent: "codex", Provider: "openai"}, cfg))
+	assert.False(t, tc.Pool.isJobCoolingDown(&storage.ReviewJob{Agent: "codex"}, cfg))
+}
+
+func TestExplicitOpenAIHealth(t *testing.T) {
+	for _, provider := range []string{"", "openai", "azure"} {
+		t.Run("default="+provider, func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			cfg := config.DefaultConfig()
+			if provider != "" {
+				cfg.Agent.Codex.Config = map[string]any{"model_provider": provider}
+			}
+			tc.reconfigurePool(cfg)
+			t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+			job := tc.createAndClaimJobWithAgent(t, "openai-401", testWorkerID, "codex")
+			job.Provider, job.RequestedProvider = "openai", "openai"
+			tc.Pool.failOrRetryAgentExecutionContext(t.Context(), testWorkerID, job, tc.Pool.cfgGetter.Config(), "codex", "codex", errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication"))
+			updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+			shared := provider != "azure"
+			assert.Equal(t, shared, agent.IsSignInFailure(updated.Error), updated.Error)
+			assert.Equal(t, shared, agent.SignInNeeded("codex"))
+			agent.MarkSignInNeeded("codex", "codex")
+			clearSignInOnSuccess("codex", "openai", cfg)
+			assert.Equal(t, !shared, agent.SignInNeeded("codex"))
+			quota := tc.createAndClaimJobWithAgent(t, "openai-quota", testWorkerID, "codex")
+			quota.Provider, quota.RequestedProvider = "openai", "openai"
+			tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, quota, "codex", "resource exhausted: reset after 1h")
+			assert.Equal(t, shared, tc.Pool.isJobCoolingDown(&storage.ReviewJob{Agent: "codex"}, cfg))
+			for _, next := range []string{"openai", "azure"} {
+				cfg.Agent.Codex.Config = map[string]any{"model_provider": next}
+				assert.True(t, tc.Pool.isJobCoolingDown(&storage.ReviewJob{Agent: "codex", Provider: "openai"}, cfg))
+				assert.Equal(t, next == "openai", tc.Pool.isJobCoolingDown(&storage.ReviewJob{Agent: "codex"}, cfg))
+			}
+		})
+	}
+}
+
+func TestCodexProviderInvalidKeyError(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	tc := newWorkerTestContext(t, 1)
+	cfg := openRouterConfig()
+	tc.reconfigurePool(cfg)
+	job := tc.createAndClaimJobWithAgent(t, "router-invalid-key", testWorkerID, "codex")
+	job.Provider = "openrouter"
+	tc.Pool.failOrRetryAgentExecutionContext(t.Context(), testWorkerID, job, cfg, "codex", "codex", errors.New("unexpected status 401 Unauthorized: Invalid API key: fixture-secret"))
+	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Contains(t, failed.Error, "Invalid API key: [redacted]")
+	retries, err := tc.DB.GetJobRetryCount(job.ID)
+	require.NoError(t, err)
+	assert.Zero(t, retries)
+	assert.False(t, agent.SignInNeeded("codex"))
 }

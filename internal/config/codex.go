@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -31,6 +33,69 @@ func (c CodexConfig) ConfigOverrideArgs() []string {
 	flattenCodexConfigOverrides("", c.Config, &out)
 	sort.Strings(out)
 	return out
+}
+
+// ProviderProfile resolves a job's provider through daemon-owned profiles.
+func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, error) {
+	profile, ok := c.Providers[provider]
+	switch {
+	case !ok && provider == "openai":
+		return CodexProviderProfile{ModelProvider: provider}, nil
+	case strings.TrimSpace(profile.ModelProvider) == "":
+		return CodexProviderProfile{}, fmt.Errorf("unknown Codex provider profile %q", provider)
+	case !isBareTOMLKey(profile.ModelProvider):
+		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q has an invalid model_provider", provider)
+	case profile.ModelCatalog != "":
+		if info, err := os.Stat(profile.ModelCatalog); !filepath.IsAbs(profile.ModelCatalog) || err != nil || !info.Mode().IsRegular() {
+			return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires an absolute path to an existing file for model_catalog_json", provider)
+		}
+	}
+	switch {
+	case provider == "openai" || profile.ModelProvider == "openai" || profile.ModelProvider == "ollama" || profile.ModelProvider == "lmstudio" || profile.ModelProvider == "amazon-bedrock":
+		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q uses a reserved name or model_provider", provider)
+	case profile.BaseURL == "" || profile.WireAPI == "" || profile.EnvKey == "":
+		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires base_url, wire_api, and env_key", provider)
+	case profile.WireAPI != "responses":
+		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires wire_api responses", provider)
+	}
+	if !validCodexBaseURL(profile.BaseURL) {
+		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q has an invalid base_url", provider)
+	}
+	return profile, nil
+}
+
+func validCodexBaseURL(raw string) bool {
+	endpoint, err := url.Parse(raw)
+	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return false
+	}
+	if port := endpoint.Port(); port != "" {
+		_, err = strconv.ParseUint(port, 10, 16)
+	}
+	return err == nil
+}
+
+// ReplacesOverride reports which daemon settings the selected profile supersedes.
+func (profile CodexProviderProfile) ReplacesOverride(override, defaultProvider string) bool {
+	if strings.HasPrefix(override, "model_catalog_json=") {
+		return profile.BaseURL != "" || (defaultProvider != "" && defaultProvider != "openai")
+	}
+	return strings.HasPrefix(override, "model_provider=") ||
+		(profile.BaseURL != "" && strings.HasPrefix(override, "model_providers."+profile.ModelProvider+"."))
+}
+
+// ProviderOverrideArgs generates Codex overrides without exposing credentials.
+func (profile CodexProviderProfile) ProviderOverrideArgs() []string {
+	values := map[string]any{"model_provider": profile.ModelProvider}
+	if profile.ModelCatalog != "" {
+		values["model_catalog_json"] = profile.ModelCatalog
+	}
+	if profile.BaseURL != "" {
+		values["model_providers"] = map[string]any{profile.ModelProvider: map[string]any{
+			"name": profile.ModelProvider, "base_url": profile.BaseURL, "wire_api": profile.WireAPI, "env_key": profile.EnvKey,
+		}}
+	}
+	return (CodexConfig{Config: values}).ConfigOverrideArgs()
 }
 
 // codexUserAuthKeys are the Codex user-config keys that describe how this

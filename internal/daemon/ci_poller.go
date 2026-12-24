@@ -1540,6 +1540,7 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 			repoCfg, cfg, workflow, member.Reasoning,
 		) ||
 		strings.TrimSpace(resolution.BackupAgent) != ""
+	var selected agent.Agent
 	if p.agentResolverFn != nil {
 		name, err := p.agentResolverFn(resolvedAgent)
 		if err != nil {
@@ -1547,8 +1548,9 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 		}
 		resolvedAgent = name
 	} else {
-		var selected agent.Agent
-		if !strictWorkflowAgent {
+		if member.Provider != "" && agent.CanonicalName(resolvedAgent) == "codex" {
+			selected, err = agent.GetAvailableExactWithConfigFromConfig(repoCfg, resolvedAgent, cfg)
+		} else if !strictWorkflowAgent {
 			selected, err = agent.GetAvailableWithConfigFromConfig(
 				repoCfg, resolvedAgent, cfg, resolution.BackupAgent,
 			)
@@ -1568,12 +1570,14 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 		resolvedAgent = selected.Name()
 	}
 	resolvedAgent = agent.StorageNameFromConfig(resolvedAgent, repoCfg, cfg)
-	if err := agent.ValidateStructuredReviewBackup(
-		member.ReviewType, resolution, resolvedAgent,
-	); err != nil {
-		return "", "", "", "", fmt.Errorf(
-			"%w for type=%s: %w", errNoCIAgent, member.ReviewType, err,
-		)
+	if !customCodexProvider(resolvedAgent, member.Provider) {
+		if err := agent.ValidateStructuredReviewBackup(
+			member.ReviewType, resolution, resolvedAgent,
+		); err != nil {
+			return "", "", "", "", fmt.Errorf(
+				"%w for type=%s: %w", errNoCIAgent, member.ReviewType, err,
+			)
+		}
 	}
 	model := member.Model
 	if !member.ModelExplicit || !resolution.AgentMatches(resolvedAgent, member.Agent) {
@@ -1582,7 +1586,15 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(resolvedAgent) {
 		model = override
 	}
-	backupAgent, backupModel := backupExecutionForSelectedAgent(resolution, resolvedAgent, repoCfg, cfg)
+	if err := validateSavedProvider(selected, cfg, resolvedAgent, member.Provider, model); err != nil {
+		return "", "", "", "", err
+	}
+	if customCodexProvider(resolvedAgent, member.Provider) {
+		return resolvedAgent, model, "", "", nil
+	}
+	backupAgent, backupModel := backupExecutionForSelectedAgent(
+		resolution, resolvedAgent, repoCfg, cfg,
+	)
 	return resolvedAgent, model, backupAgent, backupModel, nil
 }
 
@@ -1970,6 +1982,9 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 		})
 	}
 
+	if err := validateFallbackProviders(in.synth.Fallbacks, in.cfg); err != nil {
+		return nil, storage.EnqueueOpts{}, err
+	}
 	synthAgent := agent.StorageNameFromConfig(in.synth.Agent, in.repoCfg, in.cfg)
 	synthBackupAgent := agent.StorageNameFromConfig(in.synth.BackupAgent, in.repoCfg, in.cfg)
 	synthACP, err := snapshotACPExecutionConfig(

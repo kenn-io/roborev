@@ -481,7 +481,7 @@ Examples:
 	cmd.Flags().StringVar(&reviewType, "type", "", "review type (security, design, lookahead, test-value, exhaustive, goal)")
 	cmd.Flags().StringVar(&specFile, "spec", "", "Superpowers design spec for --type goal")
 	cmd.Flags().StringVar(&planFile, "plan", "", "Superpowers implementation plan for --type goal")
-	cmd.Flags().StringVar(&provider, "provider", "", "provider for pi agent (e.g. anthropic, openai)")
+	cmd.Flags().StringVar(&provider, "provider", "", "model provider: a Codex provider (openai or a profile from global config) or a Pi provider (e.g. anthropic)")
 	cmd.Flags().StringVar(&minSeverity, "min-severity", "", "minimum severity threshold: critical, high, medium, low")
 	cmd.Flags().StringVar(&panel, "panel", "", "review panel to fan out to (config panel name; 'none' forces single-agent)")
 	registerAgentCompletion(cmd)
@@ -580,10 +580,12 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 		return fmt.Errorf("resolve workflow config: %w", err)
 	}
 
-	// Get the agent (try backup before hardcoded chain)
-	a, err := agent.GetPreferredOrBackupWithConfig(
-		repoPath, resolution.PreferredAgent, cfg, resolution.BackupAgent,
-	)
+	var a agent.Agent
+	if provider != "" && agent.CanonicalName(resolution.PreferredAgent) == "codex" {
+		a, err = agent.GetAvailableExactWithConfig(repoPath, resolution.PreferredAgent, cfg)
+	} else {
+		a, err = agent.GetPreferredOrBackupWithConfig(repoPath, resolution.PreferredAgent, cfg, resolution.BackupAgent)
+	}
 	if err != nil {
 		return fmt.Errorf("get agent: %w", err)
 	}
@@ -595,12 +597,22 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		model, repoPath, cfg, workflow, reasoning,
 	)
+	if a.Name() == "codex" && provider != "" && provider != "openai" && strings.TrimSpace(model) == "" {
+		return errors.New("a model is required for the selected Codex provider")
+	}
 	a = applyCodexReviewSettings(a, repoPath, cfg)
 
-	// Configure provider for pi agent
 	if provider != "" {
-		if pa, ok := a.(*agent.PiAgent); ok {
-			a = pa.WithProvider(provider)
+		switch selected := a.(type) {
+		case *agent.PiAgent:
+			a = selected.WithProvider(provider)
+		case *agent.CodexAgent:
+			a, err = selected.WithProvider(provider, cfg.Agent.Codex)
+			if err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("agent %q does not support provider selection", a.Name())
 		}
 	}
 	if err := agent.ValidateStructuredReviewSelection(reviewType, a); err != nil {

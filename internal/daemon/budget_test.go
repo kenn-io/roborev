@@ -99,6 +99,23 @@ func TestBudgetCacheReloadAndRollover(t *testing.T) {
 	assert.Equal(t, 4, source.calls)
 }
 
+func TestBudgetRoutingPausesOnlyTheDefaultCodexProvider(t *testing.T) {
+	for paused, want := range map[string]string{"codex": "codex", "codex:azure": "gemini"} {
+		t.Run(paused, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.CodexCmd = "go"
+			cfg.GeminiCmd = "go"
+			cfg.Agent.Codex.Config = map[string]any{"model_provider": "azure"}
+			cfg.Budget = config.BudgetConfig{Enabled: true, DailyLimitCents: 500, AgentCosts: config.BudgetAgentCosts{"codex": 5, "gemini": 15}}
+			source := &budgetSpendStub{spend: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1}}
+			router := NewBudgetRouter(source, func(name string) bool { return name == paused })
+			got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+			require.NoError(t, err)
+			assert.Equal(t, want, got.Name())
+		})
+	}
+}
+
 func TestBudgetFallbacksAndConcurrentCache(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.CodexCmd = "go"

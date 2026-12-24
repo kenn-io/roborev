@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -2174,7 +2175,7 @@ func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, ba
 		  AND status = 'running'
 		  AND worker_id = ?
 		  AND (? OR agent != ?)
-	`, backupAgent, nullString(backupModel), snapshot != "", nullString(provider), nullString(snapshot), jobID, workerID, snapshot != "", backupAgent)
+	`, backupAgent, nullString(backupModel), snapshot != "" || agentname.Canonical(backupAgent) == "codex", nullString(provider), nullString(snapshot), jobID, workerID, snapshot != "", backupAgent)
 	if err != nil {
 		return false, err
 	}

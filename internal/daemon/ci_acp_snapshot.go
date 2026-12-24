@@ -66,6 +66,9 @@ func resolveConfiguredJobAgent(
 	cfg *config.Config,
 	backups ...string,
 ) (agent.Agent, error) {
+	if agent.CanonicalName(job.Agent) == "codex" && job.Provider != "" {
+		return agent.GetAvailableExactWithConfig(job.RepoPath, job.Agent, cfg)
+	}
 	if hasSuppliedReviewSettings(job) {
 		return agent.GetPreferredOrBackupWithConfigFromConfig(nil, job.Agent, cfg, backups...)
 	}

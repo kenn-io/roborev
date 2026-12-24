@@ -196,3 +196,34 @@ func TestLocalReviewCodexSandboxDisabled(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, strings.Fields(string(args)), "--dangerously-bypass-approvals-and-sandbox")
 }
+
+func TestLocalReviewCodexProvider(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture is a POSIX shell script")
+	}
+	setupConfigEnv(t, `pi_cmd = "missing-pi"
+review_backup_agent = "codex"
+[agent.codex.providers.openrouter]
+model_provider = "openrouter"
+base_url = "https://example.invalid"
+wire_api = "responses"
+env_key = "OPENROUTER_API_KEY"
+`, "")
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	log := mockCodexArgs(t, `printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"schema_version\":4,\"summary\":\"OK\",\"verdict\":\"pass\",\"findings\":[]}"}}'
+`)
+	h := newReviewHarness(t)
+	require.NoError(t, h.runCmd("--local", "--repo", h.Dir, "--agent", "codex", "--provider", "openrouter", "--model", "vendor/model"))
+	args, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Contains(t, string(args), `model_provider="openrouter"`)
+	h = newReviewHarness(t)
+	require.NoError(t, os.WriteFile(filepath.Join(h.Dir, ".roborev.toml"), []byte(`review_model = "configured-model"`), 0o600))
+	require.NoError(t, h.runCmd("--local", "--repo", h.Dir, "--agent", "codex", "--provider", "openrouter"))
+	args, err = os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Contains(t, string(args), "configured-model")
+	h = newReviewHarness(t)
+	err = h.runCmd("--local", "--repo", h.Dir, "--agent", "pi", "--provider", "openrouter")
+	require.ErrorContains(t, err, "a model is required")
+}

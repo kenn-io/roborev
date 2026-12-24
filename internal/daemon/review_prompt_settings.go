@@ -110,8 +110,13 @@ func resolveSuppliedReviewExecution(in singleAgentInputs) (resolvedSingleAgent, 
 	}
 	settings := in.req.ReviewSettings
 	resolution.BackupAgent = ""
+	backupAgent := settings.BackupAgent
+	if agent.CanonicalName(resolution.PreferredAgent) == "codex" && strings.TrimSpace(in.req.Provider) != "" {
+		// The provider selection belongs to Codex, even if the backup also accepts a provider.
+		backupAgent = ""
+	}
 	// No repository/default backup can fill an explicitly empty supplied backup.
-	selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(nil, resolution.PreferredAgent, in.cfg, settings.BackupAgent)
+	selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(nil, resolution.PreferredAgent, in.cfg, backupAgent)
 	if err != nil {
 		return resolvedSingleAgent{}, err
 	}
@@ -121,9 +126,9 @@ func resolveSuppliedReviewExecution(in singleAgentInputs) (resolvedSingleAgent, 
 	if err := agent.ValidateReviewToolSelection(settings.Tools, selected, false); err != nil {
 		return resolvedSingleAgent{}, err
 	}
-	result := resolvedSingleAgent{Agent: agent.StorageNameFromConfig(selected.Name(), nil, in.cfg)}
+	result := resolvedSingleAgent{selected: selected, Agent: agent.StorageNameFromConfig(selected.Name(), nil, in.cfg)}
 	result.Model = resolution.ModelForSelectedAgent(result.Agent, in.requestedModel)
-	if settings.BackupAgent != "" && !resolution.AgentMatches(result.Agent, settings.BackupAgent) {
+	if settings.BackupAgent != "" && !customCodexProvider(result.Agent, strings.TrimSpace(in.req.Provider)) && !resolution.AgentMatches(result.Agent, settings.BackupAgent) {
 		backup, err := agent.GetAvailableExactWithConfigFromConfig(nil, settings.BackupAgent, in.cfg)
 		if err != nil {
 			return resolvedSingleAgent{}, err
@@ -160,4 +165,36 @@ func suppliedReviewRerunOpts(job *storage.ReviewJob, cfg *config.Config, selecte
 		Agent: plan.Agent, Model: plan.Model, Provider: plan.Provider, Reasoning: plan.Reasoning,
 		ReviewType: plan.ReviewType, MinSeverity: plan.MinSeverity, BackupAgent: plan.BackupAgent, BackupModel: plan.BackupModel, RestorePlan: true,
 	}, nil
+}
+
+func validateExecutionProvider(selected agent.Agent, cfg *config.Config, agentName, provider, model string) error {
+	provider = strings.TrimSpace(provider)
+	var err error
+	if selected == nil && provider != "" {
+		selected, err = agent.GetAvailableExactWithConfigFromConfig(nil, agentName, cfg)
+	}
+	if err != nil || provider == "" {
+		return err
+	}
+	switch selected.(type) {
+	case *agent.PiAgent:
+		return nil
+	case *agent.CodexAgent:
+		_, err = applyJobProvider(selected, provider, model, cfg)
+		return err
+	default:
+		return fmt.Errorf("agent %q does not support provider selection", selected.Name())
+	}
+}
+
+func customCodexProvider(name, provider string) bool {
+	return agent.CanonicalName(name) == "codex" && provider != "" && provider != "openai"
+}
+
+// Retain unused provider labels on older agents that never supported selection.
+func validateSavedProvider(selected agent.Agent, cfg *config.Config, name, provider, model string) error {
+	if agent.CanonicalName(name) != "codex" {
+		return nil
+	}
+	return validateExecutionProvider(selected, cfg, name, provider, model)
 }

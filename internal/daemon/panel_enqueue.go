@@ -781,6 +781,23 @@ func panelPlanErrorStatus(err error) int {
 	return http.StatusBadRequest
 }
 
+func validateFallbackProviders(targets []config.FallbackTarget, cfg *config.Config) error {
+	for _, target := range targets {
+		target = normalizedFallback(target)
+		if target.Provider == "" {
+			continue
+		}
+		selected, err := agent.ReviewCandidate(target.Agent, nil, cfg)
+		if err == nil {
+			err = validateExecutionProvider(selected, cfg, target.Agent, target.Provider, target.Model)
+		}
+		if err != nil {
+			return fmt.Errorf("fallback %q: %w", target.Agent, err)
+		}
+	}
+	return nil
+}
+
 func panelPrimaryWithFallbacks(r agent.WorkflowConfig, targets []config.FallbackTarget) (agent.Agent, error) {
 	var backups []string
 	for _, target := range targets {
@@ -798,6 +815,15 @@ func panelPrimaryWithFallbacks(r agent.WorkflowConfig, targets []config.Fallback
 	return agent.ReviewCandidate(r.PreferredAgent, r.RepoConfig, r.GlobalConfig)
 }
 
+// fallbackResolution drops the workflow backup from a custom Codex provider's
+// resolution, since that backup can't take the provider.
+func fallbackResolution(r agent.WorkflowConfig, provider string) agent.WorkflowConfig {
+	if customCodexProvider(r.PreferredAgent, provider) {
+		r.BackupAgent = ""
+	}
+	return r
+}
+
 func resolvePanelMemberExecution(
 	m config.ResolvedMember, descriptor targetDescriptor, repoCfg *config.RepoConfig, cfg *config.Config,
 ) (string, string, string, string, error) {
@@ -806,6 +832,9 @@ func resolvePanelMemberExecution(
 		m.Agent, repoCfg, cfg, workflowForPanelReviewType(m.ReviewType), m.Reasoning,
 	)
 	if err != nil {
+		return "", "", "", "", err
+	}
+	if err := validateFallbackProviders(m.Fallbacks, cfg); err != nil {
 		return "", "", "", "", err
 	}
 	if err := agent.ValidateMemberFallbacks(m, resolution); err != nil {
@@ -818,7 +847,9 @@ func resolvePanelMemberExecution(
 		strings.TrimSpace(resolution.BackupAgent) != ""
 	var selected agent.Agent
 	if len(m.Fallbacks) > 0 {
-		selected, err = panelPrimaryWithFallbacks(resolution, m.Fallbacks)
+		selected, err = panelPrimaryWithFallbacks(fallbackResolution(resolution, m.Provider), m.Fallbacks)
+	} else if m.Provider != "" && agent.CanonicalName(resolution.PreferredAgent) == "codex" {
+		selected, err = agent.GetAvailableExactWithConfigFromConfig(repoCfg, resolution.PreferredAgent, cfg)
 	} else if strictWorkflowAgent {
 		selected, err = agent.GetPreferredOrBackupWithConfigFromConfig(
 			repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
@@ -841,19 +872,28 @@ func resolvePanelMemberExecution(
 		return "", "", "", "", err
 	}
 	selectedName := agent.StorageNameFromConfig(selected.Name(), repoCfg, cfg)
-	if err := agent.ValidateReviewToolBackup(m.Tools, resolution, selectedName); err != nil {
-		return "", "", "", "", err
-	}
-	if err := agent.ValidateStructuredReviewBackup(
-		m.ReviewType, resolution, selectedName,
-	); err != nil {
-		return "", "", "", "", err
+	if !customCodexProvider(selectedName, m.Provider) {
+		if err := agent.ValidateReviewToolBackup(m.Tools, resolution, selectedName); err != nil {
+			return "", "", "", "", err
+		}
+		if err := agent.ValidateStructuredReviewBackup(
+			m.ReviewType, resolution, selectedName,
+		); err != nil {
+			return "", "", "", "", err
+		}
 	}
 	if !m.ModelExplicit || !resolution.AgentMatches(selectedName, m.Agent) {
 		model = resolution.ModelForSelectedAgent(selectedName, "")
 	}
 	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(selectedName) {
 		model = override
+	}
+	if err := validateSavedProvider(selected, cfg, selectedName, m.Provider, model); err != nil {
+		return "", "", "", "", err
+	}
+	if customCodexProvider(selectedName, m.Provider) {
+		// The worker never uses the workflow backup for a custom provider.
+		return selectedName, model, "", "", nil
 	}
 	if len(m.Fallbacks) > 0 {
 		backupAgent, backupModel := workflowBackupExecution(resolution, repoCfg, cfg)
@@ -878,6 +918,9 @@ func panelSynthesisOpts(
 	synth config.SynthesisSpec,
 	repoCfg *config.RepoConfig, cfg *config.Config,
 ) (storage.EnqueueOpts, error) {
+	if err := validateFallbackProviders(synth.Fallbacks, cfg); err != nil {
+		return storage.EnqueueOpts{}, err
+	}
 	snapshot, err := synthesisJobConfig{Instructions: synth.Instructions, Fallbacks: synth.Fallbacks}.encode()
 	if err != nil {
 		return storage.EnqueueOpts{}, fmt.Errorf("snapshot synthesis config: %w", err)

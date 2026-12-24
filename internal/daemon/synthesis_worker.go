@@ -197,7 +197,7 @@ func (wp *WorkerPool) synthesizeSucceededResults(
 	// over instead of burning another quota-exhausted call. The no-agent
 	// branches skip this check because they never invoke an agent.
 	canonicalAgent := agent.CanonicalName(job.Agent)
-	if wp.jobCoolingDown(job, canonicalAgent) {
+	if wp.isJobCoolingDown(job, wp.cfgGetter.Config()) {
 		wp.failCooldownOrFailoverContext(ctx, workerID, job, canonicalAgent,
 			fmt.Sprintf("agent %s quota cooldown active", canonicalAgent))
 		return
@@ -548,7 +548,8 @@ func (wp *WorkerPool) runSynthesisAgent(
 		return reviewpkg.SynthesisDocument{}, "", sessionTokenUsage{}, errSynthesisCanceled
 	}
 
-	a, agentName, err := wp.configureSynthesisAgentContext(ctx, workerID, job)
+	cfg := wp.cfgGetter.Config()
+	a, agentName, err := wp.configureSynthesisAgentContext(ctx, workerID, job, cfg)
 	if err != nil {
 		return reviewpkg.SynthesisDocument{}, "", sessionTokenUsage{}, err
 	}
@@ -557,7 +558,6 @@ func (wp *WorkerPool) runSynthesisAgent(
 	started.Agent = agentName
 	wp.broadcaster.Broadcast(started)
 
-	cfg := wp.cfgGetter.Config()
 	var tools *config.ReviewToolPolicy
 	if hasSuppliedReviewSettings(job) {
 		snapshot, err := readSuppliedReviewSnapshot(job)
@@ -728,14 +728,14 @@ func (wp *WorkerPool) runSynthesisAgent(
 			)
 			return reviewpkg.SynthesisDocument{}, agentName, collected, err
 		}
-		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
+		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, cfg, agentName, agent.Executable(a), err)
 		return reviewpkg.SynthesisDocument{}, agentName, collected, err
 	}
 	if wp.handleUpdateInterruption(ctx, workerID, job) {
 		return reviewpkg.SynthesisDocument{}, agentName, sessionTokenUsage{}, errSynthesisCanceled
 	}
 	if agentInvoked {
-		agent.ClearSignInNeeded(agentName)
+		clearSignInOnSuccess(agentName, job.Provider, wp.cfgGetter.Config())
 	}
 	return doc, agentName, collected, nil
 }
@@ -744,9 +744,8 @@ func (wp *WorkerPool) runSynthesisAgent(
 // synthesis agent, returning the agent and its resolved name. Failures route
 // through failOrRetryAgentContext before returning the error.
 func (wp *WorkerPool) configureSynthesisAgentContext(
-	ctx context.Context, workerID string, job *storage.ReviewJob,
+	ctx context.Context, workerID string, job *storage.ReviewJob, cfg *config.Config,
 ) (agent.Agent, string, error) {
-	cfg := wp.cfgGetter.Config()
 	backup := job.BackupAgent
 	if len(jobFallbacks(job).Fallbacks) > 0 {
 		backup = ""
@@ -770,10 +769,13 @@ func (wp *WorkerPool) configureSynthesisAgentContext(
 		baseAgent.WithReasoning(reasoningLevel).WithAgentic(false).WithModel(model),
 		job, cfg,
 	)
-	if job.Provider != "" {
-		if pa, ok := a.(*agent.PiAgent); ok {
-			a = pa.WithProvider(job.Provider)
-		}
+	if agent.CanonicalName(a.Name()) == "codex" && synthesisAgentIsBackup(a.Name(), job.Agent, job.BackupAgent) {
+		job.Provider = ""
+	}
+	a, err = applyJobProvider(a, job.Provider, job.Model, cfg)
+	if err != nil {
+		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, a.Name(), err.Error())
+		return nil, "", err
 	}
 
 	agentName := a.Name()

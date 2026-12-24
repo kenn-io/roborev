@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/internal/browseropen"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -19,6 +20,7 @@ var (
 	uiGetAnyRunningDaemon = getAnyRunningDaemon
 	uiListAllRuntimes     = daemon.ListAllRuntimes
 	uiProbeDaemon         = daemon.ProbeDaemon
+	openBrowserURL        = browseropen.URL
 )
 
 func uiCmd() *cobra.Command {

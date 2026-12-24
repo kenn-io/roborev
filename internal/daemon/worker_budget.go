@@ -16,7 +16,7 @@ func (wp *WorkerPool) selectBudgetJobAgent(ctx context.Context, workerID string,
 		!hasBudgetPrice(job.Agent, cfg.Budget.AgentCosts) ||
 		agent.CanonicalName(job.Agent) == "test" ||
 		job.FrozenExperimentPlan != nil || hasSuppliedReviewSettings(job) || job.BudgetRoutingLocked || job.RetryCount != 0 || job.SessionID != "" ||
-		job.RequestedModel != "" || job.RequestedProvider != "" || job.PanelRole != "" ||
+		job.RequestedModel != "" || job.RequestedProvider != "" || separateCodexProvider(job.Agent, job.Provider, cfg) || job.PanelRole != "" ||
 		job.IsCIReview() || job.JobType == storage.JobTypeClassify || job.IsSynthesisJob() {
 		return nil, true
 	}

@@ -81,10 +81,12 @@ func TestProcessJobBudgetSelection(t *testing.T) {
 		disabled  bool
 		setup     func(*config.Config) string
 		wantModel string
+		provider  string
 		mutate    func(*storage.ReviewJob)
 		want      string
 	}{
-		{name: "substitutes agent and clears foreign model", want: "gemini"},
+		{name: "substitutes agent and clears foreign model", provider: "openai", want: "gemini"},
+		{name: "saved Codex provider without requested provider", provider: "openrouter", want: "codex"},
 		{name: "native backup ignores foreign global model", want: "gemini", setup: func(c *config.Config) string {
 			c.DefaultBackupAgent = "codex"
 			c.DefaultBackupModel = "foreign-model"
@@ -141,7 +143,7 @@ func TestProcessJobBudgetSelection(t *testing.T) {
 			sha := testutil.GetHeadSHA(t, ctx.TmpDir)
 			job := ctx.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
 			job.Model = "primary-model"
-			job.Provider = "primary-provider"
+			job.Provider = tc.provider
 			_, err = ctx.DB.ExecContext(t.Context(), `UPDATE review_jobs SET model=?,provider=? WHERE id=?`, job.Model, job.Provider, job.ID)
 			require.NoError(t, err)
 			if tc.mutate != nil {
@@ -160,6 +162,7 @@ func TestProcessJobBudgetSelection(t *testing.T) {
 				assert.Equal(t, got.Prompt, cheap.prompt)
 			} else {
 				assert.Equal(t, "primary-model", got.Model)
+				assert.Equal(t, tc.provider, got.Provider)
 				assert.Equal(t, 1, primary.calls)
 				assert.Zero(t, cheap.calls)
 			}

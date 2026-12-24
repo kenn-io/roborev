@@ -34,12 +34,13 @@ func createRepoWithConfig(t *testing.T, configContent string) string {
 }
 
 type mockServerConfig struct {
-	jobs        []storage.ReviewJob
-	review      *storage.Review
-	status      int // Default 200
-	receivedRef *string
-	enqueueJob  *storage.ReviewJob
-	skipReason  string // If set, enqueue returns 200 skipped instead of 201
+	jobs             []storage.ReviewJob
+	review           *storage.Review
+	status           int // Default 200
+	receivedRef      *string
+	receivedProvider *string
+	enqueueJob       *storage.ReviewJob
+	skipReason       string // If set, enqueue returns 200 skipped instead of 201
 }
 
 // newRunTestServer creates a unified test server for run command tests.
@@ -74,6 +75,9 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					w.WriteHeader(http.StatusBadRequest)
 					return
+				}
+				if cfg.receivedProvider != nil {
+					*cfg.receivedProvider = req.Provider
 				}
 				if cfg.receivedRef != nil {
 					*cfg.receivedRef = req.GitRef
@@ -710,4 +714,14 @@ func TestWaitForPromptJob(t *testing.T) {
 
 		assert.GreaterOrEqual(t, *pollCount, 13)
 	})
+}
+
+func TestRunProvider(t *testing.T) {
+	var provider string
+	server := newRunTestServer(t, mockServerConfig{receivedProvider: &provider})
+	patchServerAddr(t, server.URL)
+	cmd := runCmd()
+	cmd.SetArgs([]string{"--agent", "codex", "--provider", "openrouter", "--model", "vendor/model", "test prompt"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "openrouter", provider)
 }
