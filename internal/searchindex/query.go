@@ -96,6 +96,15 @@ func splitQuery(query string) (string, []string) {
 	return literalFTSQuery(strings.Join(ordinary, " ")), unspaced
 }
 
+// foldFTSQuery is the fallback for a word SQLite's lower() may miss. unicode61
+// only adds case and accent folding, so a word with no cased letter gets "".
+func foldFTSQuery(word string) string {
+	if strings.IndexFunc(word, func(r rune) bool { return unicode.SimpleFold(r) != r }) < 0 {
+		return ""
+	}
+	return literalFTSQuery(word)
+}
+
 func lexicalPredicate(alias, match string, words []string) sqlquery.Predicate {
 	var clauses []string
 	var args []any
@@ -107,7 +116,7 @@ func lexicalPredicate(alias, match string, words []string) sqlquery.Predicate {
 		// Bind the list once so long queries don't exceed SQLite's expression depth.
 		terms := make([][2]string, len(words))
 		for i, word := range words {
-			terms[i] = [2]string{word, literalFTSQuery(word)}
+			terms[i] = [2]string{word, foldFTSQuery(word)}
 		}
 		data, _ := json.Marshal(terms)
 		rid := "d.rowid"

@@ -473,11 +473,12 @@ func TestSearchLexicalUnspacedWords(t *testing.T) {
 		queryTestDocument(5, "branch", "retry", queryDocOptions{branch: "修复-login"}),
 		queryTestDocument(6, "exact", "ordinary", queryDocOptions{branch: "修复"}),
 		queryTestDocument(7, "text", "需要修复问题", queryDocOptions{}),
+		queryTestDocument(8, "apart", "龙 龙", queryDocOptions{}),
 	}
 	_, err := index.RefreshMirrorPage(t.Context(), docs, nil)
 	require.NoError(t, err)
 	for query, ids := range map[string][]int{
-		"超时": {4, 1}, "小龙": {2}, "東京": {3}, "龙小": {},
+		"超时": {4, 1}, "小龙": {2}, "東京": {3}, "龙小": {}, "龙-龙": {},
 		"retry 超时": {1}, "超时，重试": {4, 1}, "api超时": {4}, "超时 ---": {4, 1}, "修复": {6, 7, 5},
 	} {
 		t.Run(query, func(t *testing.T) {
