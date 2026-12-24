@@ -2854,7 +2854,7 @@ func TestRunFixList(t *testing.T) {
 
 	t.Run("names the type and files of analysis jobs", func(t *testing.T) {
 		// Older jobs have no saved analysis type or files.
-		prefix := analyze.BuildOutputPrefix("refactor", []string{"a.go", "pkg/b.go"})
+		prefix := analyze.BuildOutputPrefix("refactor", []string{"a.go", "pkg/b\u202e.go"})
 		_ = newMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{{
 				ID:           43,

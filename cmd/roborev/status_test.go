@@ -29,8 +29,8 @@ func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
 		},
 		OnGetJobs: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
 			jobs := []storage.ReviewJob{
-				{ID: 1, GitRef: "local", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &local},
-				{ID: 2, GitRef: "remote", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &remote},
+				{ID: 1, GitRef: "local", RepoName: "pro\u202eject", Source: storage.JobSourceAutoDesign, SourceMachineID: &local},
+				{ID: 2, GitRef: "remote", RepoName: "pro\u202eject", Source: storage.JobSourceAutoDesign, SourceMachineID: &remote},
 			}
 			writeJobs(w, jobs)
 			return true
@@ -390,10 +390,10 @@ func TestStatusCmdJSONIncludesActiveSnoozes(t *testing.T) {
 func TestStatusCmdShowsActiveSnoozes(t *testing.T) {
 	until := time.Date(2026, 8, 10, 20, 30, 0, 0, time.UTC)
 	snooze := storage.AgentHookSnooze{
-		RepoName:     "roborev",
+		RepoName:     "robo\u202erev",
 		RepoPath:     "/src/roborev",
-		WorktreePath: "/worktrees/snooze-status",
-		Branch:       "feature/snooze-status",
+		WorktreePath: "/worktrees/snooze\u202e-status",
+		Branch:       "feature/snooze\u202e-status",
 		SnoozedUntil: until,
 	}
 	md := statusDaemon(t, storage.DaemonStatus{

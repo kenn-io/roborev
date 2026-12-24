@@ -230,11 +230,11 @@ func TestTUIFilterStackTitleBarOrder(t *testing.T) {
 			t.Parallel()
 			m := newModel(localhostEndpoint, withExternalIODisabled())
 			m.jobs = []storage.ReviewJob{
-				makeJob(1, withRepoName("myrepo"), withRepoPath("/path/to/myrepo"), withBranch("feature")),
+				makeJob(1, withRepoName("my\u202erepo"), withRepoPath("/path/to/my\u202erepo"), withBranch("fea\u202eture")),
 			}
 			m.currentView = viewQueue
-			m.activeBranchFilter = "feature"
-			m.activeRepoFilter = []string{"/path/to/myrepo"}
+			m.activeBranchFilter = "fea\u202eture"
+			m.activeRepoFilter = []string{"/path/to/my\u202erepo"}
 			m.filterStack = stack
 
 			output := m.View().Content

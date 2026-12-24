@@ -343,7 +343,7 @@ func TestPrintMemberFindingSummary(t *testing.T) {
 		GroupBy: "member",
 		Members: &storage.MemberStats{
 			Rows: []storage.MemberStatsRow{
-				{RepoPath: "/synthetic/team-a/app", PanelName: "p", MemberName: "m", Runs: 1, AttributedRuns: 1},
+				{RepoPath: "/synthetic/team\u202e-a/app", PanelName: "p", MemberName: "m", Runs: 1, AttributedRuns: 1},
 				{RepoPath: "/synthetic/team-b/app", PanelName: "p", MemberName: "m", Runs: 1, AttributedRuns: 1},
 			},
 		},
@@ -424,11 +424,15 @@ func TestPrintSummaryOverview(t *testing.T) {
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	printSummary(cmd, storage.Summary{
+		RepoPath: "/src/pro\u202eject", Branch: "ma\u202ein",
+		Repos: []storage.RepoSummary{{Name: "ot\u202eher"}},
 		Overview: storage.OverviewStats{
 			Total: 21, Done: 1, Failed: 2, Canceled: 3, Skipped: 4, Queued: 5, Running: 6,
 		},
 		Cost: storage.CostAggregate{JobsTotal: 1, TotalUSD: 0.25},
 	})
+	assert.Contains(t, out.String(), "Review Summary: project (main)")
+	assert.Contains(t, out.String(), "other")
 	assert.Contains(t, out.String(),
 		"Total: 21 | Done: 1 | Failed: 2 | Canceled: 3 | Skipped: 4 | Queued: 5 | Running: 6\n")
 	assert.Contains(t, out.String(), "Approx: ~$0.25  (0/1 jobs fully priced)")

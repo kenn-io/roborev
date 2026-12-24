@@ -405,11 +405,11 @@ func (m model) titleFilters() string {
 		switch filterType {
 		case filterTypeRepo:
 			if len(m.activeRepoFilter) > 0 {
-				fmt.Fprintf(&chips, " [f: %s]", m.repoFilterDisplayName())
+				fmt.Fprintf(&chips, " [f: %s]", stripControlChars(m.repoFilterDisplayName()))
 			}
 		case filterTypeBranch:
 			if m.activeBranchFilter != "" {
-				fmt.Fprintf(&chips, " [b: %s]", m.activeBranchFilter)
+				fmt.Fprintf(&chips, " [b: %s]", stripControlChars(m.activeBranchFilter))
 			}
 		}
 	}

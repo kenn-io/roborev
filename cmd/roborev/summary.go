@@ -159,9 +159,9 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	}
 
 	sinceLabel := formatSince(s.Since)
-	header := fmt.Sprintf("Review Summary: %s", repoLabel)
+	header := fmt.Sprintf("Review Summary: %s", sanitizeSearchSingleLine(repoLabel))
 	if s.Branch != "" {
-		header += fmt.Sprintf(" (%s)", s.Branch)
+		header += fmt.Sprintf(" (%s)", sanitizeSearchSingleLine(s.Branch))
 	}
 	header += fmt.Sprintf(" [last %s]", sinceLabel)
 	cmd.Println(header)
@@ -246,7 +246,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 		fmt.Fprintf(w, "  Repo\tJobs\tPass\tFail\tAddressed\n")
 		for i, r := range s.Repos {
 			fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\n",
-				labels[i], r.Total, r.Passed, r.Failed, r.Addressed)
+				sanitizeSearchSingleLine(labels[i]), r.Total, r.Passed, r.Failed, r.Addressed)
 		}
 		w.Flush()
 		cmd.Println()
@@ -674,7 +674,7 @@ func printMemberFindingSummary(cmd *cobra.Command, stats *storage.MemberStats) {
 		}
 		if showRepo {
 			fmt.Fprintf(w, "  %s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d",
-				labels[i], panel, member, row.Runs, row.AttributedRuns, row.StructuredRuns, row.SkippedRuns, row.FindingsRaised, row.Cited, row.Agreed, row.Solo)
+				sanitizeSearchSingleLine(labels[i]), panel, member, row.Runs, row.AttributedRuns, row.StructuredRuns, row.SkippedRuns, row.FindingsRaised, row.Cited, row.Agreed, row.Solo)
 		} else {
 			fmt.Fprintf(w, "  %s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d",
 				panel, member, row.Runs, row.AttributedRuns, row.StructuredRuns, row.SkippedRuns, row.FindingsRaised, row.Cited, row.Agreed, row.Solo)

@@ -1240,7 +1240,7 @@ func runFixList(
 		if isAnalysis {
 			cmd.Printf("  Analysis: %s\n", job.GitRef)
 			if files := analysisFileNames(*job); len(files) > 0 {
-				cmd.Printf("  Files:    %s\n", strings.Join(files, ", "))
+				cmd.Printf("  Files:    %s\n", sanitizeSearchSingleLine(strings.Join(files, ", ")))
 			}
 		} else {
 			cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))

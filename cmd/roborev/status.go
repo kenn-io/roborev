@@ -280,9 +280,9 @@ func statusCmd() *cobra.Command {
 				fmt.Fprintln(w, "  Repo\tWorktree\tBranch\tUntil")
 				for _, snooze := range status.ActiveSnoozes {
 					fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n",
-						snooze.RepoName,
-						snooze.WorktreePath,
-						snooze.Branch,
+						sanitizeSearchSingleLine(snooze.RepoName),
+						sanitizeSearchSingleLine(snooze.WorktreePath),
+						sanitizeSearchSingleLine(snooze.Branch),
 						snooze.SnoozedUntil.Local().Format("Jan 02 15:04 MST"),
 					)
 				}
@@ -306,7 +306,7 @@ func statusCmd() *cobra.Command {
 						}
 					}
 					// Show [remote] indicator for jobs from other machines
-					repoDisplay := j.RepoName
+					repoDisplay := sanitizeSearchSingleLine(j.RepoName)
 					if status.MachineID != nil && j.SourceMachineID != nil && *j.SourceMachineID != *status.MachineID {
 						repoDisplay += " [remote]"
 					}
