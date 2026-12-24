@@ -116,26 +116,12 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 			if target == "" {
 				continue
 			}
-		}
-		if !opts.allBranches {
-			endpoint, ok := refinePlanReviewEndpoint(job.GitRef)
-			if !ok {
-				continue
+		} else {
+			include, err := inRefinePlanRange(ctx, repoPath, mergeBase, job)
+			if err != nil {
+				return err
 			}
-			sha, e := git.ResolveCommitCtx(ctx, repoPath, endpoint)
-			if e != nil {
-				continue
-			}
-			// Match mergeBase..HEAD, including side branches merged after the base.
-			inBase, e := gitrepo.IsAncestor(ctx, repoPath, sha, mergeBase)
-			if e != nil {
-				return e
-			}
-			onBranch, e := gitrepo.IsAncestor(ctx, repoPath, sha, "HEAD")
-			if e != nil {
-				return e
-			}
-			if inBase || !onBranch {
+			if !include {
 				continue
 			}
 		}
@@ -159,6 +145,33 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 		cmd.Println("No failed reviews to plan.")
 	}
 	return nil
+}
+
+// Match mergeBase..HEAD, including side branches merged after the base.
+func inRefinePlanRange(ctx context.Context, repoPath, mergeBase string, job storage.ReviewJob) (bool, error) {
+	var endpoint string
+	if job.Source == storage.JobSourceCIBranch {
+		var err error
+		endpoint, err = defaultReviewEndpoint(ctx, repoPath, job)
+		if err != nil || endpoint == "" {
+			return false, err
+		}
+	} else {
+		var ok bool
+		endpoint, ok = refinePlanReviewEndpoint(job.GitRef)
+		if !ok {
+			return false, nil
+		}
+	}
+	sha, err := git.ResolveCommitCtx(ctx, repoPath, endpoint)
+	if err != nil {
+		return false, nil
+	}
+	inBase, err := gitrepo.IsAncestor(ctx, repoPath, sha, mergeBase)
+	if err != nil || inBase {
+		return false, err
+	}
+	return gitrepo.IsAncestor(ctx, repoPath, sha, "HEAD")
 }
 
 func planRefineReviewAtTarget(

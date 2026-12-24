@@ -160,6 +160,25 @@ func TestRefineSkipsDefaultReviewOutsideLocalMain(t *testing.T) {
 	base := repo.HeadSHA()
 	repo.CheckoutNewBranch("feature")
 	head := repo.CommitFile("next.go", "package source\n", "Feature")
+	require.Nil(t, findMainReviewSince(t, repo, base, head))
+}
+
+func TestRefineSkipsMainReviewOnFeatureWithSharedCommit(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo.Run("branch", "-M", "main")
+	base := repo.HeadSHA()
+	head := repo.CommitFile("next.go", "package source\n", "Shared")
+	repo.CheckoutNewBranch("feature")
+	chdir(t, repo.Dir)
+	assert.Nil(t, findMainReviewSince(t, repo, base, head))
+	cmd, out := newTestCmd(t)
+	cmd.SetContext(t.Context())
+	require.NoError(t, runRefinePlanOnly(cmd, refineOptions{planOnly: true, since: base, agentName: "test"}))
+	assert.Contains(t, out.String(), "No failed reviews to plan.")
+}
+
+func findMainReviewSince(t *testing.T, repo *TestGitRepo, base, head string) *storage.Review {
+	t.Helper()
 	db := testutil.OpenTestDB(t)
 	owner, err := db.GetOrCreateRepo(repo.Dir, "", "")
 	require.NoError(t, err)
@@ -176,7 +195,7 @@ func TestRefineSkipsDefaultReviewOutsideLocalMain(t *testing.T) {
 	require.NoError(t, err)
 	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, commits, nil)
 	require.NoError(t, err)
-	require.Nil(t, review)
+	return review
 }
 
 func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {

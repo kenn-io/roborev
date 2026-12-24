@@ -1595,7 +1595,7 @@ func defaultReviewEndpoint(ctx context.Context, repoPath string, job storage.Rev
 		return "", nil
 	}
 	target, err := refineBranchTarget(ctx, repoPath, job)
-	if err != nil || target == "" {
+	if err != nil || target == "" || job.Branch != gitrepo.CurrentBranch(ctx, repoPath) {
 		return "", err
 	}
 	endpoint, _ := refinePlanReviewEndpoint(job.GitRef)
