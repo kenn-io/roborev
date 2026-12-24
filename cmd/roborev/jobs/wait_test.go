@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
+	reviewcmd "go.kenn.io/roborev/cmd/roborev/review"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -608,7 +609,7 @@ func TestWaitFoldedFindings(t *testing.T) {
 			clitest.MockEnqueueQueued(mux, "abc123")
 			mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) { clitest.HandleJobsDone(w, r, storage.JobStatusDone) })
 			mux.HandleFunc("/api/review", func(w http.ResponseWriter, _ *http.Request) { clitest.RespondJSON(w, http.StatusOK, review) })
-			result := clitest.RunCLI(t, groupRootCmd(), "review", "--repo", repo.Dir, "--wait", "--all")
+			result := clitest.RunCLI(t, clitest.NewRoot(reviewcmd.ReviewCmd()), "review", "--repo", repo.Dir, "--wait", "--all")
 			return result.Stdout, result.Err
 		}},
 		{"wait", func(t *testing.T) (string, error) {
