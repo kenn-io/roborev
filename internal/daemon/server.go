@@ -907,10 +907,9 @@ func (s *Server) stopOnce0() error {
 		s.hookRunner.Shutdown()
 	}
 	if s.syncWorker != nil {
-		if err := s.syncWorker.FinalPush(); err != nil {
+		if err := s.syncWorker.StopWithFinalPush(); err != nil {
 			log.Printf("Final sync push error: %v", err)
 		}
-		s.syncWorker.Stop()
 	}
 
 	// Clean up Unix domain sockets after the server stops accepting requests.

@@ -3,6 +3,8 @@
 package storage
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,7 +77,7 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 	require.NoError(t, db.CompleteJob(id, "test", string(reviewFixtureJSON("No issues found."))))
 	worker := startSyncWorkerNoSync(t, db, env.pgURL, "local", "1h")
 	cur := pushCursor{}
-	require.NoError(t, worker.syncPass(time.Minute, &cur))
+	require.NoError(t, worker.syncPass(t.Context(), time.Minute, &cur))
 	var remoteJobs int
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM review_jobs WHERE source = 'auto_design' AND job_type = 'review'`).Scan(&remoteJobs))
 	assert.Equal(t, 1, remoteJobs, "PostgreSQL rejects the conflicting local upload")
@@ -98,7 +100,7 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 		INSERT INTO responses (uuid, job_uuid, responder, response, source_machine_id, created_at, inserted_at)
 		SELECT md5('response-3')::uuid, uuid, 'test', 'later', source_machine_id, updated_at, updated_at FROM review_jobs WHERE uuid = md5('job-3')::uuid`)
 	require.NoError(t, err)
-	require.NoError(t, worker.syncPass(time.Minute, &cur))
+	require.NoError(t, worker.syncPass(t.Context(), time.Minute, &cur))
 	for table, want := range map[string]int{"review_jobs": 4, "reviews": 4, "responses": 3} {
 		var count int
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM `+table).Scan(&count))
@@ -107,4 +109,63 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 	var agent string
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT agent FROM review_jobs WHERE source = 'auto_design' AND job_type = 'review' AND id != ?`, id).Scan(&agent))
 	assert.Equal(t, "updated", agent)
+}
+
+func TestIntegration_StopDuringInitialPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	seedPullHistory(t, env.Pool, 102)
+	db := openTestDB(t)
+	cfg := testSyncConfig()
+	cfg.PostgresURL = env.pgURL
+	cfg.MachineName = "local"
+	worker := NewSyncWorker(db, cfg)
+	firstPage := make(chan struct{})
+	resume := make(chan struct{})
+	worker.SetAfterPullWrite(func() {
+		worker.SetAfterPullWrite(nil)
+		close(firstPage)
+		<-resume
+	})
+	require.NoError(t, worker.Start())
+	t.Cleanup(worker.Stop)
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	select {
+	case <-firstPage:
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "initial sync did not commit a page")
+	}
+
+	// Hold the next page in PostgreSQL until shutdown cancels its query.
+	tx, err := env.Pool.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer tx.Rollback(context.WithoutCancel(t.Context()))
+	_, err = tx.Exec(t.Context(), "LOCK TABLE roborev.review_jobs IN ACCESS EXCLUSIVE MODE")
+	require.NoError(t, err)
+	release()
+	// PostgreSQL exposes the blocked reader through pg_locks.
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := env.Pool.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_locks WHERE relation = 'roborev.review_jobs'::regclass AND NOT granted)").Scan(&waiting)
+		return err == nil && waiting
+	}, 10*time.Second, 10*time.Millisecond)
+	done := make(chan error, 1)
+	go func() { done <- worker.StopWithFinalPush() }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "shutdown waited for the blocked download")
+	}
+	require.NoError(t, tx.Rollback(t.Context()))
+	var jobs int
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM review_jobs").Scan(&jobs))
+	require.Equal(t, 100, jobs)
+
+	require.NoError(t, worker.Start())
+	// Wait for the restarted worker to import the remaining PostgreSQL rows.
+	require.Eventually(t, func() bool {
+		var responses int
+		return db.QueryRowContext(t.Context(), "SELECT count(*) FROM responses").Scan(&responses) == nil && responses == 102
+	}, 10*time.Second, 10*time.Millisecond)
 }

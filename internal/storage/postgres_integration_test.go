@@ -503,7 +503,7 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 		if attempts == 1 {
 			timeout = 300 * time.Millisecond //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
 		}
-		return worker.syncPass(timeout, &cur)
+		return worker.syncPass(t.Context(), timeout, &cur)
 	}, func() error {
 		if err := worker.pingPool(t.Context(), env.Pool); err != nil {
 			return err
@@ -553,7 +553,7 @@ func TestIntegration_InitialSyncReplaysCommentsAfterDeadline(t *testing.T) { //n
 		if attempts == 1 {
 			timeout = 300 * time.Millisecond //nolint:kennlint // deadlinetest: PostgreSQL's stalled comment insert runs outside synctest
 		}
-		return node.Worker.syncPass(timeout, &cur)
+		return node.Worker.syncPass(t.Context(), timeout, &cur)
 	}, func() error {
 		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER IF EXISTS slow_comment ON roborev.responses`)
 		return err
@@ -660,7 +660,7 @@ func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint
 		if attempts > 1 {
 			cancel()
 		}
-		return worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
+		return worker.syncPass(t.Context(), 300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
 	}, func() error {
 		probes++
 		return nil
