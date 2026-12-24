@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/secretref"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/procutil"
@@ -369,7 +370,7 @@ func daemonRunCmd() *cobra.Command {
 			}
 			cfg, err := config.LoadGlobalFrom(configPath)
 			if err != nil {
-				return withHint(fmt.Errorf("failed to load config from %s: %w", configPath, err), "fix "+configPath+" and try again")
+				return cli.WithHint(fmt.Errorf("failed to load config from %s: %w", configPath, err), "fix "+configPath+" and try again")
 			}
 			if addr != "" {
 				cfg.ServerAddr = addr

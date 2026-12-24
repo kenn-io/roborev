@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -45,11 +46,11 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jobID, err := strconv.ParseInt(args[0], 10, 64)
 			if err != nil {
-				return validationErr(cmd, fmt.Errorf("invalid job ID: %w", err))
+				return cli.ValidationError(cmd, fmt.Errorf("invalid job ID: %w", err))
 			}
 
 			if jobID <= 0 {
-				return validationErr(cmd, fmt.Errorf("job ID must be a positive integer"))
+				return cli.ValidationError(cmd, fmt.Errorf("job ID must be a positive integer"))
 			}
 			if err := ensureDaemon(); err != nil {
 				return err

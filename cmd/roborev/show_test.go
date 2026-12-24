@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -979,7 +980,7 @@ func TestShowNumericRefFallbackJSONStderr(t *testing.T) {
 	root.SetErr(&stderr)
 	var code int
 	stdout := captureStdout(t, func() {
-		code = executeCLI(root, []string{"job", "show", "--json", "42"})
+		code = cli.Execute(root, []string{"job", "show", "--json", "42"})
 		waitCLIUse()
 	})
 
@@ -1073,10 +1074,10 @@ func TestActiveJobWaitHintServer(t *testing.T) {
 			ep, err := daemon.ParseEndpoint(addr)
 			require.NoError(t, err)
 			serverAddr = addr
-			exit, ok := errors.AsType[*exitError](jobWithoutReviewError(&storage.ReviewJob{ID: 7, Status: storage.JobStatusRunning}, followupCommand(ep)))
+			exit, ok := errors.AsType[*cli.ExitError](jobWithoutReviewError(&storage.ReviewJob{ID: 7, Status: storage.JobStatusRunning}, followupCommand(ep)))
 			require.True(t, ok)
-			_, command, found := strings.Cut(exit.hint, "wait for the review: ")
-			require.True(t, found, exit.hint)
+			_, command, found := strings.Cut(exit.Hint, "wait for the review: ")
+			require.True(t, found, exit.Hint)
 			out, err := exec.CommandContext(t.Context(), "sh", "-c", "roborev() { printf '%s\\n' \"$@\"; }; "+command).Output()
 			require.NoError(t, err)
 			assert.Equal(t, []string{"--server", addr, "job", "wait", "--job", "7"}, strings.Split(strings.TrimSpace(string(out)), "\n"))

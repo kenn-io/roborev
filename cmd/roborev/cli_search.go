@@ -7,17 +7,18 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/clisearch"
+	"go.kenn.io/roborev/cmd/roborev/cli"
 )
 
 func cliSearchCmd(root *cobra.Command) *cobra.Command {
-	jobs := directCommand(root, "job")
-	clisearch.SetKeywords(directCommand(jobs, "list"), "recent", "failed")
-	clisearch.SetKeywords(directCommand(jobs, "show"), "read", "findings")
-	clisearch.SetKeywords(directCommand(jobs, "comment"), "log", "note")
+	jobs := cli.DirectCommand(root, "job")
+	clisearch.SetKeywords(cli.DirectCommand(jobs, "list"), "recent", "failed")
+	clisearch.SetKeywords(cli.DirectCommand(jobs, "show"), "read", "findings")
+	clisearch.SetKeywords(cli.DirectCommand(jobs, "comment"), "log", "note")
 	var jsonOutput bool
 	opts := cliSearchOptions()
 	opts.UsageError = func(err error) error {
-		return &exitError{code: 2, cause: err, kind: "usage"}
+		return &cli.ExitError{Code: 2, Cause: err, Kind: "usage"}
 	}
 	opts.Render = func(cmd *cobra.Command, response clisearch.Response) error {
 		response.Query = strings.TrimSpace(response.Query)
@@ -38,7 +39,7 @@ func cliSearchCmd(root *cobra.Command) *cobra.Command {
 	cmd.PersistentPreRunE = func(*cobra.Command, []string) error { return nil }
 	cmd.Long = "Find roborev commands by describing a task. Command discovery runs locally without configuration, a repository or a daemon."
 	cmd.Example = "  roborev cli search \"review uncommitted changes\""
-	search := directCommand(cmd, "search")
+	search := cli.DirectCommand(cmd, "search")
 	search.Long = "Find commands for a task locally. Results use preferred commands and omit interactive UIs and commands that run hooks or servers. To search completed review content, use roborev job search."
 	search.Example = "  roborev cli search \"review uncommitted changes\"\n  roborev cli search add a note to a review --json"
 	search.Flags().BoolVar(&jsonOutput, "json", false, "emit command suggestions as JSON")
@@ -60,7 +61,7 @@ func cliSearchOptions() clisearch.Options {
 }
 
 func skipCLISearchCommand(cmd *cobra.Command) bool {
-	if cmd.Annotations[helpOnlyAnnotation] == "true" {
+	if cmd.Annotations[cli.HelpOnlyAnnotation] == "true" {
 		return true
 	}
 	switch cmd.CommandPath() {

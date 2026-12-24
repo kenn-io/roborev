@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -206,7 +207,7 @@ func reportRunSkipped(
 
 func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	if err := validateRunFlags(opts); err != nil {
-		return usageErr(cmd, err)
+		return cli.UsageError(cmd, err)
 	}
 
 	promptText, err := readRunPrompt(args)
@@ -398,7 +399,7 @@ func buildPromptWithContext(repoPath, userPrompt string) string {
 	fmt.Fprintf(&sb, "You are working in the repository \"%s\" at %s.\n", repoName, repoPath)
 
 	// Load project guidelines if available.
-	globalCfg, _ := loadClientConfig()
+	globalCfg, _ := cli.LoadConfig()
 	guidelines := prompt.LoadGuidelinesLocal(repoPath, globalCfg)
 	if guidelines != "" {
 		sb.WriteString("\n## Project Guidelines\n\n")

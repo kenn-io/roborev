@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -215,7 +216,7 @@ func TestExportCICostCmdRejectsEmptyCursor(t *testing.T) {
 		root.SetOut(&out)
 		root.SetErr(&diagnostics)
 
-		code := executeCLI(root, append([]string{"export", "ci-costs"}, args...))
+		code := cli.Execute(root, append([]string{"export", "ci-costs"}, args...))
 
 		assert.Equal(t, 1, code)
 		assert.Contains(t, diagnostics.String(), "invalid export cursor")
@@ -258,7 +259,7 @@ func TestExportCICostCmdUsesCursorResetExitCode(t *testing.T) {
 	cmd.SetArgs([]string{"ci-costs", "--cursor", "old-cursor"})
 	err := cmd.Execute()
 	require.Error(t, err)
-	var exitErr *exitError
+	var exitErr *cli.ExitError
 	require.ErrorAs(t, err, &exitErr)
-	assert.Equal(t, exportReviewsCursorResetExitCode, exitErr.code)
+	assert.Equal(t, exportReviewsCursorResetExitCode, exitErr.Code)
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -117,7 +118,7 @@ func pollJobStatus(
 
 // showReview fetches and displays a review by job ID.
 // When quiet is true, suppresses output but still returns exit code based on verdict.
-// On a FAIL verdict returns a bare *exitError (no cmd mutation) so the function
+// On a FAIL verdict returns a bare *ExitError (no cmd mutation) so the function
 // is safe to call from concurrent goroutines; the top-level caller is responsible
 // for silencing cobra after all concurrent waits complete.
 func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
@@ -146,7 +147,7 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	// Return exit code based on verdict
 	verdict := review.Verdict()
 	if verdict == "F" {
-		return &exitError{code: 1}
+		return &cli.ExitError{Code: 1}
 	}
 
 	return nil

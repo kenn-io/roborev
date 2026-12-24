@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -275,9 +276,9 @@ func TestWaitQuietVerdictExitCode(t *testing.T) {
 		stdout, stderr, err := executeReviewCmd("--repo", repo.Dir, "--wait", "--quiet")
 
 		require.Error(t, err, "expected review command to fail in this case")
-		var exitErr *exitError
+		var exitErr *cli.ExitError
 		require.ErrorAs(t, err, &exitErr)
-		require.Equal(t, 1, exitErr.code, "expected exit code 1")
+		require.Equal(t, 1, exitErr.Code, "expected exit code 1")
 		assert.Empty(t, stdout)
 		assert.Empty(t, stderr)
 	})
@@ -289,9 +290,9 @@ func TestWaitQuietVerdictExitCode(t *testing.T) {
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--wait", "--quiet")
 
-		var exitErr *exitError
+		var exitErr *cli.ExitError
 		require.ErrorAs(t, err, &exitErr)
-		assert.Equal(t, 1, exitErr.code)
+		assert.Equal(t, 1, exitErr.Code)
 	})
 }
 

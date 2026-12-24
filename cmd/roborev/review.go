@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -99,7 +100,7 @@ Examples:
 			// In quiet mode, any error becomes a silent non-zero exit
 			// (hook backgrounds the call, so output would be noise).
 			if quiet {
-				defer func() { err = quietExit(cmd, err) }()
+				defer func() { err = cli.QuietExit(cmd, err) }()
 			}
 
 			// Default to current directory
@@ -124,22 +125,22 @@ Examples:
 					}
 					return fmt.Errorf("%s", b.String())
 				}
-				return withHint(invalidValue(fmt.Errorf("not a git repository: %w", err)), "change into a git repository, or pass --repo <path>; then run 'roborev init' for setup")
+				return cli.WithHint(cli.InvalidValue(fmt.Errorf("not a git repository: %w", err)), "change into a git repository, or pass --repo <path>; then run 'roborev init' for setup")
 			}
 
 			// --fast is shorthand for --reasoning fast (explicit --reasoning takes precedence)
 			reasoning = resolveReasoningWithFast(reasoning, fast, cmd.Flags().Changed("reasoning"))
 			if _, err := config.NormalizeReasoning(reasoning); err != nil {
-				return validationErr(cmd, fmt.Errorf("--reasoning: %w", err))
+				return cli.ValidationError(cmd, fmt.Errorf("--reasoning: %w", err))
 			}
 
 			if reviewType == config.ReviewTypeGoal {
 				if len(args) != 0 {
-					return usageErr(cmd, fmt.Errorf("goal review takes no commit arguments"))
+					return cli.UsageError(cmd, fmt.Errorf("goal review takes no commit arguments"))
 				}
 				for _, name := range []string{"sha", "dirty", "branch", "since", "base", "panel", "min-severity"} {
 					if cmd.Flags().Changed(name) {
-						return usageErr(cmd, fmt.Errorf("goal review does not support --%s", name))
+						return cli.UsageError(cmd, fmt.Errorf("goal review does not support --%s", name))
 					}
 				}
 				var spec, plan *string
@@ -152,11 +153,11 @@ Examples:
 				return runGoalReview(cmd, root, goalreview.AgentOptions{Agent: agent, Model: model, Provider: provider, Reasoning: reasoning}, local, wait, quiet, all, spec, plan)
 			}
 			if cmd.Flags().Changed("spec") || cmd.Flags().Changed("plan") {
-				return usageErr(cmd, fmt.Errorf("--spec and --plan require --type goal"))
+				return cli.UsageError(cmd, fmt.Errorf("--spec and --plan require --type goal"))
 			}
 
 			if _, err := config.NormalizeMinSeverity(minSeverity); err != nil {
-				return validationErr(cmd, fmt.Errorf("--min-severity: %w", err))
+				return cli.ValidationError(cmd, fmt.Errorf("--min-severity: %w", err))
 			}
 
 			// Skip during rebase to avoid reviewing every replayed commit
@@ -169,24 +170,24 @@ Examples:
 
 			// Validate mutually exclusive options
 			if branch != "" && dirty {
-				return usageErr(cmd, fmt.Errorf("cannot use --branch with --dirty"))
+				return cli.UsageError(cmd, fmt.Errorf("cannot use --branch with --dirty"))
 			}
 			if branch != "" && since != "" {
-				return usageErr(cmd, fmt.Errorf("cannot use --branch with --since"))
+				return cli.UsageError(cmd, fmt.Errorf("cannot use --branch with --since"))
 			}
 			if since != "" && dirty {
-				return usageErr(cmd, fmt.Errorf("cannot use --since with --dirty"))
+				return cli.UsageError(cmd, fmt.Errorf("cannot use --since with --dirty"))
 			}
 			if branch != "" && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("cannot specify commits with --branch (to review a specific branch, use --branch=<name>)"))
+				return cli.UsageError(cmd, fmt.Errorf("cannot specify commits with --branch (to review a specific branch, use --branch=<name>)"))
 			}
 			if since != "" && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("cannot specify commits with --since"))
+				return cli.UsageError(cmd, fmt.Errorf("cannot specify commits with --since"))
 			}
 
 			// Validate --type against the effective global and repository config.
 			if reviewType != "" {
-				globalCfg, loadErr := loadClientConfig()
+				globalCfg, loadErr := cli.LoadConfig()
 				if loadErr != nil {
 					return fmt.Errorf("load config: %w", loadErr)
 				}
@@ -198,7 +199,7 @@ Examples:
 					[]string{reviewType}, repoCfg, globalCfg,
 				)
 				if reviewTypeErr != nil {
-					return validationErr(cmd, fmt.Errorf(
+					return cli.ValidationError(cmd, fmt.Errorf(
 						"invalid --type %q: %w", reviewType, reviewTypeErr,
 					))
 				}
@@ -342,7 +343,7 @@ Examples:
 				// Generate dirty diff (includes untracked files).
 				// Use working-tree repo config (not default branch) for
 				// dirty reviews so local exclude_patterns changes apply.
-				globalCfg, _ := loadClientConfig()
+				globalCfg, _ := cli.LoadConfig()
 				excludes := config.ResolveExcludePatternsLocal(
 					root, globalCfg, reviewType,
 				)
@@ -444,11 +445,11 @@ Examples:
 			}
 
 			// If --wait, poll until job completes and show result.
-			// Verdict-fail comes back as a bare *exitError; silence cobra
+			// Verdict-fail comes back as a bare *ExitError; silence cobra
 			// here so the user doesn't see "Error: exit code 1" after the
 			// review output is already on screen.
 			if wait {
-				return silenceIfExit(cmd, waitForJob(cmd, ep, job.ID, quiet, all))
+				return cli.SilenceIfExit(cmd, waitForJob(cmd, ep, job.ID, quiet, all))
 			}
 
 			return nil
@@ -528,7 +529,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	}
 
 	// Load config
-	cfg, err := loadClientConfig()
+	cfg, err := cli.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -549,13 +550,13 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 		reasoning, repoCfg, cfg, reviewType,
 	)
 	if err != nil {
-		return invalidValue(fmt.Errorf("invalid reasoning: %w", err))
+		return cli.InvalidValue(fmt.Errorf("invalid reasoning: %w", err))
 	}
 
 	// Resolve review min-severity
 	resolvedMinSev, err := config.ResolveReviewMinSeverity(minSeverity, repoPath, cfg)
 	if err != nil {
-		return invalidValue(fmt.Errorf("invalid min-severity: %w", err))
+		return cli.InvalidValue(fmt.Errorf("invalid min-severity: %w", err))
 	}
 
 	// Map review_type to config workflow (matches daemon behavior)

@@ -15,6 +15,7 @@ import (
 	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -127,7 +128,7 @@ Examples:
 				renderDoctorReport(out, report)
 			}
 			if report.Summary.Fail > 0 {
-				return silentExit(cmd, 1)
+				return cli.SilentExit(cmd, 1)
 			}
 			return nil
 		},

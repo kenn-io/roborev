@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -46,7 +47,7 @@ Examples:
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if repoFilter != "" && getDaemonEndpoint().IsRemote() {
-				return usageErr(cmd, fmt.Errorf("remote stream uses server repository grants; local path filters are unavailable"))
+				return cli.UsageError(cmd, fmt.Errorf("remote stream uses server repository grants; local path filters are unavailable"))
 			}
 			ctx := cmd.Context()
 			// Ensure daemon is running
@@ -108,7 +109,7 @@ Examples:
 					return fmt.Errorf("read stream: %w", err)
 				}
 				if !ep.IsRemote() {
-					return &exitError{code: 1, noHelp: true, cause: fmt.Errorf("the daemon closed the event stream; run the same command again (you will miss events sent before it reconnects)")}
+					return &cli.ExitError{Code: 1, NoHelp: true, Cause: fmt.Errorf("the daemon closed the event stream; run the same command again (you will miss events sent before it reconnects)")}
 				}
 				if n > 0 {
 					delay = pollStartInterval

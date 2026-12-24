@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/requestsigning"
 )
@@ -40,7 +41,7 @@ func signingInitCmd() *cobra.Command {
 	var secretFile string
 	cmd := &cobra.Command{Use: "signing-init", Short: "Create a private signing key file for a remote reader", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if secretFile == "" {
-			return usageErr(cmd, errors.New("--secret-file is required"))
+			return cli.UsageError(cmd, errors.New("--secret-file is required"))
 		}
 		if err := requestsigning.GenerateKey(secretFile); err != nil {
 			return err

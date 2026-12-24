@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/roborev/cmd/roborev/cli"
 )
 
 type cliSearchDocument struct {
@@ -28,7 +29,7 @@ func executeCLISearch(args ...string) (int, string, string) {
 	var output, diagnostics bytes.Buffer
 	root.SetOut(&output)
 	root.SetErr(&diagnostics)
-	code := executeCLI(root, args)
+	code := cli.Execute(root, args)
 	return code, output.String(), diagnostics.String()
 }
 
@@ -73,7 +74,7 @@ func TestCLISearchRunsOffline(t *testing.T) {
 		var output, diagnostics bytes.Buffer
 		root.SetOut(&output)
 		root.SetErr(&diagnostics)
-		assert.Equal(0, executeCLI(root, args), "%v: %s", args, diagnostics.String())
+		assert.Equal(0, cli.Execute(root, args), "%v: %s", args, diagnostics.String())
 		assert.NotEmpty(output.String())
 		assert.Empty(diagnostics.String())
 	}
@@ -284,7 +285,7 @@ func TestCLISearchWriterError(t *testing.T) {
 		if jsonMode {
 			args = append(args, "--json")
 		}
-		assert.Equal(t, 1, executeCLI(root, args))
+		assert.Equal(t, 1, cli.Execute(root, args))
 		assert.Contains(t, diagnostics.String(), "output unavailable")
 	}
 }

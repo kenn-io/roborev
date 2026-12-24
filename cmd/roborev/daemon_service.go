@@ -14,6 +14,7 @@ import (
 	sdnotify "github.com/coreos/go-systemd/v22/daemon"
 	kitdaemon "go.kenn.io/kit/daemon"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -198,7 +199,7 @@ func acquireRecoveryLock(ctx context.Context) (func(), error) {
 	if err != nil || acquired {
 		return release, err
 	}
-	fmt.Fprintln(lifecycleOut, "Waiting for daemon recovery lock; another command may be waiting for running reviews to finish...")
+	fmt.Fprintln(cli.LifecycleOut, "Waiting for daemon recovery lock; another command may be waiting for running reviews to finish...")
 	return store.AcquireStartLock(ctx)
 }
 
@@ -249,7 +250,7 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 	if probeErr == nil && snapshotErr == nil && snapshot != nil {
 		// Keeping a responsive daemon changes nothing, so it needs no lock.
 		if reason := snapshot.keepReason(info.PID); reason != "" {
-			fmt.Fprintf(lifecycleOut, "Daemon recovery skipped; %s\n", reason)
+			fmt.Fprintf(cli.LifecycleOut, "Daemon recovery skipped; %s\n", reason)
 			return nil
 		}
 	}
@@ -323,13 +324,13 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 	}
 	if err != nil {
 		if responsive {
-			fmt.Fprintf(lifecycleOut, "Daemon recovery skipped; %v\n", err)
+			fmt.Fprintf(cli.LifecycleOut, "Daemon recovery skipped; %v\n", err)
 			return nil
 		}
 		return err
 	}
 	if owner == nil {
-		if err := stopDaemonRuntimes(listAllRuntimes, drainManagedDaemon, lifecycleOut); err != nil && !errors.Is(err, ErrDaemonNotRunning) {
+		if err := stopDaemonRuntimes(listAllRuntimes, drainManagedDaemon, cli.LifecycleOut); err != nil && !errors.Is(err, ErrDaemonNotRunning) {
 			return err
 		}
 		release()
@@ -343,7 +344,7 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 	fail := func(err error) error { return &managedRecoveryError{owner.unit, err} }
 	if responsive {
 		if reason := owner.keepReason(current.PID); reason != "" {
-			fmt.Fprintf(lifecycleOut, "Daemon recovery skipped; %s\n", reason)
+			fmt.Fprintf(cli.LifecycleOut, "Daemon recovery skipped; %s\n", reason)
 			return nil
 		}
 	} else {
@@ -379,7 +380,7 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 		}
 	}
 	if !vanished {
-		fmt.Fprintln(lifecycleOut, "Waiting for daemon shutdown; no new reviews will start, and any running reviews will finish first...")
+		fmt.Fprintln(cli.LifecycleOut, "Waiting for daemon shutdown; no new reviews will start, and any running reviews will finish first...")
 		if err := drainManagedDaemon(current); err != nil {
 			return fail(err)
 		}

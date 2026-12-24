@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -57,13 +58,13 @@ func newWaitMockHandler(cfg mockConfig) http.HandlerFunc {
 	return mux.ServeHTTP
 }
 
-// requireExitCode asserts err is an *exitError with the expected code.
+// requireExitCode asserts err is an *ExitError with the expected code.
 func requireExitCode(t *testing.T, err error, code int) {
 	t.Helper()
 	require.Error(t, err)
-	var exitErr *exitError
+	var exitErr *cli.ExitError
 	require.ErrorAs(t, err, &exitErr)
-	assert.Equal(t, exitErr.code, code)
+	assert.Equal(t, exitErr.Code, code)
 }
 
 // waitEnv holds common test fixtures for wait command tests.

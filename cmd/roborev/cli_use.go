@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -102,7 +103,7 @@ func snapshotCLIConsent() {
 
 // armCLIUse selects human or agent activity for commands that work through the daemon.
 func armCLIUse(cmd *cobra.Command) {
-	path := stableCommandPath(cmd)
+	path := cli.StableCommandPath(cmd)
 	if (!cliUseCommands[path] && !agentUseCommands[path]) || !cliTelemetryEnabled() {
 		return
 	}

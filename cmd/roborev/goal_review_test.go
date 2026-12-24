@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -250,9 +251,9 @@ func TestGoalReviewCLIFindingsAndMalformedOutput(t *testing.T) {
 			if malformed {
 				require.ErrorContains(t, err, "findings array")
 			} else {
-				var exit *exitError
+				var exit *cli.ExitError
 				require.ErrorAs(t, err, &exit)
-				assert.Equal(t, 1, exit.code)
+				assert.Equal(t, 1, exit.Code)
 				assert.Contains(t, output.String(), "medium:")
 			}
 		})

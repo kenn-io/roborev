@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/auth"
 	"go.kenn.io/roborev/internal/autofix"
@@ -120,51 +121,51 @@ Examples:
 			}
 
 			if list && (plan || planOnly) {
-				return usageErr(cmd, fmt.Errorf("--list cannot be used with --plan or --plan-only"))
+				return cli.UsageError(cmd, fmt.Errorf("--list cannot be used with --plan or --plan-only"))
 			}
 			if planOnly && resume {
-				return usageErr(cmd, fmt.Errorf("--resume cannot be used with --plan-only"))
+				return cli.UsageError(cmd, fmt.Errorf("--resume cannot be used with --plan-only"))
 			}
 			if goal && (list || planOnly) {
-				return usageErr(cmd, fmt.Errorf("--goal cannot be used with --list or --plan-only"))
+				return cli.UsageError(cmd, fmt.Errorf("--goal cannot be used with --list or --plan-only"))
 			}
 			if cmd.Flags().Changed("resume-session") {
 				if strings.TrimSpace(resumeSession) == "" {
-					return validationErr(cmd, fmt.Errorf("--resume-session requires a non-empty session ID"))
+					return cli.ValidationError(cmd, fmt.Errorf("--resume-session requires a non-empty session ID"))
 				}
 				if strings.HasPrefix(resumeSession, "-") || strings.ContainsFunc(resumeSession, unicode.IsControl) {
-					return validationErr(cmd, fmt.Errorf("--resume-session requires an ID without a leading dash or control characters"))
+					return cli.ValidationError(cmd, fmt.Errorf("--resume-session requires an ID without a leading dash or control characters"))
 				}
 				if list || planOnly {
-					return usageErr(cmd, fmt.Errorf("--resume-session cannot be used with --list or --plan-only"))
+					return cli.UsageError(cmd, fmt.Errorf("--resume-session cannot be used with --list or --plan-only"))
 				}
 			}
 			if allBranches && branch != "" {
-				return usageErr(cmd, fmt.Errorf("--all-branches and --branch are mutually exclusive"))
+				return cli.UsageError(cmd, fmt.Errorf("--all-branches and --branch are mutually exclusive"))
 			}
 			if allBranches && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("--all-branches cannot be used with positional job IDs"))
+				return cli.UsageError(cmd, fmt.Errorf("--all-branches cannot be used with positional job IDs"))
 			}
 			if branch != "" && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("--branch cannot be used with positional job IDs"))
+				return cli.UsageError(cmd, fmt.Errorf("--branch cannot be used with positional job IDs"))
 			}
 			if newestFirst && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("--newest-first cannot be used with positional job IDs"))
+				return cli.UsageError(cmd, fmt.Errorf("--newest-first cannot be used with positional job IDs"))
 			}
 			if list && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("--list cannot be used with positional job IDs"))
+				return cli.UsageError(cmd, fmt.Errorf("--list cannot be used with positional job IDs"))
 			}
 			if list && batch {
-				return usageErr(cmd, fmt.Errorf("--list and --batch are mutually exclusive"))
+				return cli.UsageError(cmd, fmt.Errorf("--list and --batch are mutually exclusive"))
 			}
 			if list && batchSize > 0 {
-				return usageErr(cmd, fmt.Errorf("--list and --batch-size are mutually exclusive"))
+				return cli.UsageError(cmd, fmt.Errorf("--list and --batch-size are mutually exclusive"))
 			}
 			if batch && batchSize > 0 {
-				return usageErr(cmd, fmt.Errorf("--batch and --batch-size are mutually exclusive"))
+				return cli.UsageError(cmd, fmt.Errorf("--batch and --batch-size are mutually exclusive"))
 			}
 			if cmd.Flags().Changed("batch-size") && batchSize < 1 {
-				return validationErr(cmd, fmt.Errorf("--batch-size must be >= 1"))
+				return cli.ValidationError(cmd, fmt.Errorf("--batch-size must be >= 1"))
 			}
 			if list {
 				roots, err := resolveCurrentRepoRoots(ctx)
@@ -210,15 +211,15 @@ Examples:
 				for _, arg := range args {
 					id, err := strconv.ParseInt(arg, 10, 64)
 					if err != nil {
-						return validationErr(cmd, fmt.Errorf("invalid job ID %q: must be a number", arg))
+						return cli.ValidationError(cmd, fmt.Errorf("invalid job ID %q: must be a number", arg))
 					}
 					if id <= 0 {
-						return validationErr(cmd, fmt.Errorf("invalid job ID %q: must be a positive number", arg))
+						return cli.ValidationError(cmd, fmt.Errorf("invalid job ID %q: must be a positive number", arg))
 					}
 					jobIDs = append(jobIDs, id)
 				}
 				if len(jobIDs) > 0 && (branch != "" || allBranches || newestFirst) {
-					return usageErr(cmd, fmt.Errorf("--branch, --all-branches, and --newest-first cannot be used with explicit job IDs"))
+					return cli.UsageError(cmd, fmt.Errorf("--branch, --all-branches, and --newest-first cannot be used with explicit job IDs"))
 				}
 				if len(jobIDs) == 0 {
 					effectiveBranch := resolveCurrentBranchFilter(
@@ -245,10 +246,10 @@ Examples:
 			for _, arg := range args {
 				id, err := strconv.ParseInt(arg, 10, 64)
 				if err != nil {
-					return validationErr(cmd, fmt.Errorf("invalid job ID %q: must be a number", arg))
+					return cli.ValidationError(cmd, fmt.Errorf("invalid job ID %q: must be a number", arg))
 				}
 				if id <= 0 {
-					return validationErr(cmd, fmt.Errorf("invalid job ID %q: must be a positive number", arg))
+					return cli.ValidationError(cmd, fmt.Errorf("invalid job ID %q: must be a positive number", arg))
 				}
 				jobIDs = append(jobIDs, id)
 			}
@@ -648,7 +649,7 @@ func foregroundBackup(ctx context.Context, stderr io.Writer, r agent.WorkflowCon
 }
 
 func resolveFixWorkflow(repoPath string, opts fixOptions) (agent.WorkflowConfig, error) {
-	cfg, err := loadClientConfig()
+	cfg, err := cli.LoadConfig()
 	if err != nil {
 		return agent.WorkflowConfig{}, fmt.Errorf("load config: %w", err)
 	}
@@ -1391,7 +1392,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 	// Resolve minimum severity filter (only for review-type jobs;
 	// task/analyze jobs have free-form output without severity labels)
 	var minSev string
-	fixCfg, err := loadClientConfig()
+	fixCfg, err := cli.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("load config %s: %w", config.GlobalConfigPath(), err)
 	}
@@ -1753,7 +1754,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		return nil
 	}
 
-	cfg, err := loadClientConfig()
+	cfg, err := cli.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("load config %s: %w", config.GlobalConfigPath(), err)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/secretref"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/review/autotype"
 	"go.kenn.io/roborev/internal/testutil"
@@ -1391,19 +1392,19 @@ func TestConfigBadGlobalConfigHint(t *testing.T) {
 			cmd := configCmd()
 			cmd.SetArgs(args)
 			cmd.SilenceErrors, cmd.SilenceUsage = true, true
-			var exit *exitError
+			var exit *cli.ExitError
 			require.ErrorAs(t, cmd.Execute(), &exit)
-			assert.Equal(t, "fix "+config.GlobalConfigPath()+" and try again", exit.hint)
+			assert.Equal(t, "fix "+config.GlobalConfigPath()+" and try again", exit.Hint)
 		})
 	}
 }
 
 func TestClientBadGlobalConfigHint(t *testing.T) {
 	setupConfigEnv(t, "[broken", "")
-	_, err := loadClientConfig()
-	var exit *exitError
+	_, err := cli.LoadConfig()
+	var exit *cli.ExitError
 	require.ErrorAs(t, err, &exit)
-	assert.Equal(t, "fix "+config.GlobalConfigPath()+" and try again", exit.hint)
+	assert.Equal(t, "fix "+config.GlobalConfigPath()+" and try again", exit.Hint)
 }
 
 func TestDaemonRunBadGlobalConfigHint(t *testing.T) {
@@ -1412,9 +1413,9 @@ func TestDaemonRunBadGlobalConfigHint(t *testing.T) {
 	cmd := daemonRunCmd()
 	cmd.SetArgs([]string{"--config", path})
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
-	var exit *exitError
+	var exit *cli.ExitError
 	require.ErrorAs(t, cmd.Execute(), &exit)
-	assert.Equal(t, "fix "+path+" and try again", exit.hint)
+	assert.Equal(t, "fix "+path+" and try again", exit.Hint)
 }
 
 func TestConfigGetWithInvalidDaemonConfig(t *testing.T) {
@@ -1428,8 +1429,8 @@ func TestConfigGetWithInvalidDaemonConfig(t *testing.T) {
 }
 
 func TestLoadClientConfigWithInvalidDaemonConfig(t *testing.T) {
-	clientConfigWarnings = sync.Map{}
-	t.Cleanup(func() { clientConfigWarnings = sync.Map{} })
+	cli.ConfigWarnings = sync.Map{}
+	t.Cleanup(func() { cli.ConfigWarnings = sync.Map{} })
 	env := setupConfigEnv(t, "", "")
 	t.Chdir(env.RepoDir)
 	for _, tc := range []struct {
@@ -1445,7 +1446,7 @@ func TestLoadClientConfigWithInvalidDaemonConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(tc.contents), 0o600))
 			_, stderr := captureStdoutStderr(t, func() {
-				_, err := loadClientConfig()
+				_, err := cli.LoadConfig()
 				require.NoError(t, err)
 			})
 			if tc.warning == "" {

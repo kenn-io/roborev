@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/ghaction"
 )
@@ -122,7 +123,7 @@ func resolveWorkflowConfig(
 	cfg := ghaction.DefaultConfig()
 	cfg.IncludeDrafts = includeDrafts
 
-	globalCfg, _ := loadClientConfig()
+	globalCfg, _ := cli.LoadConfig()
 	repoCfg, _ := config.LoadRepoConfig(repoRoot)
 	cfg.Agents = config.ResolveCIWorkflowAgents(
 		agentFlag, repoCfg, globalCfg)

@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -584,9 +585,9 @@ func TestDoctorCommandJSONFailsOnBrokenConfig(t *testing.T) {
 	cmd.SetArgs([]string{"--json", "--repo", t.TempDir()})
 	err = cmd.Execute()
 
-	exitErr, ok := errors.AsType[*exitError](err)
+	exitErr, ok := errors.AsType[*cli.ExitError](err)
 	require.True(t, ok, "want exitError, got %v", err)
-	assert.Equal(t, 1, exitErr.code)
+	assert.Equal(t, 1, exitErr.Code)
 
 	var report doctorReport
 	require.NoError(t, json.Unmarshal(out.Bytes(), &report))

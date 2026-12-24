@@ -1,15 +1,10 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
-)
-
-const (
-	legacyPathAnnotation  = "roborev.legacy-path"
-	replacementAnnotation = "roborev.replacement"
+	"go.kenn.io/roborev/cmd/roborev/cli"
 )
 
 // Constructors give both spellings independent flag values, completion
@@ -57,10 +52,10 @@ func applyCommandGrammar(root *cobra.Command) {
 	} {
 		root.AddCommand(&cobra.Command{Use: group.name, Short: group.short, Long: group.long, Example: group.example})
 	}
-	directCommand(root, "agent").AddCommand(agentSetupCmd())
-	directCommand(root, "report").AddCommand(reportExperimentCmd())
+	cli.DirectCommand(root, "agent").AddCommand(agentSetupCmd())
+	cli.DirectCommand(root, "report").AddCommand(reportExperimentCmd())
 	for _, move := range commandMoves {
-		legacy := directCommand(root, move.legacy)
+		legacy := cli.DirectCommand(root, move.legacy)
 		if legacy == nil {
 			panic("missing legacy command: " + move.legacy)
 		}
@@ -68,18 +63,18 @@ func applyCommandGrammar(root *cobra.Command) {
 		if legacy.Annotations == nil {
 			legacy.Annotations = map[string]string{}
 		}
-		legacy.Annotations[replacementAnnotation] = move.canonical
+		legacy.Annotations[cli.ReplacementAnnotation] = move.canonical
 
 		parts := strings.Fields(move.canonical)
 		parent := root
 		for _, name := range parts[:len(parts)-1] {
-			parent = directCommand(parent, name)
+			parent = cli.DirectCommand(parent, name)
 			if parent == nil {
 				panic("missing command group: " + move.canonical)
 			}
 		}
 		name := parts[len(parts)-1]
-		canonical := directCommand(parent, name)
+		canonical := cli.DirectCommand(parent, name)
 		if canonical == nil {
 			canonical = move.newCommand()
 			_, synopsis, _ := strings.Cut(canonical.Use, " ")
@@ -94,49 +89,12 @@ func applyCommandGrammar(root *cobra.Command) {
 		if canonical.Annotations == nil {
 			canonical.Annotations = map[string]string{}
 		}
-		canonical.Annotations[legacyPathAnnotation] = "roborev " + move.legacy
+		canonical.Annotations[cli.LegacyPathAnnotation] = "roborev " + move.legacy
 	}
 	// Keep the existing respond alias alongside the moved comment command.
-	respond := directCommand(root, "respond")
+	respond := cli.DirectCommand(root, "respond")
 	respond.Hidden = true
-	respond.Annotations = map[string]string{replacementAnnotation: "job comment"}
-}
-
-func directCommand(parent *cobra.Command, name string) *cobra.Command {
-	for _, child := range parent.Commands() {
-		if child.Name() == name {
-			return child
-		}
-	}
-	return nil
-}
-
-// Stable identities keep telemetry and hook behavior independent of CLI layout.
-func stableCommandPath(cmd *cobra.Command) string {
-	var suffix []string
-	for current := cmd; current != nil; current = current.Parent() {
-		if path := current.Annotations[legacyPathAnnotation]; path != "" {
-			return strings.Join(append([]string{path}, suffix...), " ")
-		}
-		suffix = append([]string{current.Name()}, suffix...)
-	}
-	return cmd.CommandPath()
-}
-
-func legacyCommandWarning(cmd *cobra.Command, args []string) {
-	if isCLIHook(cmd) || cliBoolFlag(cmd, args, "quiet") {
-		return
-	}
-	suffix := ""
-	for current := cmd; current != nil; current = current.Parent() {
-		if replacement := current.Annotations[replacementAnnotation]; replacement != "" {
-			// Cobra's Deprecated field writes to stdout, corrupting JSON and
-			// streamed output. Emit our migration notice on stderr after success.
-			fmt.Fprintf(cmd.ErrOrStderr(), "Command %q is deprecated, use 'roborev %s%s' instead\n", strings.TrimPrefix(cmd.CommandPath(), "roborev "), replacement, suffix)
-			return
-		}
-		suffix = " " + current.Name() + suffix
-	}
+	respond.Annotations = map[string]string{cli.ReplacementAnnotation: "job comment"}
 }
 
 // Rewrite command references in help, including commands embedded in examples.
