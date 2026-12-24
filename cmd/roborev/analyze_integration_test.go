@@ -248,7 +248,10 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				assert.Empty(t, output)
 				assert.Empty(t, confirmation)
 			} else {
-				assert.Contains(t, confirmation, "CODE SMELLS")
+				assert.Contains(t, output, "CODE SMELLS")
+				assert.NotContains(t, confirmation, "CODE SMELLS")
+				assert.Contains(t, confirmation, "Waiting for analysis")
+				assert.NotContains(t, output, "Waiting for analysis")
 				if noChange {
 					assert.NotContains(t, confirmation, "Changes committed successfully.")
 					assert.Contains(t, confirmation, "No changes were made by the fix agent.\nAnalysis job 99 left open")
