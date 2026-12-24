@@ -89,7 +89,7 @@ func validateMemberTools(members []config.ResolvedMember, repoCfg *config.RepoCo
 		if err == nil {
 			err = agent.ValidateReviewToolSelection(m.Tools, selected, false)
 		}
-		if err == nil {
+		if err == nil && !customCodexProvider(selected.Name(), m.Provider) {
 			err = agent.ValidateReviewToolBackup(m.Tools, agent.WorkflowConfig{
 				RepoConfig: repoCfg, GlobalConfig: cfg, BackupAgent: m.BackupAgent,
 			}, selected.Name())

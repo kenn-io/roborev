@@ -824,13 +824,15 @@ func resolvePanelMemberExecution(
 		return "", "", "", "", err
 	}
 	selectedName := agent.StorageNameFromConfig(selected.Name(), repoCfg, cfg)
-	if err := agent.ValidateReviewToolBackup(m.Tools, resolution, selectedName); err != nil {
-		return "", "", "", "", err
-	}
-	if err := agent.ValidateStructuredReviewBackup(
-		m.ReviewType, resolution, selectedName,
-	); err != nil {
-		return "", "", "", "", err
+	if !customCodexProvider(selectedName, m.Provider) {
+		if err := agent.ValidateReviewToolBackup(m.Tools, resolution, selectedName); err != nil {
+			return "", "", "", "", err
+		}
+		if err := agent.ValidateStructuredReviewBackup(
+			m.ReviewType, resolution, selectedName,
+		); err != nil {
+			return "", "", "", "", err
+		}
 	}
 	if !m.ModelExplicit || !resolution.AgentMatches(selectedName, m.Agent) {
 		model = resolution.ModelForSelectedAgent(selectedName, "")

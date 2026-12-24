@@ -1445,3 +1445,16 @@ func TestResolveRerunAgentAfterFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestRerunSignInFailureAfterPiFailoverToCodex(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent, cfg.PiCmd, cfg.CodexCmd = "pi", "go", "go"
+	job := &storage.ReviewJob{
+		JobType: storage.JobTypeReview, Agent: "codex", RepoPath: t.TempDir(),
+		RequestedProvider: "anthropic",
+		Error:             agent.SignInErrorText("codex", "", "Not logged in"),
+	}
+	opts, err := resolveRerunOpts(job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Equal(t, "pi", opts.Agent)
+}

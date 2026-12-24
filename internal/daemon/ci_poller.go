@@ -1518,12 +1518,14 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 		resolvedAgent = selected.Name()
 	}
 	resolvedAgent = agent.StorageNameFromConfig(resolvedAgent, repoCfg, cfg)
-	if err := agent.ValidateStructuredReviewBackup(
-		member.ReviewType, resolution, resolvedAgent,
-	); err != nil {
-		return "", "", "", "", fmt.Errorf(
-			"%w for type=%s: %w", errNoCIAgent, member.ReviewType, err,
-		)
+	if !customCodexProvider(resolvedAgent, member.Provider) {
+		if err := agent.ValidateStructuredReviewBackup(
+			member.ReviewType, resolution, resolvedAgent,
+		); err != nil {
+			return "", "", "", "", fmt.Errorf(
+				"%w for type=%s: %w", errNoCIAgent, member.ReviewType, err,
+			)
+		}
 	}
 	model := member.Model
 	if !member.ModelExplicit || !resolution.AgentMatches(resolvedAgent, member.Agent) {

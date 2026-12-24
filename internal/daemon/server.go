@@ -1273,7 +1273,7 @@ func resolveRerunOpts(
 	// would use now. If none is available, it keeps its stored agent.
 	if selectedAgent == "" && job.IsReviewJob() && !job.IsGoalReviewJob() &&
 		job.Source != storage.JobSourceReviewPrompt && agent.IsSignInFailure(job.Error) &&
-		!separateCodexProvider(job.Agent, job.RequestedProvider, cfg) {
+		!separateCodexProvider(job.Agent, job.Provider, cfg) {
 		picked, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 			resolution.RepoConfig, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
@@ -3649,16 +3649,19 @@ func (s *Server) resolveSingleAgent(
 	if err == nil {
 		err = agent.ValidateReviewToolSelection(settings.Tools, resolved, in.req.Agentic)
 	}
-	if err == nil {
+	validateBackup := !customCodexProvider(agentName, strings.TrimSpace(in.req.Provider))
+	if err == nil && validateBackup {
 		err = agent.ValidateReviewToolBackup(settings.Tools, resolution, agentName)
 	}
 	if err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, err.Error())
 	}
-	if err := agent.ValidateStructuredReviewBackup(
-		in.req.ReviewType, resolution, agentName,
-	); err != nil {
-		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
+	if validateBackup {
+		if err := agent.ValidateStructuredReviewBackup(
+			in.req.ReviewType, resolution, agentName,
+		); err != nil {
+			return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
+		}
 	}
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
 		resolution, agentName, in.repoCfg, in.cfg,

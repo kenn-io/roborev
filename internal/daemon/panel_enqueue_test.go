@@ -1122,3 +1122,36 @@ func TestCodexProviderUsesConfiguredBackupModel(t *testing.T) {
 	require.Nil(t, failure)
 	require.Equal(t, cfg.DefaultBackupModel, execution.Model)
 }
+
+func TestCodexProviderSkipsUnusedReviewBackup(t *testing.T) {
+	cfg := openRouterConfig()
+	cfg.CodexCmd, cfg.DefaultBackupAgent = "go", "copilot"
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	m := config.ResolvedMember{Agent: "codex", AgentExplicit: true, BackupAgent: "copilot", Model: "vendor/model", ModelExplicit: true, ReviewType: "custom"}
+	cfg.Review.Types = map[string]config.ReviewTypeSpec{"custom": {Template: "custom.md"}}
+	for _, provider := range []string{"openrouter", ""} {
+		m.Provider = provider
+		_, failure := (&Server{}).resolveSingleAgent(singleAgentInputs{
+			cfg: cfg, workflow: workflowForPanelReviewType(m.ReviewType),
+			req: EnqueueRequest{Agent: m.Agent, Provider: provider, ReviewType: m.ReviewType},
+		})
+		_, _, _, _, localErr := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+		_, _, _, _, ciErr := (&CIPoller{}).resolveCIPanelMemberExecution(nil, cfg, m)
+		if provider == "" {
+			require.NotNil(t, failure)
+			require.ErrorContains(t, localErr, "invalid backup agent")
+			require.ErrorContains(t, ciErr, "invalid backup agent")
+			continue
+		}
+		require.Nil(t, failure)
+		require.NoError(t, localErr)
+		require.NoError(t, ciErr)
+	}
+
+	// Codex itself cannot enforce strict tools, even with a pinned provider.
+	m.Provider = "openrouter"
+	m.Tools = &config.ReviewToolPolicy{Mode: "read-only"}
+	_, _, _, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+	require.ErrorContains(t, err, "does not support strict review tools")
+	require.ErrorContains(t, validateMemberTools([]config.ResolvedMember{m}, nil, cfg), "does not support strict review tools")
+}
