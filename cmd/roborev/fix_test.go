@@ -3839,7 +3839,7 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 	)
 
 	// The worktree is on wt-branch; commit there.
-	wtSHA := (&TestGitRepo{Dir: worktreeDir, t: t}).CommitFile("wt-file.txt", "wt", "worktree commit")
+	wtSHA := (&TestGitRepo{Dir: worktreeDir, T: t}).CommitFile("wt-file.txt", "wt", "worktree commit")
 
 	failVerdict := "F"
 	// Return jobs for both branches

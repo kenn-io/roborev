@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -119,4 +120,70 @@ func WriteFiles(t *testing.T, dir string, files map[string]string) {
 		err = os.WriteFile(fullPath, []byte(content), 0o644)
 		require.NoError(t, err, "write %s: %v", path, err)
 	}
+}
+
+// TestGitRepo wraps a temporary git repository for test use. Commits fall
+// back to the git CLI when the repository has hooks, so they fire.
+type TestGitRepo struct {
+	*TestRepo
+	Dir string
+	T   *testing.T
+}
+
+// NewTestGitRepo creates and initializes a temporary git repository.
+func NewTestGitRepo(t *testing.T) *TestGitRepo {
+	t.Helper()
+	repo := NewGitRepo(t)
+	return &TestGitRepo{TestRepo: repo, Dir: repo.Path(), T: t}
+}
+
+func (r *TestGitRepo) Run(args ...string) string {
+	r.T.Helper()
+	return RunIsolatedGit(r.T, r.Dir, args...)
+}
+
+// CommitFile creates or overwrites a file, stages it, and commits with the
+// given message. Returns the full commit SHA.
+func (r *TestGitRepo) CommitFile(name, content, msg string) string {
+	r.T.Helper()
+	fullPath := filepath.Join(r.Dir, name)
+	err := os.MkdirAll(filepath.Dir(fullPath), 0o755)
+	require.NoError(r.T, err)
+	err = os.WriteFile(fullPath, []byte(content), 0o644)
+	require.NoError(r.T, err)
+	return CommitPaths(r.T, r.Dir, msg, name)
+}
+
+func (r *TestGitRepo) CommitFiles(files map[string]string, msg string) string {
+	r.T.Helper()
+	r.WriteFiles(files)
+	paths := make([]string, 0, len(files))
+	for path := range files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return CommitPaths(r.T, r.Dir, msg, paths...)
+}
+
+func (r *TestGitRepo) SetHeadBranch(branch string) {
+	r.T.Helper()
+	WriteGitFile(r.T, r.Dir, "HEAD", "ref: refs/heads/"+branch+"\n")
+}
+
+func (r *TestGitRepo) DetachHead(sha string) {
+	r.T.Helper()
+	WriteGitFile(r.T, r.Dir, "HEAD", sha+"\n")
+}
+
+// SetRef writes the ref file directly. TestRepo.SetRef opens the repo
+// with go-git, which rejects branch config such as a refs/pull merge.
+func (r *TestGitRepo) SetRef(ref, sha string) {
+	r.T.Helper()
+	WriteGitFile(r.T, r.Dir, ref, sha+"\n")
+}
+
+// WriteFiles writes the given files to the repository directory.
+func (r *TestGitRepo) WriteFiles(files map[string]string) {
+	r.T.Helper()
+	WriteFiles(r.T, r.Dir, files)
 }

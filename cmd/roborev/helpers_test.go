@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,19 +19,11 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-// TestGitRepo wraps a temporary git repository for test use. Commits fall
-// back to the git CLI when the repository has hooks, so they fire.
-type TestGitRepo struct {
-	*testutil.TestRepo
-	Dir string
-	t   *testing.T
-}
+type TestGitRepo = testutil.TestGitRepo
 
-// newTestGitRepo creates and initializes a temporary git repository.
 func newTestGitRepo(t *testing.T) *TestGitRepo {
 	t.Helper()
-	repo := testutil.NewGitRepo(t)
-	return &TestGitRepo{TestRepo: repo, Dir: repo.Path(), t: t}
+	return testutil.NewTestGitRepo(t)
 }
 
 // chdir changes to dir and registers a t.Cleanup to restore the original directory.
@@ -45,57 +35,6 @@ func chdir(t *testing.T, dir string) {
 	err = os.Chdir(dir)
 	require.NoError(t, err, "Failed to chdir: %v")
 	t.Cleanup(func() { os.Chdir(orig) })
-}
-
-func (r *TestGitRepo) Run(args ...string) string {
-	r.t.Helper()
-	return testutil.RunIsolatedGit(r.t, r.Dir, args...)
-}
-
-// CommitFile creates or overwrites a file, stages it, and commits with the
-// given message. Returns the full commit SHA.
-func (r *TestGitRepo) CommitFile(name, content, msg string) string {
-	r.t.Helper()
-	fullPath := filepath.Join(r.Dir, name)
-	err := os.MkdirAll(filepath.Dir(fullPath), 0o755)
-	require.NoError(r.t, err)
-	err = os.WriteFile(fullPath, []byte(content), 0o644)
-	require.NoError(r.t, err)
-	return testutil.CommitPaths(r.t, r.Dir, msg, name)
-}
-
-func (r *TestGitRepo) CommitFiles(files map[string]string, msg string) string {
-	r.t.Helper()
-	r.WriteFiles(files)
-	paths := make([]string, 0, len(files))
-	for path := range files {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
-	return testutil.CommitPaths(r.t, r.Dir, msg, paths...)
-}
-
-func (r *TestGitRepo) SetHeadBranch(branch string) {
-	r.t.Helper()
-	testutil.WriteGitFile(r.t, r.Dir, "HEAD", "ref: refs/heads/"+branch+"\n")
-}
-
-func (r *TestGitRepo) DetachHead(sha string) {
-	r.t.Helper()
-	testutil.WriteGitFile(r.t, r.Dir, "HEAD", sha+"\n")
-}
-
-// SetRef writes the ref file directly. testutil's SetRef opens the repo
-// with go-git, which rejects branch config such as a refs/pull merge.
-func (r *TestGitRepo) SetRef(ref, sha string) {
-	r.t.Helper()
-	testutil.WriteGitFile(r.t, r.Dir, ref, sha+"\n")
-}
-
-// WriteFiles writes the given files to the repository directory.
-func (r *TestGitRepo) WriteFiles(files map[string]string) {
-	r.t.Helper()
-	testutil.WriteFiles(r.t, r.Dir, files)
 }
 
 // patchServerAddr safely swaps the global serverAddr variable and restores it
