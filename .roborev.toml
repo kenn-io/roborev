@@ -130,7 +130,7 @@ issue or claim that PR authors can influence config via the working tree.
 ## CI pipeline mode (`roborev ci review`, GitHub Actions and GitLab CI)
 
 The CI path has a documented trust model in docs/integrations/gitlab.md. Read
-it before reporting a finding against `cmd/roborev/ci.go`, `internal/gitlab/`,
+it before reporting a finding against `cmd/roborev/ci/ci.go`, `internal/gitlab/`,
 or the agent environment scrub, and do not re-report what it already states as
 an accepted residual:
 

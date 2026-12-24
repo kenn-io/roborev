@@ -186,3 +186,12 @@ func MarkIncompletePanel(r *storage.Review) {
 	r.VerdictBool = new(0)
 	r.StructuredOutput = storage.StructuredOutput{"schema_version": 4, "summary": "Incomplete", "verdict": "pass", "findings": []any{}}
 }
+
+func GrammarCommand(t *testing.T, root *cobra.Command, path string) *cobra.Command {
+	t.Helper()
+	cmd, rest, err := root.Find(strings.Fields(path))
+	require.NoError(t, err)
+	require.Empty(t, rest)
+	require.Equal(t, "roborev "+path, cmd.CommandPath())
+	return cmd
+}

@@ -1,6 +1,7 @@
 package clitest
 
 import (
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -101,4 +104,21 @@ printf '{"type":"result","result":%s}\n' "$CLAUDE_RESULT"
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(
 		"claude_code_cmd = "+strconv.Quote(claude)+"\nanthropic_api_key = \"configured-test-key\"\n"), 0o600))
 	return keyFile
+}
+
+func SetupConfigFile(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "config.toml")
+}
+
+func SetupExperimentServer(t *testing.T) (*storage.DB, *storage.Repo, *httptest.Server) {
+	t.Helper()
+	db := testutil.OpenTestDB(t)
+	repo := testutil.CreateTestRepo(t, db)
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+	PatchServerAddr(t, httpServer.URL)
+	return db, repo, httpServer
 }

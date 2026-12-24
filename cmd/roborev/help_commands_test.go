@@ -239,7 +239,7 @@ func TestHelpAdvertisedCommands(t *testing.T) {
 	walkVisibleHelp(newRootCmd(), func(cmd *cobra.Command) {
 		sources[cmd.CommandPath()] = helpShellLines(cmd.Long, false) + helpShellLines(cmd.Example, true)
 	})
-	for _, path := range []string{"quickstart_guide.md", "../../docs/commands.md"} {
+	for _, path := range []string{"setup/quickstart_guide.md", "../../docs/commands.md"} {
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 		sources[path] = shellFences(string(data))

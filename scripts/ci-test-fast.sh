@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the logic tests as fast as one CI runner allows.
 #
-# internal/daemon and cmd/roborev hold most of the tests and run them one at a
+# internal/daemon and cmd/roborev/fix hold most of the tests and run them one at a
 # time, so each gets one test binary and several processes that split its tests.
 # The other packages run beside them through an ordinary go test.
 #
@@ -49,8 +49,8 @@ trap 'rm -rf "$bin"' EXIT
 
 # Build everything first, so the parallel runs do not compile the same code.
 tags=${TEST_TAGS:-}
-go test -c -tags "$tags" -o "$bin/" ./internal/daemon ./cmd/roborev
-others=$(go list -tags "$tags" ./... | grep -vxF -e "$module/internal/daemon" -e "$module/cmd/roborev")
+go test -c -tags "$tags" -o "$bin/" ./internal/daemon ./cmd/roborev/fix
+others=$(go list -tags "$tags" ./... | grep -vxF -e "$module/internal/daemon" -e "$module/cmd/roborev/fix")
 # "go tool -n" prints a path that no longer exists when GOCACHEPROG is set.
 go build -o "$bin/" gotest.tools/gotestsum cmd/test2json
 
@@ -80,7 +80,7 @@ start() {
 }
 start others report others --packages "$others" -- -timeout 10m -shuffle=on -tags "$tags"
 for i in 0 1 2 3; do start "daemon-$i" shard internal/daemon daemon "$i" 4; done
-for i in 0 1; do start "roborev-$i" shard cmd/roborev roborev "$i" 2; done
+for i in 0 1; do start "fix-$i" shard cmd/roborev/fix fix "$i" 2; done
 
 status=0
 for i in "${!pids[@]}"; do

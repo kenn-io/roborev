@@ -20,22 +20,13 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-func grammarCommand(t *testing.T, root *cobra.Command, path string) *cobra.Command {
-	t.Helper()
-	cmd, rest, err := root.Find(strings.Fields(path))
-	require.NoError(t, err)
-	require.Empty(t, rest)
-	require.Equal(t, "roborev "+path, cmd.CommandPath())
-	return cmd
-}
-
 func TestCommandGrammarCompatibility(t *testing.T) {
 	clitest.IsolateCLIErrorGlobals(t)
 	root := newRootCmd()
 	for _, move := range commandMoves {
 		t.Run(move.legacy, func(t *testing.T) {
-			legacy := grammarCommand(t, root, move.legacy)
-			canonical := grammarCommand(t, root, move.canonical)
+			legacy := clitest.GrammarCommand(t, root, move.legacy)
+			canonical := clitest.GrammarCommand(t, root, move.canonical)
 			assert.True(t, legacy.Hidden)
 			assert.Equal(t, move.legacy == "backfill-verdicts", canonical.Hidden)
 			var compare func(*cobra.Command, *cobra.Command)
@@ -67,9 +58,9 @@ func TestCommandGrammarCompatibility(t *testing.T) {
 			compare(legacy, canonical)
 		})
 	}
-	canonical := grammarCommand(t, root, "job list")
+	canonical := clitest.GrammarCommand(t, root, "job list")
 	require.NoError(t, canonical.ParseFlags([]string{"--limit", "7"}))
-	legacy := grammarCommand(t, root, "list")
+	legacy := clitest.GrammarCommand(t, root, "list")
 	assert.False(t, legacy.Flags().Changed("limit"))
 	assert.NotEqual(t, canonical.Flags().Lookup("limit").Value.String(), legacy.Flags().Lookup("limit").Value.String())
 }
@@ -95,9 +86,9 @@ func TestCommandGrammarHelpAndCompletion(t *testing.T) {
 		}
 	}
 	root := newRootCmd()
-	assert.True(t, grammarCommand(t, root, "respond").Hidden)
-	assert.Same(t, grammarCommand(t, root, "job list"), findGrammarAlias(t, root, "job ls"))
-	assert.Same(t, grammarCommand(t, root, "job close"), findGrammarAlias(t, root, "job resolve"))
+	assert.True(t, clitest.GrammarCommand(t, root, "respond").Hidden)
+	assert.Same(t, clitest.GrammarCommand(t, root, "job list"), findGrammarAlias(t, root, "job ls"))
+	assert.Same(t, clitest.GrammarCommand(t, root, "job close"), findGrammarAlias(t, root, "job resolve"))
 	root = newRootCmd()
 	var output bytes.Buffer
 	root.SetOut(&output)
@@ -164,20 +155,20 @@ func TestCommandGrammarErrorsAndRemote(t *testing.T) {
 	lifecycle.ServerAddr = "https://reviews.example.com/history"
 	t.Cleanup(func() { lifecycle.ServerAddr = oldAddr })
 	for _, path := range []string{"job list", "job show", "job wait", "job stream"} {
-		require.NoError(t, session.ValidateRemoteCommandFor(grammarCommand(t, root, path)))
+		require.NoError(t, session.ValidateRemoteCommandFor(clitest.GrammarCommand(t, root, path)))
 	}
 	for _, path := range []string{"job cancel", "daemon resume", "agent hook run", "hook install", "storage legacy-reviews import"} {
-		require.Error(t, session.ValidateRemoteCommandFor(grammarCommand(t, root, path)))
+		require.Error(t, session.ValidateRemoteCommandFor(clitest.GrammarCommand(t, root, path)))
 	}
 	for _, path := range []string{"agent-hook run", "agent hook run", "agent hook fix-done"} {
 		var diagnostics bytes.Buffer
-		cmd := grammarCommand(t, root, path)
+		cmd := clitest.GrammarCommand(t, root, path)
 		cmd.SetErr(&diagnostics)
 		cli.LegacyCommandWarning(cmd, nil)
 		assert.Empty(t, diagnostics.String(), "hook compatibility: %s", path)
 	}
 	var diagnostics bytes.Buffer
-	wait := grammarCommand(t, root, "wait")
+	wait := clitest.GrammarCommand(t, root, "wait")
 	wait.SetErr(&diagnostics)
 	cli.LegacyCommandWarning(wait, []string{"wait", "--job", "42", "--quiet"})
 	assert.Empty(t, diagnostics.String())

@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/data"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/tui"
 	"go.kenn.io/roborev/internal/daemon"
@@ -64,7 +65,7 @@ to the current branch. Use = syntax for explicit values:
 			}
 
 			if cmd.Flags().Changed("repo") {
-				resolved, err := resolveRepoFlag(cmd.Context(), repoFilter)
+				resolved, err := data.ResolveRepoFlag(cmd.Context(), repoFilter)
 				if err != nil {
 					return fmt.Errorf("--repo: %w", err)
 				}
@@ -75,7 +76,7 @@ to the current branch. Use = syntax for explicit values:
 				if repoFilter != "" {
 					branchRepo = repoFilter
 				}
-				resolved, err := resolveBranchFlag(
+				resolved, err := data.ResolveBranchFlag(
 					cmd.Context(), branchFilter, branchRepo,
 				)
 				if err != nil {

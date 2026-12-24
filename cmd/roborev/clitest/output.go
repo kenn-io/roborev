@@ -169,3 +169,7 @@ func RunCLI(t *testing.T, root *cobra.Command, args ...string) CLIRun {
 	run.Stderr = stderr + errBuf.String()
 	return run
 }
+
+type StreamOutputFunc func([]byte) (int, error)
+
+func (f StreamOutputFunc) Write(p []byte) (int, error) { return f(p) }
