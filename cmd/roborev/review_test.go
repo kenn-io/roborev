@@ -894,6 +894,7 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	}{
 		{[]string{"--branch", "--dirty"}, "cannot use --branch with --dirty"},
 		{[]string{"HEAD", "HEAD", "missing"}, "<start> <end>"},
+		{[]string{"--sha", "HEAD~1", "HEAD"}, "cannot specify commits with --sha"},
 		{[]string{"--dirty", "--sha=HEAD"}, "cannot specify commits with --dirty"},
 		{[]string{"--branch", "--sha=HEAD"}, "cannot specify commits with --branch"},
 		{[]string{"--since=HEAD~1", "--sha=HEAD"}, "cannot specify commits with --since"},

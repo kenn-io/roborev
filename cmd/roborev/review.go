@@ -174,14 +174,14 @@ Examples:
 			if err := cliflags.CheckReviewSelection(cmd.Flags()); err != nil {
 				return usageErr(cmd, err)
 			}
-			if branch != "" && hasCommit {
+			switch {
+			case branch != "" && hasCommit:
 				return usageErr(cmd, fmt.Errorf("cannot specify commits with --branch (to review a specific branch, use --branch=<name>)"))
-			}
-			if since != "" && hasCommit {
+			case since != "" && hasCommit:
 				return usageErr(cmd, fmt.Errorf("cannot specify commits with --since"))
-			}
-
-			if slices.Contains(args, "") || (cmd.Flags().Changed("sha") && sha == "") {
+			case len(args) > 0 && cmd.Flags().Changed("sha"):
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --sha"))
+			case slices.Contains(args, "") || (cmd.Flags().Changed("sha") && sha == ""):
 				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
 			}
 
