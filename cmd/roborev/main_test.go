@@ -395,6 +395,7 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 		ID:       1,
 		GitRef:   commitSHA,
 		Agent:    "test",
+		JobType:  storage.JobTypeReview,
 		Status:   storage.JobStatusRunning, // Starts as pending
 		RepoPath: repoDir,
 	}

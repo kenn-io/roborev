@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,9 +37,11 @@ type mockDaemonClient struct {
 	enqueuedReviews []enqueuedReview
 
 	nextReviewID int64
+	listedJobs   []storage.ReviewJob
+	byID         map[int64]*storage.Review
 
-	markClosedErr     error
-	getReviewBySHAErr error
+	markClosedErr error
+	getReviewErr  error
 }
 
 type addedComment struct {
@@ -55,6 +58,7 @@ type enqueuedReview struct {
 
 func newMockDaemonClient() *mockDaemonClient {
 	return &mockDaemonClient{
+		byID:      make(map[int64]*storage.Review),
 		reviews:   make(map[string]*storage.Review),
 		jobs:      make(map[int64]*storage.ReviewJob),
 		responses: make(map[int64][]storage.Response),
@@ -62,8 +66,8 @@ func newMockDaemonClient() *mockDaemonClient {
 }
 
 func (m *mockDaemonClient) GetReviewBySHA(_ context.Context, _ string, sha string) (*storage.Review, error) {
-	if m.getReviewBySHAErr != nil {
-		return nil, m.getReviewBySHAErr
+	if m.getReviewErr != nil {
+		return nil, m.getReviewErr
 	}
 	review, ok := m.reviews[sha]
 	if !ok {
@@ -73,6 +77,12 @@ func (m *mockDaemonClient) GetReviewBySHA(_ context.Context, _ string, sha strin
 }
 
 func (m *mockDaemonClient) GetReviewByJobID(_ context.Context, jobID int64) (*storage.Review, error) {
+	if m.getReviewErr != nil {
+		return nil, m.getReviewErr
+	}
+	if review := m.byID[jobID]; review != nil {
+		return review, nil
+	}
 	job, ok := m.jobs[jobID]
 	if !ok {
 		return nil, nil
@@ -147,6 +157,8 @@ func (m *mockDaemonClient) WithReview(sha string, jobID int64, output string, cl
 		Output:      output,
 		Closed:      closed,
 	}
+	m.byID[jobID] = m.reviews[sha]
+	m.listedJobs = append(m.listedJobs, storage.ReviewJob{ID: jobID, GitRef: sha, JobType: storage.JobTypeReview, Status: storage.JobStatusDone})
 	return m
 }
 
@@ -237,21 +249,6 @@ func TestSelectRefineAgentBackupUsesRequestedReasoning(t *testing.T) {
 	assert.Equal(t, agent.ReasoningThorough, codexAgent.Reasoning)
 }
 
-func TestFindFailedReviewForBranchRange(t *testing.T) {
-	const ref = "base..head"
-	client := newMockDaemonClient().WithJob(42, ref, storage.JobStatusDone).
-		WithReview(ref, 42, "Verdict: FAIL\n\nFound a bug.", false)
-	jobs := []storage.ReviewJob{{ID: 42, GitRef: ref, Source: storage.JobSourceCIBranch}}
-	found, err := findFailedReviewForBranch(t.Context(), client, "/repo", []string{"head"}, jobs, nil)
-	require.NoError(t, err)
-	require.NotNil(t, found)
-	assert.Equal(t, int64(42), found.JobID)
-	jobs[0].Source = ""
-	found, err = findFailedReviewForBranch(t.Context(), client, "/repo", []string{"head"}, jobs, nil)
-	require.NoError(t, err)
-	assert.Nil(t, found)
-}
-
 func TestFindFailedReviewForBranch(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -262,6 +259,20 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 		wantErrs      []string
 		wantClosedIDs []int64
 	}{
+		{
+			name: "only default-branch failures match by range endpoint",
+			setup: func(c *mockDaemonClient) {
+				c.WithReview("base..head", 100, "High: local range", false).
+					WithReview("base..head", 200, "High: pull request", false).
+					WithReview("base..head", 300, "High: default branch", false).
+					WithReview("base..head", 400, "No issues found.", false)
+				c.listedJobs[1].Source = storage.JobSourceCI
+				c.listedJobs[2].Source = storage.JobSourceCIBranch
+				c.listedJobs[2].Verdict = new("F")
+			},
+			commits:   []string{"head"},
+			wantJobID: 300,
+		},
 		{
 			name: "oldest first",
 			setup: func(c *mockDaemonClient) {
@@ -291,6 +302,17 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			},
 			commits:   []string{"commit1", "commit2", "commit3"},
 			wantJobID: 100,
+		},
+		{
+			name: "oldest unskipped failure on the same commit",
+			setup: func(c *mockDaemonClient) {
+				c.WithReview("commit1", 100, "High: first bug", false).
+					WithReview("commit1", 200, "High: second bug", false).
+					WithReview("commit1", 300, "High: third bug", false)
+			},
+			commits:   []string{"commit1"},
+			skip:      map[int64]bool{1: true},
+			wantJobID: 200,
 		},
 		{
 			name: "skips given up reviews",
@@ -371,9 +393,10 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			wantErrs: []string{"closing review (job 100)"},
 		},
 		{
-			name: "get review by sha error",
+			name: "get review by job ID error",
 			setup: func(c *mockDaemonClient) {
-				c.getReviewBySHAErr = fmt.Errorf("daemon connection failed")
+				c.WithReview("commit1", 100, "No issues found.", false)
+				c.getReviewErr = fmt.Errorf("daemon connection failed")
 			},
 			commits:  []string{"commit1", "commit2"},
 			wantErrs: []string{"fetching review", "commit1"},
@@ -384,8 +407,10 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			client := newMockDaemonClient()
 			tt.setup(client)
+			slices.Reverse(client.listedJobs)
+			newMockDaemonBuilder(t).WithJobs(client.listedJobs).Build()
 
-			found, err := findFailedReviewForBranch(t.Context(), client, t.TempDir(), tt.commits, nil, tt.skip)
+			found, err := findFailedReviewForBranch(t.Context(), client, t.TempDir(), tt.commits, tt.skip)
 
 			if len(tt.wantErrs) > 0 {
 				require.Error(t, err)
