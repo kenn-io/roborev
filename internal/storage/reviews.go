@@ -518,7 +518,7 @@ func PromptTrustedResponses(responses []Response) []Response {
 	return trusted
 }
 
-func normalizeResponseSource(source string) string {
+func NormalizeResponseSource(source string) string {
 	if source == "" {
 		return ResponseSourceLocal
 	}
@@ -534,7 +534,7 @@ func (db *DB) AddComment(commitID int64, responder, response string) (*Response,
 
 // AddCommentWithSource adds a legacy commit comment with explicit provenance.
 func (db *DB) AddCommentWithSource(commitID int64, responder, response, source string) (*Response, error) {
-	source = normalizeResponseSource(source)
+	source = NormalizeResponseSource(source)
 	responseUUID := uuid.New()
 	machineID, _ := db.GetMachineID()
 	now := time.Now()
@@ -586,7 +586,7 @@ func (db *DB) AddCommentToJobWithSourceIfReviewUUID(
 func (db *DB) addCommentToJob(
 	jobID int64, expectedUUID *uuid.UUID, responder, response, source string,
 ) (*Response, error) {
-	source = normalizeResponseSource(source)
+	source = NormalizeResponseSource(source)
 	responseUUID := uuid.New()
 	machineID, _ := db.GetMachineID()
 	now := time.Now()

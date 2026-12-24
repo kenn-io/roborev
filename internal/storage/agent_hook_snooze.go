@@ -26,7 +26,7 @@ func (db *DB) SetAgentHookSnooze(
 	if err != nil {
 		return nil, err
 	}
-	normalizedWorktree, err := normalizeRepoPath(worktreePath)
+	normalizedWorktree, err := NormalizeRepoPath(worktreePath)
 	if err != nil {
 		return nil, fmt.Errorf("normalize worktree path: %w", err)
 	}
@@ -60,7 +60,7 @@ func (db *DB) ClearAgentHookSnooze(repoPath, worktreePath, branch string) error 
 	if err != nil {
 		return err
 	}
-	normalizedWorktree, err := normalizeRepoPath(worktreePath)
+	normalizedWorktree, err := NormalizeRepoPath(worktreePath)
 	if err != nil {
 		return fmt.Errorf("normalize worktree path: %w", err)
 	}
@@ -84,7 +84,7 @@ func (db *DB) ActiveAgentHookSnooze(
 	if err != nil {
 		return nil, err
 	}
-	normalizedWorktree, err := normalizeRepoPath(worktreePath)
+	normalizedWorktree, err := NormalizeRepoPath(worktreePath)
 	if err != nil {
 		return nil, fmt.Errorf("normalize worktree path: %w", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -108,10 +109,10 @@ func TestFreshCloneFindsExactLegacyHistory(t *testing.T) {
 	fresh.AddRemote("origin", origin)
 	sha := fresh.CommitFile("shared.txt", "text", "shared")
 
-	legacy, err := db.GetOrCreateRepoByIdentity(origin, "")
+	legacy, err := pgsync.GetOrCreateRepoByIdentity(db, origin, "")
 	require.NoError(t, err)
 	want := testutil.CreateCompletedReview(t, db, legacy, sha, "test", "synced")
-	other, err := db.GetOrCreateRepoByIdentity("git@example.com:team/widgets.git", "")
+	other, err := pgsync.GetOrCreateRepoByIdentity(db, "git@example.com:team/widgets.git", "")
 	require.NoError(t, err)
 	testutil.CreateCompletedReview(t, db, other, sha, "test", "unknown SSH identity")
 	explicit, err := db.GetOrCreateRepo(t.TempDir(), origin, "explicit")

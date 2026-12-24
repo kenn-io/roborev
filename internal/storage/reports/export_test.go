@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/pkg/client/generated"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -39,10 +40,10 @@ func TestExportReviewsReportsSourceMachine(t *testing.T) {
 	require.NoError(t, err)
 	remoteID := testUUID("machine-a")
 	now := time.Now().UTC().Truncate(time.Second)
-	job := storage.PulledJob{UUID: testUUID("pulled-job"), RepoIdentity: repo.RootPath, GitRef: "HEAD", Agent: "test", JobType: storage.JobTypeReview, Status: string(storage.JobStatusDone), SourceMachineID: remoteID, EnqueuedAt: now, UpdatedAt: now}
-	require.NoError(t, db.UpsertPulledJob(job, repo.ID, nil))
+	job := pgsync.PulledJob{UUID: testUUID("pulled-job"), RepoIdentity: repo.RootPath, GitRef: "HEAD", Agent: "test", JobType: storage.JobTypeReview, Status: string(storage.JobStatusDone), SourceMachineID: remoteID, EnqueuedAt: now, UpdatedAt: now}
+	require.NoError(t, pgsync.UpsertPulledJob(db, job, repo.ID, nil))
 	pulledID := testUUID("pulled-review")
-	require.NoError(t, db.UpsertPulledReview(storage.PulledReview{
+	require.NoError(t, pgsync.UpsertPulledReview(db, pgsync.PulledReview{
 		UUID: pulledID, JobUUID: job.UUID, JobEnqueuedAt: now, JobSourceMachineID: remoteID,
 		Agent: "test", StructuredOutput: reviewFixtureJSON("No issues found."), VerdictBool: new(true),
 		UpdatedByMachineID: machineID, CreatedAt: now, UpdatedAt: now,
@@ -117,7 +118,7 @@ func TestExportReviewsContentProfile(t *testing.T) {
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, db.SetRepoIdentity(repo.ID, "github.com/acme/widgets"))
+	require.NoError(t, pgsync.SetRepoIdentity(db, repo.ID, "github.com/acme/widgets"))
 	commit := createCommit(t, db, repo.ID, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	job := enqueueJob(t, db, repo.ID, commit.ID, commit.SHA)
 	claimJob(t, db, "w1")

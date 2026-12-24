@@ -20,7 +20,7 @@ func (db *DB) RecordAgentCall(ctx context.Context, day string) (uint64, error) {
 		return 0, err
 	}
 	defer func() { _ = conn.Close() }()
-	stored, err := getSyncState(ctx, conn, agentActivityKey)
+	stored, err := GetSyncState(ctx, conn, agentActivityKey)
 	if err != nil {
 		return 0, err
 	}
@@ -39,7 +39,7 @@ func (db *DB) RecordAgentCall(ctx context.Context, day string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	restore, err := limitSQLiteBusyTimeout(ctx, conn)
+	restore, err := LimitSQLiteBusyTimeout(ctx, conn)
 	if err != nil {
 		return 0, err
 	}

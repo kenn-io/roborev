@@ -39,6 +39,7 @@ import (
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/review/autotype"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/tokens"
 )
 
@@ -2087,7 +2088,7 @@ func (p *CIPoller) findLocalRepo(ctx context.Context, ghRepo string) (*storage.R
 	}
 
 	for _, pattern := range patterns {
-		repo, err := p.Db.GetRepoByIdentityCaseInsensitive(pattern)
+		repo, err := pgsync.GetRepoByIdentityCaseInsensitive(p.Db, pattern)
 		if err != nil {
 			continue // DB errors — try next pattern
 		}
@@ -2449,7 +2450,7 @@ func (p *CIPoller) findRepoByPartialIdentity(ctx context.Context, ghRepo string)
 			return nil, fmt.Errorf("ambiguous repo match for %q: %d local repos with different remotes match (partial identity)", ghRepo, len(matches))
 		}
 	}
-	return storage.PreferAutoClone(matches), nil
+	return pgsync.PreferAutoClone(matches), nil
 }
 
 // normalizeIdentityKey extracts a scheme-independent "host/path" key

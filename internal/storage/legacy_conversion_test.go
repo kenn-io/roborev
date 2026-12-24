@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json/jsontext"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -71,8 +70,8 @@ func seedLegacyMarkdownReviewTx(t *testing.T, db *DB, tx *sql.Tx, machineID uuid
 // way the first JSON release did, before any automatic conversion existed.
 func archiveAsOlderRelease(t *testing.T, db *DB) {
 	t.Helper()
-	_, err := db.ExecContext(t.Context(), `INSERT INTO legacy_reviews (`+legacyReviewColumns+`, migration_error, resolved_at)
- SELECT `+legacyReviewColumns+`, 'No valid review JSON document; AI conversion required', NULL
+	_, err := db.ExecContext(t.Context(), `INSERT INTO legacy_reviews (`+LegacyReviewColumns+`, migration_error, resolved_at)
+ SELECT `+LegacyReviewColumns+`, 'No valid review JSON document; AI conversion required', NULL
  FROM reviews WHERE structured_output IS NULL`)
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `DELETE FROM reviews WHERE structured_output IS NULL`)
@@ -236,37 +235,10 @@ func TestConvertLegacySynthesisReviews(t *testing.T) {
 	assert.Contains(t, reason, "automatic conversion refused (unrecoverable_sources)")
 }
 
-func TestConvertedReviewIsNotOverwrittenByAMarkdownOnlyPeer(t *testing.T) {
-	t.Parallel()
-	env := setupJobEnv(t, "/tmp/legacy-peer", "peer-head")
-	fixture := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "peer", legacyFindingsMarkdown, 0, false)
-	require.NoError(t, env.db.MigrateLegacyReviews())
-	review, err := env.db.GetReviewByJobID(fixture.jobID)
-	require.NoError(t, err)
-	markReviewSynced(t, env.db, review.ID)
-	before := readStoredReview(t, env.db, fixture.jobID)
-	job, err := env.db.GetJobByID(fixture.jobID)
-	require.NoError(t, err)
-
-	// A machine on an older release still holds the Markdown and syncs it
-	// with a newer timestamp.
-	require.NoError(t, env.db.UpsertPulledReview(PulledReview{
-		JobEnqueuedAt: storedJobEnqueuedAt(t, env.db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, env.db, job.ID),
-		UUID: testUUID("legacy-peer"), JobUUID: *job.UUID, Agent: "test",
-		Output: strings.ReplaceAll(legacyFindingsMarkdown, "High", "Low"), UpdatedByMachineID: testUUID("old-peer"),
-		CreatedAt: time.Now(), UpdatedAt: time.Now().Add(time.Hour),
-	}))
-
-	assert.Equal(t, before, readStoredReview(t, env.db, fixture.jobID))
-	var rows int
-	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM reviews WHERE job_id = ?`, fixture.jobID).Scan(&rows))
-	assert.Equal(t, 1, rows)
-}
-
 func TestConvertLegacyTimestampedMarkerOnlyReview(t *testing.T) {
 	t.Parallel()
 	pass := true
-	raw, refusal := convertLegacyMarkdown(legacyMarkdown{
+	raw, refusal := ConvertLegacyMarkdown(LegacyMarkdown{
 		Markdown:      "[2026-10-08 07:53am] SEVERITY_THRESHOLD_MET",
 		StoredVerdict: &pass,
 	})

@@ -62,7 +62,7 @@ type experimentStore interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func validateExperimentAssignment(
+func ValidateExperimentAssignment(
 	kind string, unitUUID uuid.UUID, experimentID, arm, subjectHash,
 	effectiveConfigHash, effectiveConfigJSON string,
 ) error {
@@ -99,7 +99,7 @@ func InsertExperimentAssignmentTx(
 	if assignment.DefinitionHash == "" || assignment.DefinitionJSON == "" {
 		return errors.New("incomplete experiment assignment")
 	}
-	if err := validateExperimentAssignment(
+	if err := ValidateExperimentAssignment(
 		kind, unitUUID, assignment.ExperimentID, assignment.Arm,
 		assignment.SubjectHash, assignment.EffectiveConfigHash,
 		assignment.EffectiveConfigJSON,
@@ -474,7 +474,7 @@ func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefi
 }
 
 func (db *DB) UpsertPulledExperimentAssignment(assignment SyncableExperimentAssignment) error {
-	if err := validateExperimentAssignment(
+	if err := ValidateExperimentAssignment(
 		assignment.ReviewUnitKind, assignment.ReviewUnitUUID,
 		assignment.ExperimentID, assignment.Arm, assignment.SubjectHash,
 		assignment.EffectiveConfigHash, assignment.EffectiveConfigJSON,

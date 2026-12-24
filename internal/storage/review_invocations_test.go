@@ -17,12 +17,12 @@ func TestReviewInvocationsRemainUnfinishedAfterRestartAndCascadeWithJob(t *testi
 	require.NoError(t, err)
 	db := &DB{DB: raw}
 	// Upgrade a real prior schema containing a queued job.
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:len(schemaMigrations)-1]))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations[:len(SchemaMigrations)-1]))
 	t.Cleanup(func() { _ = db.Close() })
 	repo := createLegacyRepo(t, db, "/tmp/invocation-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
 	job := enqueueJobBeforeSessionCLIMigration(t, db, repo.ID, commit.ID, "abc123")
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
 	claimed := claimJob(t, db, "worker")
 	report, err := db.BeginReviewInvocation(t.Context(), claimed, "test")
 	require.NoError(t, err)

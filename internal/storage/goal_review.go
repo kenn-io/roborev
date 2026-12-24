@@ -10,7 +10,7 @@ import (
 // of a checkout. Candidate-gate jobs describe hypothetical evidence, so they
 // cannot establish what the automatic watcher has already reviewed.
 func (db *DB) LatestCompletedGoalReview(checkout string) (*ReviewJob, error) {
-	normalized, err := normalizeRepoPath(checkout)
+	normalized, err := NormalizeRepoPath(checkout)
 	if err != nil {
 		return nil, err
 	}

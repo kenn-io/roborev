@@ -26,6 +26,7 @@ import (
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -183,7 +184,7 @@ func TestHandleListJobsSyncedURLRepoFilter(t *testing.T) {
 
 	local, _ := seedRepoWithJobs(t, db, filepath.Join(tmpDir, "clone"), 2, "clone")
 	const remote = "https://example.com/team/widgets.git"
-	id, err := db.GetOrCreateRepoByIdentity(remote, "remote")
+	id, err := pgsync.GetOrCreateRepoByIdentity(db, remote, "remote")
 	require.NoError(t, err)
 	synced, err := db.GetRepoByID(id)
 	require.NoError(t, err)

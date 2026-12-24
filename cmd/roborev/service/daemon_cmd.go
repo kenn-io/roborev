@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/roborev/internal/searchdoc"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -446,7 +447,7 @@ func daemonRunCmd() *cobra.Command {
 			defer telemetryReporter.Close()
 
 			// Start sync worker if enabled
-			var syncWorker *storage.SyncWorker
+			var syncWorker *pgsync.SyncWorker
 			if cfg.Sync.Enabled {
 				// Validate sync config
 				warnings := cfg.Sync.Validate()
@@ -455,18 +456,18 @@ func daemonRunCmd() *cobra.Command {
 				}
 
 				// Backfill machine IDs on existing rows
-				if err := db.BackfillSourceMachineID(); err != nil {
+				if err := pgsync.BackfillSourceMachineID(db); err != nil {
 					log.Printf("Warning: failed to backfill source_machine_id: %v", err)
 				}
 
 				// Backfill repo identities from git remotes
-				if count, err := db.BackfillRepoIdentities(); err != nil {
+				if count, err := pgsync.BackfillRepoIdentities(db); err != nil {
 					log.Printf("Warning: failed to backfill repo identities: %v", err)
 				} else if count > 0 {
 					log.Printf("Backfilled %d repo identities from git remotes", count)
 				}
 
-				syncWorker = storage.NewSyncWorker(db, cfg.Sync)
+				syncWorker = pgsync.NewSyncWorker(db, cfg.Sync)
 				search.reconciler.ShareVectors(syncWorker)
 				syncWorker.SetAfterReviewPush(search.reconciler.ReviewsPushed)
 			}
