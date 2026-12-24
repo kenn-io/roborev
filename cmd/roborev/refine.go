@@ -1316,7 +1316,7 @@ func runRefineList(
 		}
 		cmd.Printf("  Agent:    %s\n", sanitizeSearchSingleLine(job.Agent))
 		if job.Model != "" {
-			cmd.Printf("  Model:    %s\n", job.Model)
+			cmd.Printf("  Model:    %s\n", sanitizeSearchSingleLine(job.Model))
 		}
 		if job.FinishedAt != nil {
 			cmd.Printf(

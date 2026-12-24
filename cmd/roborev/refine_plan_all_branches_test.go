@@ -159,7 +159,7 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	require.NoError(t, err)
 	fail := func(owner int64, ref, branch string) int64 {
 		t.Helper()
-		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner, GitRef: ref, Branch: branch, JobType: storage.JobTypeReview, Agent: "te\u202est"})
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner, GitRef: ref, Branch: branch, JobType: storage.JobTypeReview, Agent: "te\u202est", Model: "mo\u202edel"})
 		require.NoError(t, err)
 		_, err = db.ClaimJob("worker")
 		require.NoError(t, err)
@@ -188,7 +188,7 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 		cmd.SetContext(t.Context())
 		require.NoError(t, runRefineList(cmd, refineOptions{allBranches: all}))
 		assert.Contains(t, out.String(), fmt.Sprintf("Job #%d\n", want))
-		assert.Contains(t, out.String(), "Agent:    test")
+		assert.Contains(t, out.String(), "Agent:    test\n  Model:    model\n")
 		assert.Contains(t, out.String(), "Found 1 failed review")
 	}
 
